@@ -935,47 +935,117 @@ mod tests {
         assert_eq!(app.state.swipe_begins, [2]);
     }
 
-    #[test]
-    fn sandboxed_clients_cannot_see_input_injection_globals() {
-        const PRIVILEGED: [&str; 3] = [
-            "zwlr_virtual_pointer_manager_v1",
-            "zwp_virtual_keyboard_manager_v1",
-            "zwp_input_method_manager_v2",
-        ];
-        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+    /// Every global a `wp_security_context_v1` (Flatpak) client may see. A global that is not listed
+    /// here fails `sandboxed_clients_see_only_allowlisted_globals`: hide it with
+    /// `desktop_compat::is_unsandboxed`, or add it here once it is clear that an untrusted app
+    /// cannot use it to read, control or imitate anything outside its own windows.
+    const SANDBOX_ALLOWED: &[&str] = &[
+        // Surfaces, buffers and rendering hints for the client's own windows.
+        "wl_compositor",
+        "wl_subcompositor",
+        "wl_shm",
+        "zwp_linux_dmabuf_v1",
+        "wp_linux_drm_syncobj_manager_v1",
+        "wp_single_pixel_buffer_manager_v1",
+        "wp_viewporter",
+        "wp_fractional_scale_manager_v1",
+        "wp_alpha_modifier_v1",
+        "wp_content_type_manager_v1",
+        "wp_tearing_control_manager_v1",
+        "wp_presentation",
+        "wlrfx_background_effect_shape_manager_v1",
+        // Ordinary windows. Activation is subject to `focus_on_window_activation`.
+        "xdg_wm_base",
+        "xdg_wm_dialog_v1",
+        "zxdg_decoration_manager_v1",
+        "xdg_activation_v1",
+        // Output layout, read-only.
+        "wl_output",
+        "zxdg_output_manager_v1",
+        // Input and selections, delivered only to the focused client.
+        "wl_seat",
+        "wl_data_device_manager",
+        "zwp_primary_selection_device_manager_v1",
+        "wp_cursor_shape_manager_v1",
+        "zwp_text_input_manager_v3",
+        "zwp_relative_pointer_manager_v1",
+        "zwp_pointer_gestures_v1",
+        // Active only while focused. The user can always leave an inhibitor with the escape chord.
+        "zwp_pointer_constraints_v1",
+        "zwp_keyboard_shortcuts_inhibit_manager_v1",
+        // Media players and messengers: keep the screen on, learn that the user is away.
+        "zwp_idle_inhibit_manager_v1",
+        "ext_idle_notifier_v1",
+    ];
 
-        // A host (unsandboxed) client sees every injection global.
+    /// Globals that only host clients may see.
+    const SANDBOX_HIDDEN: &[&str] = &[
+        // Input injection and interception.
+        "zwlr_virtual_pointer_manager_v1",
+        "zwp_virtual_keyboard_manager_v1",
+        "zwp_input_method_manager_v2",
+        // Screen capture. Sandboxed apps go through xdg-desktop-portal, which is a host client.
+        "zwlr_screencopy_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+        "ext_foreign_toplevel_image_capture_source_manager_v1",
+        "ext_image_copy_capture_manager_v1",
+        // Overlays and the lock screen.
+        "zwlr_layer_shell_v1",
+        "ext_session_lock_manager_v1",
+        // Other clients' windows and the clipboard without focus.
+        "ext_foreign_toplevel_list_v1",
+        "zwlr_foreign_toplevel_manager_v1",
+        "zwlr_data_control_manager_v1",
+        "ext_data_control_manager_v1",
+        // Display control.
+        "zwlr_output_manager_v1",
+        "zwlr_gamma_control_manager_v1",
+        // Nested security contexts.
+        "wp_security_context_manager_v1",
+    ];
+
+    #[test]
+    fn sandboxed_clients_see_only_allowlisted_globals() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
         let mut host = InputTestClient::connect(&comp.wayland_socket);
-        for g in PRIVILEGED {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sandbox_socket = dir.path().join("wayland-sandbox");
+        let _guard = host.create_sandbox_listener(&sandbox_socket);
+        let mut sandboxed = InputTestClient::connect(&sandbox_socket);
+        sandboxed.roundtrip();
+
+        let unexpected = |seen: &[String], allowed: &[&[&str]]| -> Vec<String> {
+            seen.iter()
+                .filter(|g| !allowed.iter().any(|l| l.contains(&g.as_str())))
+                .cloned()
+                .collect()
+        };
+        let leaked = unexpected(&sandboxed.state.advertised, &[SANDBOX_ALLOWED]);
+        assert!(
+            leaked.is_empty(),
+            "globals visible to sandboxed clients but not in SANDBOX_ALLOWED: {leaked:?}"
+        );
+        let unlisted = unexpected(&host.state.advertised, &[SANDBOX_ALLOWED, SANDBOX_HIDDEN]);
+        assert!(
+            unlisted.is_empty(),
+            "globals in neither SANDBOX_ALLOWED nor SANDBOX_HIDDEN: {unlisted:?}"
+        );
+
+        // Host clients, including the desktop portal, keep every privileged global.
+        for g in SANDBOX_HIDDEN {
             assert!(
                 host.state.advertised.iter().any(|a| a == g),
                 "host client should see {g}"
             );
         }
-
-        // A client connecting through a wp_security_context_v1 listener (Flatpak) does not.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sandbox_socket = dir.path().join("wayland-sandbox");
-        let _guard = host.create_sandbox_listener(&sandbox_socket);
-        let mut sandboxed = InputTestClient::connect(&sandbox_socket);
-        assert!(
-            sandboxed
-                .state
-                .advertised
-                .iter()
-                .any(|a| a == "wl_compositor"),
-            "sandboxed client still gets ordinary globals: {:?}",
-            sandboxed.state.advertised
-        );
-        for g in PRIVILEGED {
+        // The filters hide nothing an ordinary app needs: the allowlisted globals that the host
+        // sees (dma-buf and syncobj depend on the GPU) reach the sandbox too.
+        for g in &host.state.advertised {
             assert!(
-                !sandboxed.state.advertised.iter().any(|a| a == g),
-                "sandboxed client must not see {g}"
+                SANDBOX_HIDDEN.contains(&g.as_str()) || sandboxed.state.advertised.contains(g),
+                "sandboxed client should see {g}"
             );
         }
-        assert!(sandboxed.state.virtual_pointer_mgr.is_none());
-        assert!(sandboxed.state.input_method_mgr.is_none());
-        sandboxed.roundtrip();
     }
 
     #[test]

@@ -56,6 +56,7 @@ use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
 use tracing::{debug, warn};
 
+use crate::desktop_compat::is_unsandboxed;
 use crate::state::PoiseState;
 
 const WLR_SCREENCOPY_VERSION: u32 = 3;
@@ -134,6 +135,9 @@ impl PendingCapture {
 }
 
 /// Globals and queued copies for all capture protocols.
+///
+/// All four globals are hidden from `wp_security_context_v1` (Flatpak) clients. Those capture the
+/// screen through xdg-desktop-portal, whose `wlr` backend is an ordinary host client.
 pub struct ScreencopyState {
     _globals: Vec<GlobalId>,
     pending: Vec<PendingCapture>,
@@ -757,6 +761,10 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for PoiseState {
     ) {
         data_init.init(resource, ());
     }
+
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        is_unsandboxed(&client)
+    }
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for PoiseState {
@@ -942,6 +950,10 @@ impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for PoiseState {
     ) {
         data_init.init(resource, ());
     }
+
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        is_unsandboxed(&client)
+    }
 }
 
 impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for PoiseState {
@@ -971,6 +983,10 @@ impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Poise
         data_init: &mut DataInit<'_, Self>,
     ) {
         data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        is_unsandboxed(&client)
     }
 }
 
@@ -1099,6 +1115,10 @@ impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for PoiseState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        is_unsandboxed(&client)
     }
 }
 

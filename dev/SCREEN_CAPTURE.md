@@ -15,6 +15,8 @@ neither the desktop nor the lock screen leaves the compositor. Window (toplevel)
 own buffer, on a transparent background; popups and subsurfaces are not included yet, and the cursor-only
 `create_pointer_cursor_session` hands out a stopped session.
 
+Sandboxed (Flatpak, `wp_security_context_v1`) clients do not see these globals; they capture through the portal below.
+
 ## Screenshots
 
 ```sh

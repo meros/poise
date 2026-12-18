@@ -380,6 +380,11 @@ macro_rules! delegate_poise_layer_shell {
             ) {
                 data_init.init(resource, ());
             }
+
+            // Overlays and exclusive keyboard focus could imitate the lock screen or a prompt.
+            fn can_view(client: wayland_server::Client, _global_data: &()) -> bool {
+                $crate::desktop_compat::is_unsandboxed(&client)
+            }
         }
 
         impl wayland_server::Dispatch<
