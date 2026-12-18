@@ -1,0 +1,640 @@
+use std::collections::BTreeMap;
+
+use poise_math::{LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle};
+use poise_wm::{LayerEffects, WindowId};
+use serde::{Deserialize, Serialize};
+
+use crate::damage::DamageTracker;
+use crate::surface::{BufferHandle, EffectShape, SurfaceEffectShapeState, SurfaceId, SurfaceStore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SceneNodeId(pub u64);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SceneNodeKind {
+    Root,
+    /// Grouping node; `offscreen_required` automatically triggers when a rounded clip
+    /// wraps multi-subsurface content to eliminate subsurface bleed.
+    Group {
+        offscreen_required: bool,
+    },
+    SurfaceInstance {
+        surface: SurfaceId,
+        window: Option<WindowId>,
+        use_frozen_snapshot: bool,
+    },
+    /// `wlr-layer-shell` surface (bar, panel, OSD, lock, greeter) carrying namespace glass effects.
+    LayerSurface {
+        surface: SurfaceId,
+        namespace: String,
+    },
+    /// Zero-copy secondary instance referencing an existing `SurfaceSource`.
+    CloneNode {
+        source: SurfaceId,
+        window: Option<WindowId>,
+        prefer_mipmapped: bool,
+    },
+    SolidRect {
+        color: LinearRgba,
+    },
+    BackdropBlur {
+        radius: f32,
+        xray: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneNode {
+    pub id: SceneNodeId,
+    pub parent: Option<SceneNodeId>,
+    pub children: Vec<SceneNodeId>,
+    pub kind: SceneNodeKind,
+    pub local_rect: Rect,
+    pub transform: Mat4,
+    pub opacity: f32,
+    pub desaturation: f32,
+    pub clip: Option<Squircle>,
+    pub z_index: i32,
+    pub visible: bool,
+    pub anim_rect: Option<SpringRect>,
+    pub anim_opacity: Option<Spring>,
+}
+
+/// Non-destructive presentation override produced by the Composition Mode Stack
+/// (e.g. `OverviewMode` / `ExposeMode`) without mutating `poise-wm` or base scene nodes.
+#[derive(Debug, Clone)]
+pub enum SceneOverride {
+    /// Dim or hide base layer nodes while an overlay composition mode is active.
+    HideBaseLayer { backdrop_color: LinearRgba },
+    /// Inject a transient clone or decoration node for the current frame.
+    InjectNode {
+        id: SceneNodeId,
+        kind: SceneNodeKind,
+        local_rect: Rect,
+        transform: Mat4,
+        opacity: f32,
+        clip: Option<Squircle>,
+        z_index: i32,
+    },
+}
+
+/// Resolved liquid-glass / backdrop effect attached to a rendered surface node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedGlass {
+    /// Exact rounded/feathered shapes in surface-local logical coordinates.
+    pub shapes: Vec<EffectShape>,
+    /// Active per-namespace material parameters.
+    pub material: LayerEffects,
+    /// Alpha multiplier (`wp_alpha_modifier_v1` × node opacity) scaling glass frost & tint together.
+    pub effective_alpha: f32,
+}
+
+/// Flattened, transform-resolved draw/hit-test item in back-to-front paint order.
+#[derive(Debug, Clone)]
+pub struct ResolvedNode {
+    pub id: SceneNodeId,
+    pub kind: SceneNodeKind,
+    pub local_rect: Rect,
+    pub world_transform: Mat4,
+    pub world_bounds: Rect,
+    pub opacity: f32,
+    pub desaturation: f32,
+    pub clip: Option<Squircle>,
+    pub buffer: Option<BufferHandle>,
+    pub needs_offscreen_clip: bool,
+    /// Present when this surface has an active backdrop glass/blur effect.
+    pub glass: Option<ResolvedGlass>,
+}
+
+impl ResolvedNode {
+    #[must_use]
+    pub fn window_id(&self) -> Option<WindowId> {
+        match self.kind {
+            SceneNodeKind::SurfaceInstance { window, .. }
+            | SceneNodeKind::CloneNode { window, .. } => window,
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn surface_id(&self) -> Option<SurfaceId> {
+        match self.kind {
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::LayerSurface { surface, .. }
+            | SceneNodeKind::CloneNode {
+                source: surface, ..
+            } => Some(surface),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_clone(&self) -> bool {
+        matches!(self.kind, SceneNodeKind::CloneNode { .. })
+    }
+}
+
+/// Retained, transformable, multi-instanced scene graph (Plane 2).
+#[derive(Debug, Clone)]
+pub struct SceneGraph {
+    next_id: u64,
+    pub root: SceneNodeId,
+    pub nodes: BTreeMap<SceneNodeId, SceneNode>,
+    pub surfaces: SurfaceStore,
+    pub damage: DamageTracker,
+    pub overrides: Vec<SceneOverride>,
+    /// Per-layer-shell-namespace glass/blur effects synced from `poise-wm`.
+    pub layer_effects: BTreeMap<String, LayerEffects>,
+}
+
+impl Default for SceneGraph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SceneGraph {
+    #[must_use]
+    pub fn new() -> Self {
+        let root = SceneNodeId(1);
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            root,
+            SceneNode {
+                id: root,
+                parent: None,
+                children: Vec::new(),
+                kind: SceneNodeKind::Root,
+                local_rect: Rect::ZERO,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                desaturation: 0.0,
+                clip: None,
+                z_index: 0,
+                visible: true,
+                anim_rect: None,
+                anim_opacity: None,
+            },
+        );
+        Self {
+            next_id: 2,
+            root,
+            nodes,
+            surfaces: SurfaceStore::new(),
+            damage: DamageTracker::new(),
+            overrides: Vec::new(),
+            layer_effects: BTreeMap::new(),
+        }
+    }
+
+    pub fn add_node(
+        &mut self,
+        parent: SceneNodeId,
+        kind: SceneNodeKind,
+        local_rect: Rect,
+    ) -> SceneNodeId {
+        let id = SceneNodeId(self.next_id);
+        self.next_id += 1;
+        let node = SceneNode {
+            id,
+            parent: Some(parent),
+            children: Vec::new(),
+            kind,
+            local_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            desaturation: 0.0,
+            clip: None,
+            z_index: 0,
+            visible: true,
+            anim_rect: None,
+            anim_opacity: None,
+        };
+        self.nodes.insert(id, node);
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.push(id);
+        }
+        self.damage.add_rect(local_rect);
+        id
+    }
+
+    /// Create a zero-copy `CloneNode` pointing to an existing `SurfaceSource`.
+    pub fn add_clone(
+        &mut self,
+        parent: SceneNodeId,
+        source: SurfaceId,
+        window: Option<WindowId>,
+        local_rect: Rect,
+        prefer_mipmapped: bool,
+    ) -> SceneNodeId {
+        self.add_node(
+            parent,
+            SceneNodeKind::CloneNode {
+                source,
+                window,
+                prefer_mipmapped,
+            },
+            local_rect,
+        )
+    }
+
+    pub fn remove_node(&mut self, id: SceneNodeId) {
+        if id == self.root {
+            return;
+        }
+        if let Some(node) = self.nodes.remove(&id) {
+            self.damage.add_rect(node.local_rect);
+            if let Some(parent_id) = node.parent
+                && let Some(parent) = self.nodes.get_mut(&parent_id)
+            {
+                parent.children.retain(|&c| c != id);
+            }
+            for child in node.children {
+                self.remove_node(child);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, id: SceneNodeId) -> Option<&SceneNode> {
+        self.nodes.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: SceneNodeId) -> Option<&mut SceneNode> {
+        self.nodes.get_mut(&id)
+    }
+
+    /// Set a spring-animated target rect for `id`, preserving any in-flight velocity.
+    pub fn animate_rect_to(&mut self, id: SceneNodeId, target: Rect, config: SpringConfig) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            match &mut node.anim_rect {
+                Some(spring) => {
+                    spring.x.config = config;
+                    spring.y.config = config;
+                    spring.w.config = config;
+                    spring.h.config = config;
+                    spring.set_target(target);
+                }
+                None => {
+                    let mut spring = SpringRect::new(node.local_rect, config);
+                    spring.set_target(target);
+                    node.anim_rect = Some(spring);
+                }
+            }
+        }
+    }
+
+    /// Set non-destructive composition overrides (e.g. active OverviewMode).
+    pub fn set_overrides(&mut self, overrides: Vec<SceneOverride>) {
+        if !self.overrides.is_empty() || !overrides.is_empty() {
+            self.damage.mark_full();
+        }
+        self.overrides = overrides;
+    }
+
+    /// Advance all spring animations by `dt_secs`. Returns `true` if any animation is still running.
+    pub fn tick(&mut self, dt_secs: f32) -> bool {
+        let mut animating = false;
+        let mut dirty_rects = Vec::new();
+        for node in self.nodes.values_mut() {
+            if let Some(spring) = &mut node.anim_rect {
+                let prev = node.local_rect;
+                let still = spring.step(dt_secs);
+                let next = spring.current();
+                if !prev.approx_eq(next, 0.01) {
+                    dirty_rects.push(prev);
+                    dirty_rects.push(next);
+                    node.local_rect = next;
+                }
+                animating |= still;
+            }
+            if let Some(op_spring) = &mut node.anim_opacity {
+                let prev = node.opacity;
+                let still = op_spring.step(dt_secs);
+                if (prev - op_spring.value).abs() > 1e-3 {
+                    dirty_rects.push(node.local_rect);
+                    node.opacity = op_spring.value.clamp(0.0, 1.0);
+                }
+                animating |= still;
+            }
+        }
+        for r in dirty_rects {
+            self.damage.add_rect(r);
+        }
+        animating
+    }
+
+    /// Compute the flattened back-to-front paint list (used by both `poise-render` and `poise-input`).
+    #[must_use]
+    pub fn collect_paint_order(&self) -> Vec<ResolvedNode> {
+        let mut out = Vec::new();
+        let hide_base = self.overrides.iter().find_map(|ov| match ov {
+            SceneOverride::HideBaseLayer { backdrop_color } => Some(*backdrop_color),
+            SceneOverride::InjectNode { .. } => None,
+        });
+
+        if let Some(backdrop_color) = hide_base {
+            let root_rect = self
+                .nodes
+                .get(&self.root)
+                .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |n| n.local_rect);
+            out.push(ResolvedNode {
+                id: SceneNodeId(u64::MAX - 1),
+                kind: SceneNodeKind::SolidRect {
+                    color: backdrop_color,
+                },
+                local_rect: root_rect,
+                world_transform: Mat4::IDENTITY,
+                world_bounds: root_rect,
+                opacity: 1.0,
+                desaturation: 0.0,
+                clip: None,
+                buffer: None,
+                needs_offscreen_clip: false,
+                glass: None,
+            });
+        } else {
+            self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, &mut out);
+        }
+
+        // Append non-destructive injected override nodes sorted by z_index.
+        let mut injected: Vec<&SceneOverride> = self
+            .overrides
+            .iter()
+            .filter(|ov| matches!(ov, SceneOverride::InjectNode { .. }))
+            .collect();
+        injected.sort_by_key(|ov| match ov {
+            SceneOverride::InjectNode { z_index, .. } => *z_index,
+            SceneOverride::HideBaseLayer { .. } => i32::MIN,
+        });
+
+        for ov in injected {
+            if let SceneOverride::InjectNode {
+                id,
+                kind,
+                local_rect,
+                transform,
+                opacity,
+                clip,
+                ..
+            } = ov
+            {
+                let (buffer, needs_offscreen, surf_alpha, glass) =
+                    self.resolve_kind_media(kind, *clip, *local_rect, *opacity);
+                let world_bounds = transform_rect_aabb(*transform, *local_rect);
+                out.push(ResolvedNode {
+                    id: *id,
+                    kind: kind.clone(),
+                    local_rect: *local_rect,
+                    world_transform: *transform,
+                    world_bounds,
+                    opacity: (*opacity * surf_alpha).clamp(0.0, 1.0),
+                    desaturation: 0.0,
+                    clip: *clip,
+                    buffer,
+                    needs_offscreen_clip: needs_offscreen,
+                    glass,
+                });
+            }
+        }
+
+        out
+    }
+
+    fn walk_node(
+        &self,
+        id: SceneNodeId,
+        parent_transform: Mat4,
+        parent_opacity: f32,
+        parent_desat: f32,
+        out: &mut Vec<ResolvedNode>,
+    ) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        if !node.visible || node.opacity <= 0.001 {
+            return;
+        }
+        let world_transform = parent_transform * node.transform;
+        let opacity = (parent_opacity * node.opacity).clamp(0.0, 1.0);
+        let desaturation = (parent_desat + node.desaturation).clamp(0.0, 1.0);
+
+        if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
+            let (buffer, needs_offscreen, surf_alpha, glass) =
+                self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
+            let final_opacity = (opacity * surf_alpha).clamp(0.0, 1.0);
+            if final_opacity > 0.001 {
+                let world_bounds = transform_rect_aabb(world_transform, node.local_rect);
+                out.push(ResolvedNode {
+                    id: node.id,
+                    kind: node.kind.clone(),
+                    local_rect: node.local_rect,
+                    world_transform,
+                    world_bounds,
+                    opacity: final_opacity,
+                    desaturation,
+                    clip: node.clip,
+                    buffer,
+                    needs_offscreen_clip: needs_offscreen,
+                    glass,
+                });
+            }
+        }
+
+        let mut children = node.children.clone();
+        children.sort_by_key(|cid| self.nodes.get(cid).map_or(0, |c| c.z_index));
+        for child_id in children {
+            self.walk_node(child_id, world_transform, opacity, desaturation, out);
+        }
+    }
+
+    fn resolve_kind_media(
+        &self,
+        kind: &SceneNodeKind,
+        clip: Option<Squircle>,
+        local_rect: Rect,
+        node_opacity: f32,
+    ) -> (Option<BufferHandle>, bool, f32, Option<ResolvedGlass>) {
+        let rounded = clip.is_some_and(|c| !c.is_sharp());
+        match kind {
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                use_frozen_snapshot,
+                ..
+            } => {
+                let src = self.surfaces.get(*surface);
+                let buf = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
+                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
+                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let glass = src.and_then(|s| {
+                    self.resolve_surface_glass(s, None, local_rect, node_opacity * alpha)
+                });
+                (buf, rounded && multi_sub, alpha, glass)
+            }
+            SceneNodeKind::LayerSurface { surface, namespace } => {
+                let src = self.surfaces.get(*surface);
+                let buf = src.and_then(|s| s.effective_buffer(false));
+                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
+                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let glass = src.and_then(|s| {
+                    self.resolve_surface_glass(
+                        s,
+                        Some(namespace.as_str()),
+                        local_rect,
+                        node_opacity * alpha,
+                    )
+                });
+                (buf, rounded && multi_sub, alpha, glass)
+            }
+            SceneNodeKind::CloneNode { source, .. } => {
+                let src = self.surfaces.get(*source);
+                let buf = src.and_then(|s| s.effective_buffer(false));
+                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
+                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                (buf, rounded && multi_sub, alpha, None)
+            }
+            SceneNodeKind::Group { offscreen_required } => {
+                (None, *offscreen_required || rounded, 1.0, None)
+            }
+            _ => (None, false, 1.0, None),
+        }
+    }
+
+    fn resolve_surface_glass(
+        &self,
+        src: &crate::surface::SurfaceSource,
+        explicit_ns: Option<&str>,
+        local_rect: Rect,
+        effective_alpha: f32,
+    ) -> Option<ResolvedGlass> {
+        if effective_alpha <= 0.001 {
+            return None;
+        }
+        let ns = explicit_ns.or(src.layer_namespace.as_deref())?;
+        let material = self.layer_effects.get(ns)?;
+        if !material.has_backdrop_effect() {
+            return None;
+        }
+        let shapes = match &src.effect_shape {
+            SurfaceEffectShapeState::Explicit(list) => {
+                if list.is_empty() {
+                    // Explicit empty shape list means zero background effect this commit.
+                    return None;
+                }
+                list.clone()
+            }
+            SurfaceEffectShapeState::Unset => {
+                if local_rect.is_empty() {
+                    return None;
+                }
+                vec![EffectShape {
+                    rect: Rect::new(0.0, 0.0, local_rect.w, local_rect.h),
+                    radii: [material.corner_radius; 4],
+                    feather: 0.0,
+                }]
+            }
+        };
+        Some(ResolvedGlass {
+            shapes,
+            material: material.clone(),
+            effective_alpha,
+        })
+    }
+}
+
+#[must_use]
+pub fn transform_rect_aabb(m: Mat4, r: Rect) -> Rect {
+    let corners = [
+        m.transform_point_2d(Point::new(r.x, r.y)),
+        m.transform_point_2d(Point::new(r.right(), r.y)),
+        m.transform_point_2d(Point::new(r.right(), r.bottom())),
+        m.transform_point_2d(Point::new(r.x, r.bottom())),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for c in corners {
+        min_x = min_x.min(c.x);
+        min_y = min_y.min(c.y);
+        max_x = max_x.max(c.x);
+        max_y = max_y.max(c.y);
+    }
+    if min_x.is_finite() && min_y.is_finite() {
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    } else {
+        Rect::ZERO
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_node_shares_surface_source_without_duplicating_buffers() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let buf = BufferHandle {
+            id: 42,
+            width: 640,
+            height: 480,
+            opaque: true,
+            generation: 1,
+        };
+        graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
+
+        let primary = graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 640.0, 480.0),
+        );
+        let clone = graph.add_clone(
+            graph.root,
+            surf,
+            Some(WindowId(1)),
+            Rect::new(700.0, 50.0, 320.0, 240.0),
+            true,
+        );
+        assert_ne!(primary, clone);
+
+        let list = graph.collect_paint_order();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].buffer, Some(buf));
+        assert_eq!(list[1].buffer, Some(buf));
+        assert!(!list[0].is_clone());
+        assert!(list[1].is_clone());
+    }
+
+    #[test]
+    fn rounded_multi_subsurface_flags_offscreen_group_clip() {
+        let mut graph = SceneGraph::new();
+        let parent_surf = graph.surfaces.create_surface();
+        let child_surf = graph.surfaces.create_surface();
+        graph.surfaces.attach_subsurface(parent_surf, child_surf);
+
+        let node_id = graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: parent_surf,
+                window: Some(WindowId(7)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+        );
+        graph.get_mut(node_id).unwrap().clip = Some(Squircle::smooth(12.0));
+
+        let list = graph.collect_paint_order();
+        assert!(list[0].needs_offscreen_clip);
+    }
+}

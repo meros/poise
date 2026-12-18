@@ -1,0 +1,19 @@
+[package]
+name = "poise-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "poise"
+path = "src/main.rs"
+
+[dependencies]
+poise-backend = { workspace = true }
+poise-config = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

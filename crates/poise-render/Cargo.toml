@@ -1,0 +1,21 @@
+[package]
+name = "poise-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gles = ["dep:smithay"]
+
+[dependencies]
+poise-math = { workspace = true }
+poise-wm = { workspace = true }
+poise-scene = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+smithay = { workspace = true, optional = true }

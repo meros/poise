@@ -1,0 +1,87 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/poise-math",
+    "crates/poise-wm",
+    "crates/poise-scene",
+    "crates/poise-input",
+    "crates/poise-ipc",
+    "crates/poise-config",
+    "crates/poise-render",
+    "crates/poise-backend",
+    "crates/poise-compositor",
+    "crates/poisectl",
+    "crates/poise-harness",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_unsafe_on_extern = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+lossy_float_literal = "warn"
+rc_mutex = "warn"
+new_without_default = "allow"
+
+[workspace.dependencies]
+# Workspace crates — strict dependency quarantine:
+# Pure core crates (math, wm, scene, input, ipc, config) have ZERO Smithay/Wayland/GPU deps.
+poise-math = { path = "crates/poise-math" }
+poise-wm = { path = "crates/poise-wm" }
+poise-scene = { path = "crates/poise-scene" }
+poise-input = { path = "crates/poise-input" }
+poise-ipc = { path = "crates/poise-ipc" }
+poise-config = { path = "crates/poise-config" }
+poise-render = { path = "crates/poise-render" }
+poise-backend = { path = "crates/poise-backend" }
+
+# Lightweight pure-Rust dependencies
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+proptest = "1"
+
+# Heavy compositor/Wayland dependencies — quarantined in poise-render (optional gles),
+# poise-backend, poise-compositor, and poise-harness.
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend",
+    "backend_winit",
+    "renderer_gl",
+    "desktop",
+] }
+calloop = "0.14"
+wayland-server = "0.31"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "server", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }
+tempfile = "3"
+libc = "0.2"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+incremental = true
+
+# Optimize external dependencies (including Smithay) so nested sessions run smoothly
+# while workspace crates stay at opt-level 0 for sub-second incremental rebuilds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = "debuginfo"
+incremental = true
+lto = "thin"

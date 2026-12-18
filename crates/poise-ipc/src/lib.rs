@@ -1,0 +1,15 @@
+//! Drop-in i3/Sway IPC (`SWAYSOCK`) wire protocol, serializers, and client/server helpers.
+//!
+//! Zero Wayland, Smithay, or GPU dependencies.
+
+pub mod client;
+pub mod protocol;
+pub mod server;
+pub mod types;
+
+pub use client::IpcClient;
+pub use protocol::{EventType, IPC_MAGIC, IpcError, IpcMessage, MessageType};
+pub use server::{IpcCommandOutcome, IpcRouter};
+pub use types::{
+    CommandReply, IpcOutput, IpcRect, IpcTreeNode, IpcVersion, IpcWorkspace, SubscribeReply,
+};

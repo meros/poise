@@ -1,0 +1,15 @@
+[package]
+name = "poise-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-math = { workspace = true }
+poise-wm = { workspace = true }
+poise-scene = { workspace = true }
+serde = { workspace = true }

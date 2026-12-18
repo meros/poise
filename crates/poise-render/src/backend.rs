@@ -1,0 +1,211 @@
+use thiserror::Error;
+
+use crate::graph::{PassKind, RenderGraph};
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error("render backend error: {0}")]
+    Backend(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub pass_count: usize,
+    pub draw_op_count: usize,
+    pub direct_scanout: bool,
+    pub mipmap_passes: usize,
+    pub offscreen_group_passes: usize,
+    pub liquid_glass_passes: usize,
+    pub blur_passes: usize,
+    pub unique_surface_sources: usize,
+}
+
+/// Two-stage RenderBackend trait (Noop/Recording for Tier 2, GLES3 for Stage 1, Vulkan for Stage 2).
+pub trait RenderBackend {
+    fn execute(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError>;
+}
+
+/// Deterministic noop/recording backend for Tier 2 render-graph verification without a GPU.
+#[derive(Debug, Default)]
+pub struct RecordingBackend {
+    pub history: Vec<RenderGraph>,
+    pub stats_history: Vec<FrameStats>,
+}
+
+impl RecordingBackend {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn last_stats(&self) -> Option<&FrameStats> {
+        self.stats_history.last()
+    }
+}
+
+impl RenderBackend for RecordingBackend {
+    fn execute(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {
+        let mut stats = FrameStats {
+            pass_count: graph.passes.len(),
+            direct_scanout: graph.direct_scanout,
+            unique_surface_sources: graph.unique_surface_sources,
+            ..FrameStats::default()
+        };
+
+        for pass in &graph.passes {
+            match &pass.kind {
+                PassKind::DirectScanout { .. } => stats.direct_scanout = true,
+                PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
+                PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
+                PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
+                PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
+                PassKind::MainComposite { ops } => stats.draw_op_count += ops.len(),
+            }
+        }
+
+        self.history.push(graph.clone());
+        self.stats_history.push(stats.clone());
+        Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_math::{Rect, Squircle};
+    use poise_scene::{
+        BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState,
+    };
+    use poise_wm::LayerEffects;
+
+    use super::*;
+
+    #[test]
+    fn direct_scanout_promotes_fullscreen_opaque_and_demotes_when_obstructed() {
+        let output = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 1,
+                width: 1920,
+                height: 1080,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        let win_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+
+        let mut backend = RecordingBackend::new();
+        let g1 = RenderGraph::compile(&scene, output, vec![output]);
+        let s1 = backend.execute(&g1).unwrap();
+        assert!(s1.direct_scanout);
+        assert_eq!(s1.pass_count, 1);
+
+        // Adding a rounded clip demotes direct scanout to composition.
+        scene.get_mut(win_node).unwrap().clip = Some(Squircle::smooth(12.0));
+        let g2 = RenderGraph::compile(&scene, output, vec![output]);
+        let s2 = backend.execute(&g2).unwrap();
+        assert!(!s2.direct_scanout);
+        scene.get_mut(win_node).unwrap().clip = None;
+
+        // Adding a swaypplet glass layer surface demotes direct scanout and emits LiquidGlass pass.
+        let mut fx = LayerEffects::default();
+        fx.apply_directives("liquid_glass enable; liquid_glass_frost_radius 20")
+            .unwrap();
+        scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
+        let osd_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            osd_surf,
+            Some(BufferHandle {
+                id: 2,
+                width: 300,
+                height: 80,
+                opaque: false,
+                generation: 1,
+            }),
+            vec![],
+        );
+        scene.surfaces.set_effect_shape(
+            osd_surf,
+            SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                rect: Rect::new(10.0, 10.0, 280.0, 60.0),
+                radii: [16.0; 4],
+                feather: 4.0,
+            }]),
+        );
+        scene.surfaces.set_alpha_multiplier(osd_surf, 0.5);
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::LayerSurface {
+                surface: osd_surf,
+                namespace: "swaypplet-osd".to_string(),
+            },
+            Rect::new(810.0, 900.0, 300.0, 80.0),
+        );
+
+        let g3 = RenderGraph::compile(&scene, output, vec![Rect::new(820.0, 910.0, 50.0, 50.0)]);
+        let s3 = backend.execute(&g3).unwrap();
+        assert!(!s3.direct_scanout);
+        assert_eq!(s3.liquid_glass_passes, 1);
+        // Damage expanded by 20 * 0.5 = 10px around the shape!
+        assert!(
+            g3.expanded_damage
+                .iter()
+                .any(|r| r.approx_eq(Rect::new(810.0, 900.0, 70.0, 70.0), 0.5))
+        );
+
+        // Setting explicit empty shapes + alpha 0 lets direct scanout promote again!
+        scene
+            .surfaces
+            .set_effect_shape(osd_surf, SurfaceEffectShapeState::Explicit(vec![]));
+        scene.surfaces.set_alpha_multiplier(osd_surf, 0.0);
+        let g4 = RenderGraph::compile(&scene, output, vec![output]);
+        let s4 = backend.execute(&g4).unwrap();
+        assert!(s4.direct_scanout);
+    }
+
+    #[test]
+    fn multiple_clones_deduplicate_mipmap_prepass() {
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 77,
+                width: 1280,
+                height: 720,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        for i in 0..3 {
+            scene.add_clone(
+                scene.root,
+                surf,
+                None,
+                Rect::new(i as f32 * 300.0, 50.0, 260.0, 160.0),
+                true,
+            );
+        }
+
+        let mut backend = RecordingBackend::new();
+        let g = RenderGraph::compile(&scene, output, vec![output]);
+        let stats = backend.execute(&g).unwrap();
+        assert_eq!(stats.unique_surface_sources, 1);
+        assert_eq!(stats.mipmap_passes, 1, "3 clones must share 1 mipmap pass");
+        assert_eq!(stats.draw_op_count, 3);
+    }
+}

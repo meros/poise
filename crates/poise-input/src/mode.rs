@@ -1,0 +1,474 @@
+use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler};
+use poise_wm::{WindowId, WmCommand, WmState};
+
+use crate::hit_test::{HitResult, hit_test};
+use crate::keymap::{InputAction, Keymap, Modifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerButton {
+    Left,
+    Right,
+    Middle,
+    Other(u32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputEvent {
+    PointerMotion {
+        pos: Point,
+    },
+    PointerButton {
+        pos: Point,
+        button: PointerButton,
+        pressed: bool,
+    },
+    Key {
+        modifiers: Modifiers,
+        key: String,
+        pressed: bool,
+    },
+}
+
+/// Outcome returned by the active `CompositionMode` when processing an `InputEvent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModeOutcome {
+    /// Forward the event directly to the focused/hovered Wayland client.
+    ForwardToClient { hit: Option<HitResult> },
+    /// Dispatch a high-level action (WM command, spawn, mode toggle, quit).
+    Action(InputAction),
+    /// Event consumed internally by the composition mode (e.g. hover highlight in Overview).
+    Consumed,
+    /// Pop this mode and optionally commit one atomic WM command.
+    Pop { commit: Option<WmCommand> },
+}
+
+/// Non-destructive composition mode trait.
+///
+/// Modes override scene presentation via `scene_overrides` and intercept input without
+/// mutating `poise-wm` until the user commits an action.
+pub trait CompositionMode {
+    fn name(&self) -> &'static str;
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        wm: &WmState,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome;
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride>;
+}
+
+/// Base mode: normal tiling/floating interaction.
+#[derive(Debug, Default)]
+pub struct NormalMode {
+    pub clone_preview_window: Option<WindowId>,
+}
+
+impl CompositionMode for NormalMode {
+    fn name(&self) -> &'static str {
+        "normal"
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        _wm: &WmState,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        match event {
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => {
+                if let Some(action) = keymap.lookup(*modifiers, key) {
+                    return ModeOutcome::Action(action.clone());
+                }
+                ModeOutcome::ForwardToClient { hit: None }
+            }
+            InputEvent::Key { pressed: false, .. } => ModeOutcome::ForwardToClient { hit: None },
+            InputEvent::PointerMotion { pos } => ModeOutcome::ForwardToClient {
+                hit: hit_test(scene, *pos),
+            },
+            InputEvent::PointerButton { pos, pressed, .. } => {
+                let hit = hit_test(scene, *pos);
+                if *pressed
+                    && let Some(h) = hit
+                    && let Some(win) = h.window_id
+                {
+                    return ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(win)));
+                }
+                ModeOutcome::ForwardToClient { hit }
+            }
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        _wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        // Optional Picture-in-Picture zero-copy live clone preview in bottom-right corner.
+        let Some(win) = self.clone_preview_window else {
+            return Vec::new();
+        };
+        let Some(surface) = reconciler.surface_for_window(win) else {
+            return Vec::new();
+        };
+        let pip_w = (output_rect.w * 0.24).clamp(180.0, 360.0);
+        let pip_h = (output_rect.h * 0.24).clamp(110.0, 220.0);
+        let pip_rect = Rect::new(
+            output_rect.right() - pip_w - 20.0,
+            output_rect.bottom() - pip_h - 20.0,
+            pip_w,
+            pip_h,
+        );
+        vec![
+            SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 200),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.75, 0.14, 235.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: pip_rect.expand(2.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.95,
+                clip: Some(Squircle::smooth(10.0)),
+                z_index: 900,
+            },
+            SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 199),
+                kind: SceneNodeKind::CloneNode {
+                    source: surface,
+                    window: Some(win),
+                    prefer_mipmapped: true,
+                },
+                local_rect: pip_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(8.0)),
+                z_index: 901,
+            },
+        ]
+    }
+}
+
+/// Non-destructive Exposé / Workspace Overview mode.
+///
+/// Renders zero-copy `CloneNode` tiles for every managed window in an interactive grid
+/// without mutating `poise-wm`; clicking a tile or pressing Enter focuses that window
+/// atomically and exits overview.
+#[derive(Debug, Default)]
+pub struct OverviewMode {
+    pub selected_index: usize,
+    pub hovered_window: Option<WindowId>,
+}
+
+impl OverviewMode {
+    fn all_windows(wm: &WmState) -> Vec<WindowId> {
+        wm.window_to_node.keys().copied().collect()
+    }
+}
+
+impl CompositionMode for OverviewMode {
+    fn name(&self) -> &'static str {
+        "overview"
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        wm: &WmState,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        let windows = Self::all_windows(wm);
+        match event {
+            InputEvent::PointerMotion { pos } => {
+                self.hovered_window = hit_test(scene, *pos).and_then(|h| h.window_id);
+                if let Some(hw) = self.hovered_window
+                    && let Some(idx) = windows.iter().position(|&w| w == hw)
+                {
+                    self.selected_index = idx;
+                }
+                ModeOutcome::Consumed
+            }
+            InputEvent::PointerButton {
+                pos,
+                button: PointerButton::Left,
+                pressed: true,
+            } => {
+                if let Some(hit) = hit_test(scene, *pos)
+                    && let Some(win) = hit.window_id
+                {
+                    return ModeOutcome::Pop {
+                        commit: Some(WmCommand::FocusWindow(win)),
+                    };
+                }
+                ModeOutcome::Pop { commit: None }
+            }
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => {
+                if matches!(
+                    keymap.lookup(*modifiers, key),
+                    Some(InputAction::ToggleOverview)
+                ) || key.eq_ignore_ascii_case("escape")
+                {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                if key.eq_ignore_ascii_case("return") {
+                    let chosen = self
+                        .hovered_window
+                        .or_else(|| windows.get(self.selected_index).copied());
+                    return ModeOutcome::Pop {
+                        commit: chosen.map(WmCommand::FocusWindow),
+                    };
+                }
+                if !windows.is_empty() {
+                    match key.to_ascii_lowercase().as_str() {
+                        "h" | "left" => {
+                            self.selected_index = self.selected_index.saturating_sub(1);
+                            self.hovered_window = windows.get(self.selected_index).copied();
+                        }
+                        "l" | "right" | "tab" => {
+                            self.selected_index = (self.selected_index + 1) % windows.len();
+                            self.hovered_window = windows.get(self.selected_index).copied();
+                        }
+                        _ => {}
+                    }
+                }
+                ModeOutcome::Consumed
+            }
+            _ => ModeOutcome::Consumed,
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        let mut overrides = vec![SceneOverride::HideBaseLayer {
+            backdrop_color: LinearRgba::new(0.015, 0.018, 0.03, 1.0),
+        }];
+
+        let windows = Self::all_windows(wm);
+        if windows.is_empty() {
+            return overrides;
+        }
+
+        let count = windows.len();
+        let cols = (count as f32).sqrt().ceil().max(1.0) as usize;
+        let rows = count.div_ceil(cols).max(1);
+        let margin = 48.0;
+        let gap = 28.0;
+        let grid_w =
+            (output_rect.w - 2.0 * margin - gap * (cols.saturating_sub(1) as f32)).max(64.0);
+        let grid_h =
+            (output_rect.h - 2.0 * margin - gap * (rows.saturating_sub(1) as f32)).max(64.0);
+        let cell_w = grid_w / (cols as f32);
+        let cell_h = grid_h / (rows as f32);
+
+        let selected_win = self
+            .hovered_window
+            .or_else(|| windows.get(self.selected_index).copied());
+        let highlight = Oklch::new(0.78, 0.16, 235.0, 1.0).to_linear_rgba();
+        let subtle = Oklch::new(0.32, 0.02, 240.0, 1.0).to_linear_rgba();
+
+        for (i, win) in windows.into_iter().enumerate() {
+            let Some(surface) = reconciler.surface_for_window(win) else {
+                continue;
+            };
+            let col = i % cols;
+            let row = i / cols;
+            let x = output_rect.x + margin + (col as f32) * (cell_w + gap);
+            let y = output_rect.y + margin + (row as f32) * (cell_h + gap);
+            let tile_rect = Rect::new(x, y, cell_w, cell_h);
+            let is_selected = selected_win == Some(win);
+            let base_id = u64::MAX - 10_000 - (i as u64) * 2;
+
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id),
+                kind: SceneNodeKind::SolidRect {
+                    color: if is_selected { highlight } else { subtle },
+                },
+                local_rect: tile_rect.expand(if is_selected { 3.0 } else { 1.5 }),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(12.0)),
+                z_index: 500,
+            });
+
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id + 1),
+                kind: SceneNodeKind::CloneNode {
+                    source: surface,
+                    window: Some(win),
+                    prefer_mipmapped: true,
+                },
+                local_rect: tile_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(10.0)),
+                z_index: 501,
+            });
+        }
+
+        overrides
+    }
+}
+
+/// Non-destructive Composition Mode Stack (`NormalMode` permanently at bottom).
+pub struct CompositionModeStack {
+    base: NormalMode,
+    overlays: Vec<Box<dyn CompositionMode>>,
+}
+
+impl Default for CompositionModeStack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompositionModeStack {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            base: NormalMode::default(),
+            overlays: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn active_mode_name(&self) -> &'static str {
+        self.overlays
+            .last()
+            .map_or_else(|| self.base.name(), |m| m.name())
+    }
+
+    #[must_use]
+    pub fn is_overview_active(&self) -> bool {
+        self.active_mode_name() == "overview"
+    }
+
+    pub fn push(&mut self, mode: Box<dyn CompositionMode>) {
+        self.overlays.push(mode);
+    }
+
+    pub fn pop(&mut self) -> bool {
+        self.overlays.pop().is_some()
+    }
+
+    pub fn toggle_overview(&mut self) {
+        if self.is_overview_active() {
+            self.overlays.pop();
+        } else {
+            self.overlays.push(Box::new(OverviewMode::default()));
+        }
+    }
+
+    pub fn toggle_clone_preview(&mut self, window: Option<WindowId>) {
+        if self.base.clone_preview_window.is_some() {
+            self.base.clone_preview_window = None;
+        } else {
+            self.base.clone_preview_window = window;
+        }
+    }
+
+    pub fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        wm: &WmState,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        let outcome = if let Some(top) = self.overlays.last_mut() {
+            top.handle_event(event, wm, scene, keymap)
+        } else {
+            self.base.handle_event(event, wm, scene, keymap)
+        };
+
+        if let ModeOutcome::Pop { commit } = outcome {
+            self.overlays.pop();
+            if let Some(cmd) = commit {
+                return ModeOutcome::Action(InputAction::Wm(cmd));
+            }
+            return ModeOutcome::Consumed;
+        }
+        outcome
+    }
+
+    #[must_use]
+    pub fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        if let Some(top) = self.overlays.last() {
+            top.scene_overrides(wm, reconciler, output_rect)
+        } else {
+            self.base.scene_overrides(wm, reconciler, output_rect)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_scene::ReconcilerConfig;
+
+    use super::*;
+
+    #[test]
+    fn overview_mode_is_non_destructive_and_commits_focus_on_click() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("first", "app");
+        let (w2, _) = wm.open_window("second", "app");
+        assert_eq!(wm.focused_window(), Some(w2));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let mut stack = CompositionModeStack::new();
+        let keymap = Keymap::default_sway_like("foot");
+        stack.toggle_overview();
+        assert!(stack.is_overview_active());
+
+        // Apply non-destructive overrides to scene; WM state is completely untouched.
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+        assert_eq!(wm.focused_window(), Some(w2));
+
+        // Click first tile in overview grid (left half of 1280x720).
+        let outcome = stack.handle_event(
+            &InputEvent::PointerButton {
+                pos: Point::new(200.0, 300.0),
+                button: PointerButton::Left,
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_overview_active());
+        assert_eq!(
+            outcome,
+            ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(w1)))
+        );
+    }
+}

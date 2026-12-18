@@ -1,0 +1,23 @@
+[package]
+name = "poise-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-backend = { workspace = true }
+poise-config = { workspace = true }
+poise-ipc = { workspace = true }
+poise-math = { workspace = true }
+poise-scene = { workspace = true }
+poise-wm = { workspace = true }
+wayland-client = { workspace = true }
+wayland-scanner = { workspace = true }
+wayland-protocols = { workspace = true }
+wayland-protocols-wlr = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

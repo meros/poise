@@ -1,0 +1,27 @@
+[package]
+name = "poise-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-math = { workspace = true }
+poise-wm = { workspace = true }
+poise-scene = { workspace = true }
+poise-input = { workspace = true }
+poise-ipc = { workspace = true }
+poise-config = { workspace = true }
+poise-render = { workspace = true, features = ["gles"] }
+smithay = { workspace = true }
+calloop = { workspace = true }
+wayland-server = { workspace = true }
+wayland-scanner = { workspace = true }
+wayland-protocols = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
