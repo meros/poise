@@ -18,8 +18,9 @@ use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame};
 use poise_scene::{
-    BufferHandle, EffectShape, ProvenanceKind, ReconcilerConfig, SceneGraph, SceneNodeKind,
-    SceneReconciler, SurfaceEffectShapeState,
+    BufferHandle, CalloutAccent, CalloutKind, EffectShape, ProvenanceKind, ReconcilerConfig,
+    SceneGraph, SceneNodeKind, SceneReconciler, SpatialCallout, SpotlightConfig,
+    SurfaceEffectShapeState, WalkthroughGuide, WalkthroughStep,
 };
 use poise_wm::{
     AgentAnnotation, LayerEffects, LayoutMode, PaneConstraint, PaneRole, PinnedEdge,
@@ -1725,4 +1726,202 @@ fn golden_command_palette_intent_preview() {
             MAX_DIFF_RATIO,
         )
         .expect("command palette intent preview golden match");
+}
+
+#[test]
+fn golden_spatial_callouts_and_spotlight() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // 1. Multi-window tiled desktop: editor (left), terminal (top-right), dashboard (bottom-right).
+    let (w_editor, _) = wm.open_window("overlay.rs - Helix", "helix");
+    let (w_term, _) = wm.open_window("cargo nextest", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w_dash, _) = wm.open_window("Telemetry - Dashboard", "btop");
+
+    let r_editor = wm.window_rect(w_editor).unwrap();
+    let r_term = wm.window_rect(w_term).unwrap();
+    let r_dash = wm.window_rect(w_dash).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_editor,
+        101,
+        r_editor.w.round() as u32,
+        r_editor.h.round() as u32,
+        &make_editor_buffer(r_editor.w.round() as u32, r_editor.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_term,
+        102,
+        r_term.w.round() as u32,
+        r_term.h.round() as u32,
+        &make_terminal_buffer(
+            r_term.w.round() as u32,
+            r_term.h.round() as u32,
+            [110, 224, 232],
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_dash,
+        103,
+        r_dash.w.round() as u32,
+        r_dash.h.round() as u32,
+        &make_dashboard_buffer(r_dash.w.round() as u32, r_dash.h.round() as u32, 210.0),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render baseline desktop");
+
+    // 2. Activate a 3-step guided walkthrough (at step 1 of 3) with:
+    //    - Spotlight Focus Dimming keeping `w_editor` fully bright + a sub-region cutout on `w_dash`,
+    //      while cleanly dimming non-target `w_term` and desktop gaps;
+    //    - Glowing Oklch `BoundingBox` with micro-tag pill on `w_editor`;
+    //    - Frosted Liquid Glass `CalloutCard` with amber Oklch specular rim over `w_editor`;
+    //    - Concentric pulsing `PointerBeacon` highlighting the action anchor;
+    //    - Translucent emerald `Highlight` over the spotlighted telemetry chart cutout in `w_dash`.
+    let dash_focus_region = Rect::new(18.0, 22.0, r_dash.w - 36.0, r_dash.h - 44.0);
+    let guide = WalkthroughGuide {
+        id: "v05-m2-showcase".into(),
+        title: "Guided Review Walkthrough".into(),
+        active_step: 1,
+        steps: vec![
+            WalkthroughStep {
+                title: Some("Inspect logs".into()),
+                caption: "Confirm tests pass".into(),
+                spotlight: Some(SpotlightConfig {
+                    enabled: true,
+                    dim_opacity: 0.62,
+                    focus_windows: vec![w_term],
+                    focus_regions: vec![],
+                }),
+                callouts: vec![],
+            },
+            WalkthroughStep {
+                title: Some("Inspect patch & telemetry".into()),
+                caption: "Review highlighted region and confirm frame stability".into(),
+                spotlight: Some(SpotlightConfig {
+                    enabled: true,
+                    dim_opacity: 0.64,
+                    focus_windows: vec![w_editor],
+                    focus_regions: vec![(w_dash, dash_focus_region)],
+                }),
+                callouts: vec![
+                    SpatialCallout {
+                        id: "bbox-code".into(),
+                        window_id: w_editor,
+                        region: Rect::new(72.0, 44.0, 198.0, 96.0),
+                        kind: CalloutKind::BoundingBox,
+                        accent: CalloutAccent::Info,
+                        label: Some("Reconciler diff".into()),
+                        step_index: Some(1),
+                        expires_at_ms: None,
+                    },
+                    SpatialCallout {
+                        id: "card-warning".into(),
+                        window_id: w_editor,
+                        region: Rect::new(26.0, 174.0, 186.0, 74.0),
+                        kind: CalloutKind::CalloutCard,
+                        accent: CalloutAccent::Warning,
+                        label: Some("Check bounds clamp".into()),
+                        step_index: Some(1),
+                        expires_at_ms: None,
+                    },
+                    SpatialCallout {
+                        id: "beacon-anchor".into(),
+                        window_id: w_editor,
+                        region: Rect::new(248.0, 212.0, 36.0, 36.0),
+                        kind: CalloutKind::PointerBeacon,
+                        accent: CalloutAccent::Urgent,
+                        label: None,
+                        step_index: Some(1),
+                        expires_at_ms: None,
+                    },
+                    SpatialCallout {
+                        id: "hl-telemetry".into(),
+                        window_id: w_dash,
+                        region: Rect::new(30.0, 36.0, 180.0, 72.0),
+                        kind: CalloutKind::Highlight,
+                        accent: CalloutAccent::Success,
+                        label: Some("Stable 60Hz".into()),
+                        step_index: Some(1),
+                        expires_at_ms: None,
+                    },
+                ],
+            },
+            WalkthroughStep {
+                title: Some("Wrap up".into()),
+                caption: "Complete guided review".into(),
+                spotlight: None,
+                callouts: vec![],
+            },
+        ],
+    };
+
+    reconciler
+        .overlays_mut()
+        .start_walkthrough(guide)
+        .expect("start walkthrough");
+    reconciler.reconcile(&wm, &mut scene, 450);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_overlay, stats) = gpu
+        .render_graph(&graph)
+        .expect("render spatial callouts & spotlight golden frame");
+
+    assert!(
+        stats.liquid_glass_passes >= 3,
+        "expected Liquid Glass CalloutCard + BoundingBox tag + Walkthrough HUD bar, got {}",
+        stats.liquid_glass_passes
+    );
+
+    // Non-target terminal window must be visibly dimmed compared to baseline.
+    let term_cx = (r_term.x + r_term.w * 0.5) as u32;
+    let term_cy = (r_term.y + 52.0) as u32;
+    let live_term_px = frame_live.pixel(term_cx, term_cy);
+    let dim_term_px = frame_overlay.pixel(term_cx, term_cy);
+    let live_luma =
+        u32::from(live_term_px[0]) + u32::from(live_term_px[1]) + u32::from(live_term_px[2]);
+    let dim_luma =
+        u32::from(dim_term_px[0]) + u32::from(dim_term_px[1]) + u32::from(dim_term_px[2]);
+    assert!(
+        dim_luma < live_luma,
+        "spotlight dimming should darken non-target terminal: live={live_term_px:?} dim={dim_term_px:?}"
+    );
+
+    let (diff_vs_live, _) = frame_overlay.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.30,
+        "spotlight + spatial callouts should visibly transform frame ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_overlay
+        .assert_matches_golden(
+            golden_path("spatial_callouts_and_spotlight"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("spatial callouts and spotlight golden match");
 }

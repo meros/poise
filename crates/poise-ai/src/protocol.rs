@@ -27,6 +27,12 @@ use crate::intent::{
     CommandPaletteResult, CompileIntentParams, CompileIntentResult, IntentAction,
     IntentCompileError, compile_intent_with_profiles,
 };
+use crate::overlay::{
+    ClearCalloutsParams, ClearCalloutsResult, OverlaySnapshot, OverlayState, SetCalloutsParams,
+    SetCalloutsResult, SetSpotlightParams, SetSpotlightResult, SpatialCallout, SpotlightConfig,
+    StartWalkthroughParams, StepWalkthroughParams, WalkthroughDirection, WalkthroughGuide,
+    WalkthroughResult,
+};
 use crate::recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, WorkspaceRecipe, compile_arrange_workspace,
     compile_recipe,
@@ -660,6 +666,48 @@ pub trait AiControlBackend {
         enabled: Option<bool>,
         initial_query: Option<String>,
     ) -> CommandPaletteResult;
+
+    /// Read-only access to the active spatial overlay state (callouts, spotlight, walkthrough).
+    fn overlay_state(&self) -> &OverlayState;
+
+    /// Upsert or replace active spatial visual callouts (`ai.set_callouts`).
+    fn set_callouts(
+        &mut self,
+        callouts: Vec<SpatialCallout>,
+        replace: bool,
+    ) -> Result<SetCalloutsResult, AiBackendError>;
+
+    /// Clear active spatial callouts globally or filtered by window/ids (`ai.clear_callouts`).
+    fn clear_callouts(
+        &mut self,
+        window_id: Option<WindowId>,
+        ids: Option<Vec<String>>,
+    ) -> Result<ClearCalloutsResult, AiBackendError>;
+
+    /// Return the current projected overlay snapshot (`ai.list_overlays`).
+    fn list_overlays(&mut self) -> OverlaySnapshot;
+
+    /// Configure Spotlight Focus Dimming (`ai.set_spotlight`).
+    fn set_spotlight(
+        &mut self,
+        spotlight: SpotlightConfig,
+    ) -> Result<SetSpotlightResult, AiBackendError>;
+
+    /// Start a multi-step guided walkthrough (`ai.start_walkthrough`).
+    fn start_walkthrough(
+        &mut self,
+        guide: WalkthroughGuide,
+    ) -> Result<WalkthroughResult, AiBackendError>;
+
+    /// Step the active guided walkthrough (`ai.step_walkthrough`).
+    fn step_walkthrough(
+        &mut self,
+        direction: WalkthroughDirection,
+        index: Option<usize>,
+    ) -> Result<WalkthroughResult, AiBackendError>;
+
+    /// Stop the active guided walkthrough and clear its overlays (`ai.stop_walkthrough`).
+    fn stop_walkthrough(&mut self) -> WalkthroughResult;
 }
 
 #[derive(Debug, Deserialize)]
@@ -1174,6 +1222,50 @@ fn extract_audit_context(
             }
             if let Some(tw) = step.get("target_window").and_then(Value::as_u64) {
                 windows.push(tw);
+            }
+            if let Some(callouts) = step.get("callouts").and_then(Value::as_array) {
+                for c in callouts {
+                    if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
+                        windows.push(w);
+                    }
+                }
+            }
+            if let Some(spot) = step.get("spotlight") {
+                if let Some(fws) = spot.get("focus_windows").and_then(Value::as_array) {
+                    for w in fws {
+                        if let Some(id) = w.as_u64() {
+                            windows.push(id);
+                        }
+                    }
+                }
+                if let Some(frs) = spot.get("focus_regions").and_then(Value::as_array) {
+                    for pair in frs {
+                        if let Some(id) = pair.get(0).and_then(Value::as_u64) {
+                            windows.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(callouts) = params.get("callouts").and_then(Value::as_array) {
+        for c in callouts {
+            if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
+                windows.push(w);
+            }
+        }
+    }
+    if let Some(fws) = params.get("focus_windows").and_then(Value::as_array) {
+        for w in fws {
+            if let Some(id) = w.as_u64() {
+                windows.push(id);
+            }
+        }
+    }
+    if let Some(frs) = params.get("focus_regions").and_then(Value::as_array) {
+        for pair in frs {
+            if let Some(id) = pair.get(0).and_then(Value::as_u64) {
+                windows.push(id);
             }
         }
     }
@@ -3299,6 +3391,260 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         "ai.compile_intent" | "poise.compile_intent" => {
             dispatch_compile_intent(id, req, session, backend)
         }
+        "ai.set_callouts" | "poise.set_callouts" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: SetCalloutsParams = parse_params(id, &req.params)?;
+            for c in &params.callouts {
+                if c.id.trim().is_empty() {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        "callout `id` must not be empty",
+                    )));
+                }
+                if !backend.wm().window_to_node.contains_key(&c.window_id) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", c.window_id.0),
+                    )));
+                }
+                require_window_in_scope(id, caps, backend.wm(), c.window_id)?;
+            }
+            if params.replace && caps.allowed_workspaces.is_some() {
+                for existing in &backend.overlay_state().callouts {
+                    if backend
+                        .wm()
+                        .window_to_node
+                        .contains_key(&existing.window_id)
+                    {
+                        require_window_in_scope(id, caps, backend.wm(), existing.window_id)?;
+                    }
+                }
+            }
+            match backend.set_callouts(params.callouts, params.replace) {
+                Ok(res) => {
+                    backend.telemetry_mut().record_overlay_update();
+                    Ok(json!(res))
+                }
+                Err(err) => Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    err.rpc_code(),
+                    err.to_string(),
+                ))),
+            }
+        }
+        "ai.clear_callouts" | "poise.clear_callouts" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: ClearCalloutsParams = parse_params(id, &req.params)?;
+            if let Some(wid) = params.window_id {
+                require_window_in_scope(id, caps, backend.wm(), wid)?;
+            }
+            if caps.allowed_workspaces.is_some() {
+                for existing in &backend.overlay_state().callouts {
+                    let match_win = params.window_id.is_none_or(|w| existing.window_id == w);
+                    let match_id = params
+                        .ids
+                        .as_ref()
+                        .is_none_or(|list| list.iter().any(|cid| cid == &existing.id));
+                    if match_win
+                        && match_id
+                        && backend
+                            .wm()
+                            .window_to_node
+                            .contains_key(&existing.window_id)
+                    {
+                        require_window_in_scope(id, caps, backend.wm(), existing.window_id)?;
+                    }
+                }
+            }
+            match backend.clear_callouts(params.window_id, params.ids) {
+                Ok(res) => {
+                    backend.telemetry_mut().record_overlay_update();
+                    Ok(json!(res))
+                }
+                Err(err) => Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    err.rpc_code(),
+                    err.to_string(),
+                ))),
+            }
+        }
+        "ai.list_overlays" | "poise.list_overlays" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let mut snap = backend.list_overlays();
+            if caps.allowed_workspaces.is_some() {
+                let wm = backend.wm();
+                snap.callouts.retain(|c| {
+                    window_workspace_name(wm, c.callout.window_id)
+                        .is_some_and(|ws| caps.allows_workspace(&ws))
+                });
+                snap.spotlight.focus_windows.retain(|&w| {
+                    window_workspace_name(wm, w).is_some_and(|ws| caps.allows_workspace(&ws))
+                });
+                snap.spotlight.focus_regions.retain(|&(w, _)| {
+                    window_workspace_name(wm, w).is_some_and(|ws| caps.allows_workspace(&ws))
+                });
+                snap.projected_focus_regions.retain(|r| {
+                    window_workspace_name(wm, r.window_id)
+                        .is_some_and(|ws| caps.allows_workspace(&ws))
+                });
+            }
+            Ok(json!(snap))
+        }
+        "ai.set_spotlight" | "poise.set_spotlight" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: SetSpotlightParams = parse_params(id, &req.params)?;
+            let cfg = params.into_config();
+            for &wid in &cfg.focus_windows {
+                if !backend.wm().window_to_node.contains_key(&wid) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", wid.0),
+                    )));
+                }
+                require_window_in_scope(id, caps, backend.wm(), wid)?;
+            }
+            for &(wid, _) in &cfg.focus_regions {
+                if !backend.wm().window_to_node.contains_key(&wid) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", wid.0),
+                    )));
+                }
+                require_window_in_scope(id, caps, backend.wm(), wid)?;
+            }
+            if caps.allowed_workspaces.is_some()
+                && cfg.focus_windows.is_empty()
+                && cfg.focus_regions.is_empty()
+            {
+                if cfg.enabled {
+                    let active_ws = backend
+                        .wm()
+                        .active_workspace_id()
+                        .and_then(|wid| backend.wm().workspaces.get(&wid))
+                        .map(|w| w.name.as_str())
+                        .unwrap_or("1");
+                    require_workspace_scope(id, caps, active_ws)?;
+                } else {
+                    // Clearing spotlight when active targets lie outside allowed workspaces is denied.
+                    for wid in backend.overlay_state().spotlight.referenced_windows() {
+                        if backend.wm().window_to_node.contains_key(&wid) {
+                            require_window_in_scope(id, caps, backend.wm(), wid)?;
+                        }
+                    }
+                }
+            }
+            match backend.set_spotlight(cfg) {
+                Ok(res) => {
+                    backend.telemetry_mut().record_overlay_update();
+                    Ok(json!(res))
+                }
+                Err(err) => Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    err.rpc_code(),
+                    err.to_string(),
+                ))),
+            }
+        }
+        "ai.start_walkthrough" | "poise.start_walkthrough" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: StartWalkthroughParams = parse_params(id, &req.params)?;
+            let guide = WalkthroughGuide {
+                id: params.id,
+                title: params.title,
+                steps: params.steps,
+                active_step: params.active_step.unwrap_or(0),
+            };
+            if guide.id.trim().is_empty() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    "walkthrough `id` must not be empty",
+                )));
+            }
+            if guide.steps.is_empty() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    "walkthrough `steps` must contain at least one step",
+                )));
+            }
+            for step in &guide.steps {
+                for c in &step.callouts {
+                    if c.id.trim().is_empty() {
+                        return Err(Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_INVALID_PARAMS,
+                            "walkthrough step callout `id` must not be empty",
+                        )));
+                    }
+                }
+            }
+            for wid in guide.referenced_windows() {
+                if !backend.wm().window_to_node.contains_key(&wid) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", wid.0),
+                    )));
+                }
+                require_window_in_scope(id, caps, backend.wm(), wid)?;
+            }
+            match backend.start_walkthrough(guide) {
+                Ok(res) => {
+                    backend.telemetry_mut().record_overlay_update();
+                    backend.telemetry_mut().record_walkthrough_run();
+                    Ok(json!(res))
+                }
+                Err(err) => Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    err.rpc_code(),
+                    err.to_string(),
+                ))),
+            }
+        }
+        "ai.step_walkthrough" | "poise.step_walkthrough" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: StepWalkthroughParams = parse_params(id, &req.params)?;
+            if caps.allowed_workspaces.is_some()
+                && let Some(guide) = &backend.overlay_state().walkthrough
+            {
+                for wid in guide.referenced_windows() {
+                    if backend.wm().window_to_node.contains_key(&wid) {
+                        require_window_in_scope(id, caps, backend.wm(), wid)?;
+                    }
+                }
+            }
+            match backend.step_walkthrough(params.direction, params.index) {
+                Ok(res) => {
+                    backend.telemetry_mut().record_overlay_update();
+                    Ok(json!(res))
+                }
+                Err(err) => Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    err.rpc_code(),
+                    err.to_string(),
+                ))),
+            }
+        }
+        "ai.stop_walkthrough" | "poise.stop_walkthrough" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            if caps.allowed_workspaces.is_some()
+                && let Some(guide) = &backend.overlay_state().walkthrough
+            {
+                for wid in guide.referenced_windows() {
+                    if backend.wm().window_to_node.contains_key(&wid) {
+                        require_window_in_scope(id, caps, backend.wm(), wid)?;
+                    }
+                }
+            }
+            let res = backend.stop_walkthrough();
+            backend.telemetry_mut().record_overlay_update();
+            Ok(json!(res))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -3638,6 +3984,73 @@ fn dispatch_compile_intent<B: AiControlBackend>(
             )?;
             (None, None, None, Some(val))
         }
+        IntentAction::SetSpotlight {
+            enabled,
+            dim_opacity,
+            focus_windows,
+        } => {
+            let val = invoke_inner(
+                "ai.set_spotlight",
+                json!({
+                    "enabled": enabled,
+                    "dim_opacity": dim_opacity,
+                    "focus_windows": focus_windows,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::ClearCallouts { window_id } => {
+            let val = invoke_inner(
+                "ai.clear_callouts",
+                json!({ "window_id": window_id }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::AddCallout {
+            window_id,
+            callout_kind,
+            accent,
+            label,
+        } => {
+            let win_rect = backend
+                .wm()
+                .window_rect(WindowId(*window_id))
+                .unwrap_or_else(|| poise_math::Rect::new(0.0, 0.0, 400.0, 300.0));
+            let region = poise_math::Rect::new(
+                (win_rect.w * 0.06).min(24.0),
+                (win_rect.h * 0.08).min(24.0),
+                (win_rect.w * 0.88).max(40.0).min(win_rect.w),
+                (win_rect.h * 0.84).max(32.0).min(win_rect.h),
+            );
+            let callout = SpatialCallout {
+                id: format!("intent-callout-{window_id}"),
+                window_id: WindowId(*window_id),
+                region,
+                kind: *callout_kind,
+                accent: *accent,
+                label: label.clone(),
+                step_index: None,
+                expires_at_ms: None,
+            };
+            let val = invoke_inner(
+                "ai.set_callouts",
+                json!({
+                    "callouts": [callout],
+                    "replace": false,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::StopWalkthrough => {
+            let val = invoke_inner("ai.stop_walkthrough", json!({}), session, backend)?;
+            (None, None, None, Some(val))
+        }
     };
 
     let executed = effective_execute && inner_result.is_some();
@@ -3733,6 +4146,25 @@ fn enforce_intent_action_policy(
         IntentAction::FocusWindow { window_id } => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
             require_window_in_scope(id, caps, wm, WindowId(*window_id))?;
+        }
+        IntentAction::SetSpotlight { focus_windows, .. } => {
+            require_cap(id, caps, Capability::Annotate)?;
+            for &wid in focus_windows {
+                require_window_in_scope(id, caps, wm, WindowId(wid))?;
+            }
+        }
+        IntentAction::ClearCallouts { window_id } => {
+            require_cap(id, caps, Capability::Annotate)?;
+            if let Some(wid) = window_id {
+                require_window_in_scope(id, caps, wm, WindowId(*wid))?;
+            }
+        }
+        IntentAction::AddCallout { window_id, .. } => {
+            require_cap(id, caps, Capability::Annotate)?;
+            require_window_in_scope(id, caps, wm, WindowId(*window_id))?;
+        }
+        IntentAction::StopWalkthrough => {
+            require_cap(id, caps, Capability::Annotate)?;
         }
     }
     Ok(())
@@ -4531,6 +4963,56 @@ impl AiClient {
         )?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn set_callouts(
+        &mut self,
+        params: &SetCalloutsParams,
+    ) -> Result<SetCalloutsResult, AiClientError> {
+        let val = self.call_raw("ai.set_callouts", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn clear_callouts(
+        &mut self,
+        params: &ClearCalloutsParams,
+    ) -> Result<ClearCalloutsResult, AiClientError> {
+        let val = self.call_raw("ai.clear_callouts", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn list_overlays(&mut self) -> Result<OverlaySnapshot, AiClientError> {
+        let val = self.call_raw("ai.list_overlays", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn set_spotlight(
+        &mut self,
+        params: &SetSpotlightParams,
+    ) -> Result<SetSpotlightResult, AiClientError> {
+        let val = self.call_raw("ai.set_spotlight", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn start_walkthrough(
+        &mut self,
+        params: &StartWalkthroughParams,
+    ) -> Result<WalkthroughResult, AiClientError> {
+        let val = self.call_raw("ai.start_walkthrough", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn step_walkthrough(
+        &mut self,
+        params: &StepWalkthroughParams,
+    ) -> Result<WalkthroughResult, AiClientError> {
+        let val = self.call_raw("ai.step_walkthrough", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn stop_walkthrough(&mut self) -> Result<WalkthroughResult, AiClientError> {
+        let val = self.call_raw("ai.stop_walkthrough", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -4539,6 +5021,7 @@ mod tests {
     use poise_wm::RuleError;
 
     use super::*;
+    use crate::overlay::build_overlay_snapshot;
     use crate::snapshot::{RuntimeDesktopInfo, build_semantic_snapshot};
 
     struct MockBackend {
@@ -4560,6 +5043,7 @@ mod tests {
         preview: Option<(String, Vec<WmCommand>, LayoutDiff)>,
         preview_restore_seq: Option<u64>,
         injected_inputs: Vec<(WindowId, VirtualInputCommand)>,
+        overlays: OverlayState,
     }
 
     impl MockBackend {
@@ -4589,6 +5073,7 @@ mod tests {
                 preview: None,
                 preview_restore_seq: None,
                 injected_inputs: Vec::new(),
+                overlays: OverlayState::default(),
             }
         }
     }
@@ -5096,6 +5581,128 @@ mod tests {
                 selected_index: 0,
                 has_spatial_preview: false,
                 preview_summary: None,
+            }
+        }
+
+        fn overlay_state(&self) -> &OverlayState {
+            &self.overlays
+        }
+
+        fn set_callouts(
+            &mut self,
+            callouts: Vec<SpatialCallout>,
+            replace: bool,
+        ) -> Result<SetCalloutsResult, AiBackendError> {
+            self.overlays.set_callouts(callouts, replace);
+            self.overlays.prune_expired(self.clock_ms);
+            let snap = build_overlay_snapshot(
+                &self.overlays,
+                &self.wm,
+                self.overlays.callouts.len() * 2,
+                self.clock_ms,
+            );
+            Ok(SetCalloutsResult {
+                active_count: snap.callouts.len(),
+                callouts: snap.callouts,
+                projected_scene_nodes: snap.projected_scene_nodes,
+            })
+        }
+
+        fn clear_callouts(
+            &mut self,
+            window_id: Option<WindowId>,
+            ids: Option<Vec<String>>,
+        ) -> Result<ClearCalloutsResult, AiBackendError> {
+            let removed = self.overlays.clear_callouts(window_id, ids.as_deref());
+            let remaining = self.overlays.callouts.len();
+            Ok(ClearCalloutsResult {
+                removed,
+                remaining,
+                projected_scene_nodes: remaining * 2,
+            })
+        }
+
+        fn list_overlays(&mut self) -> OverlaySnapshot {
+            self.overlays.prune_expired(self.clock_ms);
+            build_overlay_snapshot(
+                &self.overlays,
+                &self.wm,
+                self.overlays.callouts.len() * 2 + usize::from(self.overlays.spotlight.is_active()),
+                self.clock_ms,
+            )
+        }
+
+        fn set_spotlight(
+            &mut self,
+            spotlight: SpotlightConfig,
+        ) -> Result<SetSpotlightResult, AiBackendError> {
+            self.overlays.set_spotlight(spotlight);
+            let snap = self.list_overlays();
+            Ok(SetSpotlightResult {
+                spotlight: snap.spotlight,
+                projected_focus_regions: snap.projected_focus_regions,
+                projected_scene_nodes: snap.projected_scene_nodes,
+            })
+        }
+
+        fn start_walkthrough(
+            &mut self,
+            guide: WalkthroughGuide,
+        ) -> Result<WalkthroughResult, AiBackendError> {
+            self.overlays
+                .start_walkthrough(guide)
+                .map_err(AiBackendError::InvalidParams)?;
+            let overlay = self.list_overlays();
+            Ok(WalkthroughResult {
+                active: overlay.walkthrough.is_some(),
+                changed: true,
+                walkthrough: overlay.walkthrough.clone(),
+                overlay,
+            })
+        }
+
+        fn step_walkthrough(
+            &mut self,
+            direction: WalkthroughDirection,
+            index: Option<usize>,
+        ) -> Result<WalkthroughResult, AiBackendError> {
+            let changed = match direction {
+                WalkthroughDirection::Next => self
+                    .overlays
+                    .step_walkthrough_next()
+                    .map_err(AiBackendError::NotFound)?,
+                WalkthroughDirection::Prev => self
+                    .overlays
+                    .step_walkthrough_prev()
+                    .map_err(AiBackendError::NotFound)?,
+                WalkthroughDirection::Goto => {
+                    let idx = index.ok_or_else(|| {
+                        AiBackendError::InvalidParams(
+                            "step_walkthrough with direction `goto` requires `index`".into(),
+                        )
+                    })?;
+                    self.overlays
+                        .step_walkthrough_goto(idx)
+                        .map_err(AiBackendError::InvalidParams)?
+                }
+            };
+            let overlay = self.list_overlays();
+            Ok(WalkthroughResult {
+                active: overlay.walkthrough.is_some(),
+                changed,
+                walkthrough: overlay.walkthrough.clone(),
+                overlay,
+            })
+        }
+
+        fn stop_walkthrough(&mut self) -> WalkthroughResult {
+            let changed = self.overlays.stop_walkthrough().is_some();
+            let overlay = self.list_overlays();
+            WalkthroughResult {
+                active: false,
+                changed,
+                walkthrough: None,
+                overlay,
             }
         }
     }

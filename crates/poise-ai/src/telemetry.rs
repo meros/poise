@@ -52,6 +52,10 @@ pub struct AiControlPlaneTelemetry {
     pub intents_compiled: u64,
     #[serde(default)]
     pub intents_executed: u64,
+    #[serde(default)]
+    pub overlay_updates: u64,
+    #[serde(default)]
+    pub walkthrough_runs: u64,
 }
 
 /// Complete real-time telemetry payload returned by `ai.get_telemetry` and
@@ -86,6 +90,8 @@ pub struct TelemetryCollector {
     visual_diff_trigger_wakeups: u64,
     intents_compiled: u64,
     intents_executed: u64,
+    overlay_updates: u64,
+    walkthrough_runs: u64,
 }
 
 impl Default for TelemetryCollector {
@@ -117,6 +123,8 @@ impl TelemetryCollector {
             visual_diff_trigger_wakeups: 0,
             intents_compiled: 0,
             intents_executed: 0,
+            overlay_updates: 0,
+            walkthrough_runs: 0,
         }
     }
 
@@ -201,6 +209,16 @@ impl TelemetryCollector {
         }
     }
 
+    /// Record one overlay mutation (spatial callouts, spotlight dimming, or walkthrough step).
+    pub fn record_overlay_update(&mut self) {
+        self.overlay_updates = self.overlay_updates.saturating_add(1);
+    }
+
+    /// Record one guided walkthrough start (`ai.start_walkthrough`).
+    pub fn record_walkthrough_run(&mut self) {
+        self.walkthrough_runs = self.walkthrough_runs.saturating_add(1);
+    }
+
     #[must_use]
     pub fn avg_frame_time_us(&self) -> f64 {
         if self.frame_times_us.is_empty() {
@@ -267,6 +285,8 @@ impl TelemetryCollector {
                 visual_diff_trigger_wakeups: self.visual_diff_trigger_wakeups,
                 intents_compiled: self.intents_compiled,
                 intents_executed: self.intents_executed,
+                overlay_updates: self.overlay_updates,
+                walkthrough_runs: self.walkthrough_runs,
             },
         }
     }

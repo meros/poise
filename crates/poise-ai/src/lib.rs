@@ -10,6 +10,7 @@ pub mod config_bundle;
 pub mod events;
 pub mod intent;
 pub mod mcp;
+pub mod overlay;
 pub mod protocol;
 pub mod recipe;
 pub mod session;
@@ -38,9 +39,18 @@ pub use intent::{
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,
-    RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT,
-    RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE, SocketMcpBridge,
-    mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
+    RESOURCE_DESKTOP_OVERLAYS, RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES,
+    RESOURCE_DESKTOP_SNAPSHOT, RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE,
+    SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
+};
+pub use overlay::{
+    CalloutAccent, CalloutKind, ClearCalloutsParams, ClearCalloutsResult,
+    DEFAULT_SPOTLIGHT_DIM_OPACITY, MAX_SPOTLIGHT_DIM_OPACITY, OverlaySnapshot, OverlayState,
+    ProjectedCallout, ProjectedFocusRegion, SetCalloutsParams, SetCalloutsResult,
+    SetSpotlightParams, SetSpotlightResult, SpatialCallout, SpotlightConfig,
+    StartWalkthroughParams, StepWalkthroughParams, WalkthroughDirection, WalkthroughGuide,
+    WalkthroughResult, WalkthroughStep, WalkthroughSummary, build_overlay_snapshot,
+    clamp_local_rect, project_local_rect,
 };
 pub use poise_wm::{
     AgentAnnotation, DesktopProfile, EvaluatedRuleAction, FocusPolicy, PaneConstraint, PaneRole,

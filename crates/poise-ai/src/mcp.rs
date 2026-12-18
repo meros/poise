@@ -27,6 +27,7 @@ pub const RESOURCE_DESKTOP_PROFILES: &str = "poise://desktop/profiles";
 pub const RESOURCE_DESKTOP_RULES: &str = "poise://desktop/rules";
 pub const RESOURCE_DESKTOP_TIMELINE: &str = "poise://desktop/timeline";
 pub const RESOURCE_DESKTOP_TELEMETRY: &str = "poise://desktop/telemetry";
+pub const RESOURCE_DESKTOP_OVERLAYS: &str = "poise://desktop/overlays";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -165,6 +166,20 @@ impl<B: McpBridge> McpServer<B> {
                 method: "notifications/resources/updated".to_string(),
                 params: json!({
                     "uri": RESOURCE_DESKTOP_HISTORY,
+                    "event": event,
+                }),
+            });
+        }
+        if event.topic == EventTopic::Overlay
+            && self
+                .subscribed_resources
+                .contains(RESOURCE_DESKTOP_OVERLAYS)
+        {
+            out.push(JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: "notifications/resources/updated".to_string(),
+                params: json!({
+                    "uri": RESOURCE_DESKTOP_OVERLAYS,
                     "event": event,
                 }),
             });
@@ -318,6 +333,12 @@ impl<B: McpBridge> McpServer<B> {
             "poise_get_telemetry" => "ai.get_telemetry",
             "poise_run_intent" => "ai.compile_intent",
             "poise_toggle_command_palette" => "ai.toggle_command_palette",
+            "poise_set_callouts" => "ai.set_callouts",
+            "poise_clear_callouts" => "ai.clear_callouts",
+            "poise_set_spotlight" => "ai.set_spotlight",
+            "poise_start_walkthrough" => "ai.start_walkthrough",
+            "poise_step_walkthrough" => "ai.step_walkthrough",
+            "poise_stop_walkthrough" => "ai.stop_walkthrough",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -437,6 +458,7 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_RULES => "ai.list_rules",
             RESOURCE_DESKTOP_TIMELINE => "ai.timeline_list",
             RESOURCE_DESKTOP_TELEMETRY => "ai.get_telemetry",
+            RESOURCE_DESKTOP_OVERLAYS => "ai.list_overlays",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -482,6 +504,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_RULES
                 | RESOURCE_DESKTOP_TIMELINE
                 | RESOURCE_DESKTOP_TELEMETRY
+                | RESOURCE_DESKTOP_OVERLAYS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -513,6 +536,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_RULES
                 | RESOURCE_DESKTOP_TIMELINE
                 | RESOURCE_DESKTOP_TELEMETRY
+                | RESOURCE_DESKTOP_OVERLAYS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -1228,6 +1252,81 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_set_callouts",
+            "description": "Place or update window-anchored spatial visual callouts (highlight, bounding_box, pointer_beacon, callout_card) clamped cleanly to window bounds with optional deterministic expiration.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["callouts"],
+                "properties": {
+                    "callouts": {
+                        "type": "array",
+                        "description": "List of SpatialCallout objects (id, window_id, region {x,y,w,h}, kind, accent, label?, step_index?, expires_at_ms?)",
+                        "items": { "type": "object" }
+                    },
+                    "replace": { "type": "boolean", "description": "When true, replaces all existing callouts; when false (default), upserts by id" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_clear_callouts",
+            "description": "Clear active spatial visual callouts globally, for a specific window_id, or by callout ids.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Optional window ID filter" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of callout IDs to clear" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_set_spotlight",
+            "description": "Enable or disable Spotlight Focus Dimming over non-target windows and sub-regions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "Whether Spotlight Focus Dimming is active" },
+                    "dim_opacity": { "type": "number", "description": "Dimming scrim opacity in [0.0, 0.95] (default 0.62)" },
+                    "focus_windows": { "type": "array", "items": { "type": "integer" }, "description": "Whole windows kept bright above the dimming scrim" },
+                    "focus_regions": { "type": "array", "description": "Pairs of [window_id, {x,y,w,h}] window-local regions kept bright via cutout scrims" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_start_walkthrough",
+            "description": "Start a multi-step guided agent walkthrough controlling spotlight focus targets and spatial callouts atomically.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "title", "steps"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "steps": { "type": "array", "items": { "type": "object" } },
+                    "active_step": { "type": "integer", "description": "Optional initial 0-based step index (default 0)" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_step_walkthrough",
+            "description": "Advance, rewind, or jump the active guided walkthrough and atomically update spotlight & spatial callout overlays.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["direction"],
+                "properties": {
+                    "direction": { "type": "string", "enum": ["next", "prev", "goto"] },
+                    "index": { "type": "integer", "description": "Target 0-based step index when direction is 'goto'" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_stop_walkthrough",
+            "description": "Stop the active guided walkthrough and clear its spotlight & callout overlays atomically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -1275,6 +1374,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "uri": RESOURCE_DESKTOP_TELEMETRY,
             "name": "Poise Live Compositor & AI Telemetry",
             "description": "Real-time compositor render frame timings, direct-scanout vs GPU-composite stats, and AI control-plane RPC/cache/session metrics.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_DESKTOP_OVERLAYS,
+            "name": "Poise Spatial Overlays & Walkthrough State",
+            "description": "Active window-anchored spatial visual callouts (with clamped output projections), Spotlight Focus Dimming config, and guided walkthrough status.",
             "mimeType": "application/json",
         }),
     ]
@@ -1368,14 +1473,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            47
+            53
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            7
+            8
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1484,6 +1589,12 @@ mod tests {
             "poise_get_telemetry",
             "poise_run_intent",
             "poise_toggle_command_palette",
+            "poise_set_callouts",
+            "poise_clear_callouts",
+            "poise_set_spotlight",
+            "poise_start_walkthrough",
+            "poise_step_walkthrough",
+            "poise_stop_walkthrough",
         ] {
             assert!(
                 tool_names.contains(&required),

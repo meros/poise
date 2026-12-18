@@ -8,16 +8,19 @@ use std::time::{Duration, Instant};
 
 use poise_ai::{
     AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError, AiControlBackend,
-    AiEvent, AiStateBundle, AuditJournal, CommandPaletteResult, ConfigImportResult, DesktopProfile,
-    EventFilter, EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult,
-    ModeToggleResult, PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError,
-    RgbaBuffer, RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
-    SemanticRule, SessionIdentity, SessionRpcOutcome, TelemetryCollector, TimelineError,
-    TimelineRecorder, TimelineRestoreResult, TimelineScrubResult, TransactionResult,
-    VirtualInputCommand, VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult,
-    WindowCaptureDiffResult, WindowCaptureResult, base64, build_semantic_snapshot, compute_dhash64,
-    dhash_hamming_distance, diff_rgba_frames, dispatch_session_rpc_with_identity,
-    dispatch_session_rpc_with_identity_line, format_dhash64,
+    AiEvent, AiStateBundle, AuditJournal, ClearCalloutsResult, CommandPaletteResult,
+    ConfigImportResult, DesktopProfile, EventFilter, EventTopic, HistoryStepResult,
+    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState,
+    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer,
+    RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
+    SessionIdentity, SessionRpcOutcome, SetCalloutsResult, SetSpotlightResult, SpatialCallout,
+    SpotlightConfig, TelemetryCollector, TimelineError, TimelineRecorder, TimelineRestoreResult,
+    TimelineScrubResult, TransactionResult, VirtualInputCommand, VirtualInputResult,
+    VisualChangeWaitResult, VisualDiff, WaitResult, WalkthroughDirection, WalkthroughGuide,
+    WalkthroughResult, WindowCaptureDiffResult, WindowCaptureResult, base64,
+    build_overlay_snapshot, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance,
+    diff_rgba_frames, dispatch_session_rpc_with_identity, dispatch_session_rpc_with_identity_line,
+    format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_math::Rect;
@@ -1293,6 +1296,255 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         initial_query: Option<String>,
     ) -> CommandPaletteResult {
         self.state.toggle_command_palette(enabled, initial_query)
+    }
+
+    fn overlay_state(&self) -> &OverlayState {
+        self.state.reconciler.overlays()
+    }
+
+    fn set_callouts(
+        &mut self,
+        callouts: Vec<SpatialCallout>,
+        replace: bool,
+    ) -> Result<SetCalloutsResult, AiBackendError> {
+        let single_win = if callouts.len() == 1 {
+            Some(callouts[0].window_id)
+        } else {
+            None
+        };
+        self.state
+            .reconciler
+            .overlays_mut()
+            .set_callouts(callouts, replace);
+        self.state.sync_scene(0.0);
+        let now = self.state.now_ms();
+        let snap = build_overlay_snapshot(
+            self.state.reconciler.overlays(),
+            &self.state.wm,
+            self.state.reconciler.projected_overlay_node_count(),
+            now,
+        );
+        let payload = json!({
+            "active_count": snap.callouts.len(),
+            "replace": replace,
+            "projected_scene_nodes": snap.projected_scene_nodes,
+        });
+        if let Some(wid) = single_win {
+            self.state.push_window_ai_event(
+                EventTopic::Overlay,
+                "overlay.callouts_updated",
+                wid,
+                payload,
+            );
+        } else {
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.callouts_updated", payload);
+        }
+        Ok(SetCalloutsResult {
+            active_count: snap.callouts.len(),
+            callouts: snap.callouts,
+            projected_scene_nodes: snap.projected_scene_nodes,
+        })
+    }
+
+    fn clear_callouts(
+        &mut self,
+        window_id: Option<WindowId>,
+        ids: Option<Vec<String>>,
+    ) -> Result<ClearCalloutsResult, AiBackendError> {
+        let removed = self
+            .state
+            .reconciler
+            .overlays_mut()
+            .clear_callouts(window_id, ids.as_deref());
+        self.state.sync_scene(0.0);
+        let remaining = self.state.reconciler.overlays().callouts.len();
+        let projected_scene_nodes = self.state.reconciler.projected_overlay_node_count();
+        let payload = json!({
+            "removed": removed,
+            "remaining": remaining,
+            "projected_scene_nodes": projected_scene_nodes,
+        });
+        if let Some(wid) = window_id {
+            self.state.push_window_ai_event(
+                EventTopic::Overlay,
+                "overlay.callouts_cleared",
+                wid,
+                payload,
+            );
+        } else {
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.callouts_cleared", payload);
+        }
+        Ok(ClearCalloutsResult {
+            removed,
+            remaining,
+            projected_scene_nodes,
+        })
+    }
+
+    fn list_overlays(&mut self) -> OverlaySnapshot {
+        let now = self.state.now_ms();
+        if self.state.reconciler.overlays_mut().prune_expired(now) > 0 {
+            self.state.sync_scene(0.0);
+        }
+        build_overlay_snapshot(
+            self.state.reconciler.overlays(),
+            &self.state.wm,
+            self.state.reconciler.projected_overlay_node_count(),
+            now,
+        )
+    }
+
+    fn set_spotlight(
+        &mut self,
+        spotlight: SpotlightConfig,
+    ) -> Result<SetSpotlightResult, AiBackendError> {
+        let single_win = if spotlight.focus_windows.len() == 1 && spotlight.focus_regions.is_empty()
+        {
+            Some(spotlight.focus_windows[0])
+        } else {
+            None
+        };
+        self.state
+            .reconciler
+            .overlays_mut()
+            .set_spotlight(spotlight);
+        self.state.sync_scene(0.0);
+        let now = self.state.now_ms();
+        let snap = build_overlay_snapshot(
+            self.state.reconciler.overlays(),
+            &self.state.wm,
+            self.state.reconciler.projected_overlay_node_count(),
+            now,
+        );
+        let payload = json!({
+            "enabled": snap.spotlight.enabled,
+            "dim_opacity": snap.spotlight.dim_opacity,
+            "focus_windows": snap.spotlight.focus_windows,
+            "projected_scene_nodes": snap.projected_scene_nodes,
+        });
+        if let Some(wid) = single_win {
+            self.state.push_window_ai_event(
+                EventTopic::Overlay,
+                "overlay.spotlight_updated",
+                wid,
+                payload,
+            );
+        } else {
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.spotlight_updated", payload);
+        }
+        Ok(SetSpotlightResult {
+            spotlight: snap.spotlight,
+            projected_focus_regions: snap.projected_focus_regions,
+            projected_scene_nodes: snap.projected_scene_nodes,
+        })
+    }
+
+    fn start_walkthrough(
+        &mut self,
+        guide: WalkthroughGuide,
+    ) -> Result<WalkthroughResult, AiBackendError> {
+        self.state
+            .reconciler
+            .overlays_mut()
+            .start_walkthrough(guide)
+            .map_err(AiBackendError::InvalidParams)?;
+        self.state.sync_scene(0.0);
+        let overlay = self.list_overlays();
+        self.state.push_ai_event(
+            EventTopic::Overlay,
+            "overlay.walkthrough_started",
+            json!({
+                "walkthrough": overlay.walkthrough,
+                "active_callouts": overlay.callouts.len(),
+                "spotlight_enabled": overlay.spotlight.enabled,
+            }),
+        );
+        Ok(WalkthroughResult {
+            active: overlay.walkthrough.is_some(),
+            changed: true,
+            walkthrough: overlay.walkthrough.clone(),
+            overlay,
+        })
+    }
+
+    fn step_walkthrough(
+        &mut self,
+        direction: WalkthroughDirection,
+        index: Option<usize>,
+    ) -> Result<WalkthroughResult, AiBackendError> {
+        let changed = match direction {
+            WalkthroughDirection::Next => self
+                .state
+                .reconciler
+                .overlays_mut()
+                .step_walkthrough_next()
+                .map_err(AiBackendError::NotFound)?,
+            WalkthroughDirection::Prev => self
+                .state
+                .reconciler
+                .overlays_mut()
+                .step_walkthrough_prev()
+                .map_err(AiBackendError::NotFound)?,
+            WalkthroughDirection::Goto => {
+                let idx = index.ok_or_else(|| {
+                    AiBackendError::InvalidParams(
+                        "step_walkthrough with direction `goto` requires `index`".into(),
+                    )
+                })?;
+                self.state
+                    .reconciler
+                    .overlays_mut()
+                    .step_walkthrough_goto(idx)
+                    .map_err(AiBackendError::InvalidParams)?
+            }
+        };
+        self.state.sync_scene(0.0);
+        let overlay = self.list_overlays();
+        self.state.push_ai_event(
+            EventTopic::Overlay,
+            "overlay.walkthrough_stepped",
+            json!({
+                "direction": direction.as_str(),
+                "changed": changed,
+                "walkthrough": overlay.walkthrough,
+                "active_callouts": overlay.callouts.len(),
+                "spotlight_enabled": overlay.spotlight.enabled,
+            }),
+        );
+        Ok(WalkthroughResult {
+            active: overlay.walkthrough.is_some(),
+            changed,
+            walkthrough: overlay.walkthrough.clone(),
+            overlay,
+        })
+    }
+
+    fn stop_walkthrough(&mut self) -> WalkthroughResult {
+        let changed = self
+            .state
+            .reconciler
+            .overlays_mut()
+            .stop_walkthrough()
+            .is_some();
+        self.state.sync_scene(0.0);
+        let overlay = self.list_overlays();
+        self.state.push_ai_event(
+            EventTopic::Overlay,
+            "overlay.walkthrough_stopped",
+            json!({
+                "changed": changed,
+                "projected_scene_nodes": overlay.projected_scene_nodes,
+            }),
+        );
+        WalkthroughResult {
+            active: false,
+            changed,
+            walkthrough: None,
+            overlay,
+        }
     }
 }
 

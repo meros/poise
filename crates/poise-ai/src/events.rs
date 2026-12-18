@@ -26,10 +26,11 @@ pub enum EventTopic {
     Layer,
     Mode,
     Input,
+    Overlay,
 }
 
 impl EventTopic {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Window,
         Self::Workspace,
         Self::Focus,
@@ -38,6 +39,7 @@ impl EventTopic {
         Self::Layer,
         Self::Mode,
         Self::Input,
+        Self::Overlay,
     ];
 
     #[must_use]
@@ -51,6 +53,7 @@ impl EventTopic {
             Self::Layer => "layer",
             Self::Mode => "mode",
             Self::Input => "input",
+            Self::Overlay => "overlay",
         }
     }
 
@@ -65,6 +68,9 @@ impl EventTopic {
             "layer" | "layers" => Some(Self::Layer),
             "mode" | "modes" => Some(Self::Mode),
             "input" | "inputs" => Some(Self::Input),
+            "overlay" | "overlays" | "callout" | "callouts" | "spotlight" | "walkthrough" => {
+                Some(Self::Overlay)
+            }
             _ => None,
         }
     }
@@ -83,7 +89,7 @@ impl EventTopic {
             }
             let Some(topic) = Self::parse(trimmed) else {
                 return Err(format!(
-                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, all)"
+                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, overlay, all)"
                 ));
             };
             out.insert(topic);
@@ -701,8 +707,9 @@ mod tests {
     #[test]
     fn topic_parsing_supports_all_and_rejects_unknown() {
         let all = EventTopic::parse_list(&[]).unwrap();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         assert!(all.contains(&EventTopic::Input));
+        assert!(all.contains(&EventTopic::Overlay));
 
         let subset = EventTopic::parse_list(&["window".into(), "annotation".into()]).unwrap();
         assert!(subset.contains(&EventTopic::Window));

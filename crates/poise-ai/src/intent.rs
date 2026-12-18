@@ -25,6 +25,7 @@ use poise_wm::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::overlay::{CalloutAccent, CalloutKind};
 use crate::recipe::WorkspaceRecipe;
 use crate::snapshot::{SemanticDesktopSnapshot, SemanticWindow};
 
@@ -129,6 +130,29 @@ pub enum IntentAction {
     },
     /// Focus a matched window (`poise.focus_window`).
     FocusWindow { window_id: u64 },
+    /// Enable or disable Spotlight Focus Dimming (`ai.set_spotlight`).
+    SetSpotlight {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dim_opacity: Option<f32>,
+        #[serde(default)]
+        focus_windows: Vec<u64>,
+    },
+    /// Clear active spatial callouts globally or for a single window (`ai.clear_callouts`).
+    ClearCallouts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<u64>,
+    },
+    /// Place a spatial callout on a matched window (`ai.set_callouts`).
+    AddCallout {
+        window_id: u64,
+        callout_kind: CalloutKind,
+        accent: CalloutAccent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Stop the currently active guided walkthrough (`ai.stop_walkthrough`).
+    StopWalkthrough,
 }
 
 impl IntentAction {
@@ -240,6 +264,11 @@ pub fn compile_intent_with_profiles(
 
     // 4. Modes (overview, hud) & capture
     if let Some(res) = try_compile_modes_and_capture(&raw_tokens, &lref, snapshot)? {
+        return Ok(res);
+    }
+
+    // 4b. Spotlight dimming, spatial callouts & walkthrough stop
+    if let Some(res) = try_compile_overlays_and_spotlight(&raw_tokens, &lref, snapshot)? {
         return Ok(res);
     }
 
@@ -854,6 +883,254 @@ fn try_compile_modes_and_capture(
     }
 
     Ok(None)
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Spotlight Focus Dimming, Spatial Callouts & Walkthrough Controls
+// ---------------------------------------------------------------------------
+
+fn try_compile_overlays_and_spotlight(
+    raw: &[String],
+    lower: &[&str],
+    snapshot: &SemanticDesktopSnapshot,
+) -> Result<Option<CompiledIntent>, IntentCompileError> {
+    let first = *lower.first().unwrap_or(&"");
+    let second = lower.get(1).copied().unwrap_or("");
+
+    // Clear/disable spotlight: "clear spotlight", "unspotlight", "spotlight off",
+    // "disable spotlight", "stop spotlight", "reset spotlight".
+    if first == "unspotlight"
+        || (matches!(
+            first,
+            "clear" | "disable" | "stop" | "reset" | "hide" | "end"
+        ) && second == "spotlight")
+        || (first == "spotlight"
+            && matches!(
+                second,
+                "off" | "clear" | "disable" | "stop" | "reset" | "none"
+            ))
+    {
+        return Ok(Some(CompiledIntent {
+            summary: "Disable spotlight focus dimming".to_string(),
+            confidence: 0.99,
+            matched_windows: Vec::new(),
+            plan: IntentAction::SetSpotlight {
+                enabled: false,
+                dim_opacity: None,
+                focus_windows: Vec::new(),
+            },
+        }));
+    }
+
+    // Stop active walkthrough: "stop walkthrough", "end walkthrough", "clear walkthrough".
+    if matches!(first, "stop" | "end" | "clear" | "cancel" | "exit")
+        && matches!(second, "walkthrough" | "guide" | "tour")
+    {
+        return Ok(Some(CompiledIntent {
+            summary: "Stop active guided walkthrough".to_string(),
+            confidence: 0.98,
+            matched_windows: Vec::new(),
+            plan: IntentAction::StopWalkthrough,
+        }));
+    }
+
+    // Clear spatial callouts: "clear callouts", "clear overlays", "clear callouts on terminal",
+    // "clear terminal callouts", "remove callouts", "hide callouts".
+    if matches!(first, "clear" | "remove" | "hide" | "reset")
+        && (matches!(second, "callout" | "callouts" | "overlay" | "overlays")
+            || lower
+                .last()
+                .is_some_and(|&t| matches!(t, "callout" | "callouts" | "overlay" | "overlays")))
+    {
+        let mut target_tokens: Vec<&str> = Vec::new();
+        if matches!(second, "callout" | "callouts" | "overlay" | "overlays") {
+            let mut idx = 2;
+            if matches!(lower.get(idx).copied(), Some("on" | "for" | "in" | "from")) {
+                idx += 1;
+            }
+            for t in &raw[idx..] {
+                target_tokens.push(t.as_str());
+            }
+        } else if raw.len() >= 3 {
+            // e.g. "clear terminal callouts"
+            for t in &raw[1..raw.len() - 1] {
+                if !matches!(t.to_ascii_lowercase().as_str(), "all" | "the") {
+                    target_tokens.push(t.as_str());
+                }
+            }
+        }
+        if target_tokens.is_empty()
+            || (target_tokens.len() == 1 && target_tokens[0].eq_ignore_ascii_case("all"))
+        {
+            return Ok(Some(CompiledIntent {
+                summary: "Clear all spatial callouts".to_string(),
+                confidence: 0.98,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ClearCallouts { window_id: None },
+            }));
+        }
+        let query = target_tokens.join(" ");
+        let (win_id, conf) = resolve_window(snapshot, &query, &BTreeSet::new())
+            .ok_or_else(|| IntentCompileError::WindowNotFound(query.clone()))?;
+        return Ok(Some(CompiledIntent {
+            summary: format!("Clear spatial callouts on window #{win_id} (`{query}`)"),
+            confidence: conf,
+            matched_windows: vec![win_id],
+            plan: IntentAction::ClearCallouts {
+                window_id: Some(win_id),
+            },
+        }));
+    }
+
+    // Spotlight windows: "spotlight focused", "spotlight terminal",
+    // "spotlight terminal and browser", "spotlight editor 70%".
+    if first == "spotlight" {
+        if raw.len() < 2 {
+            // Default bare "spotlight" to the currently focused window.
+            let (win_id, conf) = resolve_window(snapshot, "focused", &BTreeSet::new())
+                .ok_or_else(|| IntentCompileError::WindowNotFound("focused".to_string()))?;
+            return Ok(Some(CompiledIntent {
+                summary: format!("Spotlight focused window #{win_id}"),
+                confidence: conf,
+                matched_windows: vec![win_id],
+                plan: IntentAction::SetSpotlight {
+                    enabled: true,
+                    dim_opacity: None,
+                    focus_windows: vec![win_id],
+                },
+            }));
+        }
+
+        // Extract optional trailing dim opacity (e.g. "70%" or "dim 0.75").
+        let mut dim_opacity: Option<f32> = None;
+        let mut end = raw.len();
+        if end >= 3 && matches!(lower[end - 2], "dim" | "opacity") {
+            if let Some(op) = parse_dim_opacity(lower[end - 1]) {
+                dim_opacity = Some(op);
+                end -= 2;
+            }
+        } else if end >= 3
+            && lower[end - 1].ends_with('%')
+            && let Some(op) = parse_dim_opacity(lower[end - 1])
+        {
+            dim_opacity = Some(op);
+            end -= 1;
+        }
+
+        let start = if matches!(lower.get(1).copied(), Some("on" | "window" | "windows")) && end > 2
+        {
+            2
+        } else {
+            1
+        };
+
+        // Split clauses by `and` / `+` / `,` so "spotlight terminal and browser" works cleanly.
+        let mut clauses: Vec<Vec<String>> = Vec::new();
+        let mut cur: Vec<String> = Vec::new();
+        for (raw_tok, low_tok) in raw[start..end].iter().zip(&lower[start..end]) {
+            if matches!(*low_tok, "and" | "+" | "&") {
+                if !cur.is_empty() {
+                    clauses.push(std::mem::take(&mut cur));
+                }
+            } else {
+                cur.push(raw_tok.clone());
+            }
+        }
+        if !cur.is_empty() {
+            clauses.push(cur);
+        }
+        if clauses.is_empty() {
+            return Err(IntentCompileError::MissingArgument(
+                "spotlight target window".to_string(),
+            ));
+        }
+
+        let mut used = BTreeSet::new();
+        let mut matched = Vec::new();
+        let mut min_conf = 1.0_f32;
+        for clause in clauses {
+            let query = clause.join(" ");
+            let (win_id, conf) = resolve_window(snapshot, &query, &used)
+                .ok_or_else(|| IntentCompileError::WindowNotFound(query.clone()))?;
+            used.insert(win_id);
+            matched.push(win_id);
+            min_conf = min_conf.min(conf);
+        }
+        let ids_str = matched
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(Some(CompiledIntent {
+            summary: format!("Spotlight {ids_str}"),
+            confidence: min_conf.clamp(0.0, 1.0),
+            matched_windows: matched.clone(),
+            plan: IntentAction::SetSpotlight {
+                enabled: true,
+                dim_opacity,
+                focus_windows: matched,
+            },
+        }));
+    }
+
+    // Quick spatial callout intents: "highlight <win> [accent] [label...]",
+    // "callout <win> [accent] [label...]", "beacon <win> [accent] [label...]".
+    if matches!(first, "highlight" | "callout" | "beacon") && raw.len() >= 2 {
+        let kind = match first {
+            "highlight" => CalloutKind::Highlight,
+            "beacon" => CalloutKind::PointerBeacon,
+            _ => CalloutKind::CalloutCard,
+        };
+        let target_query = &raw[1];
+        let (win_id, conf) = resolve_window(snapshot, target_query, &BTreeSet::new())
+            .ok_or_else(|| IntentCompileError::WindowNotFound(target_query.clone()))?;
+        let mut accent = CalloutAccent::Info;
+        let mut label_start = 2;
+        if let Some(tok) = lower.get(2)
+            && let Some(parsed) = CalloutAccent::parse(tok)
+        {
+            accent = parsed;
+            label_start = 3;
+        }
+        let label = if label_start < raw.len() {
+            Some(raw[label_start..].join(" "))
+        } else {
+            None
+        };
+        return Ok(Some(CompiledIntent {
+            summary: format!(
+                "Add {} {} callout on window #{win_id}",
+                accent.as_str(),
+                kind.as_str()
+            ),
+            confidence: conf,
+            matched_windows: vec![win_id],
+            plan: IntentAction::AddCallout {
+                window_id: win_id,
+                callout_kind: kind,
+                accent,
+                label,
+            },
+        }));
+    }
+
+    Ok(None)
+}
+
+fn parse_dim_opacity(raw: &str) -> Option<f32> {
+    if let Some(pct) = raw.strip_suffix('%') {
+        let v: f32 = pct.parse().ok()?;
+        if v.is_finite() && (0.0..=100.0).contains(&v) {
+            return Some((v / 100.0).clamp(0.0, 0.95));
+        }
+        return None;
+    }
+    let v: f32 = raw.parse().ok()?;
+    if v.is_finite() && (0.0..=1.0).contains(&v) {
+        Some(v.clamp(0.0, 0.95))
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1766,6 +2043,69 @@ mod tests {
             compile_intent("capture focused", &snap).unwrap().plan,
             IntentAction::CaptureWindow { window_id: 10, .. }
         ));
+
+        // Spotlight & spatial callout natural-language intents.
+        assert_eq!(
+            compile_intent("spotlight focused", &snap).unwrap().plan,
+            IntentAction::SetSpotlight {
+                enabled: true,
+                dim_opacity: None,
+                focus_windows: vec![10],
+            }
+        );
+        assert_eq!(
+            compile_intent("spotlight terminal", &snap).unwrap().plan,
+            IntentAction::SetSpotlight {
+                enabled: true,
+                dim_opacity: None,
+                focus_windows: vec![10],
+            }
+        );
+        assert_eq!(
+            compile_intent("spotlight terminal and browser 70%", &snap)
+                .unwrap()
+                .plan,
+            IntentAction::SetSpotlight {
+                enabled: true,
+                dim_opacity: Some(0.7),
+                focus_windows: vec![10, 11],
+            }
+        );
+        assert_eq!(
+            compile_intent("clear spotlight", &snap).unwrap().plan,
+            IntentAction::SetSpotlight {
+                enabled: false,
+                dim_opacity: None,
+                focus_windows: Vec::new(),
+            }
+        );
+        assert_eq!(
+            compile_intent("clear callouts", &snap).unwrap().plan,
+            IntentAction::ClearCallouts { window_id: None }
+        );
+        assert_eq!(
+            compile_intent("clear callouts on browser", &snap)
+                .unwrap()
+                .plan,
+            IntentAction::ClearCallouts {
+                window_id: Some(11),
+            }
+        );
+        assert_eq!(
+            compile_intent("highlight browser warning check errors", &snap)
+                .unwrap()
+                .plan,
+            IntentAction::AddCallout {
+                window_id: 11,
+                callout_kind: CalloutKind::Highlight,
+                accent: CalloutAccent::Warning,
+                label: Some("check errors".to_string()),
+            }
+        );
+        assert_eq!(
+            compile_intent("stop walkthrough", &snap).unwrap().plan,
+            IntentAction::StopWalkthrough
+        );
     }
 
     proptest! {

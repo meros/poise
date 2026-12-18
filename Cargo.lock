@@ -1293,6 +1293,7 @@ name = "poise-ai"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-scene",
  "poise-wm",
  "proptest",
  "serde",
@@ -1444,6 +1445,7 @@ version = "0.1.0"
 dependencies = [
  "poise-ai",
  "poise-ipc",
+ "poise-math",
  "serde_json",
 ]
 
