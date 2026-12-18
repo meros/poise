@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::ipc::IpcServer;
+use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::state::{PoiseClientState, PoiseState};
 
 /// Configuration for running Poise in headless mode (CI, Tier 3 harness, remote automation).
@@ -188,6 +189,21 @@ where
             last_tick = Instant::now();
             let tick_dt = if cfg.manual_clock { 0.0 } else { dt };
             state.sync_scene(tick_dt);
+            match offscreen_gles.as_mut() {
+                Some(gles) => {
+                    flush_pending_shm_uploads(gles, &mut state);
+                    let wallpaper = state.wallpaper_path.clone();
+                    gles.backend
+                        .ensure_wallpaper(&mut gles.renderer, wallpaper.as_deref());
+                    service_captures(
+                        &mut state,
+                        &mut gles.renderer,
+                        &mut gles.backend,
+                        CaptureTextures::External(&gles.textures),
+                    );
+                }
+                None => fail_all_captures(&mut state),
+            }
             let out_rect = state.output_rect();
             let dmg = state.scene.damage.take_clipped(out_rect);
             if !dmg.is_empty() || state.is_session_locked() {

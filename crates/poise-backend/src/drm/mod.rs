@@ -60,6 +60,7 @@ use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
 use crate::ipc::IpcServer;
 use crate::nested::flush_pending_buffer_uploads;
+use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
 
@@ -533,7 +534,12 @@ impl DrmBackendState {
             );
         }
         match builder.build() {
-            Ok(feedback) => self.poise.init_dmabuf_with_feedback(&feedback),
+            Ok(feedback) => {
+                self.poise.init_dmabuf_with_feedback(&feedback);
+                self.poise
+                    .screencopy
+                    .set_dmabuf_device(main_node.dev_id(), &gpu.renderer);
+            }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
                 self.poise.init_dmabuf_v3(gpu.renderer_formats.clone());
@@ -1078,6 +1084,14 @@ impl DrmBackendState {
         self.last_tick = Instant::now();
         self.poise.sync_scene(dt);
         self.upload_pending_textures();
+        if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
+            service_captures(
+                &mut self.poise,
+                &mut gpu.renderer,
+                &mut gpu.gles_backend,
+                CaptureTextures::State,
+            );
+        }
 
         if self.poise.scene.damage.is_dirty()
             || self.poise.cursor_dirty

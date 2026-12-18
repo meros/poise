@@ -25,7 +25,8 @@ pub struct OffscreenGlesRenderer {
     pub renderer: GlesRenderer,
     pub backend: GlesRenderBackend,
     target_tex: Option<(Size<i32, BufferCoord>, GlesTexture)>,
-    textures: HashMap<u64, ImportedTexture>,
+    /// Internal texture cache used by [`Self::render_graph`] (headless Tier 3 capture).
+    pub textures: HashMap<u64, ImportedTexture>,
     gl_renderer_name: String,
     gl_version_name: String,
 }

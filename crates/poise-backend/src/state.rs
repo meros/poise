@@ -122,6 +122,7 @@ use crate::protocols::layer_shell::{
     LayerShellGlobalState, LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
     commit_layer_surface_state,
 };
+use crate::protocols::screencopy::ScreencopyState;
 use crate::{delegate_alpha_modifier, delegate_effect_shape, delegate_poise_layer_shell};
 
 /// Per-client Wayland state attached to each connected Wayland client.
@@ -302,6 +303,7 @@ pub struct PoiseState {
     pub input_protocols: InputProtocolState,
     pub desktop_compat: DesktopCompatState,
     pub loop_handle: LoopHandle<'static, Self>,
+    pub screencopy: ScreencopyState,
     pub seat: Seat<Self>,
 
     // Multi-output registry
@@ -460,6 +462,7 @@ impl PoiseState {
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
+        let screencopy = ScreencopyState::new(&display_handle);
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let xkb = XkbConfig {
@@ -542,6 +545,7 @@ impl PoiseState {
             input_protocols,
             desktop_compat,
             loop_handle,
+            screencopy,
             seat,
             outputs: HashMap::new(),
             primary_output_id: None,
@@ -632,6 +636,9 @@ impl PoiseState {
             .map(|meta| meta.rdev() as libc::dev_t)
             .filter(|&dev_t| dev_t != 0);
 
+        if let Some(dev_t) = drm_dev {
+            self.screencopy.set_dmabuf_device(dev_t, renderer);
+        }
         let global = if let Some(dev_t) = drm_dev {
             match DmabufFeedbackBuilder::new(dev_t, formats.clone()).build() {
                 Ok(feedback) => {
@@ -718,7 +725,10 @@ impl PoiseState {
             .env("SWAYSOCK", &self.ipc_socket_path)
             .env("I3SOCK", &self.ipc_socket_path)
             .env("POISE_AI_SOCK", &self.ai_socket_path)
-            .env("XDG_CURRENT_DESKTOP", "sway")
+            .env(
+                "XDG_CURRENT_DESKTOP",
+                crate::session_env::XDG_CURRENT_DESKTOP,
+            )
             .env("XDG_SESSION_TYPE", "wayland");
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");

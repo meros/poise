@@ -201,6 +201,17 @@ pub struct GlesRenderBackend {
 /// Default Poise deep-slate linear clear color (~#0f121a sRGB).
 pub const DEFAULT_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
 
+/// Target parameters for [`GlesRenderBackend::render_capture`].
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureParams {
+    pub physical_size: Size<i32, Physical>,
+    pub scale: f32,
+    /// `Transform::Normal` for DMA-BUF targets (row 0 = top), `Transform::Flipped180` for readback.
+    pub transform: Transform,
+    pub clear_color: LinearRgba,
+    pub draw_wallpaper: bool,
+}
+
 impl GlesRenderBackend {
     #[must_use]
     pub fn new() -> Self {
@@ -321,6 +332,41 @@ impl GlesRenderBackend {
             Some(&mut rgba),
         )?;
         Ok((stats, rgba))
+    }
+
+    /// Render `graph` for a screen capture (`zwlr_screencopy`, `ext-image-copy-capture`) onto
+    /// `target`, optionally skipping the wallpaper (toplevel captures) and optionally reading
+    /// back top-down sRGB `RGBA8` pixels (requires `Transform::Flipped180`).
+    pub fn render_capture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        params: CaptureParams,
+        readback_out: Option<&mut Vec<u8>>,
+    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+        let hidden_wallpaper = if params.draw_wallpaper {
+            None
+        } else {
+            Some(self.wallpaper_texture.take())
+        };
+        let result = self.render_internal(
+            renderer,
+            target,
+            graph,
+            textures,
+            params.physical_size,
+            params.scale,
+            params.transform,
+            params.clear_color,
+            None,
+            readback_out,
+        );
+        if let Some(wallpaper) = hidden_wallpaper {
+            self.wallpaper_texture = wallpaper;
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]

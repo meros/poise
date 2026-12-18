@@ -24,6 +24,7 @@ use tracing::{error, info, warn};
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::{poll_ipc_with_state, poll_ipc_with_state_and_gles};
 use crate::ipc::IpcServer;
+use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::state::{PoiseClientState, PoiseState};
 
 /// Configuration for running Poise inside a nested Wayland/X11 window (or offscreen EGL target)
@@ -266,6 +267,14 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         if dt >= 1.0 / 60.0 {
             last_frame = Instant::now();
             state.sync_scene(dt);
+            let wallpaper = state.wallpaper_path.clone();
+            gles_backend.ensure_wallpaper(backend.renderer(), wallpaper.as_deref());
+            service_captures(
+                &mut state,
+                backend.renderer(),
+                &mut gles_backend,
+                CaptureTextures::State,
+            );
 
             let frame_start = Instant::now();
             let out_rect = state.output_rect();
@@ -432,6 +441,16 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         if dt >= 1.0 / 60.0 {
             last_frame = Instant::now();
             state.sync_scene(dt);
+            let wallpaper = state.wallpaper_path.clone();
+            offscreen
+                .backend
+                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_deref());
+            service_captures(
+                &mut state,
+                &mut offscreen.renderer,
+                &mut offscreen.backend,
+                CaptureTextures::State,
+            );
 
             let out_rect = state.output_rect();
             let damage = state.scene.damage.take_clipped(out_rect);

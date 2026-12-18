@@ -4,4 +4,4 @@ Comment=Tiling Wayland compositor with Liquid Glass
 Exec=poise-session
 TryExec=poise
 Type=Application
-DesktopNames=poise
+DesktopNames=poise;sway;wlroots

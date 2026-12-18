@@ -96,8 +96,10 @@ Name=Poise
 Comment=Modern Wayland tiling compositor with Liquid Glass
 Exec=poise --drm
 Type=Application
-DesktopNames=sway
+DesktopNames=poise;sway;wlroots
 EOF
+                install -Dm644 ${./dev/session/poise-portals.conf} \
+                  $out/share/xdg-desktop-portal/poise-portals.conf
               '';
               postFixup = ''
                 wrapProgram $out/bin/poise \

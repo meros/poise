@@ -79,9 +79,10 @@ cleanup() {
 trap cleanup EXIT
 
 export XDG_SESSION_TYPE=wayland
-# Children see XDG_CURRENT_DESKTOP=sway (state.rs spawn_command) so xdg-desktop-portal-wlr and
-# sway-aware tools pick the right backends; keep the session env consistent with that.
-export XDG_CURRENT_DESKTOP=sway
+# Children see XDG_CURRENT_DESKTOP=poise:sway:wlroots (session_env.rs) so xdg-desktop-portal reads
+# poise-portals.conf (ScreenCast/Screenshot -> wlr) and sway-aware tools still match; keep the
+# session env consistent with that.
+export XDG_CURRENT_DESKTOP=poise:sway:wlroots
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
 unset WAYLAND_DISPLAY DISPLAY
 

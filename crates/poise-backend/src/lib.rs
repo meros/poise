@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod nested;
 pub mod protocols;
 pub mod safety;
+pub mod session_env;
 pub mod state;
 pub mod virtual_input;
 
