@@ -307,6 +307,51 @@ impl ProfileStore {
     }
 
     #[must_use]
+    pub fn list_custom(&self) -> Vec<DesktopProfile> {
+        self.profiles
+            .values()
+            .filter(|p| !p.builtin)
+            .cloned()
+            .collect()
+    }
+
+    /// Remove all non-built-in profiles while preserving built-in profiles.
+    pub fn clear_custom(&mut self) {
+        self.profiles.retain(|_, p| p.builtin);
+    }
+
+    /// Import a batch of profiles, optionally replacing all non-built-in profiles first.
+    ///
+    /// Built-in profiles present in the bundle are skipped if a built-in with that name already
+    /// exists; all imported user profiles are saved with `builtin = false`.
+    pub fn import_profiles(
+        &mut self,
+        profiles: Vec<DesktopProfile>,
+        replace: bool,
+    ) -> Result<usize, ProfileError> {
+        for p in &profiles {
+            if p.name.trim().is_empty() {
+                return Err(ProfileError::InvalidName(p.name.clone()));
+            }
+        }
+        if replace {
+            self.clear_custom();
+        }
+        let mut imported = 0usize;
+        for mut profile in profiles {
+            let trimmed = profile.name.trim().to_string();
+            if profile.builtin && self.profiles.get(&trimmed).is_some_and(|e| e.builtin) {
+                continue;
+            }
+            profile.name = trimmed;
+            profile.builtin = false;
+            self.profiles.insert(profile.name.clone(), profile);
+            imported += 1;
+        }
+        Ok(imported)
+    }
+
+    #[must_use]
     pub fn len(&self) -> usize {
         self.profiles.len()
     }

@@ -8,14 +8,17 @@ use std::time::{Duration, Instant};
 
 use poise_ai::{
     AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError, AiControlBackend,
-    AiEvent, AuditJournal, DesktopProfile, EventFilter, EventTopic, HistoryStepResult,
-    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
-    PreviewCancelResult, PreviewCommitResult, ProfileError, RuntimeDesktopInfo,
-    SemanticDesktopSnapshot, SemanticLayerSurface, SessionIdentity, SessionRpcOutcome,
-    TransactionResult, VirtualInputCommand, VirtualInputResult, WaitResult, WindowCaptureResult,
-    base64, build_semantic_snapshot, dispatch_session_rpc_with_identity_line,
+    AiEvent, AiStateBundle, AuditJournal, ConfigImportResult, DesktopProfile, EventFilter,
+    EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
+    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer,
+    RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
+    SessionIdentity, SessionRpcOutcome, TransactionResult, VirtualInputCommand, VirtualInputResult,
+    VisualChangeWaitResult, VisualDiff, WaitResult, WindowCaptureDiffResult, WindowCaptureResult,
+    base64, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance, diff_rgba_frames,
+    dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
+use poise_math::Rect;
 use poise_scene::ProvenanceKind;
 use poise_wm::{
     LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
@@ -45,6 +48,18 @@ pub struct PendingWait {
     pub deadline: Instant,
 }
 
+/// Pending zero-polling visual-change trigger armed by `ai.wait_for_visual_change`.
+pub struct PendingVisualWait {
+    pub id: Value,
+    pub window_id: WindowId,
+    pub baseline_frame: Option<RgbaBuffer>,
+    pub baseline_hash: Option<u64>,
+    pub since_hash: Option<u64>,
+    pub min_change_ratio: Option<f32>,
+    pub tile_size: u32,
+    pub deadline: Instant,
+}
+
 /// Persistent connected `POISE_AI_SOCK` peer with its own session identity, capability mask,
 /// subscriptions, pending wait triggers, and line read buffer.
 pub struct AiIpcClient {
@@ -53,6 +68,7 @@ pub struct AiIpcClient {
     pub session: SessionIdentity,
     pub subscriptions: BTreeSet<EventTopic>,
     pub pending_waits: Vec<PendingWait>,
+    pub pending_visual_waits: Vec<PendingVisualWait>,
 }
 
 impl AiIpcClient {
@@ -64,6 +80,7 @@ impl AiIpcClient {
             session,
             subscriptions: BTreeSet::new(),
             pending_waits: Vec::new(),
+            pending_visual_waits: Vec::new(),
         }
     }
 
@@ -169,6 +186,9 @@ impl AiIpcServer {
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = idle;
@@ -272,6 +292,140 @@ impl AiIpcServer {
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
+            }
+        }
+        self.clients = alive_clients;
+    }
+
+    /// Wake any armed `ai.wait_for_visual_change` triggers immediately when their target window
+    /// commits a visually modified buffer inside the compositor commit loop (zero polling).
+    pub fn notify_visual_changes(
+        &mut self,
+        dirty_windows: &BTreeSet<WindowId>,
+        state: &mut PoiseState,
+    ) {
+        if dirty_windows.is_empty() || self.clients.is_empty() {
+            return;
+        }
+        let now_ms = state.now_ms();
+        let mut frame_cache: BTreeMap<WindowId, Option<(RgbaBuffer, u64)>> = BTreeMap::new();
+        let mut alive_clients = Vec::with_capacity(self.clients.len());
+
+        for mut client in std::mem::take(&mut self.clients) {
+            let mut keep_alive = true;
+            let token_active = client.session.token_id.as_deref().is_none_or(|tid| {
+                state
+                    .session_registry
+                    .check_token_active(tid, now_ms)
+                    .is_ok()
+            });
+
+            if token_active && !client.pending_visual_waits.is_empty() {
+                let mut remaining = Vec::with_capacity(client.pending_visual_waits.len());
+                for wait in std::mem::take(&mut client.pending_visual_waits) {
+                    if !dirty_windows.contains(&wait.window_id) {
+                        remaining.push(wait);
+                        continue;
+                    }
+                    let ws_allowed = state
+                        .wm
+                        .window_workspace(wait.window_id)
+                        .and_then(|wid| state.wm.workspaces.get(&wid))
+                        .is_none_or(|w| client.session.capabilities.allows_workspace(&w.name));
+                    if !ws_allowed {
+                        remaining.push(wait);
+                        continue;
+                    }
+
+                    let captured = frame_cache.entry(wait.window_id).or_insert_with(|| {
+                        state
+                            .capture_window_rgba(wait.window_id)
+                            .ok()
+                            .map(|(f, _)| {
+                                let hash = compute_dhash64(f.width, f.height, &f.data);
+                                (RgbaBuffer::new(f.width, f.height, f.data), hash)
+                            })
+                    });
+
+                    let Some((next_buf, next_hash)) = captured.as_ref() else {
+                        remaining.push(wait);
+                        continue;
+                    };
+                    let next_hash = *next_hash;
+
+                    let diff = if let Some(prev) = &wait.baseline_frame {
+                        diff_rgba_frames(prev, next_buf, wait.tile_size)
+                    } else {
+                        let prev_h = wait.since_hash.or(wait.baseline_hash).unwrap_or(0);
+                        VisualDiff {
+                            prev_hash: format_dhash64(prev_h),
+                            next_hash: format_dhash64(next_hash),
+                            hamming_distance: dhash_hamming_distance(prev_h, next_hash),
+                            changed_pixel_ratio: 1.0,
+                            dirty_regions: vec![Rect::new(
+                                0.0,
+                                0.0,
+                                next_buf.width as f32,
+                                next_buf.height as f32,
+                            )],
+                            prev_width: 0,
+                            prev_height: 0,
+                            next_width: next_buf.width,
+                            next_height: next_buf.height,
+                        }
+                    };
+
+                    let hash_changed = wait
+                        .since_hash
+                        .or(wait.baseline_hash)
+                        .is_some_and(|h| h != next_hash);
+                    let triggered = match wait.min_change_ratio {
+                        Some(min_r) if min_r > 0.0 => diff.changed_pixel_ratio >= min_r,
+                        _ => diff.changed_pixel_ratio > 0.0 || hash_changed,
+                    };
+
+                    if triggered {
+                        state.session_last_frames.insert(
+                            (client.session.session_id, wait.window_id),
+                            next_buf.clone(),
+                        );
+                        state.trigger_provenance_pulse(wait.window_id, ProvenanceKind::Capture);
+                        let resp = JsonRpcResponse::ok(
+                            wait.id,
+                            json!(VisualChangeWaitResult {
+                                window_id: wait.window_id.raw(),
+                                changed: true,
+                                timed_out: false,
+                                dhash64: Some(format_dhash64(next_hash)),
+                                diff: Some(diff),
+                            }),
+                        );
+                        if let Ok(encoded) = serde_json::to_string(&resp)
+                            && let Err(err) = client.write_line(&encoded)
+                        {
+                            debug!("ai ipc visual wait resolution write failed: {err}");
+                            keep_alive = false;
+                            break;
+                        }
+                    } else {
+                        remaining.push(wait);
+                    }
+                }
+                client.pending_visual_waits = remaining;
+            }
+
+            if keep_alive {
+                alive_clients.push(client);
+            } else {
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -313,12 +467,49 @@ impl AiIpcServer {
                 }
                 client.pending_waits = remaining;
             }
+            if keep_alive && !client.pending_visual_waits.is_empty() {
+                let mut remaining = Vec::with_capacity(client.pending_visual_waits.len());
+                for wait in std::mem::take(&mut client.pending_visual_waits) {
+                    if now >= wait.deadline {
+                        let current_hash = state
+                            .capture_window_rgba(wait.window_id)
+                            .ok()
+                            .map(|(f, _)| {
+                                format_dhash64(compute_dhash64(f.width, f.height, &f.data))
+                            })
+                            .or_else(|| wait.baseline_hash.map(format_dhash64));
+                        let resp = JsonRpcResponse::ok(
+                            wait.id,
+                            json!(VisualChangeWaitResult {
+                                window_id: wait.window_id.raw(),
+                                changed: false,
+                                timed_out: true,
+                                dhash64: current_hash,
+                                diff: None,
+                            }),
+                        );
+                        if let Ok(encoded) = serde_json::to_string(&resp)
+                            && let Err(err) = client.write_line(&encoded)
+                        {
+                            debug!("ai ipc visual wait timeout write failed: {err}");
+                            keep_alive = false;
+                            break;
+                        }
+                    } else {
+                        remaining.push(wait);
+                    }
+                }
+                client.pending_visual_waits = remaining;
+            }
             if keep_alive {
                 alive_clients.push(client);
             } else {
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -460,6 +651,16 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         window_id: WindowId,
         max_width: Option<u32>,
     ) -> Result<WindowCaptureResult, AiBackendError> {
+        self.capture_window_with_options(0, window_id, max_width, None)
+    }
+
+    fn capture_window_with_options(
+        &mut self,
+        session_id: u64,
+        window_id: WindowId,
+        max_width: Option<u32>,
+        if_changed_since_hash: Option<u64>,
+    ) -> Result<WindowCaptureResult, AiBackendError> {
         if !self.state.wm.window_to_node.contains_key(&window_id) {
             return Err(AiBackendError::NotFound(format!(
                 "window {} not found",
@@ -472,6 +673,41 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             .map_err(AiBackendError::CaptureUnavailable)?;
         let original_width = frame.width;
         let original_height = frame.height;
+        let live_hash = compute_dhash64(frame.width, frame.height, &frame.data);
+        let dhash64 = format_dhash64(live_hash);
+
+        // Cache the full-resolution RGBA8 buffer for this session so subsequent
+        // `ai.capture_window_diff` calls can diff accurately.
+        self.state.session_last_frames.insert(
+            (session_id, window_id),
+            RgbaBuffer::new(frame.width, frame.height, frame.data.clone()),
+        );
+
+        // Short-circuit without downscaling or PNG encoding when the hash matches!
+        if if_changed_since_hash == Some(live_hash) {
+            let (out_w, out_h) = match max_width {
+                Some(mw) if mw > 0 && original_width > mw => {
+                    let scaled_h = ((u64::from(original_height) * u64::from(mw))
+                        / u64::from(original_width).max(1))
+                    .max(1) as u32;
+                    (mw, scaled_h)
+                }
+                _ => (original_width, original_height),
+            };
+            return Ok(WindowCaptureResult {
+                window_id: window_id.raw(),
+                width: out_w,
+                height: out_h,
+                original_width,
+                original_height,
+                mime_type: "image/png".to_string(),
+                png_base64: String::new(),
+                from_frozen_snapshot,
+                dhash64,
+                unchanged: true,
+            });
+        }
+
         let scaled = match max_width {
             Some(mw) if mw > 0 && frame.width > mw => frame.downscale_max_width(mw),
             _ => frame,
@@ -490,7 +726,97 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             mime_type: "image/png".to_string(),
             png_base64: base64::encode(&png_bytes),
             from_frozen_snapshot,
+            dhash64,
+            unchanged: false,
         })
+    }
+
+    fn capture_window_diff(
+        &mut self,
+        session_id: u64,
+        window_id: WindowId,
+        max_width: Option<u32>,
+        include_png: bool,
+        tile_size: u32,
+    ) -> Result<WindowCaptureDiffResult, AiBackendError> {
+        if !self.state.wm.window_to_node.contains_key(&window_id) {
+            return Err(AiBackendError::NotFound(format!(
+                "window {} not found",
+                window_id.raw()
+            )));
+        }
+        let (frame, from_frozen_snapshot) = self
+            .state
+            .capture_window_rgba(window_id)
+            .map_err(AiBackendError::CaptureUnavailable)?;
+        let original_width = frame.width;
+        let original_height = frame.height;
+        let next_buf = RgbaBuffer::new(frame.width, frame.height, frame.data.clone());
+        let prev_opt = self
+            .state
+            .session_last_frames
+            .insert((session_id, window_id), next_buf.clone());
+
+        let (has_previous, diff) = match prev_opt {
+            Some(prev_buf) => (true, diff_rgba_frames(&prev_buf, &next_buf, tile_size)),
+            None => {
+                let empty = RgbaBuffer::new(0, 0, Vec::new());
+                (false, diff_rgba_frames(&empty, &next_buf, tile_size))
+            }
+        };
+        let unchanged =
+            has_previous && diff.changed_pixel_ratio == 0.0 && diff.hamming_distance == 0;
+        let dhash64 = diff.next_hash.clone();
+
+        let (width, height, mime_type, png_base64) = if include_png && !unchanged {
+            let scaled = match max_width {
+                Some(mw) if mw > 0 && frame.width > mw => frame.downscale_max_width(mw),
+                _ => frame,
+            };
+            let png_bytes = scaled.encode_png();
+            (
+                scaled.width,
+                scaled.height,
+                Some("image/png".to_string()),
+                Some(base64::encode(&png_bytes)),
+            )
+        } else {
+            let (out_w, out_h) = match max_width {
+                Some(mw) if mw > 0 && original_width > mw => {
+                    let scaled_h = ((u64::from(original_height) * u64::from(mw))
+                        / u64::from(original_width).max(1))
+                    .max(1) as u32;
+                    (mw, scaled_h)
+                }
+                _ => (original_width, original_height),
+            };
+            (out_w, out_h, None, None)
+        };
+
+        self.state
+            .trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
+        self.state.sync_scene(0.0);
+
+        Ok(WindowCaptureDiffResult {
+            window_id: window_id.raw(),
+            width,
+            height,
+            original_width,
+            original_height,
+            from_frozen_snapshot,
+            has_previous,
+            unchanged,
+            dhash64,
+            diff,
+            mime_type,
+            png_base64,
+        })
+    }
+
+    fn current_window_dhash64(&self, window_id: WindowId) -> Option<(u64, u32, u32)> {
+        let (frame, _) = self.state.capture_window_rgba(window_id).ok()?;
+        let hash = compute_dhash64(frame.width, frame.height, &frame.data);
+        Some((hash, frame.width, frame.height))
     }
 
     fn apply_transaction(
@@ -821,6 +1147,53 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         );
         res
     }
+
+    fn next_rule_id(&mut self) -> String {
+        self.state.wm.semantic_rules.next_rule_id()
+    }
+
+    fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError> {
+        self.state
+            .wm
+            .add_semantic_rule(rule)
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+    }
+
+    fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError> {
+        self.state
+            .wm
+            .remove_semantic_rule(&id)
+            .map_err(|e| match e {
+                RuleError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
+                _ => AiBackendError::InvalidParams(e.to_string()),
+            })
+    }
+
+    fn import_config(
+        &mut self,
+        bundle: AiStateBundle,
+        replace: bool,
+    ) -> Result<ConfigImportResult, AiBackendError> {
+        let imported_profiles = self
+            .state
+            .wm
+            .profiles
+            .import_profiles(bundle.profiles, replace)
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
+        let imported_rules = if replace {
+            self.state.wm.semantic_rules.replace_all(bundle.rules)
+        } else {
+            self.state.wm.semantic_rules.merge_rules(bundle.rules)
+        }
+        .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
+        Ok(ConfigImportResult {
+            replaced: replace,
+            imported_profiles,
+            imported_rules,
+            total_profiles: self.state.wm.profiles.len(),
+            total_rules: self.state.wm.semantic_rules.len(),
+        })
+    }
 }
 
 fn write_rpc_response(client: &mut AiIpcClient, resp: &JsonRpcResponse) -> bool {
@@ -838,11 +1211,16 @@ fn write_rpc_response(client: &mut AiIpcClient, resp: &JsonRpcResponse) -> bool 
 /// Drain and dispatch all ready JSON-RPC 2.0 requests on `POISE_AI_SOCK`, broadcast live
 /// `AiEvent` notifications to subscribers, and resolve/expire server-side wait triggers.
 pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
-    // 1. Flush events generated prior to this poll (Wayland client commits, Sway IPC) to existing
-    //    subscribers and armed waiters before processing new subscriptions.
+    // 1. Flush events and visual-commit dirty windows generated prior to this poll (Wayland
+    //    client commits, Sway IPC) to existing subscribers and armed waiters before processing
+    //    new subscriptions or waits.
     if !state.queued_ai_events.is_empty() {
         let pre_events = std::mem::take(&mut state.queued_ai_events);
         ai_server.broadcast_events(&pre_events, state);
+    }
+    if !state.visually_dirty_windows.is_empty() {
+        let dirty = std::mem::take(&mut state.visually_dirty_windows);
+        ai_server.notify_visual_changes(&dirty, state);
     }
 
     // 2. Dispatch newly arrived JSON-RPC 2.0 requests.
@@ -895,6 +1273,33 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
                         deadline: Instant::now() + Duration::from_millis(timeout_ms),
                     });
                 }
+                SessionRpcOutcome::ArmVisualWait {
+                    id,
+                    window_id,
+                    since_hash,
+                    min_change_ratio,
+                    tile_size,
+                    timeout_ms,
+                } => {
+                    let (baseline_frame, baseline_hash) = match state.capture_window_rgba(window_id)
+                    {
+                        Ok((f, _)) => {
+                            let h = compute_dhash64(f.width, f.height, &f.data);
+                            (Some(RgbaBuffer::new(f.width, f.height, f.data)), Some(h))
+                        }
+                        Err(_) => (None, None),
+                    };
+                    client.pending_visual_waits.push(PendingVisualWait {
+                        id,
+                        window_id,
+                        baseline_frame,
+                        baseline_hash,
+                        since_hash,
+                        min_change_ratio,
+                        tile_size,
+                        deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                    });
+                }
             }
         }
         if keep_alive {
@@ -903,6 +1308,9 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
             state
                 .session_registry
                 .unregister_session(client.session.session_id);
+            state
+                .session_last_frames
+                .retain(|&(sid, _), _| sid != client.session.session_id);
         }
     }
 
@@ -910,6 +1318,10 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
     if !state.queued_ai_events.is_empty() {
         let post_events = std::mem::take(&mut state.queued_ai_events);
         ai_server.broadcast_events(&post_events, state);
+    }
+    if !state.visually_dirty_windows.is_empty() {
+        let dirty = std::mem::take(&mut state.visually_dirty_windows);
+        ai_server.notify_visual_changes(&dirty, state);
     }
 
     // 4. Expire any server-side wait triggers that passed their timeout deadline.

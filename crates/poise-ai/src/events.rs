@@ -604,6 +604,18 @@ pub fn translate_wm_event(
             annotation_status: None,
             payload: json!({ "agent_hud_toggled": true }),
         }),
+        WmEvent::AgentPeekRequested { workspace } => Some(AiEvent {
+            seq: next_seq(),
+            timestamp_ms,
+            topic: EventTopic::Mode,
+            kind: "mode.peek_requested".to_string(),
+            window_id: None,
+            app_id: None,
+            title: None,
+            workspace: Some(workspace.clone()),
+            annotation_status: None,
+            payload: json!({ "peek_workspace": workspace }),
+        }),
         WmEvent::TransactionCommitted {
             label,
             checkpoint_id,

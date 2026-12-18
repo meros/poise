@@ -13,6 +13,7 @@ use crate::history::{
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{LayoutEngineKind, arrange_workspace};
 use crate::profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore};
+use crate::rules::{EvaluatedRuleAction, FocusPolicy, RuleError, SemanticRule, SemanticRuleEngine};
 use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
@@ -68,6 +69,9 @@ pub enum WmEvent {
     SpawnRequested(String),
     OverviewToggled,
     AgentHudToggled,
+    AgentPeekRequested {
+        workspace: String,
+    },
     ReloadRequested,
     LayerEffectsUpdated {
         namespace: String,
@@ -134,6 +138,8 @@ pub struct WmState {
     pub history: WmHistory,
     /// Named semantic desktop context profiles (built-in + user-saved).
     pub profiles: ProfileStore,
+    /// Pure-Rust semantic auto-routing & focus-isolation rule engine.
+    pub semantic_rules: SemanticRuleEngine,
     clock_ms: u64,
 }
 
@@ -168,6 +174,7 @@ impl WmState {
             workspace_outputs: BTreeMap::new(),
             history: WmHistory::default(),
             profiles: ProfileStore::with_builtins(),
+            semantic_rules: SemanticRuleEngine::new(),
             clock_ms: 0,
         }
     }
@@ -892,14 +899,16 @@ impl WmState {
         true
     }
 
-    /// Open a new managed window on the active workspace (or first available workspace).
+    /// Open a new managed window, applying any matching [`SemanticRule`]s (including offscreen
+    /// agent workspace auto-routing and focus isolation) before insertion so human focus is never
+    /// disturbed when a rule specifies `NoFocus`, `Peek`, or routes to an offscreen workspace.
     pub fn open_window(
         &mut self,
         title: impl Into<String>,
         app_id: impl Into<String>,
     ) -> (WindowId, Vec<WmEvent>) {
         let mut events = Vec::new();
-        let ws_id = match self.active_workspace_id() {
+        let active_ws_id = match self.active_workspace_id() {
             Some(id) => id,
             None => {
                 let (_, mut out_ev) =
@@ -911,6 +920,18 @@ impl WmState {
 
         let title = title.into();
         let app_id = app_id.into();
+        let semantic_eval = self.semantic_rules.evaluate(&app_id, &title, true);
+
+        let ws_id = if let Some(target_ws_name) = semantic_eval.assign_workspace.as_deref() {
+            self.resolve_rule_target_workspace(target_ws_name, &semantic_eval, &mut events)
+        } else {
+            active_ws_id
+        };
+        let is_agent = self
+            .workspaces
+            .get(&ws_id)
+            .is_some_and(|w| w.kind.is_agent());
+
         let window_id = self.alloc_window_id();
         let node_id = self.alloc_node_id();
         let area = self.workspace_area(ws_id);
@@ -921,7 +942,17 @@ impl WmState {
             (area.h * 0.7).max(150.0),
         );
 
-        let (parent_id, insert_idx) = self.insertion_target(ws_id);
+        let (parent_id, insert_idx) = if is_agent || ws_id != active_ws_id {
+            let root_id = self.workspaces[&ws_id].root;
+            let len = self.containers[&root_id].children().len();
+            (root_id, len)
+        } else {
+            self.insertion_target(ws_id)
+        };
+
+        let initial_annotation = semantic_eval.annotation.clone().unwrap_or_default();
+        let has_initial_annotation = !initial_annotation.is_empty();
+        let initial_marks = semantic_eval.marks.clone();
 
         self.containers.insert(
             node_id,
@@ -941,11 +972,11 @@ impl WmState {
                     border_none: false,
                     title_format: None,
                     floating_rect: default_float,
-                    annotation: AgentAnnotation::default(),
+                    annotation: initial_annotation,
                 }),
                 weight: 1.0,
                 rect: Rect::ZERO,
-                marks: Vec::new(),
+                marks: initial_marks,
             },
         );
         self.window_to_node.insert(window_id, node_id);
@@ -965,14 +996,75 @@ impl WmState {
             *active_child = Some(node_id);
         }
 
-        self.set_focus_node(Some(node_id), &mut events);
+        let should_focus =
+            !is_agent && ws_id == active_ws_id && semantic_eval.focus_policy == FocusPolicy::Focus;
+        if should_focus {
+            self.set_focus_node(Some(node_id), &mut events);
+        } else if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.focus_history.retain(|&id| id != node_id);
+            ws.focus_history.push(node_id);
+        }
+
         events.push(WmEvent::WindowOpened {
             window: window_id,
             workspace: ws_id,
         });
+        if has_initial_annotation {
+            events.push(WmEvent::WindowAnnotated { window: window_id });
+        }
+        if let Some(want_float) = semantic_eval.floating {
+            self.set_node_floating(node_id, want_float, &mut events);
+        }
+        if semantic_eval.focus_policy == FocusPolicy::Peek
+            && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
+        {
+            events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
+        }
         self.apply_rules_for_window(window_id, &mut events);
         self.relayout_workspace(ws_id, &mut events);
         (window_id, events)
+    }
+
+    fn resolve_rule_target_workspace(
+        &mut self,
+        target_ws_name: &str,
+        eval: &EvaluatedRuleAction,
+        events: &mut Vec<WmEvent>,
+    ) -> WorkspaceId {
+        if let Some(existing) = self.find_workspace_by_name(target_ws_name) {
+            return existing;
+        }
+        if eval.auto_create_agent_workspace {
+            let owner = eval
+                .annotation
+                .as_ref()
+                .and_then(|a| a.owner.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "rule".to_string());
+            if let Ok((ws_id, mut ws_events)) =
+                self.create_agent_workspace(target_ws_name, owner, Size::new(1280.0, 720.0))
+            {
+                events.append(&mut ws_events);
+                return ws_id;
+            }
+        }
+        self.find_or_create_workspace(target_ws_name, false)
+    }
+
+    /// Add (or upsert) a semantic auto-routing rule.
+    pub fn add_semantic_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, RuleError> {
+        self.semantic_rules.add_rule(rule)
+    }
+
+    /// Remove a semantic auto-routing rule by id.
+    pub fn remove_semantic_rule(&mut self, id: &str) -> Result<SemanticRule, RuleError> {
+        self.semantic_rules.remove_rule(id)
+    }
+
+    /// List all active semantic auto-routing rules in deterministic evaluation order.
+    #[must_use]
+    pub fn list_semantic_rules(&self) -> Vec<SemanticRule> {
+        self.semantic_rules.list_rules()
     }
 
     fn insertion_target(&self, ws_id: WorkspaceId) -> (NodeId, usize) {
@@ -1405,9 +1497,83 @@ impl WmState {
         let mut events = Vec::new();
         if changed {
             events.push(WmEvent::WindowMetadataChanged { window });
+            self.apply_semantic_rules_on_update(window, &mut events);
             self.apply_rules_for_window(window, &mut events);
         }
         events
+    }
+
+    fn apply_semantic_rules_on_update(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return;
+        };
+        let Some((app_id, title)) = self
+            .containers
+            .get(&node_id)
+            .and_then(Container::as_leaf)
+            .map(|m| (m.app_id.clone(), m.title.clone()))
+        else {
+            return;
+        };
+        let eval = self.semantic_rules.evaluate(&app_id, &title, false);
+        if eval.is_empty() {
+            return;
+        }
+
+        if let Some(target_ws_name) = eval.assign_workspace.as_deref() {
+            let target_ws_id = self.resolve_rule_target_workspace(target_ws_name, &eval, events);
+            let target_name = self
+                .workspaces
+                .get(&target_ws_id)
+                .map_or_else(|| target_ws_name.to_string(), |w| w.name.clone());
+            events.extend(self.assign_window_to_workspace(window, &target_name, false));
+        }
+
+        if let Some(want_float) = eval.floating {
+            self.set_node_floating(node_id, want_float, events);
+        }
+
+        if !eval.marks.is_empty()
+            && let Some(container) = self.containers.get_mut(&node_id)
+        {
+            for mark in &eval.marks {
+                if !container.marks.contains(mark) {
+                    container.marks.push(mark.clone());
+                }
+            }
+        }
+
+        if let Some(ann) = &eval.annotation
+            && let Some(meta) = self
+                .containers
+                .get_mut(&node_id)
+                .and_then(Container::as_leaf_mut)
+        {
+            let mut updated = meta.annotation.clone();
+            if let Some(b) = &ann.badge {
+                updated.badge = Some(b.clone());
+            }
+            if let Some(s) = &ann.status {
+                updated.status = Some(s.clone());
+            }
+            if let Some(o) = &ann.owner {
+                updated.owner = Some(o.clone());
+            }
+            for (k, v) in &ann.tags {
+                updated.tags.insert(k.clone(), v.clone());
+            }
+            if updated != meta.annotation {
+                meta.annotation = updated;
+                events.push(WmEvent::WindowAnnotated { window });
+            }
+        }
+
+        if eval.focus_policy == FocusPolicy::Peek
+            && let Some(ws_id) = self.window_workspace(window)
+            && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
+        {
+            events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
+        }
     }
 
     fn apply_rules_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
@@ -3651,5 +3817,111 @@ mod tests {
         assert!(undone.diff.changed);
         assert!(wm.check_invariants().is_ok());
         assert!(wm.window_rect(w1).unwrap().approx_eq(orig_w1, 1.0));
+    }
+
+    #[test]
+    fn semantic_rules_auto_route_agent_windows_without_stealing_human_focus() {
+        use crate::rules::{FocusPolicy, RuleAction, RuleMatcher, SemanticRule};
+
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let human_ws = wm.active_workspace_id().unwrap();
+        let (human_win, _) = wm.open_window("Human Editor", "zed");
+        assert_eq!(wm.focused_window(), Some(human_win));
+
+        // Register a rule routing `agent-*` to auto-created `agent:web` with NoFocus + working badge.
+        wm.add_semantic_rule(SemanticRule {
+            id: "route-agent-web".to_string(),
+            description: Some("Isolate agent browsers".to_string()),
+            matcher: RuleMatcher {
+                app_id_glob: Some("agent-*".to_string()),
+                title_contains: None,
+                initial_only: true,
+            },
+            action: RuleAction {
+                assign_workspace: Some("agent:web".to_string()),
+                auto_create_agent_workspace: true,
+                floating: Some(false),
+                mark: Some("auto-routed".to_string()),
+                annotation: Some(AgentAnnotation {
+                    badge: Some("WEB".to_string()),
+                    status: Some("working".to_string()),
+                    owner: Some("web-agent".to_string()),
+                    tags: BTreeMap::new(),
+                }),
+                focus_policy: FocusPolicy::NoFocus,
+            },
+            priority: 10,
+        })
+        .expect("add semantic rule");
+
+        // Open an agent browser: must land on auto-created WorkspaceKind::Agent `agent:web`,
+        // receive the annotation and mark, and NEVER steal focus or emit FocusChanged!
+        let (agent_win, open_events) = wm.open_window("Agent Browser", "agent-browser");
+        assert!(wm.check_invariants().is_ok());
+        assert_eq!(wm.focused_window(), Some(human_win));
+        assert_eq!(wm.active_workspace_id(), Some(human_ws));
+        assert!(
+            !open_events
+                .iter()
+                .any(|e| matches!(e, WmEvent::FocusChanged { .. })),
+            "FocusChanged must NOT be emitted on NoFocus agent routing: {open_events:?}"
+        );
+
+        let agent_ws_id = wm.find_workspace_by_name("agent:web").expect("agent:web");
+        assert!(wm.workspaces[&agent_ws_id].kind.is_agent());
+        assert_eq!(wm.window_workspace(agent_win), Some(agent_ws_id));
+        let ann = wm.window_annotation(agent_win).expect("annotation");
+        assert_eq!(ann.status.as_deref(), Some("working"));
+        assert_eq!(ann.badge.as_deref(), Some("WEB"));
+        assert_eq!(ann.owner.as_deref(), Some("web-agent"));
+        let agent_node = wm.window_to_node[&agent_win];
+        assert!(
+            wm.containers[&agent_node]
+                .marks
+                .contains(&"auto-routed".to_string())
+        );
+
+        // Dynamic non-initial rule triggers on title update and requests Peek without stealing focus.
+        wm.add_semantic_rule(SemanticRule {
+            id: "peek-on-approval".to_string(),
+            description: None,
+            matcher: RuleMatcher {
+                app_id_glob: Some("agent-*".to_string()),
+                title_contains: Some("APPROVAL".to_string()),
+                initial_only: false,
+            },
+            action: RuleAction {
+                assign_workspace: None,
+                auto_create_agent_workspace: false,
+                floating: None,
+                mark: None,
+                annotation: Some(AgentAnnotation {
+                    badge: None,
+                    status: Some("needs_approval".to_string()),
+                    owner: None,
+                    tags: BTreeMap::new(),
+                }),
+                focus_policy: FocusPolicy::Peek,
+            },
+            priority: 20,
+        })
+        .expect("add dynamic rule");
+
+        let upd_events = wm.update_window_metadata(
+            agent_win,
+            Some("Checkout - APPROVAL Required".to_string()),
+            None,
+        );
+        assert_eq!(wm.focused_window(), Some(human_win));
+        assert_eq!(
+            wm.window_annotation(agent_win)
+                .and_then(|a| a.status.as_deref()),
+            Some("needs_approval")
+        );
+        assert!(upd_events.iter().any(|e| matches!(
+            e,
+            WmEvent::AgentPeekRequested { workspace } if workspace == "agent:web"
+        )));
     }
 }

@@ -6,11 +6,11 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use poise_math::Size;
+use poise_math::{Rect, Size};
 use poise_wm::{
-    AgentAnnotation, DesktopProfile, HistoryEntrySummary, LayoutDiff, PaneConstraint, PaneRole,
-    ProfileError, SolvedLayout, WindowId, WmCommand, WmRollbackToken, WmState, parse_sway_commands,
-    solve_spatial_constraints,
+    AgentAnnotation, DesktopProfile, FocusPolicy, HistoryEntrySummary, LayoutDiff, PaneConstraint,
+    PaneRole, ProfileError, RuleAction, RuleMatcher, SemanticRule, SolvedLayout, WindowId,
+    WmCommand, WmRollbackToken, WmState, parse_sway_commands, solve_spatial_constraints,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::audit::{AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams};
 use crate::capabilities::{AgentCapabilities, Capability};
+use crate::config_bundle::{AiStateBundle, ConfigFormat};
 use crate::events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
@@ -37,6 +38,9 @@ use crate::virtual_input::{
     ClickWindowParams, KeyAction, KeyStroke, PointerAction, ScrollWindowParams, SendKeyParams,
     TypeTextParams, VirtualInputCommand, VirtualInputResult, VirtualModifiers,
     VirtualPointerButton, encode_text_to_keystrokes, parse_key_name,
+};
+use crate::vision::{
+    DEFAULT_DIFF_TILE_SIZE, VisualDiff, dhash_hamming_distance, format_dhash64, parse_dhash64,
 };
 use crate::workflow::{WorkflowPlan, WorkflowPreflightError, WorkflowRunReport, execute_workflow};
 
@@ -108,7 +112,11 @@ impl JsonRpcResponse {
     }
 }
 
-/// Captured per-window PNG payload returned by `poise.capture_window`.
+/// Captured per-window PNG payload (and perceptual `dhash64`) returned by `poise.capture_window`
+/// / `ai.capture_window`.
+///
+/// When `if_changed_since_hash` matches the live buffer's `dhash64`, `unchanged` is `true` and
+/// `png_base64` is omitted (`""`) to save bandwidth and Vision-LLM tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowCaptureResult {
     pub window_id: u64,
@@ -117,8 +125,84 @@ pub struct WindowCaptureResult {
     pub original_width: u32,
     pub original_height: u32,
     pub mime_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub png_base64: String,
     pub from_frozen_snapshot: bool,
+    #[serde(default)]
+    pub dhash64: String,
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+/// Result of `ai.capture_window_diff`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowCaptureDiffResult {
+    pub window_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
+    pub from_frozen_snapshot: bool,
+    pub has_previous: bool,
+    pub unchanged: bool,
+    pub dhash64: String,
+    pub diff: VisualDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub png_base64: Option<String>,
+}
+
+/// Result of `ai.wait_for_visual_change`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisualChangeWaitResult {
+    pub window_id: u64,
+    pub changed: bool,
+    pub timed_out: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhash64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<VisualDiff>,
+}
+
+/// Result of `ai.add_rule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleAddResult {
+    pub rule: SemanticRule,
+}
+
+/// Result of `ai.remove_rule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleRemoveResult {
+    pub id: String,
+    pub removed: bool,
+}
+
+/// Result of `ai.list_rules` and `poise://desktop/rules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleListResult {
+    pub count: usize,
+    pub rules: Vec<SemanticRule>,
+}
+
+/// Result of `ai.export_config`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigExportResult {
+    pub format: ConfigFormat,
+    pub profile_count: usize,
+    pub rule_count: usize,
+    pub bundle: AiStateBundle,
+    pub encoded: String,
+}
+
+/// Result of `ai.import_config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigImportResult {
+    pub replaced: bool,
+    pub imported_profiles: usize,
+    pub imported_rules: usize,
+    pub total_profiles: usize,
+    pub total_rules: usize,
 }
 
 /// Result of a transactional command execution or dry-run.
@@ -360,6 +444,15 @@ pub enum SessionRpcOutcome {
         filter: EventFilter,
         timeout_ms: u64,
     },
+    /// Client armed a zero-polling visual-change trigger inside the compositor commit loop.
+    ArmVisualWait {
+        id: Value,
+        window_id: WindowId,
+        since_hash: Option<u64>,
+        min_change_ratio: Option<f32>,
+        tile_size: u32,
+        timeout_ms: u64,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -409,6 +502,49 @@ pub trait AiControlBackend {
         window_id: WindowId,
         max_width: Option<u32>,
     ) -> Result<WindowCaptureResult, AiBackendError>;
+
+    /// Session-aware per-window capture supporting `if_changed_since_hash` short-circuiting and
+    /// caching the session's last frame for subsequent `capture_window_diff` calls.
+    fn capture_window_with_options(
+        &mut self,
+        _session_id: u64,
+        window_id: WindowId,
+        max_width: Option<u32>,
+        if_changed_since_hash: Option<u64>,
+    ) -> Result<WindowCaptureResult, AiBackendError> {
+        let mut cap = self.capture_window(window_id, max_width)?;
+        if let Some(expected) = if_changed_since_hash
+            && let Ok(live) = parse_dhash64(&cap.dhash64)
+            && live == expected
+        {
+            cap.png_base64.clear();
+            cap.unchanged = true;
+        }
+        Ok(cap)
+    }
+
+    /// Compare the live buffer of `window_id` against this session's previous capture and return
+    /// a structured [`VisualDiff`] plus optional base64 PNG.
+    fn capture_window_diff(
+        &mut self,
+        _session_id: u64,
+        window_id: WindowId,
+        _max_width: Option<u32>,
+        _include_png: bool,
+        _tile_size: u32,
+    ) -> Result<WindowCaptureDiffResult, AiBackendError> {
+        Err(AiBackendError::CaptureUnavailable(format!(
+            "visual diff capture unavailable for window {}",
+            window_id.raw()
+        )))
+    }
+
+    /// Return the current live `dhash64` and dimensions `(hash, width, height)` for `window_id` if
+    /// readable, allowing `ai.wait_for_visual_change` to short-circuit when `since_hash` already
+    /// differs.
+    fn current_window_dhash64(&self, _window_id: WindowId) -> Option<(u64, u32, u32)> {
+        None
+    }
 
     fn apply_transaction(
         &mut self,
@@ -466,6 +602,18 @@ pub trait AiControlBackend {
     fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError>;
 
     fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult;
+
+    fn next_rule_id(&mut self) -> String;
+
+    fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError>;
+
+    fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError>;
+
+    fn import_config(
+        &mut self,
+        bundle: AiStateBundle,
+        replace: bool,
+    ) -> Result<ConfigImportResult, AiBackendError>;
 }
 
 #[derive(Debug, Deserialize)]
@@ -487,6 +635,119 @@ struct CaptureWindowParams {
     window_id: u64,
     #[serde(default)]
     max_width: Option<u32>,
+    #[serde(default)]
+    if_changed_since_hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CaptureWindowDiffParams {
+    window_id: u64,
+    #[serde(default)]
+    max_width: Option<u32>,
+    #[serde(default)]
+    include_png: Option<bool>,
+    #[serde(default)]
+    tile_size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WaitForVisualChangeParams {
+    window_id: u64,
+    #[serde(default)]
+    since_hash: Option<String>,
+    #[serde(default)]
+    min_change_ratio: Option<f32>,
+    #[serde(default)]
+    tile_size: Option<u32>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AddRuleParams {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    matcher: Option<RuleMatcher>,
+    #[serde(default)]
+    action: Option<RuleAction>,
+    #[serde(default)]
+    priority: i32,
+    // Optional ergonomic top-level aliases when `matcher` / `action` are omitted.
+    #[serde(default)]
+    app_id_glob: Option<String>,
+    #[serde(default)]
+    title_contains: Option<String>,
+    #[serde(default)]
+    initial_only: bool,
+    #[serde(default)]
+    assign_workspace: Option<String>,
+    #[serde(default)]
+    auto_create_agent_workspace: bool,
+    #[serde(default)]
+    floating: Option<bool>,
+    #[serde(default)]
+    mark: Option<String>,
+    #[serde(default)]
+    annotation: Option<AgentAnnotation>,
+    #[serde(default)]
+    focus_policy: Option<FocusPolicy>,
+}
+
+impl AddRuleParams {
+    fn into_rule(self, fallback_id: impl FnOnce() -> String) -> SemanticRule {
+        let id = self
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(fallback_id);
+        let matcher = self.matcher.unwrap_or(RuleMatcher {
+            app_id_glob: self.app_id_glob,
+            title_contains: self.title_contains,
+            initial_only: self.initial_only,
+        });
+        let action = self.action.unwrap_or(RuleAction {
+            assign_workspace: self.assign_workspace,
+            auto_create_agent_workspace: self.auto_create_agent_workspace,
+            floating: self.floating,
+            mark: self.mark,
+            annotation: self.annotation,
+            focus_policy: self.focus_policy.unwrap_or_default(),
+        });
+        SemanticRule {
+            id,
+            description: self.description,
+            matcher,
+            action,
+            priority: self.priority,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveRuleParams {
+    id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ExportConfigParams {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    include_builtin_profiles: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ImportConfigParams {
+    #[serde(default)]
+    bundle: Option<AiStateBundle>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -891,6 +1152,19 @@ fn extract_audit_context(
                 .map(ToOwned::to_owned)
         })
         .or_else(|| {
+            params
+                .get("action")
+                .and_then(|a| a.get("assign_workspace"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| {
+            params
+                .get("assign_workspace")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| {
             windows
                 .first()
                 .and_then(|&w| window_workspace_name(wm, WindowId(w)))
@@ -1146,6 +1420,102 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                 }
             }
         }
+        "ai.wait_for_visual_change" | "poise.wait_for_visual_change" => {
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::CaptureWindow) {
+                SessionRpcOutcome::Reply(*err)
+            } else {
+                match parse_params::<WaitForVisualChangeParams>(&id, &req.params) {
+                    Err(err) => SessionRpcOutcome::Reply(*err),
+                    Ok(params) => {
+                        let win = WindowId(params.window_id);
+                        if !backend.wm().window_to_node.contains_key(&win) {
+                            SessionRpcOutcome::Reply(JsonRpcResponse::err(
+                                id,
+                                ERR_NOT_FOUND,
+                                format!("window {} not found", params.window_id),
+                            ))
+                        } else if let Err(err) =
+                            require_window_in_scope(&id, &session.capabilities, backend.wm(), win)
+                        {
+                            SessionRpcOutcome::Reply(*err)
+                        } else {
+                            let parsed_hash = match params.since_hash.as_deref() {
+                                None => Ok(None),
+                                Some(raw) => parse_dhash64(raw).map(Some),
+                            };
+                            match parsed_hash {
+                                Err(msg) => SessionRpcOutcome::Reply(JsonRpcResponse::err(
+                                    id,
+                                    ERR_INVALID_PARAMS,
+                                    msg,
+                                )),
+                                Ok(since_hash) => {
+                                    let min_change_ratio =
+                                        params.min_change_ratio.map(|r| r.clamp(0.0, 1.0));
+                                    let tile_size =
+                                        params.tile_size.unwrap_or(DEFAULT_DIFF_TILE_SIZE).max(1);
+                                    let timeout_ms =
+                                        params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
+
+                                    // Short-circuit immediately if `since_hash` already differs
+                                    // from the window's live buffer!
+                                    if let Some(expected_hash) = since_hash
+                                        && let Some((live_hash, w, h)) =
+                                            backend.current_window_dhash64(win)
+                                        && live_hash != expected_hash
+                                    {
+                                        let diff = match backend.capture_window_diff(
+                                            session.session_id,
+                                            win,
+                                            None,
+                                            false,
+                                            tile_size,
+                                        ) {
+                                            Ok(cap_diff) if cap_diff.has_previous => cap_diff.diff,
+                                            _ => VisualDiff {
+                                                prev_hash: format_dhash64(expected_hash),
+                                                next_hash: format_dhash64(live_hash),
+                                                hamming_distance: dhash_hamming_distance(
+                                                    expected_hash,
+                                                    live_hash,
+                                                ),
+                                                changed_pixel_ratio: 1.0,
+                                                dirty_regions: vec![Rect::new(
+                                                    0.0, 0.0, w as f32, h as f32,
+                                                )],
+                                                prev_width: w,
+                                                prev_height: h,
+                                                next_width: w,
+                                                next_height: h,
+                                            },
+                                        };
+                                        SessionRpcOutcome::Reply(JsonRpcResponse::ok(
+                                            id,
+                                            json!(VisualChangeWaitResult {
+                                                window_id: params.window_id,
+                                                changed: true,
+                                                timed_out: false,
+                                                dhash64: Some(format_dhash64(live_hash)),
+                                                diff: Some(diff),
+                                            }),
+                                        ))
+                                    } else {
+                                        SessionRpcOutcome::ArmVisualWait {
+                                            id,
+                                            window_id: win,
+                                            since_hash,
+                                            min_change_ratio,
+                                            tile_size,
+                                            timeout_ms,
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         _ => match dispatch_rpc_inner(&id, req, session, backend) {
             Ok(val) => SessionRpcOutcome::Reply(JsonRpcResponse::ok(id, val)),
             Err(err_resp) => SessionRpcOutcome::Reply(*err_resp),
@@ -1182,7 +1552,8 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         },
         SessionRpcOutcome::Subscribed { .. }
         | SessionRpcOutcome::Unsubscribed { .. }
-        | SessionRpcOutcome::ArmWait { .. } => (AuditOutcome::Allowed, None),
+        | SessionRpcOutcome::ArmWait { .. }
+        | SessionRpcOutcome::ArmVisualWait { .. } => (AuditOutcome::Allowed, None),
         SessionRpcOutcome::NoReply => return outcome,
     };
 
@@ -1242,7 +1613,9 @@ pub fn dispatch_rpc_line<B: AiControlBackend>(
         SessionRpcOutcome::Reply(resp)
         | SessionRpcOutcome::Subscribed { reply: resp, .. }
         | SessionRpcOutcome::Unsubscribed { reply: resp, .. } => Some(resp),
-        SessionRpcOutcome::NoReply | SessionRpcOutcome::ArmWait { .. } => None,
+        SessionRpcOutcome::NoReply
+        | SessionRpcOutcome::ArmWait { .. }
+        | SessionRpcOutcome::ArmVisualWait { .. } => None,
     }
 }
 
@@ -1257,7 +1630,9 @@ pub fn dispatch_rpc<B: AiControlBackend>(
         SessionRpcOutcome::Reply(resp)
         | SessionRpcOutcome::Subscribed { reply: resp, .. }
         | SessionRpcOutcome::Unsubscribed { reply: resp, .. } => Some(resp),
-        SessionRpcOutcome::NoReply | SessionRpcOutcome::ArmWait { .. } => None,
+        SessionRpcOutcome::NoReply
+        | SessionRpcOutcome::ArmWait { .. }
+        | SessionRpcOutcome::ArmVisualWait { .. } => None,
     }
 }
 
@@ -1423,12 +1798,23 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             let summary: HistorySummary = build_history_summary(backend.wm());
             Ok(json!(summary))
         }
-        "poise.capture_window" => {
+        "poise.capture_window" | "ai.capture_window" => {
             require_cap(id, caps, Capability::CaptureWindow)?;
             let params: CaptureWindowParams = parse_params(id, &req.params)?;
             require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
+            let if_changed_hash = match params.if_changed_since_hash.as_deref() {
+                None => None,
+                Some(raw) => Some(parse_dhash64(raw).map_err(|msg| {
+                    Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+                })?),
+            };
             let cap = backend
-                .capture_window(WindowId(params.window_id), params.max_width)
+                .capture_window_with_options(
+                    session.session_id,
+                    WindowId(params.window_id),
+                    params.max_width,
+                    if_changed_hash,
+                )
                 .map_err(|e| {
                     Box::new(JsonRpcResponse::err(
                         id.clone(),
@@ -1437,6 +1823,29 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     ))
                 })?;
             Ok(json!(cap))
+        }
+        "ai.capture_window_diff" | "poise.capture_window_diff" => {
+            require_cap(id, caps, Capability::CaptureWindow)?;
+            let params: CaptureWindowDiffParams = parse_params(id, &req.params)?;
+            require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
+            let include_png = params.include_png.unwrap_or(true);
+            let tile_size = params.tile_size.unwrap_or(DEFAULT_DIFF_TILE_SIZE).max(1);
+            let res = backend
+                .capture_window_diff(
+                    session.session_id,
+                    WindowId(params.window_id),
+                    params.max_width,
+                    include_png,
+                    tile_size,
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
         }
         "poise.focus_window" | "ai.focus_window" => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
@@ -2486,6 +2895,201 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             let params: ToggleAgentHudParams = parse_params(id, &req.params)?;
             Ok(json!(backend.toggle_agent_hud(params.enabled)))
         }
+        "ai.add_rule" | "poise.add_rule" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: AddRuleParams = parse_params(id, &req.params)?;
+            let rule = params.into_rule(|| backend.next_rule_id());
+            if rule.action.annotation.is_some() {
+                require_cap(id, caps, Capability::Annotate)?;
+            }
+            if let Some(ws) = rule.action.assign_workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            } else if caps.allowed_workspaces.is_some() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "workspace-scoped sessions must specify `assign_workspace` inside their allowed workspace scope when adding rules",
+                )));
+            }
+            let added = backend.add_rule(rule).map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(RuleAddResult { rule: added }))
+        }
+        "ai.remove_rule" | "poise.remove_rule" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: RemoveRuleParams = parse_params(id, &req.params)?;
+            if caps.allowed_workspaces.is_some() {
+                let Some(existing) = backend.wm().semantic_rules.get(&params.id) else {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("semantic rule `{}` not found", params.id),
+                    )));
+                };
+                match existing.action.assign_workspace.as_deref() {
+                    Some(ws) => require_workspace_scope(id, caps, ws)?,
+                    None => {
+                        return Err(Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_PERMISSION_DENIED,
+                            "workspace-scoped sessions cannot remove global rules",
+                        )));
+                    }
+                }
+            }
+            let removed = backend.remove_rule(params.id).map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(RuleRemoveResult {
+                id: removed.id,
+                removed: true,
+            }))
+        }
+        "ai.list_rules" | "poise.list_rules" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let mut rules = backend.wm().list_semantic_rules();
+            if caps.allowed_workspaces.is_some() {
+                rules.retain(|r| {
+                    r.action
+                        .assign_workspace
+                        .as_deref()
+                        .is_some_and(|ws| caps.allows_workspace(ws))
+                });
+            }
+            Ok(json!(RuleListResult {
+                count: rules.len(),
+                rules,
+            }))
+        }
+        "ai.export_config" | "poise.export_config" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: ExportConfigParams = parse_params(id, &req.params)?;
+            let format = match params.format.as_deref() {
+                None => ConfigFormat::Json,
+                Some(raw) => ConfigFormat::parse(raw).ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!("invalid config format `{raw}` (expected `json` or `toml`)"),
+                    ))
+                })?,
+            };
+            let mut profiles = if params.include_builtin_profiles {
+                backend.wm().profiles.list()
+            } else {
+                backend.wm().profiles.list_custom()
+            };
+            let mut rules = backend.wm().list_semantic_rules();
+            if caps.allowed_workspaces.is_some() {
+                profiles.retain(|p| {
+                    p.workspace
+                        .as_deref()
+                        .is_some_and(|ws| caps.allows_workspace(ws))
+                });
+                rules.retain(|r| {
+                    r.action
+                        .assign_workspace
+                        .as_deref()
+                        .is_some_and(|ws| caps.allows_workspace(ws))
+                });
+            }
+            let bundle = AiStateBundle::new(profiles, rules);
+            let encoded = bundle
+                .encode(format)
+                .map_err(|msg| Box::new(JsonRpcResponse::err(id.clone(), ERR_INTERNAL, msg)))?;
+            Ok(json!(ConfigExportResult {
+                format,
+                profile_count: bundle.profiles.len(),
+                rule_count: bundle.rules.len(),
+                bundle,
+                encoded,
+            }))
+        }
+        "ai.import_config" | "poise.import_config" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: ImportConfigParams = parse_params(id, &req.params)?;
+            let format = match params.format.as_deref() {
+                None => None,
+                Some(raw) => Some(ConfigFormat::parse(raw).ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!("invalid config format `{raw}` (expected `json` or `toml`)"),
+                    ))
+                })?),
+            };
+            let bundle = match (params.bundle, params.content) {
+                (Some(b), _) => b,
+                (None, Some(raw)) => AiStateBundle::decode(&raw, format).map_err(|msg| {
+                    Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+                })?,
+                (None, None) => {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        "ai.import_config requires either `bundle` or `content`",
+                    )));
+                }
+            };
+            if bundle.rules.iter().any(|r| r.action.annotation.is_some()) {
+                require_cap(id, caps, Capability::Annotate)?;
+            }
+            if caps.allowed_workspaces.is_some() {
+                if params.replace {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_PERMISSION_DENIED,
+                        "workspace-scoped sessions cannot run `ai.import_config` with `replace: true`",
+                    )));
+                }
+                for rule in &bundle.rules {
+                    match rule.action.assign_workspace.as_deref() {
+                        Some(ws) => require_workspace_scope(id, caps, ws)?,
+                        None => {
+                            return Err(Box::new(JsonRpcResponse::err(
+                                id.clone(),
+                                ERR_PERMISSION_DENIED,
+                                format!(
+                                    "workspace-scoped session cannot import global rule `{}`",
+                                    rule.id
+                                ),
+                            )));
+                        }
+                    }
+                }
+                for prof in &bundle.profiles {
+                    if let Some(ws) = prof.workspace.as_deref() {
+                        require_workspace_scope(id, caps, ws)?;
+                    } else if !prof.builtin {
+                        return Err(Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_PERMISSION_DENIED,
+                            format!(
+                                "workspace-scoped session cannot import unscoped profile `{}`",
+                                prof.name
+                            ),
+                        )));
+                    }
+                }
+            }
+            let res = backend.import_config(bundle, params.replace).map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(res))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -3085,11 +3689,129 @@ impl AiClient {
         let val = self.call_raw("ai.toggle_agent_hud", json!({ "enabled": enabled }))?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn capture_window_if_changed(
+        &mut self,
+        window_id: u64,
+        max_width: Option<u32>,
+        if_changed_since_hash: Option<&str>,
+    ) -> Result<WindowCaptureResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.capture_window",
+            json!({
+                "window_id": window_id,
+                "max_width": max_width,
+                "if_changed_since_hash": if_changed_since_hash,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn capture_window_diff(
+        &mut self,
+        window_id: u64,
+        max_width: Option<u32>,
+        include_png: Option<bool>,
+        tile_size: Option<u32>,
+    ) -> Result<WindowCaptureDiffResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.capture_window_diff",
+            json!({
+                "window_id": window_id,
+                "max_width": max_width,
+                "include_png": include_png,
+                "tile_size": tile_size,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn wait_for_visual_change(
+        &mut self,
+        window_id: u64,
+        since_hash: Option<&str>,
+        min_change_ratio: Option<f32>,
+        timeout_ms: Option<u64>,
+    ) -> Result<VisualChangeWaitResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.wait_for_visual_change",
+            json!({
+                "window_id": window_id,
+                "since_hash": since_hash,
+                "min_change_ratio": min_change_ratio,
+                "timeout_ms": timeout_ms,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn add_rule(&mut self, rule: &SemanticRule) -> Result<RuleAddResult, AiClientError> {
+        let val = self.call_raw("ai.add_rule", serde_json::to_value(rule)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn remove_rule(&mut self, id: &str) -> Result<RuleRemoveResult, AiClientError> {
+        let val = self.call_raw("ai.remove_rule", json!({ "id": id }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn list_rules(&mut self) -> Result<RuleListResult, AiClientError> {
+        let val = self.call_raw("ai.list_rules", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn export_config(
+        &mut self,
+        format: ConfigFormat,
+        include_builtin_profiles: bool,
+    ) -> Result<ConfigExportResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.export_config",
+            json!({
+                "format": format.as_str(),
+                "include_builtin_profiles": include_builtin_profiles,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn import_config_bundle(
+        &mut self,
+        bundle: &AiStateBundle,
+        replace: bool,
+    ) -> Result<ConfigImportResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.import_config",
+            json!({
+                "bundle": bundle,
+                "replace": replace,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn import_config_text(
+        &mut self,
+        content: &str,
+        format: Option<ConfigFormat>,
+        replace: bool,
+    ) -> Result<ConfigImportResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.import_config",
+            json!({
+                "content": content,
+                "format": format.map(ConfigFormat::as_str),
+                "replace": replace,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use poise_math::Rect;
+    use poise_wm::RuleError;
 
     use super::*;
     use crate::snapshot::{RuntimeDesktopInfo, build_semantic_snapshot};
@@ -3188,6 +3910,8 @@ mod tests {
                 mime_type: "image/png".to_string(),
                 png_base64: crate::base64::encode(b"fake-png"),
                 from_frozen_snapshot: false,
+                dhash64: format_dhash64(0x0123_4567_89ab_cdef ^ window_id.raw()),
+                unchanged: false,
             })
         }
 
@@ -3448,6 +4172,48 @@ mod tests {
                 selected_index: 0,
                 cards: Vec::new(),
             }
+        }
+
+        fn next_rule_id(&mut self) -> String {
+            self.wm.semantic_rules.next_rule_id()
+        }
+
+        fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError> {
+            self.wm
+                .add_semantic_rule(rule)
+                .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+        }
+
+        fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError> {
+            self.wm.remove_semantic_rule(&id).map_err(|e| match e {
+                RuleError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
+                _ => AiBackendError::InvalidParams(e.to_string()),
+            })
+        }
+
+        fn import_config(
+            &mut self,
+            bundle: AiStateBundle,
+            replace: bool,
+        ) -> Result<ConfigImportResult, AiBackendError> {
+            let imported_profiles = self
+                .wm
+                .profiles
+                .import_profiles(bundle.profiles, replace)
+                .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
+            let imported_rules = if replace {
+                self.wm.semantic_rules.replace_all(bundle.rules)
+            } else {
+                self.wm.semantic_rules.merge_rules(bundle.rules)
+            }
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
+            Ok(ConfigImportResult {
+                replaced: replace,
+                imported_profiles,
+                imported_rules,
+                total_profiles: self.wm.profiles.len(),
+                total_rules: self.wm.semantic_rules.len(),
+            })
         }
     }
 
@@ -4319,5 +5085,140 @@ mod tests {
         let hud: AgentHudResult = serde_json::from_value(hud_r.result.unwrap()).unwrap();
         assert!(hud.active);
         assert_eq!(hud.composition_mode, "agent_hud");
+    }
+
+    #[test]
+    fn semantic_rules_conditional_capture_visual_wait_and_config_roundtrip() {
+        let mut backend = MockBackend::new();
+        let mut admin_caps = AgentCapabilities::full();
+
+        // 1. Add semantic rule via RPC and verify it is listed & audited.
+        let add_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.add_rule","params":{"id":"agent-web","matcher":{"app_id_glob":"agent-*","initial_only":true},"action":{"assign_workspace":"agent:web","auto_create_agent_workspace":true,"focus_policy":"no_focus","annotation":{"status":"working"}}}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert!(add_r.error.is_none(), "add_rule error: {:?}", add_r.error);
+        let added: RuleAddResult = serde_json::from_value(add_r.result.unwrap()).unwrap();
+        assert_eq!(added.rule.id, "agent-web");
+
+        // Workspace-scoped agent cannot add rules targeting another workspace or global rules.
+        let mut scoped_caps =
+            AgentCapabilities::scoped_default().with_allowed_workspaces(vec!["agent:alpha".into()]);
+        let denied_ws = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ai.add_rule","params":{"id":"escape","matcher":{"app_id_glob":"*"},"action":{"assign_workspace":"1"}}}"#,
+            &mut scoped_caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(denied_ws.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        let denied_rm = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ai.remove_rule","params":{"id":"agent-web"}}"#,
+            &mut scoped_caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(denied_rm.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // 2. Conditional capture short-circuits when `if_changed_since_hash` matches.
+        let cap1_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ai.capture_window","params":{"window_id":1}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let cap1: WindowCaptureResult = serde_json::from_value(cap1_r.result.unwrap()).unwrap();
+        assert!(!cap1.unchanged);
+        assert!(!cap1.png_base64.is_empty());
+        assert_eq!(cap1.dhash64.len(), 16);
+
+        let cap2_r = dispatch_rpc_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"ai.capture_window","params":{{"window_id":1,"if_changed_since_hash":"{}"}}}}"#,
+                cap1.dhash64
+            ),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let cap2: WindowCaptureResult = serde_json::from_value(cap2_r.result.unwrap()).unwrap();
+        assert!(cap2.unchanged);
+        assert!(cap2.png_base64.is_empty());
+
+        // 3. `ai.wait_for_visual_change` arms `SessionRpcOutcome::ArmVisualWait`.
+        let wait_out = dispatch_session_rpc_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"ai.wait_for_visual_change","params":{{"window_id":1,"since_hash":"{}","min_change_ratio":0.05,"timeout_ms":1500}}}}"#,
+                cap1.dhash64
+            ),
+            &mut admin_caps,
+            &mut backend,
+        );
+        assert!(matches!(
+            wait_out,
+            SessionRpcOutcome::ArmVisualWait {
+                window_id: WindowId(1),
+                timeout_ms: 1500,
+                ..
+            }
+        ));
+
+        // 4. Save custom profile + export TOML -> clear -> import -> verify restored.
+        let _ = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":7,"method":"ai.save_profile","params":{"name":"my-saved"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+
+        let exp_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":8,"method":"ai.export_config","params":{"format":"toml"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let exported: ConfigExportResult = serde_json::from_value(exp_r.result.unwrap()).unwrap();
+        assert_eq!(exported.format, ConfigFormat::Toml);
+        assert_eq!(exported.rule_count, 1);
+        assert_eq!(exported.profile_count, 1);
+
+        let _ = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":9,"method":"ai.remove_rule","params":{"id":"agent-web"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let _ = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"ai.delete_profile","params":{"name":"my-saved"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(backend.wm.semantic_rules.len(), 0);
+
+        let imp_r = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "ai.import_config",
+                "params": {
+                    "content": exported.encoded,
+                    "format": "toml",
+                    "replace": true,
+                }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let imported: ConfigImportResult = serde_json::from_value(imp_r.result.unwrap()).unwrap();
+        assert!(imported.replaced);
+        assert_eq!(imported.imported_rules, 1);
+        assert_eq!(imported.imported_profiles, 1);
+        assert_eq!(backend.wm.semantic_rules.len(), 1);
+        assert!(backend.wm.profiles.get("my-saved").is_some());
     }
 }

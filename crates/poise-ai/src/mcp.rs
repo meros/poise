@@ -15,7 +15,7 @@ use crate::events::{AiEvent, EventTopic, JsonRpcNotification};
 use crate::protocol::{
     AiClient, AiClientError, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
     ERR_METHOD_NOT_FOUND, ERR_PARSE, JSONRPC_VERSION, JsonRpcRequest, JsonRpcResponse,
-    WindowCaptureResult,
+    WindowCaptureDiffResult, WindowCaptureResult,
 };
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -24,6 +24,7 @@ pub const RESOURCE_DESKTOP_SNAPSHOT: &str = "poise://desktop/snapshot";
 pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
 pub const RESOURCE_DESKTOP_AUDIT: &str = "poise://desktop/audit";
 pub const RESOURCE_DESKTOP_PROFILES: &str = "poise://desktop/profiles";
+pub const RESOURCE_DESKTOP_RULES: &str = "poise://desktop/rules";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -302,6 +303,11 @@ impl<B: McpBridge> McpServer<B> {
             "poise_list_profiles" => "ai.list_profiles",
             "poise_delete_profile" => "ai.delete_profile",
             "poise_toggle_agent_hud" => "ai.toggle_agent_hud",
+            "poise_add_rule" => "ai.add_rule",
+            "poise_remove_rule" => "ai.remove_rule",
+            "poise_list_rules" => "ai.list_rules",
+            "poise_capture_window_diff" => "ai.capture_window_diff",
+            "poise_wait_for_visual_change" => "ai.wait_for_visual_change",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -324,21 +330,63 @@ impl<B: McpBridge> McpServer<B> {
                         "original_height": cap.original_height,
                         "mime_type": cap.mime_type,
                         "from_frozen_snapshot": cap.from_frozen_snapshot,
+                        "dhash64": cap.dhash64,
+                        "unchanged": cap.unchanged,
                     });
+                    let mut content = Vec::new();
+                    if !cap.unchanged && !cap.png_base64.is_empty() {
+                        content.push(json!({
+                            "type": "image",
+                            "data": cap.png_base64,
+                            "mimeType": cap.mime_type,
+                        }));
+                    }
+                    content.push(json!({
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&meta).unwrap_or_default(),
+                    }));
                     return JsonRpcResponse::ok(
                         id,
                         json!({
-                            "content": [
-                                {
-                                    "type": "image",
-                                    "data": cap.png_base64,
-                                    "mimeType": cap.mime_type,
-                                },
-                                {
-                                    "type": "text",
-                                    "text": serde_json::to_string_pretty(&meta).unwrap_or_default(),
-                                }
-                            ],
+                            "content": content,
+                            "isError": false,
+                        }),
+                    );
+                }
+                if name == "poise_capture_window_diff"
+                    && let Ok(cap) =
+                        serde_json::from_value::<WindowCaptureDiffResult>(result.clone())
+                {
+                    let meta = json!({
+                        "window_id": cap.window_id,
+                        "width": cap.width,
+                        "height": cap.height,
+                        "original_width": cap.original_width,
+                        "original_height": cap.original_height,
+                        "from_frozen_snapshot": cap.from_frozen_snapshot,
+                        "has_previous": cap.has_previous,
+                        "unchanged": cap.unchanged,
+                        "dhash64": cap.dhash64,
+                        "diff": cap.diff,
+                    });
+                    let mut content = Vec::new();
+                    if let (Some(b64), Some(mime)) = (cap.png_base64, cap.mime_type)
+                        && !b64.is_empty()
+                    {
+                        content.push(json!({
+                            "type": "image",
+                            "data": b64,
+                            "mimeType": mime,
+                        }));
+                    }
+                    content.push(json!({
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&meta).unwrap_or_default(),
+                    }));
+                    return JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "content": content,
                             "isError": false,
                         }),
                     );
@@ -376,6 +424,7 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_HISTORY => "poise.get_history",
             RESOURCE_DESKTOP_AUDIT => "ai.audit_log",
             RESOURCE_DESKTOP_PROFILES => "ai.list_profiles",
+            RESOURCE_DESKTOP_RULES => "ai.list_rules",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -418,6 +467,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_HISTORY
                 | RESOURCE_DESKTOP_AUDIT
                 | RESOURCE_DESKTOP_PROFILES
+                | RESOURCE_DESKTOP_RULES
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -446,6 +496,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_HISTORY
                 | RESOURCE_DESKTOP_AUDIT
                 | RESOURCE_DESKTOP_PROFILES
+                | RESOURCE_DESKTOP_RULES
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -525,13 +576,14 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "poise_capture_window",
-            "description": "Capture a window's latest or frozen buffer as PNG without switching workspaces or stealing focus (works for occluded and off-workspace windows).",
+            "description": "Capture a window's latest or frozen buffer as PNG (with perceptual dhash64) without switching workspaces or stealing focus. Pass if_changed_since_hash to omit PNG encoding when unchanged.",
             "inputSchema": {
                 "type": "object",
                 "required": ["window_id"],
                 "properties": {
                     "window_id": { "type": "integer", "description": "Poise WindowId to capture" },
-                    "max_width": { "type": "integer", "description": "Optional aspect-preserving max output width in pixels" }
+                    "max_width": { "type": "integer", "description": "Optional aspect-preserving max output width in pixels" },
+                    "if_changed_since_hash": { "type": "string", "description": "Optional 16-char hex dhash64; when matching the live frame, returns unchanged: true and omits PNG data" }
                 }
             }
         }),
@@ -989,6 +1041,85 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_add_rule",
+            "description": "Register (or update) a semantic window auto-routing & focus-isolation rule (app_id glob + title substring -> assign_workspace, auto_create_agent_workspace, floating, mark, annotation, focus_policy: focus|no_focus|peek).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional unique rule identifier (auto-generated if omitted)" },
+                    "description": { "type": "string", "description": "Optional human-readable description" },
+                    "priority": { "type": "integer", "description": "Rule evaluation priority (higher wins overrides)" },
+                    "matcher": {
+                        "type": "object",
+                        "properties": {
+                            "app_id_glob": { "type": "string", "description": "Pure-Rust * / ? glob pattern matching window app_id" },
+                            "title_contains": { "type": "string", "description": "Substring matching window title" },
+                            "initial_only": { "type": "boolean", "description": "Only match when a window first opens (skip subsequent title/app_id updates)" }
+                        }
+                    },
+                    "action": {
+                        "type": "object",
+                        "properties": {
+                            "assign_workspace": { "type": "string", "description": "Target workspace name (e.g. 'agent:web')" },
+                            "auto_create_agent_workspace": { "type": "boolean", "description": "Automatically create assign_workspace as an offscreen WorkspaceKind::Agent if absent" },
+                            "floating": { "type": "boolean", "description": "Optional floating state override" },
+                            "mark": { "type": "string", "description": "Optional Sway/Poise mark to attach" },
+                            "annotation": { "type": "object", "description": "Optional AgentAnnotation ({ badge, status, owner, tags })" },
+                            "focus_policy": { "type": "string", "enum": ["focus", "no_focus", "peek"], "description": "Focus behavior when routed ('no_focus' and 'peek' never steal human focus)" }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_remove_rule",
+            "description": "Remove an active semantic auto-routing rule by id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Semantic rule id to remove" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_list_rules",
+            "description": "List all active semantic window auto-routing and focus-isolation rules in evaluation order.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "poise_capture_window_diff",
+            "description": "Compare a window's live RGBA8 framebuffer against this session's last captured frame, returning VisualDiff (prev_hash, next_hash, hamming_distance, changed_pixel_ratio, dirty_regions) plus optional PNG.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Poise WindowId to capture and diff" },
+                    "max_width": { "type": "integer", "description": "Optional aspect-preserving max PNG output width in pixels" },
+                    "include_png": { "type": "boolean", "description": "Whether to attach PNG data when pixels changed (default true)" },
+                    "tile_size": { "type": "integer", "description": "Optional tile size in pixels for dirty_regions detection (default 32)" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_wait_for_visual_change",
+            "description": "Zero-polling compositor-native wait trigger that wakes immediately when the target window commits a visually changed buffer, returning updated dhash64, changed_pixel_ratio, and dirty_regions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Poise WindowId to watch" },
+                    "since_hash": { "type": "string", "description": "Optional 16-char hex dhash64 baseline (wakes immediately if live buffer already differs)" },
+                    "min_change_ratio": { "type": "number", "description": "Optional minimum changed_pixel_ratio threshold in [0.0, 1.0]" },
+                    "tile_size": { "type": "integer", "description": "Optional tile size in pixels for dirty_regions detection (default 32)" },
+                    "timeout_ms": { "type": "integer", "description": "Bounded wait timeout in milliseconds (default 5000, max 300000)" }
+                }
+            }
+        }),
     ]
 }
 
@@ -1020,6 +1151,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "description": "Built-in and dynamically saved named desktop context profiles (layout, gaps, window roles, marks, and constraints).",
             "mimeType": "application/json",
         }),
+        json!({
+            "uri": RESOURCE_DESKTOP_RULES,
+            "name": "Poise Semantic Auto-Routing Rules",
+            "description": "Active semantic window auto-routing and focus-isolation rules evaluated when windows open or update.",
+            "mimeType": "application/json",
+        }),
     ]
 }
 
@@ -1041,6 +1178,7 @@ mod tests {
                     Ok(json!({ "total_recorded": 0, "capacity": 1024, "entries": [] }))
                 }
                 "ai.list_profiles" => Ok(json!({ "count": 3, "profiles": [] })),
+                "ai.list_rules" => Ok(json!({ "count": 0, "rules": [] })),
                 "poise.capture_window" => Ok(json!(WindowCaptureResult {
                     window_id: params["window_id"].as_u64().unwrap_or(1),
                     width: 64,
@@ -1050,6 +1188,8 @@ mod tests {
                     mime_type: "image/png".to_string(),
                     png_base64: base64::encode(b"png-bytes"),
                     from_frozen_snapshot: true,
+                    dhash64: "0123456789abcdef".to_string(),
+                    unchanged: false,
                 })),
                 other => Err(format!("unexpected method {other}")),
             }
@@ -1100,14 +1240,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            34
+            39
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            5
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1203,6 +1343,11 @@ mod tests {
             "poise_list_profiles",
             "poise_delete_profile",
             "poise_toggle_agent_hud",
+            "poise_add_rule",
+            "poise_remove_rule",
+            "poise_list_rules",
+            "poise_capture_window_diff",
+            "poise_wait_for_visual_change",
         ] {
             assert!(
                 tool_names.contains(&required),

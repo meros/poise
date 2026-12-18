@@ -9,6 +9,7 @@ pub mod id;
 pub mod layer;
 pub mod layout;
 pub mod profile;
+pub mod rules;
 pub mod solver;
 pub mod state;
 pub mod transaction;
@@ -30,6 +31,10 @@ pub use layer::{
 };
 pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
 pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
+pub use rules::{
+    EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,
+    SemanticRuleEngine, glob_match,
+};
 pub use solver::{
     PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
     solve_spatial_constraints,

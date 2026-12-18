@@ -96,15 +96,24 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - 4 new MCP tools (`poise_send_key`, `poise_type_text`, `poise_click_window`, `poise_scroll_window` — 28 tools total) + `poisectl ai {key, type, click, scroll}` CLI subcommands.
   - Tier 3 E2E isolation & delivery verification (`tier3_v04_m1_scoped_virtual_input_without_stealing_human_focus`) driving real `wl_seat` / `wl_pointer` / `wl_keyboard` Wayland clients to assert exact event delivery on offscreen Agent workspaces, zero synthetic events or focus theft on the Human workspace, capability & cross-sandbox denials in `ai.audit_log`, and end-to-end MCP tool round-trips.
 
-### `v0.4` M2 — Declarative AI Workflow Runner, Named Desktop Context Profiles & Native Liquid Glass Agent Command Deck HUD (`feat/v0.4-ai-workflows-and-hud`)
-- **Status:** Completed (`feat/v0.4-ai-workflows-and-hud`)
+### `v0.4` M2 — Declarative AI Workflow Runner, Named Desktop Context Profiles & Native Liquid Glass Agent Command Deck HUD (`main` `18ee3f8`)
+- **Status:** Shipped
 - **Scope:**
   - Declarative multi-step AI Workflow Runner (`poise-ai/src/workflow.rs`, `ai.run_workflow`, `poisectl ai workflow run <plan.json>`, MCP tool `poise_run_workflow`) with up-front atomic capability & workspace-sandbox pre-flight validation, automatic `WmRollbackToken` / `WmHistory` rollback on runtime error, and structured `WorkflowRunReport` (per-step `Ok | Failed | Skipped` + captured PNG references).
   - Named Desktop Context Profiles (`poise-wm/src/profile.rs`): built-in `"deep-code"`, `"pr-review"`, `"ai-swarm-watch"`, plus dynamic `save_profile`, `apply_profile` (with `dry_run`, Ghost Layout Preview Mode `preview`, and undo checkpoints), `list_profiles`, and `delete_profile` exposed via `POISE_AI_SOCK`, `poisectl ai profile {list, save, apply, delete}`, MCP tools (`poise_save_profile`, `poise_apply_profile`, `poise_list_profiles`, `poise_delete_profile`), and MCP resource `poise://desktop/profiles` (4 resources total).
   - Native linear `F16` Liquid Glass Agent Command Deck HUD (`AgentHudMode` in `poise-input/src/mode.rs`, toggled via `Mod+Shift+A`, `ai.toggle_agent_hud`, `poisectl ai hud`, MCP tool `poise_toggle_agent_hud` — 34 tools total): centered frosted `LiquidGlassRect` deck displaying live zero-copy `CloneNode` thumbnail cards for every active `WorkspaceKind::Agent` and agent-annotated window with live Oklch status halos (`working`, `needs_approval`, `done`, `error`) and interactive keyboard/pointer controls (`Left`/`Right`/`Tab`, `Enter` peek/focus, `u` undo, `Escape` dismiss).
   - Hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/agent_hud_command_deck.png`) + Tier 3 E2E integration test (`tier3_v04_m2_workflows_profiles_and_agent_hud`).
 
-### `v0.4` M3 — Daily-Driver Dogfood Consolidation
+### `v0.4` M3 — Semantic Auto-Routing Rules, Compositor-Native Visual Diff / `dhash64` Triggers & Persistent AI Config (`feat/v0.4-ai-semantic-rules-and-vision`)
+- **Status:** Completed (`feat/v0.4-ai-semantic-rules-and-vision`)
+- **Scope:**
+  - Pure-Rust deterministic `SemanticRuleEngine` (`poise-wm/src/rules.rs`, zero regex/Wayland/GPU deps) with `*`/`?` glob + title substring `RuleMatcher`, `FocusPolicy::{Focus, NoFocus, Peek}`, and `RuleAction` (`assign_workspace`, `auto_create_agent_workspace`, `floating`, `mark`, `annotation`) evaluated atomically on initial Wayland toplevel commit (and optionally on title/app_id updates when `!initial_only`), routing spawned agent GUI apps into sandboxed `WorkspaceKind::Agent` workspaces with zero human focus theft.
+  - Pure-Rust compositor-native perceptual hashing (`compute_dhash64`, `dhash_hamming_distance`) and tile-based RGBA8 visual differ (`diff_rgba_frames` → `VisualDiff { prev_hash, next_hash, hamming_distance, changed_pixel_ratio, dirty_regions }`) in `poise-ai/src/vision.rs` with deterministic unit + `proptest` invariants.
+  - Upgraded `ai.capture_window` returning `dhash64` and supporting `if_changed_since_hash` PNG short-circuiting (`unchanged: true`, omitting PNG payload and MCP image blocks to save bandwidth & Vision-LLM tokens), plus per-session `ai.capture_window_diff` and zero-polling commit-driven `ai.wait_for_visual_change`.
+  - Persistent `AiStateBundle { profiles, rules }` JSON/TOML export & import (`ai.export_config`, `ai.import_config`, `poisectl ai config {export, import}`), `poisectl ai rule {add, remove, list}`, `poisectl ai watch-visual`, 5 new MCP tools (`poise_add_rule`, `poise_remove_rule`, `poise_list_rules`, `poise_capture_window_diff`, `poise_wait_for_visual_change` — 39 tools total), and 5th MCP resource (`poise://desktop/rules`).
+  - Tier 3 E2E integration test (`tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip`) verifying zero-focus-steal auto-routing on real Wayland clients, conditional `dhash64` short-circuiting, zero-polling visual-change wakeups with accurate `dirty_regions`, TOML/JSON config round-trips, and MCP tools/resources.
+
+### `v0.4` M4 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -115,7 +124,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.4` M4 — Vulkan / HDR Linear Compositor Backend
+### `v0.4` M5 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -140,5 +149,6 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 | `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `main` (`d00b956`) | Shipped |
 | `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `main` (`8f98541`) | Shipped |
 | `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `main` (`64ec863`) | Shipped |
-| `v0.4` M2 AI Workflow Runner, Desktop Profiles & Liquid Glass Agent HUD | `feat/v0.4-ai-workflows-and-hud` | Completed (landing into `main`) |
-| `v0.4` M3 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.4` M2 AI Workflow Runner, Desktop Profiles & Liquid Glass Agent HUD | `main` (`18ee3f8`) | Shipped |
+| `v0.4` M3 Semantic Auto-Routing Rules, Visual-Diff Triggers & Config Export/Import | `feat/v0.4-ai-semantic-rules-and-vision` | Completed (landing into `main`) |
+| `v0.4` M4 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

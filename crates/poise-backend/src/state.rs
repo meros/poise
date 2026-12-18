@@ -1,15 +1,17 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
 use calloop::LoopHandle;
-use poise_ai::{AgentSessionRegistry, AiEvent, AuditJournal, EventTopic, translate_wm_event};
+use poise_ai::{
+    AgentSessionRegistry, AiEvent, AuditJournal, EventTopic, RgbaBuffer, translate_wm_event,
+};
 use poise_config::PoiseConfig;
 use poise_input::{
-    CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode, ModeOutcome,
-    Modifiers, PointerButton,
+    AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
+    ModeOutcome, Modifiers, PointerButton,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -317,6 +319,10 @@ pub struct PoiseState {
     pub cursor_status: CursorImageStatus,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
+    /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
+    /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
+    /// atomically without stealing human focus.
+    pub pending_toplevels: HashMap<ObjectId, ToplevelSurface>,
     pub window_foreign_handles: HashMap<WindowId, ForeignToplevelHandle>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
     pub surface_to_id: HashMap<ObjectId, SurfaceId>,
@@ -342,6 +348,11 @@ pub struct PoiseState {
     pub session_registry: AgentSessionRegistry,
     /// Bounded ring-buffer audit journal recording every AI control-plane RPC.
     pub audit_journal: AuditJournal,
+    /// Per-(session_id, window_id) last captured RGBA8 framebuffer used by `ai.capture_window_diff`.
+    pub session_last_frames: BTreeMap<(u64, WindowId), RgbaBuffer>,
+    /// Windows that committed a new buffer since the last AI visual-change notification pass
+    /// (drives zero-polling `ai.wait_for_visual_change` triggers inside the commit loop).
+    pub visually_dirty_windows: BTreeSet<WindowId>,
     pub pending_screenshot_path: Option<PathBuf>,
 }
 
@@ -519,6 +530,7 @@ impl PoiseState {
             cursor_status: CursorImageStatus::default_named(),
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
+            pending_toplevels: HashMap::new(),
             window_foreign_handles: HashMap::new(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),
@@ -539,6 +551,8 @@ impl PoiseState {
             next_ai_event_seq: 1,
             session_registry: AgentSessionRegistry::new(),
             audit_journal: AuditJournal::default(),
+            session_last_frames: BTreeMap::new(),
+            visually_dirty_windows: BTreeSet::new(),
             pending_screenshot_path: None,
         }
     }
@@ -1381,6 +1395,16 @@ impl PoiseState {
                 }
                 WmEvent::AgentHudToggled => {
                     self.mode_stack.toggle_agent_hud();
+                }
+                WmEvent::AgentPeekRequested { workspace } => {
+                    self.mode_stack
+                        .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
+                }
+                WmEvent::WindowClosed { window } => {
+                    let closed_win = *window;
+                    self.session_last_frames
+                        .retain(|&(_, w), _| w != closed_win);
+                    self.visually_dirty_windows.remove(&closed_win);
                 }
                 WmEvent::WorkspaceDestroyed { name, .. } => {
                     if self.mode_stack.peek_workspace() == Some(name.as_str()) {
@@ -2909,33 +2933,74 @@ impl CompositorHandler for PoiseState {
             self.cursor_dirty = true;
         }
 
-        // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
-        // and foreign-toplevel-list updates.
-        if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
-            let (title, app_id, initial_sent) = with_states(surface, |states| {
+        // Materialize pending `xdg_toplevel` surfaces on their initial commit once `title` and
+        // `app_id` are populated, so `SemanticRuleEngine` routes them atomically with zero focus
+        // theft.
+        let mut just_materialized = false;
+        if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
+            let (raw_title, raw_app_id) = with_states(surface, |states| {
                 let guard = states
                     .data_map
                     .get::<XdgToplevelSurfaceData>()
                     .and_then(|d| d.lock().ok());
-                guard.map_or((None, None, true), |g| {
-                    (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
-                })
+                guard.map_or((None, None), |g| (g.title.clone(), g.app_id.clone()))
             });
-            if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-                if let Some(ref t) = title {
-                    handle.send_title(t);
-                }
-                if let Some(ref a) = app_id {
-                    handle.send_app_id(a);
-                }
-                handle.send_done();
+            let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
+            let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
+
+            let (window_id, events) = self.wm.open_window(title.clone(), app_id.clone());
+
+            if let Ok(client) = self.display_handle.get_client(surface.id())
+                && let Ok(creds) = client.get_credentials(&self.display_handle)
+            {
+                self.wm.set_window_pid(window_id, Some(creds.pid));
             }
-            let rule_events = self.wm.update_window_metadata(window_id, title, app_id);
-            if !rule_events.is_empty() {
-                self.process_wm_events(rule_events);
-            }
-            if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
+
+            let foreign = self
+                .foreign_toplevel_list
+                .new_toplevel::<Self>(&title, &app_id);
+            self.window_foreign_handles.insert(window_id, foreign);
+
+            self.reconciler.bind_surface(window_id, sid);
+            self.surface_to_window.insert(surface.id(), window_id);
+            self.window_toplevels.insert(window_id, toplevel);
+            self.process_wm_events(events);
+
+            if let Some(rect) = self.wm.window_rect(window_id) {
                 self.send_toplevel_configure(window_id, rect);
+            }
+            just_materialized = true;
+        }
+
+        // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
+        // visual-change dirty notifications, and foreign-toplevel-list updates.
+        if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+            if !just_materialized {
+                let (title, app_id, initial_sent) = with_states(surface, |states| {
+                    let guard = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .and_then(|d| d.lock().ok());
+                    guard.map_or((None, None, true), |g| {
+                        (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
+                    })
+                });
+                if let Some(handle) = self.window_foreign_handles.get(&window_id) {
+                    if let Some(ref t) = title {
+                        handle.send_title(t);
+                    }
+                    if let Some(ref a) = app_id {
+                        handle.send_app_id(a);
+                    }
+                    handle.send_done();
+                }
+                let rule_events = self.wm.update_window_metadata(window_id, title, app_id);
+                if !rule_events.is_empty() {
+                    self.process_wm_events(rule_events);
+                }
+                if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
+                    self.send_toplevel_configure(window_id, rect);
+                }
             }
             if self
                 .scene
@@ -2948,6 +3013,9 @@ impl CompositorHandler for PoiseState {
                     self.wm.configures.ack_commit(window_id, pending.serial);
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
+                if !buffer_removed {
+                    self.visually_dirty_windows.insert(window_id);
+                }
             }
         }
 
@@ -3200,32 +3268,18 @@ impl XdgShellHandler for PoiseState {
         {
             out.smithay_output.enter(&wl_surface);
         }
-        let sid = self.ensure_surface_id(&wl_surface);
+        let _sid = self.ensure_surface_id(&wl_surface);
         Self::set_surface_preferred_scale(&wl_surface, f64::from(self.focused_output_scale()));
-        let (window_id, events) = self.wm.open_window("Untitled", "unknown");
-
-        // Record client PID for swaypplet workspace task pills.
-        if let Ok(client) = self.display_handle.get_client(wl_surface.id())
-            && let Ok(creds) = client.get_credentials(&self.display_handle)
-        {
-            self.wm.set_window_pid(window_id, Some(creds.pid));
-        }
-
-        let foreign = self
-            .foreign_toplevel_list
-            .new_toplevel::<Self>("Untitled", "unknown");
-        self.window_foreign_handles.insert(window_id, foreign);
-
-        self.reconciler.bind_surface(window_id, sid);
-        self.surface_to_window.insert(wl_surface.id(), window_id);
-        self.window_toplevels.insert(window_id, surface);
-        self.process_wm_events(events);
+        self.pending_toplevels.insert(wl_surface.id(), surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let key = surface.wl_surface().id();
+        self.pending_toplevels.remove(&key);
         if let Some(window_id) = self.surface_to_window.remove(&key) {
             self.window_toplevels.remove(&window_id);
+            self.session_last_frames.retain(|&(_, w), _| w != window_id);
+            self.visually_dirty_windows.remove(&window_id);
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
             }
