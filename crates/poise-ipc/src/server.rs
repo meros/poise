@@ -3,8 +3,8 @@ use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
-    CommandReply, IpcVersion, SubscribeReply, serialize_outputs, serialize_tree,
-    serialize_workspaces,
+    CommandReply, IpcVersion, SubscribeReply, default_inputs, default_seats, serialize_outputs,
+    serialize_tree, serialize_workspaces,
 };
 
 /// Result of routing a single incoming IPC message.
@@ -111,12 +111,36 @@ impl IpcRouter {
                 })
             }
             MessageType::GetBindingModes => {
-                let modes = vec!["default", active_mode_name];
+                let modes = vec!["default", active_mode_name, &wm.active_binding_mode];
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(
                         MessageType::GetBindingModes,
                         serde_json::to_vec(&modes)?,
                     ),
+                    wm_events: Vec::new(),
+                    subscribed_events: Vec::new(),
+                })
+            }
+            MessageType::GetBindingState => {
+                let data = serde_json::to_vec(&json!({ "name": wm.active_binding_mode }))?;
+                Ok(IpcCommandOutcome {
+                    reply: IpcMessage::new(MessageType::GetBindingState, data),
+                    wm_events: Vec::new(),
+                    subscribed_events: Vec::new(),
+                })
+            }
+            MessageType::GetInputs => {
+                let data = serde_json::to_vec(&default_inputs("Swedish"))?;
+                Ok(IpcCommandOutcome {
+                    reply: IpcMessage::new(MessageType::GetInputs, data),
+                    wm_events: Vec::new(),
+                    subscribed_events: Vec::new(),
+                })
+            }
+            MessageType::GetSeats => {
+                let data = serde_json::to_vec(&default_seats(wm, "Swedish"))?;
+                Ok(IpcCommandOutcome {
+                    reply: IpcMessage::new(MessageType::GetSeats, data),
                     wm_events: Vec::new(),
                     subscribed_events: Vec::new(),
                 })
@@ -164,7 +188,7 @@ impl IpcRouter {
                 })
             }
             MessageType::Sync => {
-                let _ = WmCommand::Nop;
+                let _ = WmCommand::Nop(None);
                 let data = serde_json::to_vec(&json!({ "success": true }))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::Sync, data),
@@ -230,6 +254,43 @@ impl IpcRouter {
             WmEvent::OverviewToggled => {
                 let payload = json!({ "change": "overview" }).to_string().into_bytes();
                 Some((EventType::Mode, IpcMessage::event(EventType::Mode, payload)))
+            }
+            WmEvent::BindingModeChanged { mode } => {
+                let payload = json!({ "change": mode, "pango_markup": false })
+                    .to_string()
+                    .into_bytes();
+                Some((EventType::Mode, IpcMessage::event(EventType::Mode, payload)))
+            }
+            WmEvent::NopTriggered { payload: cmd } => {
+                let payload = json!({
+                    "change": "run",
+                    "binding": {
+                        "command": format!("nop {cmd}"),
+                        "event_state_mask": ["Mod4"],
+                        "input_code": 0,
+                        "symbol": "space",
+                        "input_type": "keyboard"
+                    }
+                })
+                .to_string()
+                .into_bytes();
+                Some((
+                    EventType::Binding,
+                    IpcMessage::event(EventType::Binding, payload),
+                ))
+            }
+            WmEvent::OutputAdded(_) | WmEvent::OutputRemoved(_) => {
+                let payload = json!({ "change": "unspecified" }).to_string().into_bytes();
+                Some((
+                    EventType::Output,
+                    IpcMessage::event(EventType::Output, payload),
+                ))
+            }
+            WmEvent::ReloadRequested => {
+                let payload = json!({ "first": false, "payload": "reload" })
+                    .to_string()
+                    .into_bytes();
+                Some((EventType::Tick, IpcMessage::event(EventType::Tick, payload)))
             }
             _ => None,
         }

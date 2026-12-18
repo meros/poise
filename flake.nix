@@ -46,10 +46,13 @@
         pkgs: craneLib:
         let
           xmlFilter = path: _type: builtins.match ".*\\.xml$" path != null;
+          pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
         in
         pkgs.lib.cleanSourceWith {
           src = ./.;
-          filter = path: type: (xmlFilter path type) || (craneLib.filterCargoSources path type);
+          filter =
+            path: type:
+            (xmlFilter path type) || (pngFilter path type) || (craneLib.filterCargoSources path type);
         };
     in
     {
@@ -66,7 +69,7 @@
           commonArgs = {
             inherit src;
             pname = "poise";
-            version = "0.1.0";
+            version = "0.2.0";
             strictDeps = true;
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
@@ -79,10 +82,22 @@
               doCheck = false;
               cargoExtraArgs = "--bin poise --bin poisectl";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+              postInstall = ''
+                mkdir -p $out/share/wayland-sessions
+                cat > $out/share/wayland-sessions/poise.desktop <<'EOF'
+[Desktop Entry]
+Name=Poise
+Comment=Modern Wayland tiling compositor with Liquid Glass
+Exec=poise --drm
+Type=Application
+DesktopNames=sway
+EOF
+              '';
               postFixup = ''
                 wrapProgram $out/bin/poise \
                   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}"
               '';
+              passthru.providedSessions = [ "poise" ];
             }
           );
         in
@@ -117,6 +132,7 @@
             buildInputs = runtimeDeps;
 
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeDeps;
+            __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
           };
         }
       );
@@ -130,7 +146,7 @@
           commonArgs = {
             inherit src;
             pname = "poise";
-            version = "0.1.0";
+            version = "0.2.0";
             strictDeps = true;
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
@@ -143,7 +159,7 @@
           fmt = craneLib.cargoFmt {
             inherit src;
             pname = "poise";
-            version = "0.1.0";
+            version = "0.2.0";
           };
 
           clippy = craneLib.cargoClippy (
@@ -160,6 +176,10 @@
               inherit cargoArtifacts;
               cargoNextestExtraArgs = "--workspace";
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs);
+              __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+              LIBGL_ALWAYS_SOFTWARE = "1";
+              GALLIUM_DRIVER = "llvmpipe";
+              MESA_SHADER_CACHE_DISABLE = "true";
             }
           );
         }

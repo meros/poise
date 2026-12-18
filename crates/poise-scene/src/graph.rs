@@ -5,7 +5,9 @@ use poise_wm::{LayerEffects, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageTracker;
-use crate::surface::{BufferHandle, EffectShape, SurfaceEffectShapeState, SurfaceId, SurfaceStore};
+use crate::surface::{
+    BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceStore,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -102,6 +104,10 @@ pub struct ResolvedNode {
     pub desaturation: f32,
     pub clip: Option<Squircle>,
     pub buffer: Option<BufferHandle>,
+    /// Optional `wp_viewporter` source crop rectangle in buffer pixels.
+    pub src_rect: Option<Rect>,
+    /// Surface-local logical input region (`wl_surface.set_input_region`).
+    pub input_region: InputRegion,
     pub needs_offscreen_clip: bool,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
@@ -351,6 +357,8 @@ impl SceneGraph {
                 desaturation: 0.0,
                 clip: None,
                 buffer: None,
+                src_rect: None,
+                input_region: InputRegion::Infinite,
                 needs_offscreen_clip: false,
                 glass: None,
             });
@@ -380,8 +388,7 @@ impl SceneGraph {
                 ..
             } = ov
             {
-                let (buffer, needs_offscreen, surf_alpha, glass) =
-                    self.resolve_kind_media(kind, *clip, *local_rect, *opacity);
+                let resolved = self.resolve_kind_media(kind, *clip, *local_rect, *opacity);
                 let world_bounds = transform_rect_aabb(*transform, *local_rect);
                 out.push(ResolvedNode {
                     id: *id,
@@ -389,12 +396,14 @@ impl SceneGraph {
                     local_rect: *local_rect,
                     world_transform: *transform,
                     world_bounds,
-                    opacity: (*opacity * surf_alpha).clamp(0.0, 1.0),
+                    opacity: (*opacity * resolved.surf_alpha).clamp(0.0, 1.0),
                     desaturation: 0.0,
                     clip: *clip,
-                    buffer,
-                    needs_offscreen_clip: needs_offscreen,
-                    glass,
+                    buffer: resolved.buffer,
+                    src_rect: resolved.src_rect,
+                    input_region: resolved.input_region,
+                    needs_offscreen_clip: resolved.needs_offscreen,
+                    glass: resolved.glass,
                 });
             }
         }
@@ -421,9 +430,8 @@ impl SceneGraph {
         let desaturation = (parent_desat + node.desaturation).clamp(0.0, 1.0);
 
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
-            let (buffer, needs_offscreen, surf_alpha, glass) =
-                self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
-            let final_opacity = (opacity * surf_alpha).clamp(0.0, 1.0);
+            let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
+            let final_opacity = (opacity * resolved.surf_alpha).clamp(0.0, 1.0);
             if final_opacity > 0.001 {
                 let world_bounds = transform_rect_aabb(world_transform, node.local_rect);
                 out.push(ResolvedNode {
@@ -435,9 +443,11 @@ impl SceneGraph {
                     opacity: final_opacity,
                     desaturation,
                     clip: node.clip,
-                    buffer,
-                    needs_offscreen_clip: needs_offscreen,
-                    glass,
+                    buffer: resolved.buffer,
+                    src_rect: resolved.src_rect,
+                    input_region: resolved.input_region,
+                    needs_offscreen_clip: resolved.needs_offscreen,
+                    glass: resolved.glass,
                 });
             }
         }
@@ -455,7 +465,7 @@ impl SceneGraph {
         clip: Option<Squircle>,
         local_rect: Rect,
         node_opacity: f32,
-    ) -> (Option<BufferHandle>, bool, f32, Option<ResolvedGlass>) {
+    ) -> ResolvedMedia {
         let rounded = clip.is_some_and(|c| !c.is_sharp());
         match kind {
             SceneNodeKind::SurfaceInstance {
@@ -464,40 +474,78 @@ impl SceneGraph {
                 ..
             } => {
                 let src = self.surfaces.get(*surface);
-                let buf = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
+                let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let src_rect = src.and_then(resolve_src_rect);
+                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
-                    self.resolve_surface_glass(s, None, local_rect, node_opacity * alpha)
+                    self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
                 });
-                (buf, rounded && multi_sub, alpha, glass)
+                ResolvedMedia {
+                    buffer,
+                    src_rect,
+                    input_region,
+                    needs_offscreen: rounded && multi_sub,
+                    surf_alpha,
+                    glass,
+                }
             }
             SceneNodeKind::LayerSurface { surface, namespace } => {
                 let src = self.surfaces.get(*surface);
-                let buf = src.and_then(|s| s.effective_buffer(false));
+                let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let src_rect = src.and_then(resolve_src_rect);
+                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(
                         s,
                         Some(namespace.as_str()),
                         local_rect,
-                        node_opacity * alpha,
+                        node_opacity * surf_alpha,
                     )
                 });
-                (buf, rounded && multi_sub, alpha, glass)
+                ResolvedMedia {
+                    buffer,
+                    src_rect,
+                    input_region,
+                    needs_offscreen: rounded && multi_sub,
+                    surf_alpha,
+                    glass,
+                }
             }
             SceneNodeKind::CloneNode { source, .. } => {
                 let src = self.surfaces.get(*source);
-                let buf = src.and_then(|s| s.effective_buffer(false));
+                let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                (buf, rounded && multi_sub, alpha, None)
+                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let src_rect = src.and_then(resolve_src_rect);
+                ResolvedMedia {
+                    buffer,
+                    src_rect,
+                    input_region: InputRegion::Infinite,
+                    needs_offscreen: rounded && multi_sub,
+                    surf_alpha,
+                    glass: None,
+                }
             }
-            SceneNodeKind::Group { offscreen_required } => {
-                (None, *offscreen_required || rounded, 1.0, None)
-            }
-            _ => (None, false, 1.0, None),
+            SceneNodeKind::Group { offscreen_required } => ResolvedMedia {
+                buffer: None,
+                src_rect: None,
+                input_region: InputRegion::Infinite,
+                needs_offscreen: *offscreen_required || rounded,
+                surf_alpha: 1.0,
+                glass: None,
+            },
+            _ => ResolvedMedia {
+                buffer: None,
+                src_rect: None,
+                input_region: InputRegion::Infinite,
+                needs_offscreen: false,
+                surf_alpha: 1.0,
+                glass: None,
+            },
         }
     }
 
@@ -541,6 +589,27 @@ impl SceneGraph {
             effective_alpha,
         })
     }
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedMedia {
+    buffer: Option<BufferHandle>,
+    src_rect: Option<Rect>,
+    input_region: InputRegion,
+    needs_offscreen: bool,
+    surf_alpha: f32,
+    glass: Option<ResolvedGlass>,
+}
+
+fn resolve_src_rect(src: &crate::surface::SurfaceSource) -> Option<Rect> {
+    let vp = src.viewport_src?;
+    let scale = src.buffer_scale.max(1) as f32;
+    Some(Rect::new(
+        vp.x * scale,
+        vp.y * scale,
+        vp.w * scale,
+        vp.h * scale,
+    ))
 }
 
 #[must_use]

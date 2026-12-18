@@ -59,6 +59,12 @@ pub struct LayerEffects {
     pub fill_color: String,
     /// Authoritative fill alpha (`< 0.0` means inherit the surface's own alpha).
     pub fill_alpha: f32,
+    /// Chroma fill-key colour painted by glass cards (`#32302f` in swaypplet).
+    pub fill_key: String,
+    /// Expected fill-key alpha painted by glass cards (`0.50` in swaypplet).
+    pub fill_key_alpha: f32,
+    /// Tolerance for fill-key matching (`~1/255`).
+    pub fill_key_tolerance: f32,
 }
 
 impl Default for LayerEffects {
@@ -89,6 +95,9 @@ impl Default for LayerEffects {
             mask_threshold: 0.25,
             fill_color: "none".to_string(),
             fill_alpha: -1.0,
+            fill_key: "#32302f".to_string(),
+            fill_key_alpha: 0.5,
+            fill_key_tolerance: 0.004,
         }
     }
 }
@@ -146,6 +155,18 @@ impl LayerEffects {
                     } else {
                         return Err(format!("invalid liquid_glass_fill_color `{s}`"));
                     }
+                }
+                "liquid_glass_fill_key" => {
+                    let s = val.ok_or_else(|| "missing liquid_glass_fill_key value".to_string())?;
+                    if s == "none" || is_valid_hex_rgb(s) {
+                        next.fill_key = s.to_string();
+                    } else {
+                        return Err(format!("invalid liquid_glass_fill_key `{s}`"));
+                    }
+                }
+                "liquid_glass_fill_key_alpha" => next.fill_key_alpha = parse_f32(key, val)?,
+                "liquid_glass_fill_key_tolerance" => {
+                    next.fill_key_tolerance = parse_f32(key, val)?.max(0.0);
                 }
                 // Accept shadow / blur_xray directives cleanly without breaking the block.
                 "shadows" | "blur_xray" => {

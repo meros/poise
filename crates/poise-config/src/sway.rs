@@ -1,0 +1,607 @@
+//! Sway / SwayFX configuration file parser (`~/.config/sway/config`).
+//!
+//! Lets users dogfood Poise directly with their existing Sway/SwayFX config:
+//! `bindsym`, `bindswitch`, `mode { ... }`, `input { ... }`, `output { bg ... }`,
+//! `gaps`, `corner_radius`, `for_window`, `workspace ... output ...`, `layer_effects { ... }`,
+//! `exec` / `exec_always`, and `client.focused` colors.
+
+use std::path::PathBuf;
+
+use poise_input::{InputAction, Keybinding, Modifiers, SwitchBinding};
+use poise_math::Srgba;
+use poise_wm::{LayerEffects, WindowRule, parse_sway_commands};
+
+use crate::{AccelProfile, PoiseConfig};
+
+enum BlockKind {
+    Mode(String),
+    Input(String),
+    Output(String),
+    LayerEffects(String),
+    Ignored,
+}
+
+/// Parse a Sway/SwayFX configuration string into a `PoiseConfig`.
+pub fn parse_sway_config(src: &str) -> PoiseConfig {
+    let mut cfg = PoiseConfig::default();
+    let mut custom_bindings: Vec<Keybinding> = Vec::new();
+    let mut switch_bindings: Vec<SwitchBinding> = Vec::new();
+    let mut block: Option<BlockKind> = None;
+    let mut layer_fx_buf = String::new();
+
+    for raw_line in src.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // Handle closing brace of a block.
+        if line == "}" {
+            if let Some(BlockKind::LayerEffects(ns)) = block.take() {
+                let entry = cfg.layer_effects.entry(ns).or_default();
+                let _ = entry.apply_directives(&layer_fx_buf);
+                layer_fx_buf.clear();
+            } else {
+                block = None;
+            }
+            continue;
+        }
+
+        // Inside a block?
+        if let Some(active) = &block {
+            match active {
+                BlockKind::Mode(mode_name) => {
+                    if let Some(b) = parse_bindsym(line, mode_name) {
+                        custom_bindings.push(b);
+                    }
+                }
+                BlockKind::Input(selector) => {
+                    apply_input_directive(&mut cfg, selector, line);
+                }
+                BlockKind::Output(_selector) => {
+                    apply_output_directive(&mut cfg, line);
+                }
+                BlockKind::LayerEffects(_) => {
+                    layer_fx_buf.push_str(line);
+                    if !line.ends_with(';') {
+                        layer_fx_buf.push(';');
+                    }
+                    layer_fx_buf.push(' ');
+                }
+                BlockKind::Ignored => {}
+            }
+            continue;
+        }
+
+        // Opening a block (`{` at end of line)?
+        if let Some(header) = line.strip_suffix('{').map(str::trim) {
+            let tokens = split_tokens(header);
+            match tokens.first().map(String::as_str) {
+                Some("mode") => {
+                    let name = tokens.get(1).cloned().unwrap_or_else(|| "default".into());
+                    block = Some(BlockKind::Mode(name));
+                }
+                Some("input") => {
+                    let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
+                    block = Some(BlockKind::Input(sel));
+                }
+                Some("output") => {
+                    let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
+                    block = Some(BlockKind::Output(sel));
+                }
+                Some("layer_effects") => {
+                    let ns = tokens.get(1).cloned().unwrap_or_default();
+                    layer_fx_buf.clear();
+                    block = Some(BlockKind::LayerEffects(ns));
+                }
+                _ => {
+                    block = Some(BlockKind::Ignored);
+                }
+            }
+            continue;
+        }
+
+        // Single-line top-level directives.
+        if let Some(b) = parse_bindsym(line, "default") {
+            custom_bindings.push(b);
+            continue;
+        }
+        if let Some(sb) = parse_bindswitch(line) {
+            switch_bindings.push(sb);
+            continue;
+        }
+
+        let tokens = split_tokens(line);
+        let Some(head) = tokens.first().map(String::as_str) else {
+            continue;
+        };
+        match head {
+            "gaps" => match (
+                tokens.get(1).map(String::as_str),
+                tokens.get(2).and_then(|v| v.parse::<f32>().ok()),
+            ) {
+                (Some("inner"), Some(v)) => cfg.layout.inner_gap = v.max(0.0),
+                (Some("outer"), Some(v)) => cfg.layout.outer_gap = v.max(0.0),
+                _ => {}
+            },
+            "corner_radius" => {
+                if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                    cfg.appearance.corner_radius = r.max(0.0);
+                }
+            }
+            "default_border" => {
+                if tokens.get(1).map(String::as_str) == Some("none") {
+                    cfg.appearance.border_width = 0.0;
+                } else if let Some(w) = tokens.get(2).and_then(|v| v.parse::<f32>().ok()) {
+                    cfg.appearance.border_width = w.max(0.0);
+                }
+            }
+            "focus_follows_mouse" => {
+                cfg.focus_follows_mouse = tokens.get(1).map(String::as_str) != Some("no");
+            }
+            "focus_on_window_activation" => {
+                cfg.focus_on_window_activation =
+                    matches!(tokens.get(1).map(String::as_str), Some("focus" | "smart"));
+            }
+            "animation_duration_ms" => {
+                if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                    cfg.appearance.animate_layout = ms > 0.0;
+                }
+            }
+            "client.focused" => {
+                if let Some(hex) = tokens.get(1)
+                    && let Some(c) = parse_hex_rgba(hex)
+                {
+                    cfg.appearance.focused_border = c.to_linear().to_oklab().to_oklch();
+                }
+            }
+            "client.unfocused" | "client.focused_inactive" => {
+                if let Some(hex) = tokens.get(4).or_else(|| tokens.get(1))
+                    && let Some(c) = parse_hex_rgba(hex)
+                {
+                    cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
+                }
+            }
+            "workspace" => {
+                if tokens.len() >= 4 && tokens[2] == "output" {
+                    cfg.workspace_outputs
+                        .insert(tokens[1].clone(), tokens[3].clone());
+                }
+            }
+            "for_window" => {
+                if let Some(rule) = parse_for_window(line) {
+                    cfg.window_rules.push(rule);
+                }
+            }
+            "layer_effects" => {
+                if tokens.len() >= 3 {
+                    let ns = tokens[1].clone();
+                    let directives = tokens[2..].join(" ");
+                    let entry = cfg
+                        .layer_effects
+                        .entry(ns)
+                        .or_insert_with(LayerEffects::default);
+                    let _ = entry.apply_directives(&directives);
+                }
+            }
+            "exec" => {
+                let arg = strip_exec_prefix(line, "exec");
+                if !arg.is_empty() {
+                    cfg.startup_exec.push(arg);
+                }
+            }
+            "exec_always" => {
+                let arg = strip_exec_prefix(line, "exec_always");
+                if !arg.is_empty() {
+                    cfg.startup_exec_always.push(arg);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !custom_bindings.is_empty() {
+        cfg.custom_keybindings = custom_bindings;
+    }
+    cfg.switch_bindings = switch_bindings;
+    cfg
+}
+
+fn strip_exec_prefix(line: &str, keyword: &str) -> String {
+    let rest = line.strip_prefix(keyword).unwrap_or(line).trim();
+    let rest = rest.strip_prefix("--no-startup-id").map_or(rest, str::trim);
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        rest[1..rest.len() - 1].to_string()
+    } else {
+        rest.to_string()
+    }
+}
+
+fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
+    let rest = line.strip_prefix("bindsym")?.trim();
+    let mut on_release = false;
+    let mut no_repeat = false;
+    let mut locked = false;
+
+    let mut cursor = rest;
+    loop {
+        if let Some(r) = cursor.strip_prefix("--release") {
+            on_release = true;
+            cursor = r.trim_start();
+        } else if let Some(r) = cursor.strip_prefix("--no-repeat") {
+            no_repeat = true;
+            cursor = r.trim_start();
+        } else if let Some(r) = cursor.strip_prefix("--locked") {
+            locked = true;
+            cursor = r.trim_start();
+        } else if let Some(r) = cursor.strip_prefix("--to-code") {
+            cursor = r.trim_start();
+        } else {
+            break;
+        }
+    }
+
+    let (combo, cmd_str) = cursor.split_once(char::is_whitespace)?;
+    let cmd_str = cmd_str.trim();
+    if cmd_str.is_empty() {
+        return None;
+    }
+
+    let (modifiers, key) = parse_key_combo(combo)?;
+    let action = match parse_sway_commands(cmd_str) {
+        Ok(mut cmds) if cmds.len() == 1 => {
+            let single = cmds.remove(0);
+            match single {
+                poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
+                poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
+                poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
+                other => InputAction::Wm(other),
+            }
+        }
+        Ok(cmds) => InputAction::WmSequence {
+            commands: cmds,
+            raw_command: cmd_str.to_string(),
+        },
+        Err(_) => return None,
+    };
+
+    Some(Keybinding {
+        mode: mode.to_string(),
+        modifiers,
+        key,
+        on_release,
+        no_repeat,
+        locked,
+        raw_command: cmd_str.to_string(),
+        action,
+    })
+}
+
+fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
+    let rest = line.strip_prefix("bindswitch")?.trim();
+    let mut locked = false;
+    let mut cursor = rest;
+    while let Some(r) = cursor.strip_prefix("--locked") {
+        locked = true;
+        cursor = r.trim_start();
+    }
+    let (trigger, cmd_str) = cursor.split_once(char::is_whitespace)?;
+    let commands = parse_sway_commands(cmd_str.trim()).ok()?;
+    Some(SwitchBinding {
+        trigger: trigger.to_string(),
+        locked,
+        commands,
+    })
+}
+
+fn parse_key_combo(combo: &str) -> Option<(Modifiers, String)> {
+    let mut mods = Modifiers::NONE;
+    let mut key: Option<String> = None;
+    for part in combo.split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "mod4" | "super" | "logo" => mods.super_key = true,
+            "mod1" | "alt" => mods.alt = true,
+            "ctrl" | "control" => mods.ctrl = true,
+            "shift" => mods.shift = true,
+            other if !other.is_empty() => key = Some(other.to_string()),
+            _ => {}
+        }
+    }
+    Some((mods, key?))
+}
+
+fn apply_input_directive(cfg: &mut PoiseConfig, selector: &str, line: &str) {
+    let tokens = split_tokens(line);
+    let Some(key) = tokens.first().map(String::as_str) else {
+        return;
+    };
+    let val = tokens.get(1).map(String::as_str);
+    let is_touchpad = selector.contains("touchpad");
+
+    match key {
+        "xkb_layout" => {
+            if let Some(v) = val {
+                cfg.input.xkb_layout = v.to_string();
+            }
+        }
+        "xkb_variant" => {
+            cfg.input.xkb_variant = val.map(ToOwned::to_owned);
+        }
+        "xkb_options" => {
+            cfg.input.xkb_options = val.map(ToOwned::to_owned);
+        }
+        "xkb_numlock" => {
+            cfg.input.xkb_numlock = matches!(val, Some("enabled" | "on" | "true"));
+        }
+        "repeat_delay" => {
+            if let Some(v) = val.and_then(|s| s.parse::<i32>().ok()) {
+                cfg.input.repeat_delay = v.max(50);
+            }
+        }
+        "repeat_rate" => {
+            if let Some(v) = val.and_then(|s| s.parse::<i32>().ok()) {
+                cfg.input.repeat_rate = v.max(1);
+            }
+        }
+        "natural_scroll" => {
+            let enabled = matches!(val, Some("enabled" | "on" | "true"));
+            if is_touchpad {
+                cfg.input.touchpad.natural_scroll = enabled;
+            } else {
+                cfg.input.pointer.natural_scroll = enabled;
+            }
+        }
+        "accel_profile" => {
+            let prof = match val {
+                Some("flat") => AccelProfile::Flat,
+                _ => AccelProfile::Adaptive,
+            };
+            if is_touchpad {
+                cfg.input.touchpad.accel_profile = prof;
+            } else {
+                cfg.input.pointer.accel_profile = prof;
+            }
+        }
+        "pointer_accel" => {
+            if let Some(v) = val.and_then(|s| s.parse::<f64>().ok()) {
+                if is_touchpad {
+                    cfg.input.touchpad.pointer_accel = v.clamp(-1.0, 1.0);
+                } else {
+                    cfg.input.pointer.pointer_accel = v.clamp(-1.0, 1.0);
+                }
+            }
+        }
+        "dwt" => {
+            cfg.input.touchpad.dwt = matches!(val, Some("enabled" | "on" | "true"));
+        }
+        "tap" => {
+            cfg.input.touchpad.tap = matches!(val, Some("enabled" | "on" | "true"));
+        }
+        "middle_emulation" => {
+            cfg.input.touchpad.middle_emulation = matches!(val, Some("enabled" | "on" | "true"));
+        }
+        "click_method" => {
+            if let Some(v) = val {
+                cfg.input.touchpad.click_method = v.to_string();
+            }
+        }
+        "scroll_factor" => {
+            if let Some(v) = val.and_then(|s| s.parse::<f64>().ok()) {
+                cfg.input.touchpad.scroll_factor = v.max(0.05);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_output_directive(cfg: &mut PoiseConfig, line: &str) {
+    let tokens = split_tokens(line);
+    if tokens.first().map(String::as_str) == Some("bg") && tokens.len() >= 3 {
+        cfg.wallpaper.path = Some(PathBuf::from(&tokens[1]));
+        cfg.wallpaper.mode = tokens[2].clone();
+    }
+}
+
+fn parse_for_window(line: &str) -> Option<WindowRule> {
+    let start = line.find('[')?;
+    let end = line[start..].find(']')? + start;
+    let crit_body = &line[start + 1..end];
+    let actions_body = line[end + 1..].trim();
+
+    let mut rule = WindowRule::default();
+    for tok in split_tokens(crit_body) {
+        if let Some((k, v)) = tok.split_once('=') {
+            let v = v.trim_matches('"').trim_matches('\'');
+            match k {
+                "app_id" => rule.app_id = Some(v.to_string()),
+                "title" => rule.title = Some(v.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    for seg in actions_body.split(',') {
+        let toks = split_tokens(seg.trim());
+        match toks.first().map(String::as_str) {
+            Some("floating") => {
+                rule.floating = Some(toks.get(1).map(String::as_str) != Some("disable"));
+            }
+            Some("sticky") => {
+                rule.sticky = Some(toks.get(1).map(String::as_str) != Some("disable"));
+            }
+            Some("border") => {
+                rule.border_none = Some(toks.get(1).map(String::as_str) == Some("none"));
+            }
+            Some("title_format") => {
+                if let Some(fmt) = toks.get(1) {
+                    rule.title_format = Some(fmt.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (rule.app_id.is_some() || rule.title.is_some()).then_some(rule)
+}
+
+fn parse_hex_rgba(s: &str) -> Option<Srgba> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let a = if hex.len() == 8 {
+        u8::from_str_radix(&hex[6..8], 16).ok()?
+    } else {
+        255
+    };
+    Some(Srgba::from_u8(r, g, b, a))
+}
+
+fn split_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_tok = false;
+    for ch in input.chars() {
+        match ch {
+            '"' | '\'' => match quote {
+                Some(q) if q == ch => {
+                    quote = None;
+                    has_tok = true;
+                }
+                None => {
+                    quote = Some(ch);
+                    has_tok = true;
+                }
+                _ => {
+                    cur.push(ch);
+                    has_tok = true;
+                }
+            },
+            c if c.is_whitespace() && quote.is_none() => {
+                if has_tok {
+                    tokens.push(std::mem::take(&mut cur));
+                    has_tok = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_tok = true;
+            }
+        }
+    }
+    if has_tok {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_swayfx_swaypplet_config_subset() {
+        let sample = r#"
+gaps inner 4
+gaps outer 0
+corner_radius 14
+default_border pixel 1
+focus_follows_mouse yes
+client.focused #689d6a99 #689d6a59 #ebdbb2 #689d6a #689d6a
+bindsym --no-repeat Mod4+Tab exec swaypplet-jump step
+bindsym Mod4+space nop swaypplet toggle
+bindsym Mod4+3 workspace number 17:w3
+bindsym --locked Mod4+Shift+o exec 'swaymsg "output * power on"'
+bindswitch --locked lid:on exec 'swaymsg -q "output * power off"; loginctl lock-session'
+input "type:keyboard" {
+  xkb_layout se
+  xkb_numlock enabled
+  repeat_delay 200
+  repeat_rate 40
+}
+input "type:touchpad" {
+  accel_profile flat
+  natural_scroll enabled
+  pointer_accel 0.2
+  scroll_factor 0.25
+  tap disabled
+}
+output "*" {
+  bg /home/meros/Pictures/wallpapers/beach-waves-4k.jpg fill
+}
+mode "swaypplet-jump" {
+  bindsym Escape mode default; exec swaypplet-jump cancel
+}
+for_window [app_id="pwvucontrol"] floating enable
+for_window [title="Picture in picture"] floating enable, sticky enable, border none
+workspace "33:wp" output "eDP-1"
+layer_effects "swaypplet-bar" {
+  liquid_glass enable;
+  liquid_glass_bezel 18;
+  liquid_glass_surface droplet;
+  liquid_glass_fill_key #32302f;
+  liquid_glass_fill_key_alpha 0.500000;
+  corner_radius 19;
+}
+"#;
+        let cfg = parse_sway_config(sample);
+        assert_eq!(cfg.layout.inner_gap, 4.0);
+        assert_eq!(cfg.appearance.corner_radius, 14.0);
+        assert_eq!(cfg.appearance.border_width, 1.0);
+        assert_eq!(cfg.input.xkb_layout, "se");
+        assert_eq!(cfg.input.repeat_delay, 200);
+        assert_eq!(cfg.input.repeat_rate, 40);
+        assert!(cfg.input.touchpad.natural_scroll);
+        assert_eq!(cfg.input.touchpad.accel_profile, AccelProfile::Flat);
+        assert!(!cfg.input.touchpad.tap);
+        assert_eq!(
+            cfg.wallpaper.path.as_deref(),
+            Some(std::path::Path::new(
+                "/home/meros/Pictures/wallpapers/beach-waves-4k.jpg"
+            ))
+        );
+        assert_eq!(cfg.window_rules.len(), 2);
+        assert_eq!(cfg.switch_bindings.len(), 1);
+        assert_eq!(
+            cfg.workspace_outputs.get("33:wp").map(String::as_str),
+            Some("eDP-1")
+        );
+        let bar_fx = cfg.layer_effects.get("swaypplet-bar").expect("bar glass");
+        assert!(bar_fx.liquid_glass);
+        assert_eq!(bar_fx.bezel, 18.0);
+        assert_eq!(bar_fx.corner_radius, 19.0);
+        assert_eq!(bar_fx.fill_key, "#32302f");
+
+        let keymap = cfg.build_keymap();
+        assert!(
+            keymap
+                .lookup_full(
+                    "swaypplet-jump",
+                    Modifiers::NONE,
+                    "escape",
+                    true,
+                    false,
+                    false
+                )
+                .is_some()
+        );
+        assert!(
+            keymap
+                .lookup_full("default", Modifiers::SUPER, "space", true, false, false)
+                .is_some()
+        );
+        assert!(
+            keymap
+                .lookup_full("default", Modifiers::SUPER_SHIFT, "o", true, false, true)
+                .is_some()
+        );
+    }
+}

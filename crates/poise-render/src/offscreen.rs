@@ -1,0 +1,645 @@
+//! Headless offscreen GLES3 renderer (Mesa `llvmpipe` / surfaceless EGL) backed by Poise's
+//! linear `F16` Dual-Kawase `GlesRenderBackend` and `RgbaFrame` PNG readback.
+
+use std::collections::HashMap;
+use std::ffi::CStr;
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::egl::native::EGLSurfacelessDisplay;
+use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
+use smithay::backend::renderer::{Bind, ImportMem, Offscreen};
+use smithay::utils::{Buffer as BufferCoord, Size};
+use tracing::info;
+
+use crate::backend::{FrameStats, RenderError};
+use crate::gles::{GlesRenderBackend, ImportedTexture};
+use crate::graph::RenderGraph;
+use crate::png::RgbaFrame;
+
+/// Offscreen GLES3 compositor renderer backed by Mesa `llvmpipe` (or EGL surfaceless fallback).
+///
+/// Supports both dynamic target resizing with an internal texture cache (for Tier 2 golden-frame
+/// tests and Tier 3 headless PNG capture) and caller-managed texture maps (`render_rgba`).
+pub struct OffscreenGlesRenderer {
+    pub renderer: GlesRenderer,
+    pub backend: GlesRenderBackend,
+    target_tex: Option<(Size<i32, BufferCoord>, GlesTexture)>,
+    textures: HashMap<u64, ImportedTexture>,
+    gl_renderer_name: String,
+    gl_version_name: String,
+}
+
+impl OffscreenGlesRenderer {
+    /// Initialize a deterministic software (`llvmpipe`) offscreen GLES3 renderer with dynamic
+    /// target sizing.
+    pub fn new_software() -> Result<Self, RenderError> {
+        let display = create_software_egl_display()?;
+        Self::from_display(display, None)
+    }
+
+    /// Initialize a deterministic software (`llvmpipe`) offscreen GLES3 renderer with an initial
+    /// pre-allocated target size.
+    pub fn new_software_sized(width: u32, height: u32) -> Result<Self, RenderError> {
+        let display = create_software_egl_display()?;
+        Self::from_display(display, Some((width, height)))
+    }
+
+    /// Initialize an offscreen GLES3 renderer preferring hardware EGL device when available,
+    /// falling back to software `llvmpipe` / surfaceless EGL.
+    pub fn new_auto() -> Result<Self, RenderError> {
+        let display = create_auto_egl_display()?;
+        Self::from_display(display, None)
+    }
+
+    /// Initialize an offscreen GLES3 renderer preferring hardware EGL with an initial target size.
+    pub fn new_auto_sized(width: u32, height: u32) -> Result<Self, RenderError> {
+        let display = create_auto_egl_display()?;
+        Self::from_display(display, Some((width, height)))
+    }
+
+    /// Alias for [`Self::new_auto`] matching headless harness naming.
+    pub fn new_headless() -> Result<Self, RenderError> {
+        Self::new_auto()
+    }
+
+    fn from_display(
+        display: EGLDisplay,
+        initial_size: Option<(u32, u32)>,
+    ) -> Result<Self, RenderError> {
+        let context = EGLContext::new(&display)
+            .map_err(|e| RenderError::Backend(format!("EGLContext::new failed: {e}")))?;
+        // SAFETY: `context` is freshly created from our headless `EGLDisplay` and uniquely owned
+        // by this `GlesRenderer`.
+        let mut renderer = unsafe { GlesRenderer::new(context) }
+            .map_err(|e| RenderError::Backend(format!("GlesRenderer::new failed: {e}")))?;
+
+        let (gl_renderer_name, gl_version_name) = renderer
+            .with_context(|gl| {
+                // SAFETY: GL context is current inside `with_context`.
+                unsafe {
+                    let r_ptr = gl.GetString(ffi::RENDERER);
+                    let v_ptr = gl.GetString(ffi::VERSION);
+                    let r = if r_ptr.is_null() {
+                        "unknown".to_string()
+                    } else {
+                        CStr::from_ptr(r_ptr.cast()).to_string_lossy().into_owned()
+                    };
+                    let v = if v_ptr.is_null() {
+                        "unknown".to_string()
+                    } else {
+                        CStr::from_ptr(v_ptr.cast()).to_string_lossy().into_owned()
+                    };
+                    (r, v)
+                }
+            })
+            .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
+
+        info!(
+            gl_renderer = %gl_renderer_name,
+            gl_version = %gl_version_name,
+            "initialized offscreen headless GLES3 renderer"
+        );
+
+        let target_tex = if let Some((w, h)) = initial_size {
+            let size = Size::<i32, BufferCoord>::from((w.max(1) as i32, h.max(1) as i32));
+            let tex: GlesTexture = renderer
+                .create_buffer(Fourcc::Abgr8888, size)
+                .map_err(|e| {
+                    RenderError::Backend(format!("create offscreen target failed: {e}"))
+                })?;
+            Some((size, tex))
+        } else {
+            None
+        };
+
+        Ok(Self {
+            renderer,
+            backend: GlesRenderBackend::new(),
+            target_tex,
+            textures: HashMap::new(),
+            gl_renderer_name,
+            gl_version_name,
+        })
+    }
+
+    #[must_use]
+    pub fn gl_renderer_name(&self) -> &str {
+        &self.gl_renderer_name
+    }
+
+    #[must_use]
+    pub fn gl_version_name(&self) -> &str {
+        &self.gl_version_name
+    }
+
+    /// Upload an RGBA8 pixel buffer into the internal texture cache keyed by `buffer_id`.
+    ///
+    /// Opacity is respected per draw op from `BufferHandle::opaque`.
+    pub fn import_rgba(
+        &mut self,
+        buffer_id: u64,
+        width: u32,
+        height: u32,
+        rgba_bytes: &[u8],
+    ) -> Result<(), RenderError> {
+        let tex = self.import_texture(rgba_bytes, width, height, false)?;
+        self.textures.insert(buffer_id, tex);
+        Ok(())
+    }
+
+    /// Upload an RGBA8 pixel buffer and return a standalone 2D `ImportedTexture`.
+    pub fn import_texture(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        opaque: bool,
+    ) -> Result<ImportedTexture, RenderError> {
+        let tex = self
+            .renderer
+            .import_memory(
+                rgba,
+                Fourcc::Abgr8888,
+                Size::from((width as i32, height as i32)),
+                false,
+            )
+            .map_err(|e| RenderError::Backend(format!("import_memory failed: {e}")))?;
+        Ok(ImportedTexture::from_2d(tex, opaque))
+    }
+
+    pub fn remove_texture(&mut self, buffer_id: u64) {
+        self.textures.remove(&buffer_id);
+    }
+
+    pub fn clear_textures(&mut self) {
+        self.textures.clear();
+    }
+
+    fn ensure_target(&mut self, width: u32, height: u32) -> Result<&mut GlesTexture, RenderError> {
+        let want = Size::<i32, BufferCoord>::from((width.max(1) as i32, height.max(1) as i32));
+        let recreate = self.target_tex.as_ref().is_none_or(|(sz, _)| *sz != want);
+        if recreate {
+            let tex: GlesTexture = self
+                .renderer
+                .create_buffer(Fourcc::Abgr8888, want)
+                .map_err(|e| {
+                    RenderError::Backend(format!("create offscreen target failed: {e}"))
+                })?;
+            self.target_tex = Some((want, tex));
+        }
+        Ok(&mut self.target_tex.as_mut().expect("target_tex allocated").1)
+    }
+
+    /// Render `graph` using the internal texture cache and return `(RgbaFrame, FrameStats)`.
+    pub fn render_graph(
+        &mut self,
+        graph: &RenderGraph,
+    ) -> Result<(RgbaFrame, FrameStats), RenderError> {
+        let w = graph.output_rect.w.round().max(1.0) as u32;
+        let h = graph.output_rect.h.round().max(1.0) as u32;
+        self.ensure_target(w, h)?;
+        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
+        let mut target = self
+            .renderer
+            .bind(target_tex)
+            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let (stats, pixels) = self.backend.render_into_frame_with_readback(
+            &mut self.renderer,
+            &mut target,
+            graph,
+            &self.textures,
+        )?;
+        let frame = RgbaFrame::from_rgba(w, h, pixels)
+            .map_err(|e| RenderError::Backend(format!("rgba readback size mismatch: {e}")))?;
+        Ok((frame, stats))
+    }
+
+    /// Render `graph` with an external texture map and return `(FrameStats, RgbaFrame)`.
+    pub fn render_rgba(
+        &mut self,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
+        let w = graph.output_rect.w.round().max(1.0) as u32;
+        let h = graph.output_rect.h.round().max(1.0) as u32;
+        self.ensure_target(w, h)?;
+        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
+        let mut target = self
+            .renderer
+            .bind(target_tex)
+            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let (stats, pixels) = self.backend.render_into_frame_with_readback(
+            &mut self.renderer,
+            &mut target,
+            graph,
+            textures,
+        )?;
+        let frame = RgbaFrame::from_rgba(w, h, pixels)
+            .map_err(|e| RenderError::Backend(format!("rgba readback size mismatch: {e}")))?;
+        Ok((stats, frame))
+    }
+}
+
+fn create_software_egl_display() -> Result<EGLDisplay, RenderError> {
+    if let Ok(devices) = EGLDevice::enumerate() {
+        for dev in devices {
+            if dev.is_software()
+                && let Ok(disp) = unsafe { EGLDisplay::new(dev) }
+            {
+                return Ok(disp);
+            }
+        }
+    }
+    unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+        .map_err(|e| RenderError::Backend(format!("software EGLDisplay init failed: {e}")))
+}
+
+fn create_auto_egl_display() -> Result<EGLDisplay, RenderError> {
+    if let Ok(devices) = EGLDevice::enumerate() {
+        let devs: Vec<EGLDevice> = devices.collect();
+        // Prefer hardware render device if accessible, else software llvmpipe.
+        for dev in devs.iter().filter(|d| !d.is_software()) {
+            if let Ok(disp) = unsafe { EGLDisplay::new(dev.clone()) } {
+                return Ok(disp);
+            }
+        }
+        for dev in devs.into_iter().filter(EGLDevice::is_software) {
+            if let Ok(disp) = unsafe { EGLDisplay::new(dev) } {
+                return Ok(disp);
+            }
+        }
+    }
+    unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+        .map_err(|e| RenderError::Backend(format!("EGLDisplay init failed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_math::{LinearRgba, Oklch, Rect, Squircle};
+    use poise_scene::{
+        BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState,
+    };
+    use poise_wm::LayerEffects;
+
+    use super::*;
+
+    fn make_checkerboard_rgba(width: u32, height: u32, tile: u32) -> Vec<u8> {
+        let mut buf = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let dark = ((x / tile) + (y / tile)) % 2 == 0;
+                let idx = ((y * width + x) * 4) as usize;
+                if dark {
+                    buf[idx] = 28;
+                    buf[idx + 1] = 36;
+                    buf[idx + 2] = 68;
+                    buf[idx + 3] = 255;
+                } else {
+                    buf[idx] = 242;
+                    buf[idx + 1] = 196;
+                    buf[idx + 2] = 96;
+                    buf[idx + 3] = 255;
+                }
+            }
+        }
+        buf
+    }
+
+    fn make_solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..(width * height) {
+            buf.extend_from_slice(&rgba);
+        }
+        buf
+    }
+
+    fn region_luma_variance(img: &RgbaFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
+        let mut vals = Vec::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                vals.push(img.luma(x, y));
+            }
+        }
+        let mean = vals.iter().sum::<f32>() / (vals.len().max(1) as f32);
+        vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (vals.len().max(1) as f32)
+    }
+
+    #[test]
+    fn llvmpipe_liquid_glass_blur_refraction_bezel_feather_and_alpha() {
+        let width = 320u32;
+        let height = 200u32;
+        let output = Rect::new(0.0, 0.0, width as f32, height as f32);
+
+        let mut offscreen =
+            OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+        let checker = make_checkerboard_rgba(width, height, 8);
+        let bg_tex = offscreen
+            .import_texture(&checker, width, height, true)
+            .expect("upload checkerboard");
+        let mut textures = HashMap::new();
+        textures.insert(1u64, bg_tex);
+
+        let mut scene = SceneGraph::new();
+        let bg_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            bg_surf,
+            Some(BufferHandle {
+                id: 1,
+                width,
+                height,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        let bg_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: bg_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+        scene.get_mut(bg_node).unwrap().z_index = 10;
+
+        // Baseline frame with no glass overlay.
+        let bare_graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, bare_img) = offscreen
+            .render_rgba(&bare_graph, &textures)
+            .expect("render bare backdrop");
+        let bare_var = region_luma_variance(&bare_img, 120, 80, 200, 120);
+        assert!(
+            bare_var > 0.05,
+            "checkerboard baseline should have high variance, got {bare_var}"
+        );
+
+        // Add swaypplet-style Liquid Glass layer surface.
+        let mut fx = LayerEffects::default();
+        fx.apply_directives(
+            "liquid_glass enable; liquid_glass_surface convex_squircle; liquid_glass_refraction 1.50; \
+             liquid_glass_frost 0.75; liquid_glass_frost_radius 18.0; liquid_glass_bezel 18.0; \
+             liquid_glass_thickness 14.0; liquid_glass_specular 0.55; liquid_glass_shine 0.65; \
+             liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.30",
+        )
+        .expect("valid directives");
+        scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
+
+        let glass_surf = scene.surfaces.create_surface();
+        scene
+            .surfaces
+            .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
+        scene.surfaces.set_effect_shape(
+            glass_surf,
+            SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                rect: Rect::new(0.0, 0.0, 240.0, 120.0),
+                radii: [24.0; 4],
+                feather: 0.0,
+            }]),
+        );
+        let layer_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::LayerSurface {
+                surface: glass_surf,
+                namespace: "swaypplet-bar".to_string(),
+            },
+            Rect::new(40.0, 40.0, 240.0, 120.0),
+        );
+        scene.get_mut(layer_node).unwrap().z_index = 600;
+
+        let glass_graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (stats, glass_img) = offscreen
+            .render_rgba(&glass_graph, &textures)
+            .expect("render liquid glass");
+        assert_eq!(stats.liquid_glass_passes, 1);
+
+        // 1. Outside shape: pixel-identical crisp backdrop preserved.
+        assert_eq!(glass_img.pixel(10, 10), bare_img.pixel(10, 10));
+        // 2. Corner inside bounding box (42, 42) but outside r=24 rounded corner: unblurred backdrop!
+        assert_eq!(glass_img.pixel(42, 42), bare_img.pixel(42, 42));
+
+        // 3. Center interior: Dual-Kawase blur dramatically smooths checkerboard variance.
+        let center_var = region_luma_variance(&glass_img, 120, 80, 200, 120);
+        assert!(
+            center_var < bare_var * 0.25,
+            "Dual-Kawase frost should strongly smooth interior variance: bare={bare_var:.4}, glass={center_var:.4}"
+        );
+
+        // 4. Top inner bezel edge (x=160, y=41) exhibits specular/shine rim lift over interior!
+        let rim_luma = (0..16).map(|dx| glass_img.luma(152 + dx, 41)).sum::<f32>() / 16.0;
+        let interior_luma = (0..16).map(|dx| glass_img.luma(152 + dx, 100)).sum::<f32>() / 16.0;
+        assert!(
+            rim_luma > interior_luma + 0.08,
+            "expected specular/shine bezel rim lift: rim={rim_luma:.3}, interior={interior_luma:.3}"
+        );
+
+        // 5. wlrfx v2 feathered shape: edge fades smoothly toward bare backdrop.
+        scene.surfaces.set_effect_shape(
+            glass_surf,
+            SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                rect: Rect::new(0.0, 0.0, 240.0, 120.0),
+                radii: [24.0; 4],
+                feather: 28.0,
+            }]),
+        );
+        let feather_graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, feather_img) = offscreen
+            .render_rgba(&feather_graph, &textures)
+            .expect("render feathered glass");
+        // Near the outer boundary (y=42), feathered variance stays closer to crisp backdrop than interior.
+        let edge_diff: f32 = (120..200)
+            .map(|x| (feather_img.luma(x, 42) - bare_img.luma(x, 42)).abs())
+            .sum::<f32>()
+            / 80.0;
+        let hard_edge_diff: f32 = (120..200)
+            .map(|x| (glass_img.luma(x, 42) - bare_img.luma(x, 42)).abs())
+            .sum::<f32>()
+            / 80.0;
+        assert!(
+            edge_diff < hard_edge_diff * 0.5,
+            "v2 feather should soften effect near outline: feathered_diff={edge_diff:.3}, hard_diff={hard_edge_diff:.3}"
+        );
+
+        // 6. wp_alpha_modifier_v1 = 0.0 removes glass cleanly without leaving artifacts.
+        scene.surfaces.set_alpha_multiplier(glass_surf, 0.0);
+        let zero_graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, zero_img) = offscreen
+            .render_rgba(&zero_graph, &textures)
+            .expect("render alpha=0 glass");
+        assert_eq!(zero_img.data, bare_img.data);
+    }
+
+    #[test]
+    fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
+        let width = 256u32;
+        let height = 128u32;
+        let output = Rect::new(0.0, 0.0, width as f32, height as f32);
+
+        let mut offscreen =
+            OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+        let textures = HashMap::new();
+
+        let render_with_photochromic = |offscreen: &mut OffscreenGlesRenderer, photo: f32| {
+            let mut scene = SceneGraph::new();
+            // Bright white left half, dark slate right half.
+            let left = scene.add_node(
+                scene.root,
+                SceneNodeKind::SolidRect {
+                    color: LinearRgba::WHITE,
+                },
+                Rect::new(0.0, 0.0, 128.0, 128.0),
+            );
+            scene.get_mut(left).unwrap().z_index = 10;
+            let right = scene.add_node(
+                scene.root,
+                SceneNodeKind::SolidRect {
+                    color: LinearRgba::new(0.01, 0.012, 0.018, 1.0),
+                },
+                Rect::new(128.0, 0.0, 128.0, 128.0),
+            );
+            scene.get_mut(right).unwrap().z_index = 10;
+
+            let mut fx = LayerEffects::default();
+            fx.apply_directives(&format!(
+                "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_photochromic {photo}; \
+                 liquid_glass_frost 0.6; liquid_glass_frost_radius 12; liquid_glass_absorb 0.05; \
+                 liquid_glass_fill_color none; liquid_glass_fill_alpha 0.0; liquid_glass_specular 0.2"
+            ))
+            .unwrap();
+            scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
+
+            let surf = scene.surfaces.create_surface();
+            scene.surfaces.set_effect_shape(
+                surf,
+                SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                    rect: Rect::new(0.0, 0.0, 216.0, 88.0),
+                    radii: [18.0; 4],
+                    feather: 0.0,
+                }]),
+            );
+            let node = scene.add_node(
+                scene.root,
+                SceneNodeKind::LayerSurface {
+                    surface: surf,
+                    namespace: "swaypplet-osd".to_string(),
+                },
+                Rect::new(20.0, 20.0, 216.0, 88.0),
+            );
+            scene.get_mut(node).unwrap().z_index = 600;
+
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen
+                .render_rgba(&graph, &textures)
+                .expect("render droplet photochromic")
+                .1
+        };
+
+        let img_off = render_with_photochromic(&mut offscreen, 0.0);
+        let img_on = render_with_photochromic(&mut offscreen, 0.75);
+
+        let bright_drop = img_off.luma(64, 64) - img_on.luma(64, 64);
+        let dark_drop = (img_off.luma(192, 64) - img_on.luma(192, 64)).abs();
+        assert!(
+            bright_drop > 0.15,
+            "photochromic glass should darken bright white backdrop: drop={bright_drop:.3}"
+        );
+        assert!(
+            dark_drop < 0.03,
+            "photochromic glass should barely touch dark backdrop: drop={dark_drop:.3}"
+        );
+    }
+
+    #[test]
+    fn llvmpipe_c2_squircle_window_clipping_oklch_borders_and_png_encoding() {
+        let width = 320u32;
+        let height = 200u32;
+        let output = Rect::new(0.0, 0.0, width as f32, height as f32);
+
+        let mut offscreen =
+            OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+        let client_rgba = make_solid_rgba(232, 112, [40, 210, 175, 255]);
+        let client_tex = offscreen
+            .import_texture(&client_rgba, 232, 112, true)
+            .expect("upload client surface");
+        let mut textures = HashMap::new();
+        textures.insert(7u64, client_tex);
+
+        let mut scene = SceneGraph::new();
+        // Oklch focused window border (vivid sky blue)
+        let border_color = Oklch::new(0.74, 0.14, 235.0, 1.0).to_linear_rgba();
+        let border_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: border_color,
+            },
+            Rect::new(40.0, 40.0, 240.0, 120.0),
+        );
+        {
+            let bn = scene.get_mut(border_node).unwrap();
+            bn.z_index = 10;
+            bn.clip = Some(Squircle::smooth(24.0));
+        }
+
+        // Inset client surface with C^2 squircle clip
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 7,
+                width: 232,
+                height: 112,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        let surf_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(44.0, 44.0, 232.0, 112.0),
+        );
+        {
+            let sn = scene.get_mut(surf_node).unwrap();
+            sn.z_index = 11;
+            sn.clip = Some(Squircle::smooth(20.0));
+        }
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render squircle window");
+
+        // Top-left corner (41, 41) inside bounding rect is clipped away to dark background!
+        let corner = img.pixel(41, 41);
+        assert!(
+            corner[0] < 35 && corner[1] < 40 && corner[2] < 55,
+            "expected clipped dark corner, got {corner:?}"
+        );
+
+        // Top border center (160, 41) renders the Oklch blue border (b > r).
+        let border_px = img.pixel(160, 41);
+        assert!(
+            border_px[2] > 180 && border_px[2] > border_px[0] + 50,
+            "expected Oklch sky-blue border, got {border_px:?}"
+        );
+
+        // Window interior (160, 100) renders the teal client buffer (g ~ 210, b ~ 175).
+        let center_px = img.pixel(160, 100);
+        assert!(
+            center_px[1] > 195 && center_px[2] > 160 && center_px[0] < 65,
+            "expected teal client interior, got {center_px:?}"
+        );
+
+        // Pure-Rust PNG encoder outputs valid PNG signature + IHDR + IDAT + IEND.
+        let png = img.encode_png();
+        assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert!(png.windows(4).any(|w| w == b"IHDR"));
+        assert!(png.windows(4).any(|w| w == b"IDAT"));
+        assert!(png.windows(4).any(|w| w == b"IEND"));
+    }
+}

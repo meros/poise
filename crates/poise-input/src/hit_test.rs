@@ -11,22 +11,25 @@ pub struct HitResult {
     /// Coordinates in the hit node's local surface space `(0..w, 0..h)`.
     pub local_pos: Point,
     pub is_clone: bool,
+    pub is_layer: bool,
 }
 
 /// Single source of truth for pointer/touch hit-testing.
 ///
 /// Walks `scene` in reverse paint order (topmost visible surface first) and transforms
 /// `world_point` through each node's inverse `world_transform` (`Mat4`), so scaled,
-/// rotated, tilted, or cloned windows hit-test accurately.
+/// rotated, tilted, or cloned windows and layer-shell surfaces hit-test accurately while
+/// honoring `wl_surface.set_input_region` pass-through.
 #[must_use]
 pub fn hit_test(scene: &SceneGraph, world_point: Point) -> Option<HitResult> {
     let paint_list = scene.collect_paint_order();
     for node in paint_list.iter().rev() {
-        let (surface_id, window_id, is_clone) = match node.kind {
+        let (surface_id, window_id, is_clone, is_layer) = match node.kind {
             SceneNodeKind::SurfaceInstance {
                 surface, window, ..
-            } => (surface, window, false),
-            SceneNodeKind::CloneNode { source, window, .. } => (source, window, true),
+            } => (surface, window, false, false),
+            SceneNodeKind::LayerSurface { surface, .. } => (surface, None, false, true),
+            SceneNodeKind::CloneNode { source, window, .. } => (source, window, true, false),
             _ => continue,
         };
 
@@ -42,12 +45,16 @@ pub fn hit_test(scene: &SceneGraph, world_point: Point) -> Option<HitResult> {
             continue;
         }
         let surface_local = Point::new(local.x - node.local_rect.x, local.y - node.local_rect.y);
+        if !node.input_region.contains(surface_local) {
+            continue;
+        }
         return Some(HitResult {
             node_id: node.id,
             surface_id,
             window_id,
             local_pos: surface_local,
             is_clone,
+            is_layer,
         });
     }
     None
@@ -107,5 +114,48 @@ mod tests {
 
         assert!(hit_test(&scene, Point::new(50.0, 50.0)).is_some());
         assert!(hit_test(&scene, Point::new(1.0, 1.0)).is_none());
+    }
+
+    #[test]
+    fn hit_test_layer_input_region_passes_through_to_window_below() {
+        let mut scene = SceneGraph::new();
+        let win_surf = scene.surfaces.create_surface();
+        let layer_surf = scene.surfaces.create_surface();
+        scene.surfaces.set_input_region(
+            layer_surf,
+            poise_scene::InputRegion::from_rects(vec![Rect::new(100.0, 10.0, 200.0, 40.0)]),
+        );
+
+        let win_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: win_surf,
+                window: Some(WindowId(42)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
+        scene.get_mut(win_node).unwrap().z_index = 10;
+
+        let layer_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::LayerSurface {
+                surface: layer_surf,
+                namespace: "swaypplet-bar".to_string(),
+            },
+            Rect::new(0.0, 0.0, 1280.0, 60.0),
+        );
+        scene.get_mut(layer_node).unwrap().z_index = 600;
+
+        // Inside layer's input region -> hits layer surface.
+        let hit_bar = hit_test(&scene, Point::new(150.0, 25.0)).expect("hits bar pill");
+        assert!(hit_bar.is_layer);
+        assert_eq!(hit_bar.surface_id, layer_surf);
+        assert_eq!(hit_bar.window_id, None);
+
+        // Outside layer's input region (e.g. x=20, y=25) -> passes through to window 42 underneath!
+        let hit_win = hit_test(&scene, Point::new(20.0, 25.0)).expect("passes through to window");
+        assert!(!hit_win.is_layer);
+        assert_eq!(hit_win.window_id, Some(WindowId(42)));
     }
 }

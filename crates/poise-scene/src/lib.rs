@@ -13,6 +13,7 @@ pub use graph::{
 };
 pub use reconciler::{ReconcilerConfig, SceneReconciler};
 pub use surface::{
-    BufferHandle, EffectShape, EffectShapeDecodeError, MAX_EFFECT_SHAPES, SurfaceEffectShapeState,
-    SurfaceId, SurfaceSource, SurfaceStore, decode_wl_fixed_shapes, encode_wl_fixed_shapes,
+    BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
+    MAX_EFFECT_SHAPES, SurfaceEffectShapeState, SurfaceId, SurfaceSource, SurfaceStore,
+    decode_wl_fixed_shapes, encode_wl_fixed_shapes,
 };

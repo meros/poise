@@ -1,26 +1,50 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use calloop::LoopHandle;
 use poise_config::PoiseConfig;
 use poise_input::{
-    CompositionModeStack, InputAction, InputEvent, Keymap, ModeOutcome, PointerButton,
+    CompositionModeStack, InputAction, InputEvent, Keymap, ModeOutcome, Modifiers, PointerButton,
 };
-use poise_math::{Point, Rect};
+use poise_math::{LinearRgba, Mat4, Point, Rect};
+use poise_render::CursorDescriptor;
+use poise_render::gles::ImportedTexture;
 use poise_scene::{
-    BufferHandle, ReconcilerConfig, SceneGraph, SceneNodeId, SceneNodeKind, SceneReconciler,
-    SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, ReconcilerConfig, SceneGraph, SceneNodeId,
+    SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
 };
-use poise_wm::{OutputId, WindowId, WmCommand, WmEvent, WmState};
+use poise_wm::{
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, WindowId, WmCommand, WmEvent,
+    WmState, arrange_layers,
+};
 use serde_json::json;
-use smithay::backend::renderer::gles::GlesTexture;
-use smithay::backend::renderer::utils::on_commit_buffer_handler;
-use smithay::input::keyboard::FilterResult;
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::format::FormatSet;
+use smithay::backend::allocator::{
+    Buffer as AllocatorBuffer, Format as DrmFormat, Fourcc, Modifier,
+};
+use smithay::backend::drm::DrmDeviceFd;
+use smithay::backend::egl::EGLDevice;
+use smithay::backend::input::AxisSource;
+use smithay::backend::renderer::ImportDma;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::utils::{
+    Buffer as RendererBuffer, RendererSurfaceStateUserData, on_commit_buffer_handler,
+};
+use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::output::{Mode as OutputMode, Output as SmithayOutput, PhysicalProperties, Subpixel};
+use smithay::output::{
+    Mode as OutputMode, Output as SmithayOutput, PhysicalProperties, Scale as OutputScale, Subpixel,
+};
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::backend::{
+    ClientData, ClientId, DisconnectReason, GlobalId, ObjectId,
+};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -29,31 +53,66 @@ use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Size as SmithaySize};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, with_states,
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
+    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, get_parent, with_states,
+    with_surface_tree_downward,
 };
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::dmabuf::{
+    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
+    ImportNotifier, get_dmabuf,
+};
+use smithay::wayland::drm_syncobj::{
+    DrmSyncPoint, DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState,
+    supports_syncobj_eventfd,
+};
+use smithay::wayland::foreign_toplevel_list::{
+    ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+};
+use smithay::wayland::fractional_scale::{
+    self, FractionalScaleHandler, FractionalScaleManagerState,
+};
+use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState};
+use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
     set_data_device_focus,
 };
-use smithay::wayland::shell::wlr_layer::{
-    Layer as WlrLayer, LayerSurface, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState,
+use smithay::wayland::selection::primary_selection::{
+    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
+use smithay::wayland::session_lock::{
+    LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+};
+use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
+use smithay::wayland::single_pixel_buffer::{SinglePixelBufferState, get_single_pixel_buffer};
+use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
+use smithay::wayland::xdg_activation::{
+    XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_layer_shell, delegate_output,
-    delegate_seat, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
+    delegate_seat, delegate_session_lock, delegate_shm, delegate_single_pixel_buffer,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use tracing::{debug, info, warn};
 
 use crate::protocols::alpha_modifier::{AlphaModifierGlobalState, commit_surface_alpha};
 use crate::protocols::effect_shape::{EffectShapeGlobalState, commit_surface_effect_shape};
-use crate::{delegate_alpha_modifier, delegate_effect_shape};
+use crate::protocols::layer_shell::{
+    LayerShellGlobalState, LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
+    commit_layer_surface_state,
+};
+use crate::{delegate_alpha_modifier, delegate_effect_shape, delegate_poise_layer_shell};
 
 /// Per-client Wayland state attached to each connected Wayland client.
 #[derive(Default)]
@@ -62,27 +121,134 @@ pub struct PoiseClientState {
 }
 
 impl ClientData for PoiseClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn initialized(&self, client_id: ClientId) {
+        debug!(?client_id, "wayland client connected");
+    }
+
+    fn disconnected(&self, client_id: ClientId, reason: DisconnectReason) {
+        debug!(?client_id, ?reason, "wayland client disconnected");
+    }
 }
 
-/// CPU-staged SHM pixels waiting for GLES texture upload on the next nested frame.
+/// CPU-staged SHM or single-pixel buffer pixels waiting for GLES texture upload.
 #[derive(Debug, Clone)]
 pub struct PendingShmUpload {
+    pub surface_id: SurfaceId,
     pub buffer_id: u64,
     pub width: u32,
     pub height: u32,
+    pub opaque: bool,
     pub rgba_bytes: Vec<u8>,
+}
+
+/// Newly committed DMA-BUF queued for GLES texture import (when GPU compositing is required).
+#[derive(Debug, Clone)]
+pub struct PendingDmabufImport {
+    pub surface_id: SurfaceId,
+    pub buffer_id: u64,
+    pub dmabuf: Dmabuf,
+}
+
+/// Tracked committed Wayland buffer with optional DMA-BUF and `linux-drm-syncobj-v1` acquire point.
+///
+/// Holding `renderer_buffer` keeps the underlying `WlBuffer` alive and ensures Smithay signals
+/// any attached `linux-drm-syncobj-v1` release point + `wl_buffer.release` once all references drop.
+#[derive(Debug, Clone)]
+pub struct CommittedBufferRecord {
+    pub buffer_id: u64,
+    pub surface_id: SurfaceId,
+    pub renderer_buffer: RendererBuffer,
+    pub dmabuf: Option<Dmabuf>,
+    pub acquire_point: Option<DrmSyncPoint>,
+    pub width: u32,
+    pub height: u32,
+    pub opaque: bool,
 }
 
 /// Layer-shell surface tracking for swaypplet glass overlays, bars, and OSDs.
 pub struct TrackedLayerSurface {
-    pub layer_surface: LayerSurface,
+    pub id: u64,
+    pub layer_surface: PoiseLayerSurface,
     pub surface_id: SurfaceId,
     pub scene_node: SceneNodeId,
+    pub output_id: Option<OutputId>,
     pub namespace: String,
-    pub layer: WlrLayer,
+    pub layer: LayerPlane,
     pub rect: Rect,
+    pub keyboard_interactivity: LayerKeyboardInteractivity,
+    pub mapped: bool,
+}
+
+/// Child `wl_subsurface` attached to a toplevel or layer surface.
+pub struct TrackedSubsurface {
+    pub parent_surface: SurfaceId,
+    pub surface_id: SurfaceId,
+    pub scene_node: SceneNodeId,
+    pub offset: Point,
+    pub z_order: i32,
+}
+
+/// Tracked `ext-session-lock-v1` surface bound to a specific output.
+pub struct TrackedLockSurface {
+    pub lock_surface: LockSurface,
+    pub surface_id: SurfaceId,
+    pub output_id: OutputId,
+}
+
+/// Lifecycle state of `ext-session-lock-v1`.
+pub enum SessionLockStatus {
+    Unlocked,
+    /// Lock requested; waiting for outputs to present a cleared/lock frame before confirming.
+    Locking {
+        locker: Option<SessionLocker>,
+        surfaces: HashMap<OutputId, TrackedLockSurface>,
+    },
+    /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
+    Locked {
+        surfaces: HashMap<OutputId, TrackedLockSurface>,
+    },
+}
+
+impl SessionLockStatus {
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        !matches!(self, Self::Unlocked)
+    }
+
+    #[must_use]
+    pub fn surfaces(&self) -> Option<&HashMap<OutputId, TrackedLockSurface>> {
+        match self {
+            Self::Unlocked => None,
+            Self::Locking { surfaces, .. } | Self::Locked { surfaces } => Some(surfaces),
+        }
+    }
+
+    pub fn surfaces_mut(&mut self) -> Option<&mut HashMap<OutputId, TrackedLockSurface>> {
+        match self {
+            Self::Unlocked => None,
+            Self::Locking { surfaces, .. } | Self::Locked { surfaces } => Some(surfaces),
+        }
+    }
+}
+
+/// Managed Wayland output paired with Plane 1 `OutputId` and fractional scale state.
+pub struct ManagedOutput {
+    pub id: OutputId,
+    pub name: String,
+    pub smithay_output: SmithayOutput,
+    pub global_id: GlobalId,
+    pub physical_size: (u32, u32),
+    pub refresh_mhz: i32,
+    pub scale: f32,
+}
+
+/// Active interactive floating move/resize drag (`Mod4 + Left/Right`).
+#[derive(Debug, Clone, Copy)]
+pub struct FloatingDrag {
+    pub window: WindowId,
+    pub resize: bool,
+    pub start_pointer: Point,
+    pub start_rect: Rect,
 }
 
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
@@ -90,19 +256,47 @@ pub struct PoiseState {
     pub start_time: Instant,
     pub running: bool,
     pub display_handle: DisplayHandle,
+    pub config_path: Option<PathBuf>,
+    pub wayland_display_name: String,
+    pub ipc_socket_path: PathBuf,
 
-    // Smithay protocol states
+    // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
-    pub layer_shell_state: WlrLayerShellState,
+    pub xdg_decoration_state: XdgDecorationState,
+    pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    pub dmabuf_formats: FormatSet,
+    pub drm_syncobj_state: Option<DrmSyncobjState>,
+    pub single_pixel_buffer_state: SinglePixelBufferState,
+    pub session_lock_state: SessionLockManagerState,
+    pub fractional_scale_state: FractionalScaleManagerState,
+    pub viewporter_state: ViewporterState,
+    pub cursor_shape_state: CursorShapeManagerState,
+    pub xdg_activation_state: XdgActivationState,
+    pub idle_notifier_state: IdleNotifierState<Self>,
+    pub idle_inhibit_state: IdleInhibitManagerState,
+    pub idle_inhibitors: HashSet<ObjectId>,
+    pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
     pub seat: Seat<Self>,
-    pub smithay_output: SmithayOutput,
+
+    // Multi-output registry
+    pub outputs: HashMap<OutputId, ManagedOutput>,
+    pub primary_output_id: Option<OutputId>,
+
+    // Session lock, VT switching, DPMS, wallpaper
+    pub session_lock: SessionLockStatus,
+    pub pending_vt_switch: Option<i32>,
+    pub pending_output_power: Vec<(OutputId, bool)>,
+    pub wallpaper_path: Option<PathBuf>,
 
     // Poise 4-plane state
     pub config: PoiseConfig,
@@ -113,65 +307,133 @@ pub struct PoiseState {
     pub mode_stack: CompositionModeStack,
     pub keymap: Keymap,
 
-    // Wayland <-> Plane 1/2 bridges
-    pub primary_output_id: OutputId,
+    // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
+    pub current_modifiers: Modifiers,
+    pub floating_drag: Option<FloatingDrag>,
+    pub cursor_status: CursorImageStatus,
+    pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
-    pub surface_to_window: HashMap<wayland_server::backend::ObjectId, WindowId>,
-    pub surface_to_id: HashMap<wayland_server::backend::ObjectId, SurfaceId>,
-    pub layer_surfaces: HashMap<wayland_server::backend::ObjectId, TrackedLayerSurface>,
+    pub window_foreign_handles: HashMap<WindowId, ForeignToplevelHandle>,
+    pub surface_to_window: HashMap<ObjectId, WindowId>,
+    pub surface_to_id: HashMap<ObjectId, SurfaceId>,
+    pub surface_id_to_wl: HashMap<SurfaceId, WlSurface>,
+    pub layer_surfaces: HashMap<ObjectId, TrackedLayerSurface>,
+    pub subsurfaces: HashMap<SurfaceId, TrackedSubsurface>,
+    pub focused_layer_surface: Option<ObjectId>,
+    next_layer_id: u64,
     next_buffer_id: u64,
     pub pending_shm_uploads: Vec<PendingShmUpload>,
-    pub gles_textures: HashMap<u64, GlesTexture>,
+    pub pending_dmabuf_imports: Vec<PendingDmabufImport>,
+    pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
+    pub surface_latest_buffer: HashMap<SurfaceId, u64>,
+    pub gles_textures: HashMap<u64, ImportedTexture>,
     pub queued_ipc_events: Vec<WmEvent>,
+    pub pending_screenshot_path: Option<PathBuf>,
 }
 
 impl PoiseState {
+    /// Construct a compositor state initialized with a single output (used by headless, nested,
+    /// and offscreen-GLES backends).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         display_handle: DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
         config: PoiseConfig,
+        config_path: Option<PathBuf>,
+        wayland_display_name: String,
+        ipc_socket_path: PathBuf,
         output_name: &str,
         width: u32,
         height: u32,
         animate_layout: bool,
     ) -> Self {
+        let mut state = Self::new_bare_metal(
+            display_handle,
+            loop_handle,
+            config,
+            config_path,
+            wayland_display_name,
+            ipc_socket_path,
+            animate_layout,
+        );
+        // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
+        // clients and Tier 3 harness tests can bind the global without a DRM device.
+        state.init_dmabuf_v3(default_dmabuf_formats());
+        state.add_managed_output(
+            output_name,
+            width,
+            height,
+            60_000,
+            (0, 0),
+            "Poise",
+            "Virtual",
+            (0, 0),
+            1.0,
+        );
+        state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
+        state
+    }
+
+    /// Construct a bare-metal compositor state with zero virtual outputs (physical outputs are
+    /// added dynamically by the DRM/KMS + udev hotplug scanner).
+    pub fn new_bare_metal(
+        display_handle: DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
+        config: PoiseConfig,
+        config_path: Option<PathBuf>,
+        wayland_display_name: String,
+        ipc_socket_path: PathBuf,
+        animate_layout: bool,
+    ) -> Self {
         let compositor_state = CompositorState::new::<Self>(&display_handle);
         let xdg_shell_state = XdgShellState::new::<Self>(&display_handle);
-        let layer_shell_state = WlrLayerShellState::new::<Self>(&display_handle);
+        let xdg_decoration_state = XdgDecorationState::new::<Self>(&display_handle);
+        let layer_shell_state = LayerShellGlobalState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
+        let dmabuf_state = DmabufState::new();
+        let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&display_handle, |_| true);
+        let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
+        let viewporter_state = ViewporterState::new::<Self>(&display_handle);
+        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
+        let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
+        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle);
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
+        let foreign_toplevel_list = ForeignToplevelListState::new::<Self>(&display_handle);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
 
-        let mut seat = seat_state.new_wl_seat(&display_handle, "seat-0");
-        let _ = seat.add_keyboard(Default::default(), 200, 25);
-        seat.add_pointer();
-
-        let smithay_output = SmithayOutput::new(
-            output_name.to_string(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Poise".into(),
-                model: "Virtual".into(),
-            },
-        );
-        let mode = OutputMode {
-            size: (width as i32, height as i32).into(),
-            refresh: 60_000,
+        let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
+        let xkb = XkbConfig {
+            layout: &config.input.xkb_layout,
+            variant: config.input.xkb_variant.as_deref().unwrap_or(""),
+            options: config.input.xkb_options.clone(),
+            ..Default::default()
         };
-        smithay_output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
-        smithay_output.set_preferred(mode);
-        let _output_global = smithay_output.create_global::<Self>(&display_handle);
+        if let Err(err) = seat.add_keyboard(
+            xkb,
+            config.input.repeat_delay.max(50),
+            config.input.repeat_rate.max(1),
+        ) {
+            warn!("custom XKB config failed ({err}); falling back to default US layout");
+            let _ = seat.add_keyboard(Default::default(), 200, 35);
+        }
+        seat.add_pointer();
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
         wm.inner_gap = config.layout.inner_gap;
         wm.outer_gap = config.layout.outer_gap;
-        let output_rect = Rect::new(0.0, 0.0, width as f32, height as f32);
-        let (primary_output_id, _) = wm.add_output(output_name, output_rect, 1.0);
+        wm.window_rules = config.window_rules.clone();
+        wm.workspace_outputs = config.workspace_outputs.clone();
+        for (ns, fx) in &config.layer_effects {
+            wm.layer_effects.insert(ns.clone(), fx.clone());
+        }
 
         let mut scene = SceneGraph::new();
         let mut reconciler = SceneReconciler::new(ReconcilerConfig {
@@ -187,22 +449,47 @@ impl PoiseState {
 
         let keymap = config.build_keymap();
         let config_raw = config.to_toml_string();
+        let wallpaper_path = config.wallpaper.path.clone();
 
         Self {
             start_time: Instant::now(),
             running: true,
             display_handle,
+            config_path,
+            wayland_display_name,
+            ipc_socket_path,
             compositor_state,
             xdg_shell_state,
+            xdg_decoration_state,
             layer_shell_state,
             shm_state,
+            dmabuf_state,
+            dmabuf_global: None,
+            dmabuf_formats: FormatSet::default(),
+            drm_syncobj_state: None,
+            single_pixel_buffer_state,
+            session_lock_state,
+            fractional_scale_state,
+            viewporter_state,
+            cursor_shape_state,
+            xdg_activation_state,
+            idle_notifier_state,
+            idle_inhibit_state,
+            idle_inhibitors: HashSet::new(),
+            foreign_toplevel_list,
             seat_state,
             data_device_state,
+            primary_selection_state,
             output_manager_state,
             effect_shape_state,
             alpha_modifier_state,
             seat,
-            smithay_output,
+            outputs: HashMap::new(),
+            primary_output_id: None,
+            session_lock: SessionLockStatus::Unlocked,
+            pending_vt_switch: None,
+            pending_output_power: Vec::new(),
+            wallpaper_path,
             config,
             config_raw,
             wm,
@@ -210,17 +497,194 @@ impl PoiseState {
             reconciler,
             mode_stack: CompositionModeStack::new(),
             keymap,
-            primary_output_id,
-            pointer_pos: Point::new(width as f32 * 0.5, height as f32 * 0.5),
+            pointer_pos: Point::new(0.0, 0.0),
+            current_modifiers: Modifiers::NONE,
+            floating_drag: None,
+            cursor_status: CursorImageStatus::default_named(),
+            cursor_dirty: true,
             window_toplevels: HashMap::new(),
+            window_foreign_handles: HashMap::new(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),
+            surface_id_to_wl: HashMap::new(),
             layer_surfaces: HashMap::new(),
+            subsurfaces: HashMap::new(),
+            focused_layer_surface: None,
+            next_layer_id: 1,
             next_buffer_id: 1,
             pending_shm_uploads: Vec::new(),
+            pending_dmabuf_imports: Vec::new(),
+            committed_buffers: HashMap::new(),
+            surface_latest_buffer: HashMap::new(),
             gles_textures: HashMap::new(),
             queued_ipc_events: Vec::new(),
+            pending_screenshot_path: None,
         }
+    }
+
+    /// Advertise `zwp-linux-dmabuf-v1` v4 with default device/scanout feedback (bare-metal DRM/KMS).
+    pub fn init_dmabuf_with_feedback(&mut self, feedback: &DmabufFeedback) {
+        if let Some(old) = self.dmabuf_global.take() {
+            self.dmabuf_state
+                .destroy_global::<Self>(&self.display_handle, old);
+        }
+        self.dmabuf_formats = FormatSet::default();
+        let global = self
+            .dmabuf_state
+            .create_global_with_default_feedback::<Self>(&self.display_handle, feedback);
+        self.dmabuf_global = Some(global);
+        info!("initialized zwp-linux-dmabuf-v1 v4 global with scanout feedback");
+    }
+
+    /// Advertise `zwp-linux-dmabuf-v1` (v4 with default feedback when a DRM render node is
+    /// available, otherwise v3) backed by the active `GlesRenderer`'s EGL import formats.
+    pub fn init_dmabuf_from_renderer(&mut self, renderer: &GlesRenderer) {
+        let formats = renderer.dmabuf_formats();
+        let format_count = formats.iter().count();
+        if format_count == 0 {
+            warn!("GlesRenderer reported no dmabuf formats; keeping existing dmabuf global");
+            return;
+        }
+        if let Some(old) = self.dmabuf_global.take() {
+            self.dmabuf_state
+                .destroy_global::<Self>(&self.display_handle, old);
+        }
+        self.dmabuf_formats = formats.clone();
+
+        let drm_dev = EGLDevice::device_for_display(renderer.egl_context().display())
+            .ok()
+            .and_then(|dev| {
+                dev.render_device_path()
+                    .ok()
+                    .or_else(|| dev.drm_device_path().ok())
+            })
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.rdev() as libc::dev_t)
+            .filter(|&dev_t| dev_t != 0);
+
+        let global = if let Some(dev_t) = drm_dev {
+            match DmabufFeedbackBuilder::new(dev_t, formats.clone()).build() {
+                Ok(feedback) => {
+                    info!(
+                        format_count,
+                        "advertising zwp-linux-dmabuf-v1 v4 with default feedback"
+                    );
+                    self.dmabuf_state
+                        .create_global_with_default_feedback::<Self>(
+                            &self.display_handle,
+                            &feedback,
+                        )
+                }
+                Err(err) => {
+                    warn!("dmabuf feedback build failed ({err}); falling back to v3 global");
+                    self.dmabuf_state
+                        .create_global::<Self>(&self.display_handle, formats)
+                }
+            }
+        } else {
+            info!(
+                format_count,
+                "advertising zwp-linux-dmabuf-v1 v3 (no DRM render node)"
+            );
+            self.dmabuf_state
+                .create_global::<Self>(&self.display_handle, formats)
+        };
+        self.dmabuf_global = Some(global);
+    }
+
+    /// Advertise `zwp-linux-dmabuf-v1` v3 with a static format list (headless / fallback).
+    pub fn init_dmabuf_v3(&mut self, formats: Vec<DrmFormat>) {
+        if let Some(old) = self.dmabuf_global.take() {
+            self.dmabuf_state
+                .destroy_global::<Self>(&self.display_handle, old);
+        }
+        self.dmabuf_formats = formats.iter().copied().collect();
+        let global = self
+            .dmabuf_state
+            .create_global::<Self>(&self.display_handle, formats);
+        self.dmabuf_global = Some(global);
+    }
+
+    /// Initialize or update `linux-drm-syncobj-v1` explicit sync when the DRM kernel driver
+    /// supports `DRM_IOCTL_SYNCOBJ_EVENTFD`.
+    pub fn init_drm_syncobj(&mut self, import_device: DrmDeviceFd) -> bool {
+        if !supports_syncobj_eventfd(&import_device) {
+            warn!("DRM device does not support syncobj_eventfd; linux-drm-syncobj-v1 disabled");
+            return false;
+        }
+        if let Some(syncobj) = &mut self.drm_syncobj_state {
+            syncobj.update_device(import_device);
+            info!("updated linux-drm-syncobj-v1 import device");
+        } else {
+            self.drm_syncobj_state = Some(DrmSyncobjState::new::<Self>(
+                &self.display_handle,
+                import_device,
+            ));
+            info!("initialized wp-linux-drm-syncobj-manager-v1 explicit sync global");
+        }
+        true
+    }
+
+    /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
+    pub fn run_startup_commands(&self) {
+        for cmd in self
+            .config
+            .startup_exec
+            .iter()
+            .chain(self.config.startup_exec_always.iter())
+        {
+            self.spawn_command(cmd);
+        }
+    }
+
+    /// Spawn a shell command with `WAYLAND_DISPLAY`, `SWAYSOCK`, `I3SOCK`, and Sway desktop env.
+    pub fn spawn_command(&self, cmd_str: &str) {
+        info!(command = %cmd_str, "spawning command");
+        let mut child = Command::new("sh");
+        child
+            .arg("-c")
+            .arg(cmd_str)
+            .env("WAYLAND_DISPLAY", &self.wayland_display_name)
+            .env("SWAYSOCK", &self.ipc_socket_path)
+            .env("I3SOCK", &self.ipc_socket_path)
+            .env("XDG_CURRENT_DESKTOP", "sway")
+            .env("XDG_SESSION_TYPE", "wayland");
+        if let Err(err) = child.spawn() {
+            warn!(command = %cmd_str, "failed to spawn: {err}");
+        }
+    }
+
+    /// Fire `wl_surface.frame` callbacks across all tracked surfaces so GTK4/Mesa/Electron clients
+    /// can pace their animation clocks cleanly.
+    pub fn send_frame_callbacks(&self) {
+        let time_ms = self.now_ms() as u32;
+        for wl_surf in self.surface_id_to_wl.values() {
+            if !wl_surf.is_alive() {
+                continue;
+            }
+            with_states(wl_surf, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                for cb in attrs.current().frame_callbacks.drain(..) {
+                    cb.done(time_ms);
+                }
+            });
+        }
+    }
+
+    /// Prune stale GPU textures no longer referenced by any live or frozen surface buffer.
+    pub fn prune_unused_textures(&mut self) {
+        let mut live_ids = HashSet::new();
+        for &sid in self.surface_to_id.values() {
+            if let Some(src) = self.scene.surfaces.get(sid) {
+                if let Some(b) = src.live_buffer {
+                    live_ids.insert(b.id);
+                }
+                if let Some(b) = src.frozen_snapshot {
+                    live_ids.insert(b.id);
+                }
+            }
+        }
+        self.gles_textures.retain(|id, _| live_ids.contains(id));
     }
 
     #[must_use]
@@ -229,26 +693,423 @@ impl PoiseState {
     }
 
     #[must_use]
+    pub fn is_session_locked(&self) -> bool {
+        self.session_lock.is_locked()
+    }
+
+    /// Confirm pending `ext-session-lock-v1` lock once outputs have presented a cleared/lock frame.
+    pub fn confirm_session_lock_presented(&mut self) {
+        if let SessionLockStatus::Locking { locker, surfaces } = &mut self.session_lock {
+            if let Some(l) = locker.take() {
+                l.lock();
+                info!("ext-session-lock-v1 confirmed locked after cleared frame presentation");
+            }
+            let taken = std::mem::take(surfaces);
+            self.session_lock = SessionLockStatus::Locked { surfaces: taken };
+        }
+    }
+
+    /// Register a new physical or virtual output with fractional scale and Wayland `wl_output` global.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_managed_output(
+        &mut self,
+        name: &str,
+        physical_w: u32,
+        physical_h: u32,
+        refresh_mhz: i32,
+        physical_mm: (i32, i32),
+        make: &str,
+        model: &str,
+        logical_pos: (i32, i32),
+        scale: f32,
+    ) -> OutputId {
+        let scale = scale.clamp(0.25, 8.0);
+        let smithay_output = SmithayOutput::new(
+            name.to_string(),
+            PhysicalProperties {
+                size: physical_mm.into(),
+                subpixel: Subpixel::Unknown,
+                make: make.to_string(),
+                model: model.to_string(),
+            },
+        );
+        let mode = OutputMode {
+            size: (physical_w.max(1) as i32, physical_h.max(1) as i32).into(),
+            refresh: refresh_mhz.max(1_000),
+        };
+        smithay_output.change_current_state(
+            Some(mode),
+            None,
+            Some(OutputScale::Fractional(f64::from(scale))),
+            Some(logical_pos.into()),
+        );
+        smithay_output.set_preferred(mode);
+        let global_id = smithay_output.create_global::<Self>(&self.display_handle);
+
+        let logical_w = (physical_w.max(1) as f32) / scale;
+        let logical_h = (physical_h.max(1) as f32) / scale;
+        let output_rect = Rect::new(
+            logical_pos.0 as f32,
+            logical_pos.1 as f32,
+            logical_w,
+            logical_h,
+        );
+        let (output_id, events) = self.wm.add_output_detailed(
+            name,
+            make,
+            model,
+            "",
+            output_rect,
+            scale,
+            refresh_mhz.max(1_000),
+        );
+        if self.primary_output_id.is_none() {
+            self.primary_output_id = Some(output_id);
+        }
+
+        self.outputs.insert(
+            output_id,
+            ManagedOutput {
+                id: output_id,
+                name: name.to_string(),
+                smithay_output,
+                global_id,
+                physical_size: (physical_w.max(1), physical_h.max(1)),
+                refresh_mhz: refresh_mhz.max(1_000),
+                scale,
+            },
+        );
+        self.process_wm_events(events);
+        self.arrange_layer_surfaces();
+        self.refresh_all_surface_fractional_scales();
+        output_id
+    }
+
+    /// Update an existing output's mode, position, and fractional scale atomically.
+    pub fn update_managed_output(
+        &mut self,
+        output_id: OutputId,
+        physical_w: u32,
+        physical_h: u32,
+        refresh_mhz: i32,
+        logical_pos: (i32, i32),
+        scale: f32,
+    ) {
+        let scale = scale.clamp(0.25, 8.0);
+        let mode = OutputMode {
+            size: (physical_w.max(1) as i32, physical_h.max(1) as i32).into(),
+            refresh: refresh_mhz.max(1_000),
+        };
+        if let Some(out) = self.outputs.get_mut(&output_id) {
+            out.physical_size = (physical_w.max(1), physical_h.max(1));
+            out.refresh_mhz = refresh_mhz.max(1_000);
+            out.scale = scale;
+            out.smithay_output.change_current_state(
+                Some(mode),
+                None,
+                Some(OutputScale::Fractional(f64::from(scale))),
+                Some(logical_pos.into()),
+            );
+        }
+        let logical_w = (physical_w.max(1) as f32) / scale;
+        let logical_h = (physical_h.max(1) as f32) / scale;
+        let new_rect = Rect::new(
+            logical_pos.0 as f32,
+            logical_pos.1 as f32,
+            logical_w,
+            logical_h,
+        );
+        let events = self.wm.configure_output(output_id, new_rect, scale);
+        self.process_wm_events(events);
+        self.arrange_layer_surfaces();
+        self.reconfigure_lock_surface(output_id, new_rect);
+        self.refresh_all_surface_fractional_scales();
+    }
+
+    /// Remove a hot-unplugged output, migrating its workspaces cleanly and destroying its Wayland global.
+    pub fn remove_managed_output(&mut self, output_id: OutputId) {
+        if let Some(managed) = self.outputs.remove(&output_id) {
+            self.display_handle.remove_global::<Self>(managed.global_id);
+        }
+        if let Some(surfaces) = self.session_lock.surfaces_mut()
+            && let Some(removed) = surfaces.remove(&output_id)
+        {
+            self.scene.surfaces.remove(removed.surface_id);
+        }
+        let events = self.wm.remove_output(output_id);
+        if self.primary_output_id == Some(output_id) {
+            self.primary_output_id = self
+                .wm
+                .focused_output
+                .or_else(|| self.outputs.keys().next().copied());
+        }
+        for layer in self.layer_surfaces.values_mut() {
+            if layer.output_id == Some(output_id) {
+                layer.output_id = self.primary_output_id;
+            }
+        }
+        self.process_wm_events(events);
+        self.arrange_layer_surfaces();
+        self.refresh_all_surface_fractional_scales();
+    }
+
+    #[must_use]
     pub fn output_rect(&self) -> Rect {
         self.wm
-            .outputs
-            .get(&self.primary_output_id)
+            .focused_output
+            .or(self.primary_output_id)
+            .and_then(|id| self.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect)
     }
 
-    pub fn resize_primary_output(&mut self, width: u32, height: u32) {
-        let mode = OutputMode {
-            size: (width as i32, height as i32).into(),
-            refresh: 60_000,
-        };
-        self.smithay_output
-            .change_current_state(Some(mode), None, None, Some((0, 0).into()));
-        let rect = Rect::new(0.0, 0.0, width as f32, height as f32);
-        let events = self.wm.resize_output(self.primary_output_id, rect);
-        self.process_wm_events(events);
+    #[must_use]
+    pub fn output_rect_for(&self, output_id: OutputId) -> Option<Rect> {
+        self.wm.outputs.get(&output_id).map(|o| o.rect)
     }
 
-    /// Reconcile `poise-wm` -> `poise-scene`, apply Composition Mode Stack overrides, and tick springs.
+    #[must_use]
+    pub fn output_scale(&self, output_id: OutputId) -> f32 {
+        self.outputs
+            .get(&output_id)
+            .map_or(1.0, |o| o.scale.clamp(0.25, 8.0))
+    }
+
+    #[must_use]
+    pub fn focused_output_scale(&self) -> f32 {
+        self.wm
+            .focused_output
+            .or(self.primary_output_id)
+            .map_or(1.0, |id| self.output_scale(id))
+    }
+
+    pub fn resize_primary_output(&mut self, width: u32, height: u32) {
+        if let Some(id) = self.primary_output_id {
+            let scale = self.output_scale(id);
+            let refresh = self.outputs.get(&id).map_or(60_000, |o| o.refresh_mhz);
+            self.update_managed_output(id, width, height, refresh, (0, 0), scale);
+        }
+    }
+
+    /// Resolve the `OutputId` corresponding to a client-provided `WlOutput` resource.
+    #[must_use]
+    pub fn output_id_for_wl_output(&self, wl_output: &WlOutput) -> Option<OutputId> {
+        let target = SmithayOutput::from_resource(wl_output)?;
+        self.outputs
+            .values()
+            .find(|o| o.smithay_output == target)
+            .map(|o| o.id)
+    }
+
+    /// Build a `CursorDescriptor` for `poise-render`'s KMS hardware cursor plane planner.
+    #[must_use]
+    pub fn cursor_descriptor(&self, default_cursor_size: (u32, u32)) -> CursorDescriptor {
+        match &self.cursor_status {
+            CursorImageStatus::Hidden => CursorDescriptor {
+                position: self.pointer_pos,
+                hotspot: Point::ZERO,
+                surface: None,
+                buffer: None,
+                size: (0, 0),
+                visible: false,
+            },
+            CursorImageStatus::Named(_) => CursorDescriptor {
+                position: self.pointer_pos,
+                hotspot: Point::ZERO,
+                surface: None,
+                buffer: None,
+                size: default_cursor_size,
+                visible: true,
+            },
+            CursorImageStatus::Surface(wl_surface) => {
+                let hotspot = with_states(wl_surface, |states| {
+                    states
+                        .data_map
+                        .get::<CursorImageSurfaceData>()
+                        .and_then(|d| d.lock().ok())
+                        .map_or(Point::ZERO, |g| {
+                            Point::new(g.hotspot.x as f32, g.hotspot.y as f32)
+                        })
+                });
+                let sid = self.surface_to_id.get(&wl_surface.id()).copied();
+                let buf = sid
+                    .and_then(|id| self.scene.surfaces.get(id))
+                    .and_then(|s| s.effective_buffer(false));
+                let size = buf.map_or(default_cursor_size, |b| (b.width, b.height));
+                CursorDescriptor {
+                    position: self.pointer_pos,
+                    hotspot,
+                    surface: sid,
+                    buffer: buf,
+                    size,
+                    visible: true,
+                }
+            }
+        }
+    }
+
+    fn set_surface_preferred_scale(surface: &WlSurface, scale: f64) {
+        with_states(surface, |states| {
+            fractional_scale::with_fractional_scale(states, |fs| {
+                fs.set_preferred_scale(scale);
+            });
+        });
+    }
+
+    fn refresh_all_surface_fractional_scales(&self) {
+        let default_scale = f64::from(self.focused_output_scale());
+        for (&win_id, toplevel) in &self.window_toplevels {
+            let scale = self
+                .wm
+                .window_rect(win_id)
+                .and_then(|r| self.wm.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
+                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
+            Self::set_surface_preferred_scale(toplevel.wl_surface(), scale);
+        }
+        for layer in self.layer_surfaces.values() {
+            let scale = layer
+                .output_id
+                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
+            Self::set_surface_preferred_scale(layer.layer_surface.wl_surface(), scale);
+        }
+        if let Some(lock_surfaces) = self.session_lock.surfaces() {
+            for (&oid, ls) in lock_surfaces {
+                Self::set_surface_preferred_scale(
+                    ls.lock_surface.wl_surface(),
+                    f64::from(self.output_scale(oid)),
+                );
+            }
+        }
+    }
+
+    fn reconfigure_lock_surface(&self, output_id: OutputId, rect: Rect) {
+        if let Some(lock_surfaces) = self.session_lock.surfaces()
+            && let Some(ls) = lock_surfaces.get(&output_id)
+        {
+            let (_, _, w, h) = rect.to_i32_rounded();
+            ls.lock_surface.with_pending_state(|state| {
+                state.size = Some((w.max(1) as u32, h.max(1) as u32).into());
+            });
+            ls.lock_surface.send_configure();
+        }
+    }
+
+    /// Recompute all `zwlr-layer-shell-v1` geometries, exclusive zones, and `WmState::usable_area`
+    /// per output using Plane 1's deterministic `arrange_layers` solver.
+    pub fn arrange_layer_surfaces(&mut self) {
+        let mut output_ids: Vec<OutputId> = self.outputs.keys().copied().collect();
+        output_ids.sort_by_key(|o| o.0);
+        if output_ids.is_empty() {
+            return;
+        }
+        let fallback_output = self.primary_output_id.unwrap_or(output_ids[0]);
+
+        let mut wm_events = Vec::new();
+        for output_id in output_ids {
+            let Some(out_rect) = self.output_rect_for(output_id) else {
+                continue;
+            };
+
+            let mut entries: Vec<(ObjectId, u64)> = self
+                .layer_surfaces
+                .iter()
+                .filter(|(_, v)| v.output_id.unwrap_or(fallback_output) == output_id)
+                .map(|(k, v)| (k.clone(), v.id))
+                .collect();
+            entries.sort_by_key(|&(_, id)| id);
+
+            let mut specs = Vec::with_capacity(entries.len());
+            let mut key_by_id: HashMap<u64, ObjectId> = HashMap::new();
+            let mut cfg_by_id: HashMap<u64, LayerSurfaceConfig> = HashMap::new();
+
+            for (key, id) in &entries {
+                let Some(tracked) = self.layer_surfaces.get(key) else {
+                    continue;
+                };
+                let cfg = tracked.layer_surface.current_config();
+
+                // Fallback desired size from surface viewport/buffer if client left desired size 0
+                // on a non-stretched axis (common with GTK4 layer-shell widgets).
+                let mut des_w = cfg.size.0 as f32;
+                let mut des_h = cfg.size.1 as f32;
+                if let Some(src) = self.scene.surfaces.get(tracked.surface_id) {
+                    let fallback_size = src.viewport_dst.or_else(|| {
+                        src.live_buffer.map(|b| {
+                            let sc = src.buffer_scale.max(1) as f32;
+                            (b.width as f32 / sc, b.height as f32 / sc)
+                        })
+                    });
+                    if let Some((bw, bh)) = fallback_size {
+                        if des_w <= 0.0 && !cfg.anchor.anchored_horizontally() {
+                            des_w = bw;
+                        }
+                        if des_h <= 0.0 && !cfg.anchor.anchored_vertically() {
+                            des_h = bh;
+                        }
+                    }
+                }
+
+                key_by_id.insert(*id, key.clone());
+                cfg_by_id.insert(*id, cfg);
+                specs.push(LayerSpec {
+                    id: *id,
+                    layer: cfg.layer,
+                    anchor: cfg.anchor,
+                    margins: cfg.margins,
+                    desired_size: (des_w, des_h),
+                    exclusive_zone: cfg.exclusive_zone,
+                    keyboard_interactivity: cfg.keyboard_interactivity,
+                });
+            }
+
+            let arranged = arrange_layers(out_rect, &specs);
+
+            for (order_idx, (id, rect)) in arranged.rects.iter().enumerate() {
+                let Some(key) = key_by_id.get(id) else {
+                    continue;
+                };
+                let Some(cfg) = cfg_by_id.get(id).copied() else {
+                    continue;
+                };
+                if let Some(tracked) = self.layer_surfaces.get_mut(key) {
+                    tracked.rect = *rect;
+                    tracked.layer = cfg.layer;
+                    tracked.keyboard_interactivity = cfg.keyboard_interactivity;
+
+                    let mut damage_pair = None;
+                    if let Some(node) = self.scene.get_mut(tracked.scene_node) {
+                        if !node.local_rect.approx_eq(*rect, 0.25) {
+                            damage_pair = Some((node.local_rect, *rect));
+                            node.local_rect = *rect;
+                        }
+                        node.z_index = cfg.layer.base_z_index() + (order_idx as i32);
+                    }
+                    if let Some((old_r, new_r)) = damage_pair {
+                        self.scene.damage.add_rect(old_r);
+                        self.scene.damage.add_rect(new_r);
+                    }
+
+                    let (_, _, w, h) = rect.to_i32_rounded();
+                    tracked
+                        .layer_surface
+                        .send_configure_if_needed(w.max(1) as u32, h.max(1) as u32);
+                }
+            }
+
+            wm_events.extend(
+                self.wm
+                    .set_output_usable_area(output_id, arranged.usable_area),
+            );
+        }
+
+        if !wm_events.is_empty() {
+            self.process_wm_events(wm_events);
+        }
+
+        self.refresh_keyboard_focus();
+    }
+
+    /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
+    /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
@@ -259,12 +1120,80 @@ impl PoiseState {
             }
         }
         self.reconciler.reconcile(&self.wm, &mut self.scene, now);
-        let overrides =
-            self.mode_stack
-                .scene_overrides(&self.wm, &self.reconciler, self.output_rect());
-        self.scene.set_overrides(overrides);
+        self.sync_subsurface_rects();
+
+        if self.is_session_locked() {
+            let mut overrides = vec![SceneOverride::HideBaseLayer {
+                backdrop_color: LinearRgba::BLACK,
+            }];
+            if let Some(lock_surfaces) = self.session_lock.surfaces() {
+                for (idx, (&output_id, entry)) in lock_surfaces.iter().enumerate() {
+                    if let Some(out_rect) = self.output_rect_for(output_id) {
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(u64::MAX - 50_000 - (idx as u64)),
+                            kind: SceneNodeKind::SurfaceInstance {
+                                surface: entry.surface_id,
+                                window: None,
+                                use_frozen_snapshot: false,
+                            },
+                            local_rect: out_rect,
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: None,
+                            z_index: 10_000,
+                        });
+                    }
+                }
+            }
+            self.scene.set_overrides(overrides);
+        } else {
+            let overrides =
+                self.mode_stack
+                    .scene_overrides(&self.wm, &self.reconciler, self.output_rect());
+            self.scene.set_overrides(overrides);
+        }
+
         if dt_secs > 0.0 {
             let _ = self.scene.tick(dt_secs);
+            self.sync_subsurface_rects();
+        }
+    }
+
+    fn sync_subsurface_rects(&mut self) {
+        let updates: Vec<(SceneNodeId, Rect, i32, bool)> = self
+            .subsurfaces
+            .values()
+            .filter_map(|sub| {
+                let parent_node = self.scene.get(sub.scene_node)?.parent?;
+                let p = self.scene.get(parent_node)?;
+                let src = self.scene.surfaces.get(sub.surface_id);
+                let (w, h) = src
+                    .and_then(|s| {
+                        s.viewport_dst.or_else(|| {
+                            s.live_buffer.map(|b| {
+                                let sc = s.buffer_scale.max(1) as f32;
+                                (b.width as f32 / sc, b.height as f32 / sc)
+                            })
+                        })
+                    })
+                    .unwrap_or((0.0, 0.0));
+                let rect = Rect::new(
+                    p.local_rect.x + sub.offset.x,
+                    p.local_rect.y + sub.offset.y,
+                    w,
+                    h,
+                );
+                let vis = p.visible && w > 0.0 && h > 0.0;
+                Some((sub.scene_node, rect, p.z_index + sub.z_order, vis))
+            })
+            .collect();
+
+        for (node_id, rect, z_index, visible) in updates {
+            if let Some(node) = self.scene.get_mut(node_id) {
+                node.local_rect = rect;
+                node.z_index = z_index;
+                node.visible = visible;
+            }
         }
     }
 
@@ -278,26 +1207,33 @@ impl PoiseState {
                     }
                     self.send_toplevel_configure(*window, *rect);
                 }
-                WmEvent::FocusChanged { window } => {
-                    self.update_keyboard_focus(*window);
+                WmEvent::FocusChanged { .. } => {
+                    if !self.is_session_locked() {
+                        self.refresh_keyboard_focus();
+                    }
                 }
                 WmEvent::WindowCloseRequested { window } => {
                     if let Some(toplevel) = self.window_toplevels.get(window) {
                         toplevel.send_close();
                     } else {
-                        // Synthetic window without Wayland client.
                         let closed = self.wm.close_window(*window);
                         self.queued_ipc_events.extend(closed);
                     }
                 }
                 WmEvent::SpawnRequested(cmd_str) => {
-                    spawn_command(cmd_str);
+                    self.spawn_command(cmd_str);
                 }
                 WmEvent::OverviewToggled => {
                     self.mode_stack.toggle_overview();
                 }
                 WmEvent::ReloadRequested => {
-                    info!("reload config requested");
+                    self.reload_config();
+                }
+                WmEvent::OutputPowerChanged { output, power } => {
+                    self.pending_output_power.push((*output, *power));
+                }
+                WmEvent::BackgroundChanged { path, .. } => {
+                    self.wallpaper_path = Some(PathBuf::from(path));
                 }
                 WmEvent::LayerEffectsUpdated { namespace } => {
                     debug!(%namespace, "layer_effects updated");
@@ -307,6 +1243,41 @@ impl PoiseState {
         }
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
+    }
+
+    /// Live-reload config from `self.config_path` and apply layout, appearance, rules, and keymap.
+    pub fn reload_config(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        match PoiseConfig::load_file(&path) {
+            Ok(next) => {
+                info!(path = %path.display(), "reloaded config");
+                self.wm.inner_gap = next.layout.inner_gap;
+                self.wm.outer_gap = next.layout.outer_gap;
+                self.wm.window_rules = next.window_rules.clone();
+                self.wm.workspace_outputs = next.workspace_outputs.clone();
+                for (ns, fx) in &next.layer_effects {
+                    self.wm.layer_effects.insert(ns.clone(), fx.clone());
+                }
+                self.reconciler.config.border_width = next.appearance.border_width;
+                self.reconciler.config.corner_radius = next.appearance.corner_radius;
+                self.reconciler.config.focused_border = next.appearance.focused_border;
+                self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
+                self.reconciler.config.spring = next.appearance.spring_config();
+                self.wallpaper_path = next.wallpaper.path.clone();
+                self.keymap = next.build_keymap();
+                self.config_raw = next.to_toml_string();
+                let exec_always = next.startup_exec_always.clone();
+                self.config = next;
+                let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
+                self.process_wm_events(events);
+                for cmd in &exec_always {
+                    self.spawn_command(cmd);
+                }
+            }
+            Err(err) => warn!(path = %path.display(), "config reload failed: {err}"),
+        }
     }
 
     fn send_toplevel_configure(&self, window: WindowId, rect: Rect) {
@@ -330,8 +1301,52 @@ impl PoiseState {
         toplevel.send_configure();
     }
 
-    fn update_keyboard_focus(&mut self, focused_window: Option<WindowId>) {
-        // Refresh activated state on all known toplevels.
+    /// Resolve keyboard focus priority:
+    /// 1. Session lock surface (handled separately while locked)
+    /// 2. Topmost mapped `Overlay` or `Top` layer surface with `KeyboardInteractivity::Exclusive`
+    /// 3. Explicitly clicked `OnDemand` layer surface (`focused_layer_surface`)
+    /// 4. Focused `poise-wm` window
+    pub fn refresh_keyboard_focus(&mut self) {
+        if self.is_session_locked() {
+            return;
+        }
+
+        let exclusive_layer = self
+            .layer_surfaces
+            .values()
+            .filter(|l| {
+                l.mapped
+                    && matches!(l.layer, LayerPlane::Overlay | LayerPlane::Top)
+                    && l.keyboard_interactivity == LayerKeyboardInteractivity::Exclusive
+            })
+            .max_by_key(|l| (l.layer.base_z_index(), l.id))
+            .map(|l| l.layer_surface.wl_surface().clone());
+
+        let on_demand_layer = self
+            .focused_layer_surface
+            .as_ref()
+            .and_then(|k| self.layer_surfaces.get(k))
+            .filter(|l| {
+                l.mapped
+                    && matches!(
+                        l.keyboard_interactivity,
+                        LayerKeyboardInteractivity::OnDemand
+                            | LayerKeyboardInteractivity::Exclusive
+                    )
+            })
+            .map(|l| l.layer_surface.wl_surface().clone());
+
+        if on_demand_layer.is_none() {
+            self.focused_layer_surface = None;
+        }
+
+        let layer_target = exclusive_layer.or(on_demand_layer);
+        let focused_window = if layer_target.is_some() {
+            None
+        } else {
+            self.wm.focused_window()
+        };
+
         for (&win, toplevel) in &self.window_toplevels {
             let active = focused_window == Some(win);
             toplevel.with_pending_state(|state| {
@@ -344,18 +1359,30 @@ impl PoiseState {
             toplevel.send_pending_configure();
         }
 
-        let target_surface = focused_window
-            .and_then(|w| self.window_toplevels.get(&w))
-            .map(|t| t.wl_surface().clone());
+        let target_surface = layer_target.or_else(|| {
+            focused_window
+                .and_then(|w| self.window_toplevels.get(&w))
+                .map(|t| t.wl_surface().clone())
+        });
 
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, target_surface.clone(), serial);
         }
-        if let Some(surface) = target_surface {
-            let client = self.display_handle.get_client(surface.id()).ok();
-            set_data_device_focus(&self.display_handle, &self.seat, client);
+        let client = target_surface
+            .as_ref()
+            .and_then(|s| self.display_handle.get_client(s.id()).ok());
+        set_data_device_focus(&self.display_handle, &self.seat, client.clone());
+        set_primary_focus(&self.display_handle, &self.seat, client);
+    }
+
+    fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface, serial);
         }
+        set_data_device_focus(&self.display_handle, &self.seat, None);
+        set_primary_focus(&self.display_handle, &self.seat, None);
     }
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
@@ -380,7 +1407,14 @@ impl PoiseState {
                 let events = self.wm.apply(cmd);
                 self.process_wm_events(events);
             }
-            InputAction::Spawn(cmd) => spawn_command(&cmd),
+            InputAction::WmSequence { commands, .. } => {
+                let mut all_events = Vec::new();
+                for cmd in commands {
+                    all_events.extend(self.wm.apply(cmd));
+                }
+                self.process_wm_events(all_events);
+            }
+            InputAction::Spawn(cmd) => self.spawn_command(&cmd),
             InputAction::ToggleOverview => {
                 self.mode_stack.toggle_overview();
                 self.sync_scene(0.0);
@@ -390,8 +1424,12 @@ impl PoiseState {
                 self.mode_stack.toggle_clone_preview(focused);
                 self.sync_scene(0.0);
             }
+            InputAction::SwitchVt(vt) => {
+                info!(vt, "VT switch requested");
+                self.pending_vt_switch = Some(vt);
+            }
             InputAction::ReloadConfig => {
-                info!("config reload triggered");
+                self.reload_config();
             }
             InputAction::Quit => {
                 info!("quit keybind pressed");
@@ -400,7 +1438,26 @@ impl PoiseState {
         }
     }
 
-    /// Handle Poise-specific diagnostic/harness IPC commands (`poise_click x y`, `poise_inspect_glass`).
+    /// Execute hardware switch bindings (e.g. `"lid:on"`, `"lid:off"`).
+    pub fn handle_switch_trigger(&mut self, trigger: &str) {
+        let locked = self.is_session_locked();
+        let bindings: Vec<Vec<WmCommand>> = self
+            .keymap
+            .lookup_switch(trigger, locked)
+            .into_iter()
+            .map(|b| b.commands.clone())
+            .collect();
+        for cmds in bindings {
+            let mut events = Vec::new();
+            for cmd in cmds {
+                events.extend(self.wm.apply(cmd));
+            }
+            self.process_wm_events(events);
+        }
+    }
+
+    /// Handle Poise-specific diagnostic/harness IPC commands (`poise_click`, `poise_screenshot`,
+    /// `poise_inspect_layers`, `poise_inspect_glass`, `poise_inspect_v2`, `poise_set_scale`).
     pub fn handle_custom_ipc_command(&mut self, cmd_str: &str) -> Option<(String, Vec<WmEvent>)> {
         let trimmed = cmd_str.trim();
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
@@ -410,26 +1467,86 @@ impl PoiseState {
                 .collect();
             if nums.len() == 2 {
                 let pos = Point::new(nums[0], nums[1]);
-                self.pointer_pos = pos;
-                let _ = self.dispatch_input_event(InputEvent::PointerMotion { pos });
-                let _ = self.dispatch_input_event(InputEvent::PointerButton {
-                    pos,
-                    button: PointerButton::Left,
-                    pressed: true,
-                });
-                let _ = self.dispatch_input_event(InputEvent::PointerButton {
-                    pos,
-                    button: PointerButton::Left,
-                    pressed: false,
-                });
+                let t = self.now_ms() as u32;
+                self.forward_pointer_motion(pos, t);
+                self.forward_pointer_button(0x110, true, t);
+                self.forward_pointer_button(0x110, false, t);
+                let focused_layer_ns = self
+                    .focused_layer_surface
+                    .as_ref()
+                    .and_then(|k| self.layer_surfaces.get(k))
+                    .map(|l| l.namespace.clone());
                 let reply = json!([{
                     "success": true,
                     "focused_window": self.wm.focused_window().map(WindowId::raw),
+                    "focused_layer": focused_layer_ns,
                     "mode": self.mode_stack.active_mode_name(),
                 }])
                 .to_string();
                 return Some((reply, Vec::new()));
             }
+        } else if let Some(path) = trimmed.strip_prefix("poise_screenshot ") {
+            let p = PathBuf::from(path.trim());
+            self.pending_screenshot_path = Some(p.clone());
+            self.scene.damage.mark_full();
+            let reply = json!([{
+                "success": true,
+                "path": p.display().to_string(),
+            }])
+            .to_string();
+            return Some((reply, Vec::new()));
+        } else if trimmed == "poise_inspect_layers" {
+            self.sync_scene(0.0);
+            let usable = self
+                .primary_output_id
+                .and_then(|id| self.wm.outputs.get(&id))
+                .map(|o| o.usable_area)
+                .unwrap_or_else(|| self.output_rect());
+            let kb_focus_surface_id = self
+                .seat
+                .get_keyboard()
+                .and_then(|kb| kb.current_focus())
+                .and_then(|s| self.surface_to_id.get(&s.id()).copied())
+                .map(|sid| sid.0);
+            let kb_focus_layer_ns = self
+                .seat
+                .get_keyboard()
+                .and_then(|kb| kb.current_focus())
+                .and_then(|s| self.layer_surfaces.get(&s.id()))
+                .map(|l| l.namespace.clone());
+            let mut layers: Vec<_> = self
+                .layer_surfaces
+                .values()
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "surface_id": l.surface_id.0,
+                        "namespace": l.namespace,
+                        "rect": {
+                            "x": l.rect.x,
+                            "y": l.rect.y,
+                            "w": l.rect.w,
+                            "h": l.rect.h,
+                        },
+                        "mapped": l.mapped,
+                        "keyboard_interactivity": format!("{:?}", l.keyboard_interactivity),
+                    })
+                })
+                .collect();
+            layers.sort_by_key(|v| v["id"].as_u64().unwrap_or(0));
+            let reply = json!({
+                "usable_area": {
+                    "x": usable.x,
+                    "y": usable.y,
+                    "w": usable.w,
+                    "h": usable.h,
+                },
+                "keyboard_focus_surface_id": kb_focus_surface_id,
+                "keyboard_focus_layer": kb_focus_layer_ns,
+                "layers": layers,
+            })
+            .to_string();
+            return Some((reply, Vec::new()));
         } else if trimmed == "poise_inspect_glass" {
             self.sync_scene(0.0);
             let paint = self.scene.collect_paint_order();
@@ -443,6 +1560,9 @@ impl PoiseState {
                         "alpha_multiplier": src.alpha_multiplier,
                         "layer_namespace": src.layer_namespace,
                         "effect_shape": src.effect_shape,
+                        "subsurface_count": src.subsurfaces.len(),
+                        "viewport_src": src.viewport_src,
+                        "viewport_dst": src.viewport_dst,
                     })
                 })
                 .collect();
@@ -464,12 +1584,52 @@ impl PoiseState {
                 .collect();
             let reply = json!({
                 "mode": self.mode_stack.active_mode_name(),
+                "locked": self.is_session_locked(),
                 "layer_effects": self.wm.layer_effects,
                 "surfaces": surfaces,
                 "resolved_glass": resolved_glass,
             })
             .to_string();
             return Some((reply, Vec::new()));
+        } else if trimmed == "poise_inspect_v2" {
+            let outputs: Vec<_> = self
+                .outputs
+                .values()
+                .map(|o| {
+                    let rect = self.wm.outputs.get(&o.id).map(|w| w.rect);
+                    json!({
+                        "id": o.id.0,
+                        "name": o.name,
+                        "physical_width": o.physical_size.0,
+                        "physical_height": o.physical_size.1,
+                        "refresh_mhz": o.refresh_mhz,
+                        "scale": o.scale,
+                        "logical_rect": rect,
+                    })
+                })
+                .collect();
+            let lock_surface_count = self.session_lock.surfaces().map_or(0, HashMap::len);
+            let reply = json!({
+                "session_locked": self.is_session_locked(),
+                "lock_surface_count": lock_surface_count,
+                "dmabuf_enabled": self.dmabuf_global.is_some(),
+                "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
+                "fractional_scale_enabled": true,
+                "outputs": outputs,
+            })
+            .to_string();
+            return Some((reply, Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("poise_set_scale ") {
+            if let Ok(scale) = rest.trim().parse::<f32>()
+                && let Some(id) = self.primary_output_id
+                && let Some(out) = self.outputs.get(&id)
+            {
+                let (pw, ph) = out.physical_size;
+                let refresh = out.refresh_mhz;
+                self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
+                let reply = json!([{ "success": true, "scale": scale }]).to_string();
+                return Some((reply, Vec::new()));
+            }
         }
         None
     }
@@ -478,34 +1638,184 @@ impl PoiseState {
     fn ensure_surface_id(&mut self, surface: &WlSurface) -> SurfaceId {
         let key = surface.id();
         if let Some(&sid) = self.surface_to_id.get(&key) {
+            self.surface_id_to_wl.insert(sid, surface.clone());
             return sid;
         }
         let sid = self.scene.surfaces.create_surface();
         self.surface_to_id.insert(key, sid);
+        self.surface_id_to_wl.insert(sid, surface.clone());
         sid
     }
 
-    fn record_committed_buffer(&mut self, surface: &WlSurface, surface_id: SurfaceId) {
-        let buffer_opt = with_states(surface, |states| {
-            let mut cached = states.cached_state.get::<SurfaceAttributes>();
-            let attrs = cached.current();
-            attrs
-                .buffer
-                .as_ref()
-                .and_then(|assignment| match assignment {
-                    smithay::wayland::compositor::BufferAssignment::NewBuffer(buf) => {
-                        Some(buf.clone())
+    fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
+        // Apply double-buffered swaypplet glass surface extensions atomically on commit.
+        if let Some(alpha) = commit_surface_alpha(surface) {
+            self.scene.surfaces.set_alpha_multiplier(sid, alpha);
+        }
+        if let Some(effect_shape) = commit_surface_effect_shape(surface) {
+            self.scene.surfaces.set_effect_shape(sid, effect_shape);
+        }
+
+        // Sync buffer scale, input region, and wp_viewporter src/dst.
+        let (buffer_scale, input_region, viewport_src, viewport_dst) =
+            with_states(surface, |states| {
+                let mut attr_guard = states.cached_state.get::<SurfaceAttributes>();
+                let attrs = attr_guard.current();
+                let scale = attrs.buffer_scale.max(1);
+                let input = match &attrs.input_region {
+                    None => InputRegion::Infinite,
+                    Some(region) => {
+                        let ops = region
+                            .rects
+                            .iter()
+                            .map(|(kind, r)| {
+                                let rect = Rect::new(
+                                    r.loc.x as f32,
+                                    r.loc.y as f32,
+                                    r.size.w as f32,
+                                    r.size.h as f32,
+                                );
+                                match kind {
+                                    RectangleKind::Add => InputRegionOp::Add(rect),
+                                    RectangleKind::Subtract => InputRegionOp::Subtract(rect),
+                                }
+                            })
+                            .collect();
+                        InputRegion::Ops(ops)
                     }
-                    smithay::wayland::compositor::BufferAssignment::Removed => None,
-                })
+                };
+                drop(attr_guard);
+
+                let mut vp_guard = states.cached_state.get::<ViewportCachedState>();
+                let vp = vp_guard.current();
+                let src = vp.src.map(|r| {
+                    Rect::new(
+                        r.loc.x as f32,
+                        r.loc.y as f32,
+                        r.size.w as f32,
+                        r.size.h as f32,
+                    )
+                });
+                let dst = vp.dst.map(|s| (s.w as f32, s.h as f32));
+                (scale, input, src, dst)
+            });
+
+        self.scene.surfaces.set_buffer_scale(sid, buffer_scale);
+        self.scene.surfaces.set_input_region(sid, input_region);
+        self.scene
+            .surfaces
+            .set_viewport(sid, viewport_src, viewport_dst);
+    }
+
+    fn record_committed_buffer(
+        &mut self,
+        surface: &WlSurface,
+        surface_id: SurfaceId,
+        acquire_point: Option<DrmSyncPoint>,
+    ) {
+        let renderer_buf_opt = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|d| d.lock().ok())
+                .and_then(|g| g.buffer().cloned())
         });
 
-        let Some(wl_buffer) = buffer_opt else {
+        let Some(renderer_buffer) = renderer_buf_opt else {
             return;
         };
 
+        // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & GLES import.
+        if let Ok(dmabuf) = get_dmabuf(&renderer_buffer) {
+            let size = dmabuf.size();
+            let width = size.w.max(1) as u32;
+            let height = size.h.max(1) as u32;
+            let opaque = is_fourcc_opaque(dmabuf.format().code);
+            let buffer_id = self.next_buffer_id;
+            self.next_buffer_id += 1;
+
+            let handle = BufferHandle {
+                id: buffer_id,
+                width,
+                height,
+                opaque,
+                generation: buffer_id,
+            };
+            self.scene.surfaces.commit_buffer(
+                surface_id,
+                Some(handle),
+                vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
+            );
+
+            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
+                self.committed_buffers.remove(&prev_id);
+                self.gles_textures.remove(&prev_id);
+            }
+
+            let dmabuf_cloned = dmabuf.clone();
+            self.committed_buffers.insert(
+                buffer_id,
+                CommittedBufferRecord {
+                    buffer_id,
+                    surface_id,
+                    renderer_buffer,
+                    dmabuf: Some(dmabuf_cloned.clone()),
+                    acquire_point,
+                    width,
+                    height,
+                    opaque,
+                },
+            );
+            self.pending_dmabuf_imports.push(PendingDmabufImport {
+                surface_id,
+                buffer_id,
+                dmabuf: dmabuf_cloned,
+            });
+            self.scene.damage.mark_full();
+            return;
+        }
+
+        // 2. `wp_single_pixel_buffer_v1` (used heavily by GTK4).
+        if let Ok(spb) = get_single_pixel_buffer(&renderer_buffer) {
+            let r = (spb.r >> 24) as u8;
+            let g = (spb.g >> 24) as u8;
+            let b = (spb.b >> 24) as u8;
+            let a = (spb.a >> 24) as u8;
+            let opaque = a == 255;
+            let buffer_id = self.next_buffer_id;
+            self.next_buffer_id += 1;
+            let handle = BufferHandle {
+                id: buffer_id,
+                width: 1,
+                height: 1,
+                opaque,
+                generation: buffer_id,
+            };
+            self.scene.surfaces.commit_buffer(
+                surface_id,
+                Some(handle),
+                vec![Rect::new(0.0, 0.0, 1.0, 1.0)],
+            );
+            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
+                self.committed_buffers.remove(&prev_id);
+                self.gles_textures.remove(&prev_id);
+            }
+            self.pending_shm_uploads.push(PendingShmUpload {
+                surface_id,
+                buffer_id,
+                width: 1,
+                height: 1,
+                opaque,
+                rgba_bytes: vec![r, g, b, a],
+            });
+            self.scene.damage.mark_full();
+            drop(renderer_buffer);
+            return;
+        }
+
+        // 3. Fallback: `wl_shm` CPU buffer staging for GLES upload.
         let mut uploaded: Option<(u32, u32, bool, Vec<u8>)> = None;
-        let _ = with_buffer_contents(&wl_buffer, |ptr, len, spec| {
+        let _ = with_buffer_contents(&renderer_buffer, |ptr, len, spec| {
             if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
                 let w = spec.width as u32;
                 let h = spec.height as u32;
@@ -553,46 +1863,329 @@ impl PoiseState {
                 Some(handle),
                 vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
             );
+            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
+                self.committed_buffers.remove(&prev_id);
+                self.gles_textures.remove(&prev_id);
+            }
             self.pending_shm_uploads.push(PendingShmUpload {
+                surface_id,
                 buffer_id,
                 width,
                 height,
+                opaque,
                 rgba_bytes,
             });
-            wl_buffer.release();
+            self.scene.damage.mark_full();
+            // Drop `renderer_buffer` after copying pixels so Smithay releases the SHM buffer cleanly.
+            drop(renderer_buffer);
         }
+    }
+
+    fn sync_subsurface_tree(&mut self, root_surface: &WlSurface) {
+        let root_sid = self.ensure_surface_id(root_surface);
+        let root_key = root_surface.id();
+        let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
+            self.reconciler.node_for_window(win)
+        } else {
+            self.layer_surfaces.get(&root_key).map(|l| l.scene_node)
+        };
+        let parent_window = self.surface_to_window.get(&root_key).copied();
+
+        let mut collected: Vec<(WlSurface, Point)> = Vec::new();
+        with_surface_tree_downward(
+            root_surface,
+            Point::ZERO,
+            |surf, states, parent_off| {
+                if surf == root_surface {
+                    return TraversalAction::DoChildren(*parent_off);
+                }
+                let loc = states
+                    .cached_state
+                    .get::<SubsurfaceCachedState>()
+                    .current()
+                    .location;
+                let off = Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32);
+                TraversalAction::DoChildren(off)
+            },
+            |surf, _states, off| {
+                if surf != root_surface {
+                    collected.push((surf.clone(), *off));
+                }
+            },
+            |_, _, _| true,
+        );
+
+        let mut active_child_sids = Vec::with_capacity(collected.len());
+        for (idx, (child_wl, offset)) in collected.into_iter().enumerate() {
+            let child_sid = self.ensure_surface_id(&child_wl);
+            self.sync_surface_attributes(&child_wl, child_sid);
+            if self
+                .scene
+                .surfaces
+                .get(child_sid)
+                .and_then(|s| s.live_buffer)
+                .is_none()
+            {
+                self.record_committed_buffer(&child_wl, child_sid, None);
+            }
+            active_child_sids.push(child_sid);
+
+            if let Some(p_node) = parent_scene_node {
+                let z_order = (idx as i32) + 1;
+                if let Some(existing) = self.subsurfaces.get_mut(&child_sid) {
+                    existing.offset = offset;
+                    existing.z_order = z_order;
+                } else {
+                    let node_id = self.scene.add_node(
+                        p_node,
+                        SceneNodeKind::SurfaceInstance {
+                            surface: child_sid,
+                            window: parent_window,
+                            use_frozen_snapshot: false,
+                        },
+                        Rect::ZERO,
+                    );
+                    self.subsurfaces.insert(
+                        child_sid,
+                        TrackedSubsurface {
+                            parent_surface: root_sid,
+                            surface_id: child_sid,
+                            scene_node: node_id,
+                            offset,
+                            z_order,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Remove any subsurfaces that were detached from this root surface.
+        let active_set: HashSet<SurfaceId> = active_child_sids.iter().copied().collect();
+        let stale: Vec<SurfaceId> = self
+            .subsurfaces
+            .iter()
+            .filter(|(_, sub)| {
+                sub.parent_surface == root_sid && !active_set.contains(&sub.surface_id)
+            })
+            .map(|(&sid, _)| sid)
+            .collect();
+        for sid in stale {
+            if let Some(removed) = self.subsurfaces.remove(&sid) {
+                self.scene.remove_node(removed.scene_node);
+            }
+        }
+
+        self.scene
+            .surfaces
+            .set_subsurfaces(root_sid, active_child_sids);
     }
 
     pub fn forward_pointer_motion(&mut self, pos: Point, time_msec: u32) {
-        self.pointer_pos = pos;
-        let outcome = self.dispatch_input_event(InputEvent::PointerMotion { pos });
-        if let ModeOutcome::ForwardToClient { hit } = outcome
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let focus = hit.and_then(|h| {
-                let win = h.window_id?;
-                let toplevel = self.window_toplevels.get(&win)?;
-                let rect = self.wm.window_rect(win).unwrap_or(Rect::ZERO);
-                Some((
-                    toplevel.wl_surface().clone(),
-                    SmithayPoint::<f64, Logical>::from((f64::from(rect.x), f64::from(rect.y))),
-                ))
-            });
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.motion(
-                self,
-                focus,
-                &smithay::input::pointer::MotionEvent {
-                    location: (f64::from(pos.x), f64::from(pos.y)).into(),
-                    serial,
-                    time: time_msec,
-                },
-            );
-            pointer.frame(self);
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.pointer_pos = self.clamp_pointer_to_outputs(pos);
+        if let Some(oid) = self.wm.output_at(self.pointer_pos) {
+            self.wm.focused_output = Some(oid);
+        }
+
+        if let Some(drag) = self.floating_drag {
+            let dx = self.pointer_pos.x - drag.start_pointer.x;
+            let dy = self.pointer_pos.y - drag.start_pointer.y;
+            let next_rect = if drag.resize {
+                Rect::new(
+                    drag.start_rect.x,
+                    drag.start_rect.y,
+                    (drag.start_rect.w + dx).max(160.0),
+                    (drag.start_rect.h + dy).max(120.0),
+                )
+            } else {
+                Rect::new(
+                    drag.start_rect.x + dx,
+                    drag.start_rect.y + dy,
+                    drag.start_rect.w,
+                    drag.start_rect.h,
+                )
+            };
+            let events = self.wm.set_floating_rect(drag.window, next_rect);
+            self.process_wm_events(events);
+            return;
+        }
+
+        if self.is_session_locked() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let focus = self.lock_surface_focus_at(self.pointer_pos);
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(
+                    self,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
+                            .into(),
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+
+        let outcome = self.dispatch_input_event(InputEvent::PointerMotion {
+            pos: self.pointer_pos,
+        });
+        if let ModeOutcome::ForwardToClient { hit } = outcome {
+            // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
+            if self.config.focus_follows_mouse
+                && self.focused_layer_surface.is_none()
+                && let Some(h) = hit
+                && let Some(win) = h.window_id
+                && self.wm.focused_window() != Some(win)
+            {
+                let events = self.wm.apply(WmCommand::FocusWindow(win));
+                self.process_wm_events(events);
+            }
+
+            if let Some(pointer) = self.seat.get_pointer() {
+                let focus = hit.and_then(|h| {
+                    let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+                    if !wl_surf.is_alive() {
+                        return None;
+                    }
+                    let origin = self
+                        .scene
+                        .get(h.node_id)
+                        .map_or(Point::ZERO, |n| Point::new(n.local_rect.x, n.local_rect.y));
+                    Some((
+                        wl_surf,
+                        SmithayPoint::<f64, Logical>::from((
+                            f64::from(origin.x),
+                            f64::from(origin.y),
+                        )),
+                    ))
+                });
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(
+                    self,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
+                            .into(),
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
         }
     }
 
+    /// Apply a relative pointer delta (used by bare-metal `libinput` mice and touchpads).
+    pub fn forward_pointer_motion_relative(&mut self, dx: f64, dy: f64, time_msec: u32) {
+        let next = Point::new(
+            self.pointer_pos.x + dx as f32,
+            self.pointer_pos.y + dy as f32,
+        );
+        self.forward_pointer_motion(next, time_msec);
+    }
+
+    fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
+        if let Some(bounds) = self.wm.total_output_bounds() {
+            Point::new(
+                pos.x.clamp(bounds.x, (bounds.right() - 1.0).max(bounds.x)),
+                pos.y.clamp(bounds.y, (bounds.bottom() - 1.0).max(bounds.y)),
+            )
+        } else {
+            pos
+        }
+    }
+
+    fn lock_surface_focus_at(&self, pos: Point) -> Option<(WlSurface, SmithayPoint<f64, Logical>)> {
+        let oid = self.wm.output_at(pos).or(self.primary_output_id)?;
+        let ls = self.session_lock.surfaces()?.get(&oid)?;
+        let rect = self.output_rect_for(oid)?;
+        Some((
+            ls.lock_surface.wl_surface().clone(),
+            SmithayPoint::from((f64::from(rect.x), f64::from(rect.y))),
+        ))
+    }
+
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+
+        if !pressed && self.floating_drag.is_some() {
+            self.floating_drag = None;
+            return;
+        }
+
+        if self.is_session_locked() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.button(
+                    self,
+                    &smithay::input::pointer::ButtonEvent {
+                        button: button_code,
+                        state: if pressed {
+                            smithay::backend::input::ButtonState::Pressed
+                        } else {
+                            smithay::backend::input::ButtonState::Released
+                        },
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+
+        // Mod4 + Left/Right drag to move/resize floating windows (floating_modifier Mod4).
+        if pressed
+            && self.current_modifiers.super_key
+            && matches!(button_code, 0x110 | 0x111)
+            && let Some(hit) = poise_input::hit_test(&self.scene, self.pointer_pos)
+            && let Some(win) = hit.window_id
+            && let Some(&nid) = self.wm.window_to_node.get(&win)
+            && let Some(c) = self.wm.containers.get(&nid)
+            && c.as_leaf().is_some_and(|m| m.floating)
+        {
+            self.floating_drag = Some(FloatingDrag {
+                window: win,
+                resize: button_code == 0x111,
+                start_pointer: self.pointer_pos,
+                start_rect: c.rect,
+            });
+            return;
+        }
+
+        // Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
+        // outside of any layer surface).
+        if pressed {
+            let hit_layer_key =
+                poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
+                    self.layer_surfaces.iter().find_map(|(key, l)| {
+                        let is_direct = l.surface_id == hit.surface_id;
+                        let is_child = self
+                            .subsurfaces
+                            .get(&hit.surface_id)
+                            .is_some_and(|sub| sub.parent_surface == l.surface_id);
+                        (is_direct || is_child).then(|| key.clone())
+                    })
+                });
+            if let Some(layer_key) = hit_layer_key {
+                if let Some(layer) = self.layer_surfaces.get(&layer_key)
+                    && matches!(
+                        layer.keyboard_interactivity,
+                        LayerKeyboardInteractivity::OnDemand
+                            | LayerKeyboardInteractivity::Exclusive
+                    )
+                {
+                    self.focused_layer_surface = Some(layer_key);
+                    self.refresh_keyboard_focus();
+                }
+            } else if self.focused_layer_surface.take().is_some() {
+                self.refresh_keyboard_focus();
+            }
+        }
+
         let button = match button_code {
             0x110 => PointerButton::Left,
             0x111 => PointerButton::Right,
@@ -628,17 +2221,44 @@ impl PoiseState {
         }
     }
 
+    pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
+    }
+
+    pub fn forward_pointer_axis_simple(
+        &mut self,
+        horizontal: f64,
+        vertical: f64,
+        source: AxisSource,
+        time_msec: u32,
+    ) {
+        let mut frame = AxisFrame::new(time_msec).source(source);
+        if horizontal != 0.0 {
+            frame = frame.value(smithay::backend::input::Axis::Horizontal, horizontal);
+        }
+        if vertical != 0.0 {
+            frame = frame.value(smithay::backend::input::Axis::Vertical, vertical);
+        }
+        self.forward_pointer_axis(frame);
+    }
+
     pub fn forward_key(
         &mut self,
         keycode: smithay::backend::input::Keycode,
         state: smithay::backend::input::KeyState,
         time_msec: u32,
     ) {
+        self.idle_notifier_state.notify_activity(&self.seat);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == smithay::backend::input::KeyState::Pressed;
+        let is_locked = self.is_session_locked();
         let mut pending_action: Option<InputAction> = None;
 
         keyboard.input::<(), _>(
@@ -651,12 +2271,31 @@ impl PoiseState {
                 let keysym = handle.modified_sym();
                 let raw_name = smithay::input::keyboard::xkb::keysym_get_name(keysym);
                 let normalized = normalize_keysym_name(&raw_name);
-                let poise_mods = poise_input::Modifiers {
+                let poise_mods = Modifiers {
                     super_key: mods.logo,
                     alt: mods.alt,
                     ctrl: mods.ctrl,
                     shift: mods.shift,
                 };
+                poise.current_modifiers = poise_mods;
+
+                // When session-locked, only allow `--locked` bindings (media/brightness/VT switch);
+                // forward all other keys to the lock surface.
+                if is_locked {
+                    if let Some(binding) = poise.keymap.lookup_full(
+                        &poise.wm.active_binding_mode,
+                        poise_mods,
+                        &normalized,
+                        pressed,
+                        false,
+                        true,
+                    ) {
+                        pending_action = Some(binding.action.clone());
+                        return FilterResult::Intercept(());
+                    }
+                    return FilterResult::Forward;
+                }
+
                 let ev = InputEvent::Key {
                     modifiers: poise_mods,
                     key: normalized,
@@ -691,6 +2330,44 @@ impl PoiseState {
     }
 }
 
+#[must_use]
+pub fn is_fourcc_opaque(fourcc: Fourcc) -> bool {
+    matches!(
+        fourcc,
+        Fourcc::Xrgb8888
+            | Fourcc::Xbgr8888
+            | Fourcc::Rgbx8888
+            | Fourcc::Bgrx8888
+            | Fourcc::Xrgb2101010
+            | Fourcc::Xbgr2101010
+            | Fourcc::Rgb565
+            | Fourcc::Nv12
+    )
+}
+
+#[must_use]
+pub fn default_dmabuf_formats() -> Vec<DrmFormat> {
+    let mut formats = Vec::new();
+    for code in [
+        Fourcc::Argb8888,
+        Fourcc::Xrgb8888,
+        Fourcc::Abgr8888,
+        Fourcc::Xbgr8888,
+        Fourcc::Argb2101010,
+        Fourcc::Xrgb2101010,
+    ] {
+        formats.push(DrmFormat {
+            code,
+            modifier: Modifier::Linear,
+        });
+        formats.push(DrmFormat {
+            code,
+            modifier: Modifier::Invalid,
+        });
+    }
+    formats
+}
+
 fn normalize_keysym_name(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
@@ -708,14 +2385,7 @@ fn normalize_keysym_name(name: &str) -> String {
     }
 }
 
-fn spawn_command(cmd_str: &str) {
-    info!(command = %cmd_str, "spawning command");
-    if let Err(err) = Command::new("sh").arg("-c").arg(cmd_str).spawn() {
-        warn!(command = %cmd_str, "failed to spawn: {err}");
-    }
-}
-
-// ── Smithay Protocol Handlers ────────────────────────────────────────────
+// ── Smithay & Poise Protocol Handlers ────────────────────────────────────
 
 impl CompositorHandler for PoiseState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -733,21 +2403,55 @@ impl CompositorHandler for PoiseState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
+        // BEFORE `on_commit_buffer_handler` consumes them.
+        let (acquire_point, buffer_removed) = with_states(surface, |states| {
+            let acquire = {
+                let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
+                cached.current().acquire_point.clone()
+            };
+            let removed = {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                matches!(attrs.current().buffer, Some(BufferAssignment::Removed))
+            };
+            (acquire, removed)
+        });
+
         on_commit_buffer_handler::<Self>(surface);
         let sid = self.ensure_surface_id(surface);
+        self.sync_surface_attributes(surface, sid);
 
-        // Apply double-buffered swaypplet glass surface extensions atomically on commit.
-        if let Some(alpha) = commit_surface_alpha(surface) {
-            self.scene.surfaces.set_alpha_multiplier(sid, alpha);
+        if buffer_removed {
+            if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
+                self.committed_buffers.remove(&prev_id);
+                self.gles_textures.remove(&prev_id);
+            }
+            self.scene.surfaces.clear_buffers(sid);
+            self.scene.damage.mark_full();
+        } else {
+            self.record_committed_buffer(surface, sid, acquire_point);
         }
-        if let Some(effect_shape) = commit_surface_effect_shape(surface) {
-            self.scene.surfaces.set_effect_shape(sid, effect_shape);
+
+        // Resolve root surface if this commit came from a subsurface and sync subsurface tree.
+        let mut root_surface = surface.clone();
+        while let Some(parent) = get_parent(&root_surface) {
+            root_surface = parent;
+        }
+        self.sync_subsurface_tree(&root_surface);
+
+        // Notify preferred fractional scale on commit if requested.
+        let scale = f64::from(self.focused_output_scale());
+        Self::set_surface_preferred_scale(surface, scale);
+
+        // Mark hardware cursor dirty if this commit updated the active client cursor surface.
+        if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status
+            && cursor_surface == surface
+        {
+            self.cursor_dirty = true;
         }
 
-        // Capture SHM buffer into SurfaceStore (+ staging queue for GLES upload).
-        self.record_committed_buffer(surface, sid);
-
-        // If this surface is a managed xdg_toplevel, handle initial configure & title/app_id updates.
+        // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
+        // and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
             let (title, app_id, initial_sent) = with_states(surface, |states| {
                 let guard = states
@@ -758,11 +2462,22 @@ impl CompositorHandler for PoiseState {
                     (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
                 })
             });
-            self.wm.update_window_metadata(window_id, title, app_id);
+            if let Some(handle) = self.window_foreign_handles.get(&window_id) {
+                if let Some(ref t) = title {
+                    handle.send_title(t);
+                }
+                if let Some(ref a) = app_id {
+                    handle.send_app_id(a);
+                }
+                handle.send_done();
+            }
+            let rule_events = self.wm.update_window_metadata(window_id, title, app_id);
+            if !rule_events.is_empty() {
+                self.process_wm_events(rule_events);
+            }
             if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
                 self.send_toplevel_configure(window_id, rect);
             }
-            // Acknowledge any pending snapshot transition once client commits a buffer.
             if self
                 .scene
                 .surfaces
@@ -777,22 +2492,19 @@ impl CompositorHandler for PoiseState {
             }
         }
 
-        // If this surface is a wlr-layer-shell surface, ensure initial configure was sent.
-        if let Some(layer_entry) = self.layer_surfaces.get(&surface.id()) {
-            let initial_sent = with_states(surface, |states| {
-                states
-                    .data_map
-                    .get::<LayerSurfaceData>()
-                    .and_then(|d| d.lock().ok())
-                    .is_some_and(|g| g.initial_configure_sent)
-            });
-            if !initial_sent {
-                let (_, _, w, h) = layer_entry.rect.to_i32_rounded();
-                layer_entry.layer_surface.with_pending_state(|state| {
-                    state.size = Some((w.max(1), h.max(1)).into());
-                });
-                layer_entry.layer_surface.send_configure();
-            }
+        // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
+        // and re-run the exclusive-zone solver.
+        if commit_layer_surface_state(surface).is_some()
+            && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
+        {
+            let has_buf = self
+                .scene
+                .surfaces
+                .get(sid)
+                .and_then(|s| s.live_buffer)
+                .is_some();
+            layer_entry.mapped = has_buf;
+            self.arrange_layer_surfaces();
         }
 
         self.sync_scene(0.0);
@@ -800,12 +2512,217 @@ impl CompositorHandler for PoiseState {
 }
 
 impl BufferHandler for PoiseState {
-    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        let destroyed_ids: Vec<u64> = self
+            .committed_buffers
+            .iter()
+            .filter_map(|(&id, rec)| (*rec.renderer_buffer == *buffer).then_some(id))
+            .collect();
+        for id in destroyed_ids {
+            self.committed_buffers.remove(&id);
+            self.gles_textures.remove(&id);
+        }
+    }
 }
 
 impl ShmHandler for PoiseState {
     fn shm_state(&self) -> &ShmState {
         &self.shm_state
+    }
+}
+
+impl DmabufHandler for PoiseState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let size = dmabuf.size();
+        if size.w <= 0 || size.h <= 0 || dmabuf.num_planes() == 0 {
+            notifier.failed();
+            return;
+        }
+        if self.dmabuf_formats.iter().next().is_some()
+            && !self.dmabuf_formats.contains(&dmabuf.format())
+        {
+            warn!(format = ?dmabuf.format(), "rejecting unsupported dmabuf format");
+            notifier.failed();
+            return;
+        }
+        if notifier.successful::<Self>().is_err() {
+            debug!("dmabuf client disconnected before import confirmation");
+        }
+    }
+}
+
+impl DrmSyncobjHandler for PoiseState {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.drm_syncobj_state.as_mut()
+    }
+}
+
+impl SessionLockHandler for PoiseState {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock_state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.is_session_locked() {
+            // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
+            // `confirmation`, which emits `ext_session_lock_v1.finished`.
+            warn!("rejecting duplicate ext-session-lock-v1 lock request");
+            drop(confirmation);
+            return;
+        }
+
+        info!("ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene");
+        self.set_lock_keyboard_focus(None);
+        self.session_lock = SessionLockStatus::Locking {
+            locker: Some(confirmation),
+            surfaces: HashMap::new(),
+        };
+        self.scene.damage.mark_full();
+        self.sync_scene(0.0);
+    }
+
+    fn unlock(&mut self) {
+        info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
+        if let Some(surfaces) = self.session_lock.surfaces_mut() {
+            for (_, entry) in surfaces.drain() {
+                self.surface_to_id
+                    .remove(&entry.lock_surface.wl_surface().id());
+                self.surface_id_to_wl.remove(&entry.surface_id);
+                self.scene.surfaces.remove(entry.surface_id);
+            }
+        }
+        self.session_lock = SessionLockStatus::Unlocked;
+        self.scene.damage.mark_full();
+        self.refresh_keyboard_focus();
+        self.sync_scene(0.0);
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        let Some(output_id) = self
+            .output_id_for_wl_output(&output)
+            .or(self.primary_output_id)
+        else {
+            warn!("ext-session-lock-v1 surface requested for unknown output");
+            return;
+        };
+
+        let wl_surface = surface.wl_surface().clone();
+        let sid = self.ensure_surface_id(&wl_surface);
+        let scale = f64::from(self.output_scale(output_id));
+        Self::set_surface_preferred_scale(&wl_surface, scale);
+
+        let rect = self
+            .output_rect_for(output_id)
+            .unwrap_or_else(|| self.output_rect());
+        let (_, _, w, h) = rect.to_i32_rounded();
+        surface.with_pending_state(|state| {
+            state.size = Some((w.max(1) as u32, h.max(1) as u32).into());
+        });
+        surface.send_configure();
+
+        let give_focus = self.wm.focused_output.or(self.primary_output_id) == Some(output_id);
+        if let Some(surfaces) = self.session_lock.surfaces_mut() {
+            surfaces.insert(
+                output_id,
+                TrackedLockSurface {
+                    lock_surface: surface,
+                    surface_id: sid,
+                    output_id,
+                },
+            );
+        }
+        if give_focus {
+            self.set_lock_keyboard_focus(Some(wl_surface));
+        }
+        self.scene.damage.mark_full();
+        self.sync_scene(0.0);
+    }
+}
+
+impl IdleNotifierHandler for PoiseState {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+
+impl IdleInhibitHandler for PoiseState {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.insert(surface.id());
+        self.idle_notifier_state
+            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.remove(&surface.id());
+        self.idle_notifier_state
+            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+    }
+}
+
+impl ForeignToplevelListHandler for PoiseState {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.foreign_toplevel_list
+    }
+}
+
+impl FractionalScaleHandler for PoiseState {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = f64::from(self.focused_output_scale());
+        Self::set_surface_preferred_scale(&surface, scale);
+    }
+}
+
+impl XdgActivationHandler for PoiseState {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+
+    fn request_activation(
+        &mut self,
+        _token: XdgActivationToken,
+        token_data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        if self.config.focus_on_window_activation
+            && token_data.timestamp.elapsed().as_secs() < 10
+            && let Some(&win) = self.surface_to_window.get(&surface.id())
+        {
+            let events = self.wm.apply(WmCommand::FocusWindow(win));
+            self.process_wm_events(events);
+        }
+    }
+}
+
+impl XdgDecorationHandler for PoiseState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_configure();
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+        // Poise tiles with server-side Oklch squircle borders.
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_pending_configure();
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_pending_configure();
     }
 }
 
@@ -816,8 +2733,30 @@ impl XdgShellHandler for PoiseState {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
+        if let Some(out) = self
+            .wm
+            .focused_output
+            .or(self.primary_output_id)
+            .and_then(|id| self.outputs.get(&id))
+        {
+            out.smithay_output.enter(&wl_surface);
+        }
         let sid = self.ensure_surface_id(&wl_surface);
+        Self::set_surface_preferred_scale(&wl_surface, f64::from(self.focused_output_scale()));
         let (window_id, events) = self.wm.open_window("Untitled", "unknown");
+
+        // Record client PID for swaypplet workspace task pills.
+        if let Ok(client) = self.display_handle.get_client(wl_surface.id())
+            && let Ok(creds) = client.get_credentials(&self.display_handle)
+        {
+            self.wm.set_window_pid(window_id, Some(creds.pid));
+        }
+
+        let foreign = self
+            .foreign_toplevel_list
+            .new_toplevel::<Self>("Untitled", "unknown");
+        self.window_foreign_handles.insert(window_id, foreign);
+
         self.reconciler.bind_surface(window_id, sid);
         self.surface_to_window.insert(wl_surface.id(), window_id);
         self.window_toplevels.insert(window_id, surface);
@@ -828,12 +2767,21 @@ impl XdgShellHandler for PoiseState {
         let key = surface.wl_surface().id();
         if let Some(window_id) = self.surface_to_window.remove(&key) {
             self.window_toplevels.remove(&window_id);
+            if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
+                handle.send_closed();
+            }
             let events = self.wm.close_window(window_id);
             self.process_wm_events(events);
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
+            self.surface_id_to_wl.remove(&sid);
+            if let Some(buf_id) = self.surface_latest_buffer.remove(&sid) {
+                self.committed_buffers.remove(&buf_id);
+                self.gles_textures.remove(&buf_id);
+            }
             self.scene.surfaces.remove(sid);
         }
+        self.prune_unused_textures();
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -852,31 +2800,36 @@ impl XdgShellHandler for PoiseState {
     }
 }
 
-impl WlrLayerShellHandler for PoiseState {
-    fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.layer_shell_state
-    }
-
+impl PoiseLayerShellHandler for PoiseState {
     fn new_layer_surface(
         &mut self,
-        surface: LayerSurface,
-        _output: Option<WlOutput>,
-        layer: WlrLayer,
+        surface: PoiseLayerSurface,
+        output: Option<WlOutput>,
+        layer: LayerPlane,
         namespace: String,
     ) {
         let wl_surface = surface.wl_surface().clone();
+        let output_id = output
+            .as_ref()
+            .and_then(|o| self.output_id_for_wl_output(o))
+            .or(self.wm.focused_output)
+            .or(self.primary_output_id);
+        if let Some(out) = output_id.and_then(|id| self.outputs.get(&id)) {
+            out.smithay_output.enter(&wl_surface);
+        }
+
         let sid = self.ensure_surface_id(&wl_surface);
         self.scene
             .surfaces
             .set_layer_namespace(sid, Some(namespace.clone()));
 
-        let out_rect = self.output_rect();
-        let z_index = match layer {
-            WlrLayer::Background => -500,
-            WlrLayer::Bottom => -100,
-            WlrLayer::Top => 600,
-            WlrLayer::Overlay => 800,
-        };
+        let out_rect = output_id
+            .and_then(|id| self.output_rect_for(id))
+            .unwrap_or_else(|| self.output_rect());
+        let scale =
+            output_id.map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
+        Self::set_surface_preferred_scale(&wl_surface, f64::from(scale));
+
         let scene_node = self.scene.add_node(
             self.scene.root,
             SceneNodeKind::LayerSurface {
@@ -886,37 +2839,48 @@ impl WlrLayerShellHandler for PoiseState {
             out_rect,
         );
         if let Some(n) = self.scene.get_mut(scene_node) {
-            n.z_index = z_index;
+            n.z_index = layer.base_z_index();
         }
 
-        let (_, _, w, h) = out_rect.to_i32_rounded();
-        surface.with_pending_state(|state| {
-            state.size = Some((w.max(1), h.max(1)).into());
-        });
-        surface.send_configure();
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
 
         self.layer_surfaces.insert(
             wl_surface.id(),
             TrackedLayerSurface {
+                id,
                 layer_surface: surface,
                 surface_id: sid,
                 scene_node,
+                output_id,
                 namespace,
                 layer,
                 rect: out_rect,
+                keyboard_interactivity: LayerKeyboardInteractivity::None,
+                mapped: false,
             },
         );
         self.sync_scene(0.0);
     }
 
-    fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let key = surface.wl_surface().id();
+    fn layer_destroyed(&mut self, wl_surface: WlSurface) {
+        let key = wl_surface.id();
+        if self.focused_layer_surface.as_ref() == Some(&key) {
+            self.focused_layer_surface = None;
+        }
         if let Some(entry) = self.layer_surfaces.remove(&key) {
             self.scene.remove_node(entry.scene_node);
+            self.surface_id_to_wl.remove(&entry.surface_id);
+            if let Some(buf_id) = self.surface_latest_buffer.remove(&entry.surface_id) {
+                self.committed_buffers.remove(&buf_id);
+                self.gles_textures.remove(&buf_id);
+            }
             self.scene.surfaces.remove(entry.surface_id);
         }
         self.surface_to_id.remove(&key);
+        self.arrange_layer_surfaces();
         self.sync_scene(0.0);
+        self.prune_unused_textures();
     }
 }
 
@@ -930,11 +2894,10 @@ impl SeatHandler for PoiseState {
     }
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
-    fn cursor_image(
-        &mut self,
-        _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
-    ) {
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
+        self.cursor_dirty = true;
     }
 }
 
@@ -948,20 +2911,38 @@ impl DataDeviceHandler for PoiseState {
     }
 }
 
+impl PrimarySelectionHandler for PoiseState {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
 impl ClientDndGrabHandler for PoiseState {}
 impl ServerDndGrabHandler for PoiseState {}
+
+impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}
 
 impl OutputHandler for PoiseState {}
 
 delegate_compositor!(PoiseState);
 delegate_shm!(PoiseState);
+delegate_dmabuf!(PoiseState);
+delegate_drm_syncobj!(PoiseState);
+delegate_single_pixel_buffer!(PoiseState);
+delegate_session_lock!(PoiseState);
+delegate_fractional_scale!(PoiseState);
+delegate_viewporter!(PoiseState);
+delegate_cursor_shape!(PoiseState);
+delegate_xdg_activation!(PoiseState);
 delegate_xdg_shell!(PoiseState);
-delegate_layer_shell!(PoiseState);
+delegate_xdg_decoration!(PoiseState);
+delegate_poise_layer_shell!(PoiseState);
+delegate_idle_notify!(PoiseState);
+delegate_idle_inhibit!(PoiseState);
+delegate_foreign_toplevel_list!(PoiseState);
 delegate_seat!(PoiseState);
 delegate_data_device!(PoiseState);
+delegate_primary_selection!(PoiseState);
 delegate_output!(PoiseState);
 delegate_effect_shape!(PoiseState);
 delegate_alpha_modifier!(PoiseState);
-
-// Keep Arc/Mutex referenced cleanly if needed by future extensions.
-const _: Option<Arc<Mutex<()>>> = None;

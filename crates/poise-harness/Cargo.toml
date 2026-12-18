@@ -13,6 +13,7 @@ poise-backend = { workspace = true }
 poise-config = { workspace = true }
 poise-ipc = { workspace = true }
 poise-math = { workspace = true }
+poise-render = { workspace = true, features = ["gles"] }
 poise-scene = { workspace = true }
 poise-wm = { workspace = true }
 wayland-client = { workspace = true }

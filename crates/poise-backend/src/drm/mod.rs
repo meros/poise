@@ -1,0 +1,908 @@
+//! Bare-metal Linux DRM/KMS + `udev` + `libinput` + `libseat` compositor backend.
+//!
+//! Features:
+//! - Multi-output hotplug (`UdevBackend` + DRM connector/CRTC dynamic allocation)
+//! - Mode selection & `wp-fractional-scale-v1` HiDPI fractional scaling
+//! - Session lifecycle & VT switching (`LibSeatSession` pause/activate + `Ctrl+Alt+F1..F12`)
+//! - Zero-copy atomic KMS Direct Scanout + dedicated Hardware Cursor planes via `poise-render`
+//! - `zwp-linux-dmabuf-v1` (with `TrancheFlags::Scanout` feedback), `linux-drm-syncobj-v1`,
+//!   and `ext-session-lock-v1`.
+
+pub mod output;
+pub mod scanout;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{EventLoop, Interest, LoopHandle, Mode as CalloopMode, PostAction, RegistrationToken};
+use poise_config::{AccelProfile, PoiseConfig};
+use poise_math::Point;
+use poise_render::gles::GlesRenderBackend;
+use smithay::backend::allocator::Format as DrmFormat;
+use smithay::backend::allocator::gbm::GbmDevice;
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType};
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::input::{
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
+    InputEvent as SmithayInputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
+};
+use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::renderer::ImportDma;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::session::libseat::LibSeatSession;
+use smithay::backend::session::{Event as SessionEvent, Session};
+use smithay::backend::udev::{self, UdevBackend, UdevEvent};
+use smithay::input::pointer::AxisFrame;
+use smithay::reexports::drm::control::{Device as ControlDevice, connector, crtc};
+use smithay::reexports::input::{self as libinput_rs, Libinput};
+use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+use smithay::reexports::wayland_server::{Display, ListeningSocket};
+use smithay::utils::DeviceFd;
+use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
+use tracing::{debug, error, info, warn};
+
+use crate::drm::output::{
+    ModeCandidate, compute_output_positions, connector_name, mode_refresh_mhz,
+    resolve_output_scale, select_mode_index,
+};
+use crate::drm::scanout::KmsOutputPresenter;
+use crate::headless::poll_ipc_with_state;
+use crate::ipc::IpcServer;
+use crate::nested::flush_pending_buffer_uploads;
+use crate::state::{PoiseClientState, PoiseState};
+
+/// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
+#[derive(Debug, Clone)]
+pub struct DrmConfig {
+    pub wayland_socket: Option<String>,
+    pub ipc_socket: PathBuf,
+    pub config: PoiseConfig,
+    pub config_path: Option<PathBuf>,
+    pub exec_on_start: Option<String>,
+}
+
+impl Default for DrmConfig {
+    fn default() -> Self {
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        // SAFETY: `getuid` is always safe and side-effect free.
+        let uid = unsafe { libc::getuid() };
+        Self {
+            wayland_socket: None,
+            ipc_socket: PathBuf::from(runtime)
+                .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
+            config: PoiseConfig::default(),
+            config_path: None,
+            exec_on_start: None,
+        }
+    }
+}
+
+struct GpuDevice {
+    node: DrmNode,
+    render_node: Option<DrmNode>,
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    renderer: GlesRenderer,
+    gles_backend: GlesRenderBackend,
+    renderer_formats: Vec<DrmFormat>,
+    outputs: HashMap<crtc::Handle, KmsOutputPresenter>,
+    connector_to_crtc: HashMap<connector::Handle, crtc::Handle>,
+    notifier_token: RegistrationToken,
+}
+
+struct DrmBackendState {
+    poise: PoiseState,
+    session: LibSeatSession,
+    libinput: Libinput,
+    ipc_server: IpcServer,
+    gpus: HashMap<libc::dev_t, GpuDevice>,
+    primary_gpu_id: Option<libc::dev_t>,
+    loop_handle: LoopHandle<'static, DrmBackendState>,
+    session_active: bool,
+    last_tick: Instant,
+}
+
+/// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
+pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let (session, session_notifier) = LibSeatSession::new()
+        .map_err(|e| format!("failed to open libseat session (is seatd/logind running?): {e}"))?;
+    let seat_name = session.seat();
+    info!(seat = %seat_name, "opened libseat session");
+
+    let udev_backend = UdevBackend::new(&seat_name)
+        .map_err(|e| format!("failed to initialize udev DRM monitor: {e}"))?;
+
+    let mut libinput =
+        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput
+        .udev_assign_seat(&seat_name)
+        .map_err(|()| format!("failed to assign libinput seat '{seat_name}'"))?;
+    let libinput_backend = LibinputInputBackend::new(libinput.clone());
+
+    let mut display: Display<PoiseState> = Display::new()?;
+    let dh = display.handle();
+
+    let listening_socket = match &cfg.wayland_socket {
+        Some(name) => ListeningSocket::bind(name)?,
+        None => ListeningSocket::bind_auto("wayland", 1..32)?,
+    };
+    let wayland_name = listening_socket
+        .socket_name()
+        .and_then(|s| s.to_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "wayland-1".to_string());
+
+    let ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let mut idle_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
+    let poise = PoiseState::new_bare_metal(
+        dh.clone(),
+        idle_loop.handle(),
+        cfg.config.clone(),
+        cfg.config_path.clone(),
+        wayland_name.clone(),
+        cfg.ipc_socket.clone(),
+        cfg.config.appearance.animate_layout,
+    );
+
+    let mut event_loop: EventLoop<'static, DrmBackendState> = EventLoop::try_new()?;
+    let loop_handle = event_loop.handle();
+
+    let initial_devices: Vec<(libc::dev_t, PathBuf)> = udev_backend
+        .device_list()
+        .map(|(id, p)| (id, p.to_path_buf()))
+        .collect();
+    let preferred_primary = udev::primary_gpu(&seat_name).ok().flatten();
+
+    let mut backend = DrmBackendState {
+        poise,
+        session,
+        libinput,
+        ipc_server,
+        gpus: HashMap::new(),
+        primary_gpu_id: None,
+        loop_handle: loop_handle.clone(),
+        session_active: true,
+        last_tick: Instant::now(),
+    };
+
+    // 1. Register Wayland client listener.
+    loop_handle.insert_source(
+        Generic::new(listening_socket, Interest::READ, CalloopMode::Level),
+        |_, socket, data| {
+            while let Ok(Some(stream)) = socket.accept() {
+                if let Err(err) = data
+                    .poise
+                    .display_handle
+                    .insert_client(stream, Arc::new(PoiseClientState::default()))
+                {
+                    error!("failed to insert Wayland client: {err}");
+                }
+            }
+            Ok(PostAction::Continue)
+        },
+    )?;
+
+    // 2. Register libseat session pause/activate notifier (VT switching).
+    loop_handle.insert_source(session_notifier, |event, _, data| match event {
+        SessionEvent::PauseSession => data.on_pause_session(),
+        SessionEvent::ActivateSession => data.on_activate_session(),
+    })?;
+
+    // 3. Register libinput bare-metal input source.
+    loop_handle.insert_source(libinput_backend, |event, _, data| {
+        data.handle_libinput_event(event);
+    })?;
+
+    // 4. Register udev hotplug monitor for GPUs & connectors.
+    loop_handle.insert_source(udev_backend, |event, _, data| match event {
+        UdevEvent::Added { device_id, path } => {
+            data.add_gpu_device(device_id, &path, false);
+        }
+        UdevEvent::Changed { device_id } => {
+            data.scan_gpu_connectors(device_id);
+        }
+        UdevEvent::Removed { device_id } => {
+            data.remove_gpu_device(device_id);
+        }
+    })?;
+
+    // 5. Register 120 Hz pacing timer for spring animations, IPC polling, and dirty repaints.
+    loop_handle.insert_source(
+        Timer::from_duration(Duration::from_millis(8)),
+        |_, _, data| {
+            data.tick_frame();
+            TimeoutAction::ToDuration(Duration::from_millis(8))
+        },
+    )?;
+
+    // Discover & initialize initial GPUs (preferring primary boot GPU first).
+    for (dev_id, path) in &initial_devices {
+        let is_primary = preferred_primary.as_ref().is_some_and(|p| p == path);
+        if is_primary {
+            backend.add_gpu_device(*dev_id, path, true);
+        }
+    }
+    for (dev_id, path) in &initial_devices {
+        if !backend.gpus.contains_key(dev_id) {
+            let make_primary = backend.primary_gpu_id.is_none();
+            backend.add_gpu_device(*dev_id, path, make_primary);
+        }
+    }
+
+    if backend.gpus.is_empty() {
+        warn!("no DRM/KMS GPU devices opened on seat '{seat_name}'; waiting for udev hotplug");
+    }
+
+    info!(
+        wayland_display = %wayland_name,
+        swaysock = %cfg.ipc_socket.display(),
+        gpu_count = backend.gpus.len(),
+        output_count = backend.poise.outputs.len(),
+        "poise bare-metal DRM/KMS compositor ready"
+    );
+    println!(
+        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={}",
+        cfg.ipc_socket.display()
+    );
+
+    backend.poise.run_startup_commands();
+    if let Some(cmd) = &cfg.exec_on_start {
+        backend.poise.spawn_command(cmd);
+    }
+
+    while backend.poise.running {
+        event_loop.dispatch(Some(Duration::from_millis(4)), &mut backend)?;
+        let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
+        let _ = display.dispatch_clients(&mut backend.poise);
+        poll_ipc_with_state(&mut backend.ipc_server, &mut backend.poise);
+
+        if !backend.poise.queued_ipc_events.is_empty() {
+            let queued = std::mem::take(&mut backend.poise.queued_ipc_events);
+            backend.ipc_server.broadcast(&queued);
+        }
+        let _ = display.flush_clients();
+    }
+
+    Ok(())
+}
+
+impl DrmBackendState {
+    fn add_gpu_device(&mut self, dev_id: libc::dev_t, path: &Path, is_primary: bool) {
+        let node = match DrmNode::from_path(path) {
+            Ok(n) => n,
+            Err(err) => {
+                warn!(path = %path.display(), "ignoring non-DRM udev node: {err}");
+                return;
+            }
+        };
+
+        let fd = match self.session.open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        ) {
+            Ok(fd) => fd,
+            Err(err) => {
+                warn!(path = %path.display(), "libseat failed to open DRM device: {err}");
+                return;
+            }
+        };
+        let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+
+        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
+                return;
+            }
+        };
+
+        let gbm = match GbmDevice::new(drm_fd.clone()) {
+            Ok(g) => g,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
+                return;
+            }
+        };
+
+        // SAFETY: `gbm` is a valid open GBM device fd kept alive for the lifetime of `GpuDevice`.
+        let egl_display = match unsafe { EGLDisplay::new(gbm.clone()) } {
+            Ok(d) => d,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to create EGLDisplay on GBM: {err}");
+                return;
+            }
+        };
+        let egl_context = match EGLContext::new(&egl_display) {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to create EGLContext: {err}");
+                return;
+            }
+        };
+        // SAFETY: `egl_context` is freshly created and exclusively owned by `GlesRenderer`.
+        let renderer = match unsafe { GlesRenderer::new(egl_context) } {
+            Ok(r) => r,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to initialize GlesRenderer: {err}");
+                return;
+            }
+        };
+
+        let renderer_formats: Vec<DrmFormat> = renderer.dmabuf_formats().into_iter().collect();
+        let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
+
+        let notifier_token =
+            match self
+                .loop_handle
+                .insert_source(notifier, move |event, _, data| {
+                    data.handle_drm_event(dev_id, event);
+                }) {
+                Ok(tok) => tok,
+                Err(err) => {
+                    error!(path = %path.display(), "failed to register DrmDeviceNotifier: {err}");
+                    return;
+                }
+            };
+
+        info!(
+            path = %path.display(),
+            atomic = drm.is_atomic(),
+            cursor_w = drm.cursor_size().w,
+            cursor_h = drm.cursor_size().h,
+            formats = renderer_formats.len(),
+            "initialized DRM/KMS + GBM + GLES3 GPU device"
+        );
+
+        let gpu = GpuDevice {
+            node,
+            render_node,
+            drm,
+            gbm,
+            renderer,
+            gles_backend: GlesRenderBackend::new(),
+            renderer_formats,
+            outputs: HashMap::new(),
+            connector_to_crtc: HashMap::new(),
+            notifier_token,
+        };
+        self.gpus.insert(dev_id, gpu);
+
+        if is_primary || self.primary_gpu_id.is_none() {
+            self.primary_gpu_id = Some(dev_id);
+            self.configure_primary_gpu_protocols(dev_id, drm_fd);
+        }
+
+        self.scan_gpu_connectors(dev_id);
+    }
+
+    fn configure_primary_gpu_protocols(&mut self, dev_id: libc::dev_t, drm_fd: DrmDeviceFd) {
+        let Some(gpu) = self.gpus.get(&dev_id) else {
+            return;
+        };
+        let main_node = gpu.render_node.unwrap_or(gpu.node);
+
+        // Collect primary-plane scanout formats across CRTCs for `TrancheFlags::Scanout`.
+        let mut scanout_formats = Vec::new();
+        for &crtc_handle in gpu.drm.crtcs() {
+            if let Ok(planes) = gpu.drm.planes(&crtc_handle) {
+                for p in &planes.primary {
+                    for fmt in p.formats.iter() {
+                        if gpu.renderer_formats.contains(fmt) && !scanout_formats.contains(fmt) {
+                            scanout_formats.push(*fmt);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut builder =
+            DmabufFeedbackBuilder::new(main_node.dev_id(), gpu.renderer_formats.clone());
+        if !scanout_formats.is_empty() {
+            builder = builder.add_preference_tranche(
+                gpu.node.dev_id(),
+                Some(TrancheFlags::Scanout),
+                scanout_formats,
+            );
+        }
+        match builder.build() {
+            Ok(feedback) => self.poise.init_dmabuf_with_feedback(&feedback),
+            Err(err) => {
+                warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
+                self.poise.init_dmabuf_v3(gpu.renderer_formats.clone());
+            }
+        }
+
+        // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU DRM fd.
+        let _ = self.poise.init_drm_syncobj(drm_fd);
+    }
+
+    fn remove_gpu_device(&mut self, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.remove(&dev_id) else {
+            return;
+        };
+        self.loop_handle.remove(gpu.notifier_token);
+        for presenter in gpu.outputs.into_values() {
+            self.poise.remove_managed_output(presenter.output_id);
+        }
+        if self.primary_gpu_id == Some(dev_id) {
+            self.primary_gpu_id = self.gpus.keys().next().copied();
+        }
+        self.relayout_all_outputs();
+        info!(?dev_id, "removed DRM GPU device");
+    }
+
+    /// Scan all connectors on `dev_id` for hotplug additions and removals.
+    fn scan_gpu_connectors(&mut self, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        let Ok(res_handles) = gpu.drm.resource_handles() else {
+            warn!(
+                ?dev_id,
+                "failed to read DRM resource handles during hotplug scan"
+            );
+            return;
+        };
+
+        let mut connected_now = HashSet::new();
+        let mut to_add = Vec::new();
+
+        for &conn_handle in res_handles.connectors() {
+            let Ok(info) = gpu.drm.get_connector(conn_handle, true) else {
+                continue;
+            };
+            if info.state() == connector::State::Connected {
+                connected_now.insert(conn_handle);
+                if !gpu.connector_to_crtc.contains_key(&conn_handle) {
+                    to_add.push((conn_handle, info));
+                }
+            }
+        }
+
+        // 1. Remove disconnected connectors cleanly.
+        let disconnected: Vec<connector::Handle> = gpu
+            .connector_to_crtc
+            .keys()
+            .copied()
+            .filter(|c| !connected_now.contains(c))
+            .collect();
+        let mut removed_output_ids = Vec::new();
+        for conn in disconnected {
+            if let Some(crtc_handle) = gpu.connector_to_crtc.remove(&conn)
+                && let Some(presenter) = gpu.outputs.remove(&crtc_handle)
+            {
+                let _ = presenter.surface.clear();
+                info!(output = %presenter.name, "hot-unplugged DRM connector");
+                removed_output_ids.push(presenter.output_id);
+            }
+        }
+
+        // 2. Attach newly connected connectors to available CRTCs.
+        let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
+        let import_node = gpu.render_node.or(Some(gpu.node));
+        let mut added_outputs = Vec::new();
+
+        for (conn_handle, info) in to_add {
+            let name = connector_name(&info);
+            let out_cfg = self.poise.config.output_config(&name).cloned();
+            if out_cfg.as_ref().is_some_and(|c| !c.enabled) {
+                info!(output = %name, "skipping connector disabled in config");
+                continue;
+            }
+
+            let modes = info.modes();
+            let candidates: Vec<ModeCandidate> =
+                modes.iter().map(ModeCandidate::from_drm_mode).collect();
+            let Some(mode_idx) = select_mode_index(&candidates, out_cfg.as_ref()) else {
+                warn!(output = %name, "connected output reported no usable DRM modes");
+                continue;
+            };
+            let chosen_mode = modes[mode_idx];
+            let (phys_w, phys_h) = chosen_mode.size();
+            let refresh_mhz = mode_refresh_mhz(&chosen_mode) as i32;
+            let phys_mm = info.size().unwrap_or((0, 0));
+            let scale = resolve_output_scale(
+                (u32::from(phys_w), u32::from(phys_h)),
+                phys_mm,
+                out_cfg.as_ref(),
+            );
+
+            // Find an unused CRTC compatible with one of this connector's encoders.
+            let used_crtcs: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
+            let chosen_crtc = info.encoders().iter().find_map(|&enc_handle| {
+                let enc = gpu.drm.get_encoder(enc_handle).ok()?;
+                res_handles
+                    .filter_crtcs(enc.possible_crtcs())
+                    .into_iter()
+                    .find(|c| !used_crtcs.contains(c))
+            });
+            let Some(crtc_handle) = chosen_crtc else {
+                warn!(output = %name, "no free compatible CRTC available for connector");
+                continue;
+            };
+
+            let drm_surface = match gpu
+                .drm
+                .create_surface(crtc_handle, chosen_mode, &[conn_handle])
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    warn!(output = %name, "failed to create DrmSurface: {err}");
+                    continue;
+                }
+            };
+
+            let direct_scanout = out_cfg.as_ref().is_none_or(|c| c.direct_scanout);
+            let hw_cursor = out_cfg.as_ref().is_none_or(|c| c.hardware_cursor);
+
+            added_outputs.push((
+                conn_handle,
+                crtc_handle,
+                drm_surface,
+                chosen_mode,
+                name,
+                u32::from(phys_w),
+                u32::from(phys_h),
+                refresh_mhz,
+                (phys_mm.0 as i32, phys_mm.1 as i32),
+                scale,
+                direct_scanout,
+                hw_cursor,
+                gpu.gbm.clone(),
+                gpu.renderer_formats.clone(),
+            ));
+        }
+
+        // Release mutable borrow on `gpu` before updating `self.poise`.
+        for oid in removed_output_ids {
+            self.poise.remove_managed_output(oid);
+        }
+
+        for (
+            conn_handle,
+            crtc_handle,
+            drm_surface,
+            chosen_mode,
+            name,
+            phys_w,
+            phys_h,
+            refresh_mhz,
+            phys_mm,
+            scale,
+            direct_scanout,
+            hw_cursor,
+            gbm,
+            renderer_formats,
+        ) in added_outputs
+        {
+            let output_id = self.poise.add_managed_output(
+                &name,
+                phys_w,
+                phys_h,
+                refresh_mhz,
+                phys_mm,
+                "Poise",
+                &name,
+                (0, 0),
+                scale,
+            );
+            info!(
+                output = %name,
+                phys_w,
+                phys_h,
+                refresh_mhz,
+                scale,
+                direct_scanout,
+                hw_cursor,
+                "hotplugged DRM output"
+            );
+            let presenter = KmsOutputPresenter::new(
+                drm_surface,
+                crtc_handle,
+                conn_handle,
+                chosen_mode,
+                output_id,
+                name,
+                scale,
+                direct_scanout,
+                hw_cursor,
+                gbm,
+                import_node,
+                &renderer_formats,
+                cursor_size,
+            );
+            if let Some(gpu) = self.gpus.get_mut(&dev_id) {
+                gpu.connector_to_crtc.insert(conn_handle, crtc_handle);
+                gpu.outputs.insert(crtc_handle, presenter);
+            }
+        }
+
+        self.relayout_all_outputs();
+    }
+
+    /// Recompute global logical `(x, y)` output positions after hotplug/unplug or scale changes.
+    fn relayout_all_outputs(&mut self) {
+        let mut ordered: Vec<(poise_wm::OutputId, String, u32, u32, i32, f32)> = self
+            .poise
+            .outputs
+            .values()
+            .map(|o| {
+                (
+                    o.id,
+                    o.name.clone(),
+                    o.physical_size.0,
+                    o.physical_size.1,
+                    o.refresh_mhz,
+                    o.scale,
+                )
+            })
+            .collect();
+        ordered.sort_by_key(|entry| entry.0.0);
+
+        let descriptors: Vec<(String, u32, u32, f32)> = ordered
+            .iter()
+            .map(|(_, name, w, h, _, scale)| (name.clone(), *w, *h, *scale))
+            .collect();
+        let positions = compute_output_positions(&descriptors, &self.poise.config.outputs);
+
+        for ((oid, _, pw, ph, refresh, scale), pos) in ordered.into_iter().zip(positions) {
+            self.poise
+                .update_managed_output(oid, pw, ph, refresh, pos, scale);
+        }
+        self.poise.scene.damage.mark_full();
+    }
+
+    fn on_pause_session(&mut self) {
+        info!("libseat paused session (VT switched away)");
+        self.session_active = false;
+        self.libinput.suspend();
+        for gpu in self.gpus.values_mut() {
+            gpu.drm.pause();
+        }
+    }
+
+    fn on_activate_session(&mut self) {
+        info!("libseat activated session (VT switched back)");
+        self.session_active = true;
+        if let Err(err) = self.libinput.resume() {
+            warn!("failed to resume libinput on VT activation: {err:?}");
+        }
+        let dev_ids: Vec<libc::dev_t> = self.gpus.keys().copied().collect();
+        for dev_id in &dev_ids {
+            if let Some(gpu) = self.gpus.get_mut(dev_id) {
+                if let Err(err) = gpu.drm.activate(true) {
+                    warn!(?dev_id, "failed to reactivate DRM device: {err}");
+                }
+                for presenter in gpu.outputs.values_mut() {
+                    presenter.reset_after_vt_switch();
+                }
+            }
+            self.scan_gpu_connectors(*dev_id);
+        }
+        self.poise.scene.damage.mark_full();
+        self.render_all_outputs();
+    }
+
+    fn handle_drm_event(&mut self, dev_id: libc::dev_t, event: DrmEvent) {
+        match event {
+            DrmEvent::VBlank(crtc_handle) => {
+                let mut should_render = false;
+                if let Some(gpu) = self.gpus.get_mut(&dev_id)
+                    && let Some(presenter) = gpu.outputs.get_mut(&crtc_handle)
+                {
+                    presenter.on_vblank();
+                    should_render = presenter.needs_redraw;
+                }
+                if self.poise.is_session_locked() {
+                    self.poise.confirm_session_lock_presented();
+                }
+                self.poise.send_frame_callbacks();
+                if should_render && self.session_active {
+                    self.render_single_output(dev_id, crtc_handle);
+                }
+            }
+            DrmEvent::Error(err) => {
+                warn!(?dev_id, "DRM device event error: {err}");
+            }
+        }
+    }
+
+    fn handle_libinput_event(&mut self, event: SmithayInputEvent<LibinputInputBackend>) {
+        if !self.session_active {
+            return;
+        }
+        match event {
+            SmithayInputEvent::Keyboard { event } => {
+                self.poise
+                    .forward_key(event.key_code(), event.state(), event.time_msec());
+                if let Some(vt) = self.poise.pending_vt_switch.take()
+                    && let Err(err) = self.session.change_vt(vt)
+                {
+                    warn!(vt, "libseat change_vt failed: {err}");
+                }
+            }
+            SmithayInputEvent::PointerMotion { event } => {
+                self.poise.forward_pointer_motion_relative(
+                    event.delta_x(),
+                    event.delta_y(),
+                    event.time_msec(),
+                );
+                self.mark_all_outputs_dirty();
+            }
+            SmithayInputEvent::PointerMotionAbsolute { event } => {
+                let bounds = self
+                    .poise
+                    .wm
+                    .total_output_bounds()
+                    .unwrap_or_else(|| self.poise.output_rect());
+                let x = bounds.x + event.x_transformed(bounds.w.round().max(1.0) as i32) as f32;
+                let y = bounds.y + event.y_transformed(bounds.h.round().max(1.0) as i32) as f32;
+                self.poise
+                    .forward_pointer_motion(Point::new(x, y), event.time_msec());
+                self.mark_all_outputs_dirty();
+            }
+            SmithayInputEvent::PointerButton { event } => {
+                self.poise.forward_pointer_button(
+                    event.button_code(),
+                    event.state() == ButtonState::Pressed,
+                    event.time_msec(),
+                );
+            }
+            SmithayInputEvent::PointerAxis { event } => {
+                let source = event.source();
+                let factor = if source == AxisSource::Finger {
+                    self.poise.config.input.touchpad.scroll_factor
+                } else {
+                    1.0
+                };
+                let mut frame = AxisFrame::new(event.time_msec()).source(source);
+                for axis in [Axis::Horizontal, Axis::Vertical] {
+                    if let Some(amount) = event.amount(axis) {
+                        frame = frame.value(axis, amount * factor);
+                    }
+                    if let Some(v120) = event.amount_v120(axis) {
+                        frame = frame.v120(axis, v120 as i32);
+                    }
+                    if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
+                        frame = frame.stop(axis);
+                    }
+                }
+                self.poise.forward_pointer_axis(frame);
+            }
+            SmithayInputEvent::SwitchToggle { event } => {
+                if let Some(Switch::Lid) = SwitchToggleEvent::switch(&event) {
+                    let trigger = match SwitchToggleEvent::state(&event) {
+                        SwitchState::On => "lid:on",
+                        SwitchState::Off => "lid:off",
+                    };
+                    info!(trigger, "lid switch toggled");
+                    self.poise.handle_switch_trigger(trigger);
+                }
+            }
+            SmithayInputEvent::DeviceAdded { mut device } => {
+                debug!(device = %device.name(), "libinput device added");
+                configure_libinput_device(&mut device, &self.poise.config.input);
+            }
+            SmithayInputEvent::DeviceRemoved { device } => {
+                debug!(device = %device.name(), "libinput device removed");
+            }
+            _ => {}
+        }
+    }
+
+    fn mark_all_outputs_dirty(&mut self) {
+        for gpu in self.gpus.values_mut() {
+            for presenter in gpu.outputs.values_mut() {
+                presenter.needs_redraw = true;
+            }
+        }
+    }
+
+    fn upload_pending_textures(&mut self) {
+        let Some(primary_id) = self.primary_gpu_id else {
+            return;
+        };
+        let Some(gpu) = self.gpus.get_mut(&primary_id) else {
+            return;
+        };
+        flush_pending_buffer_uploads(&mut gpu.renderer, &mut self.poise);
+    }
+
+    fn tick_frame(&mut self) {
+        if !self.session_active {
+            return;
+        }
+        // Apply pending DPMS output power toggles from `output * power off|on`.
+        if !self.poise.pending_output_power.is_empty() {
+            let changes = std::mem::take(&mut self.poise.pending_output_power);
+            for (oid, power) in changes {
+                for gpu in self.gpus.values_mut() {
+                    for presenter in gpu.outputs.values_mut() {
+                        if presenter.output_id == oid {
+                            presenter.powered = power;
+                            if power {
+                                presenter.needs_redraw = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+        self.last_tick = Instant::now();
+        self.poise.sync_scene(dt);
+        self.upload_pending_textures();
+
+        if self.poise.scene.damage.is_dirty()
+            || self.poise.cursor_dirty
+            || self.poise.is_session_locked()
+        {
+            self.poise.cursor_dirty = false;
+            self.mark_all_outputs_dirty();
+            self.render_all_outputs();
+        }
+    }
+
+    fn render_all_outputs(&mut self) {
+        let targets: Vec<(libc::dev_t, crtc::Handle)> = self
+            .gpus
+            .iter()
+            .flat_map(|(&dev_id, gpu)| gpu.outputs.keys().map(move |&crtc| (dev_id, crtc)))
+            .collect();
+        for (dev_id, crtc) in targets {
+            self.render_single_output(dev_id, crtc);
+        }
+        self.poise.scene.damage.clear();
+    }
+
+    fn render_single_output(&mut self, dev_id: libc::dev_t, crtc: crtc::Handle) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        let Some(presenter) = gpu.outputs.get_mut(&crtc) else {
+            return;
+        };
+        if !presenter.needs_redraw || !presenter.powered {
+            return;
+        }
+        if let Err(err) =
+            presenter.render_and_present(&mut self.poise, &mut gpu.renderer, &mut gpu.gles_backend)
+        {
+            warn!(output = %presenter.name, "KMS frame present failed: {err}");
+        }
+    }
+}
+
+fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {
+    let is_touchpad = device.config_tap_finger_count() > 0;
+    if is_touchpad {
+        let _ = device.config_tap_set_enabled(cfg.touchpad.tap);
+        let _ = device.config_dwt_set_enabled(cfg.touchpad.dwt);
+        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.touchpad.natural_scroll);
+        let _ = device.config_middle_emulation_set_enabled(cfg.touchpad.middle_emulation);
+        let _ = device.config_accel_set_speed(cfg.touchpad.pointer_accel);
+        let prof = match cfg.touchpad.accel_profile {
+            AccelProfile::Flat => libinput_rs::AccelProfile::Flat,
+            AccelProfile::Adaptive => libinput_rs::AccelProfile::Adaptive,
+        };
+        let _ = device.config_accel_set_profile(prof);
+        if cfg.touchpad.click_method == "clickfinger" {
+            let _ = device.config_click_set_method(libinput_rs::ClickMethod::Clickfinger);
+        }
+        let _ = device.config_scroll_set_method(libinput_rs::ScrollMethod::TwoFinger);
+    } else if device.has_capability(libinput_rs::DeviceCapability::Pointer) {
+        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.pointer.natural_scroll);
+        let _ = device.config_accel_set_speed(cfg.pointer.pointer_accel);
+        let prof = match cfg.pointer.accel_profile {
+            AccelProfile::Flat => libinput_rs::AccelProfile::Flat,
+            AccelProfile::Adaptive => libinput_rs::AccelProfile::Adaptive,
+        };
+        let _ = device.config_accel_set_profile(prof);
+    }
+}

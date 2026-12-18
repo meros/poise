@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::Rect;
+use poise_math::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
 /// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
@@ -125,8 +125,56 @@ pub enum SurfaceEffectShapeState {
     Explicit(Vec<EffectShape>),
 }
 
+/// Single boolean add/subtract operation inside a Wayland `wl_region`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum InputRegionOp {
+    Add(Rect),
+    Subtract(Rect),
+}
+
+/// Double-buffered input region (`wl_surface.set_input_region`) in surface-local logical coordinates.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum InputRegion {
+    /// No custom input region set (default Wayland semantics: entire surface accepts input).
+    #[default]
+    Infinite,
+    /// Explicit sequence of Add/Subtract rectangles (an empty list passes all input through).
+    Ops(Vec<InputRegionOp>),
+}
+
+impl InputRegion {
+    #[must_use]
+    pub fn from_rects(rects: Vec<Rect>) -> Self {
+        Self::Ops(rects.into_iter().map(InputRegionOp::Add).collect())
+    }
+
+    #[must_use]
+    pub fn contains(&self, p: Point) -> bool {
+        match self {
+            Self::Infinite => true,
+            Self::Ops(ops) => {
+                let mut inside = false;
+                for op in ops {
+                    match *op {
+                        InputRegionOp::Add(r) if r.contains(p) => inside = true,
+                        InputRegionOp::Subtract(r) if r.contains(p) => inside = false,
+                        _ => {}
+                    }
+                }
+                inside
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Ops(ops) if !ops.iter().any(|o| matches!(o, InputRegionOp::Add(_))))
+    }
+}
+
 /// Central entry representing a Wayland surface's live buffer plus frozen last-good-frame,
-/// `wp_alpha_modifier_v1` multiplier, and `wlrfx_background_effect_shape_v1` shapes.
+/// `wp_alpha_modifier_v1` multiplier, `wlrfx_background_effect_shape_v1` shapes,
+/// `wp_viewporter` crop/destination, and `wl_surface.set_input_region`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceSource {
     pub id: SurfaceId,
@@ -141,6 +189,14 @@ pub struct SurfaceSource {
     pub effect_shape: SurfaceEffectShapeState,
     /// Optional `wlr-layer-shell` namespace (used to look up `layer_effects` glass materials).
     pub layer_namespace: Option<String>,
+    /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
+    pub input_region: InputRegion,
+    /// Optional `wp_viewporter` source crop rectangle in surface/buffer coordinates.
+    pub viewport_src: Option<Rect>,
+    /// Optional `wp_viewporter` destination logical size `(width, height)`.
+    pub viewport_dst: Option<(f32, f32)>,
+    /// Integer `wl_surface.set_buffer_scale` (default `1`).
+    pub buffer_scale: i32,
 }
 
 impl SurfaceSource {
@@ -155,6 +211,10 @@ impl SurfaceSource {
             alpha_multiplier: 1.0,
             effect_shape: SurfaceEffectShapeState::Unset,
             layer_namespace: None,
+            input_region: InputRegion::Infinite,
+            viewport_src: None,
+            viewport_dst: None,
+            buffer_scale: 1,
         }
     }
 
@@ -301,6 +361,50 @@ impl SurfaceStore {
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
         entry.layer_namespace = namespace;
+    }
+
+    pub fn set_input_region(&mut self, id: SurfaceId, region: InputRegion) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.input_region = region;
+    }
+
+    pub fn set_viewport(&mut self, id: SurfaceId, src: Option<Rect>, dst: Option<(f32, f32)>) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.viewport_src = src;
+        entry.viewport_dst = dst;
+    }
+
+    pub fn set_buffer_scale(&mut self, id: SurfaceId, scale: i32) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.buffer_scale = scale.max(1);
+    }
+
+    pub fn set_subsurfaces(&mut self, parent: SurfaceId, children: Vec<SurfaceId>) {
+        for &child in &children {
+            self.insert_with_id(child);
+        }
+        let entry = self
+            .sources
+            .entry(parent)
+            .or_insert_with(|| SurfaceSource::new(parent));
+        entry.subsurfaces = children;
+    }
+
+    /// Clear both live buffer and frozen snapshot (e.g. when a layer surface unmaps its buffer).
+    pub fn clear_buffers(&mut self, id: SurfaceId) {
+        if let Some(entry) = self.sources.get_mut(&id) {
+            entry.live_buffer = None;
+            entry.frozen_snapshot = None;
+        }
     }
 
     pub fn take_damage(&mut self, id: SurfaceId) -> Vec<Rect> {

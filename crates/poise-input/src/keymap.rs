@@ -29,30 +29,73 @@ impl Modifiers {
         ctrl: false,
         shift: true,
     };
+    pub const CTRL_ALT: Self = Self {
+        super_key: false,
+        alt: true,
+        ctrl: true,
+        shift: false,
+    };
 }
 
-/// High-level action triggered by a keybinding.
+/// High-level action triggered by a keybinding or switch binding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputAction {
     Wm(WmCommand),
+    /// Execute a sequence of WM commands (e.g. `mode default; exec swaypplet-jump cancel`).
+    WmSequence {
+        commands: Vec<WmCommand>,
+        raw_command: String,
+    },
     Spawn(String),
     ToggleOverview,
     ToggleClonePreview,
+    SwitchVt(i32),
     Quit,
     ReloadConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Keybinding {
+    pub mode: String,
     pub modifiers: Modifiers,
-    /// Lowercase XKB keysym name (e.g. `"return"`, `"h"`, `"1"`, `"tab"`, `"space"`).
+    /// Lowercase XKB keysym name (e.g. `"return"`, `"h"`, `"1"`, `"tab"`, `"space"`, `"xf86audioraisevolume"`).
     pub key: String,
+    pub on_release: bool,
+    pub no_repeat: bool,
+    pub locked: bool,
+    pub raw_command: String,
     pub action: InputAction,
+}
+
+impl Keybinding {
+    #[must_use]
+    pub fn simple(modifiers: Modifiers, key: impl Into<String>, action: InputAction) -> Self {
+        Self {
+            mode: "default".to_string(),
+            modifiers,
+            key: key.into(),
+            on_release: false,
+            no_repeat: false,
+            locked: false,
+            raw_command: String::new(),
+            action,
+        }
+    }
+}
+
+/// Hardware switch binding (e.g. `bindswitch --locked lid:on ...`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwitchBinding {
+    /// Switch name and state: `"lid:on"`, `"lid:off"`, `"tablet:on"`, `"tablet:off"`.
+    pub trigger: String,
+    pub locked: bool,
+    pub commands: Vec<WmCommand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Keymap {
     pub bindings: Vec<Keybinding>,
+    pub switch_bindings: Vec<SwitchBinding>,
 }
 
 impl Keymap {
@@ -61,141 +104,211 @@ impl Keymap {
     pub fn default_sway_like(terminal: impl Into<String>) -> Self {
         let terminal = terminal.into();
         let mut bindings = vec![
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "return".to_string(),
-                action: InputAction::Spawn(terminal),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "q".to_string(),
-                action: InputAction::Wm(WmCommand::KillFocused),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "q".to_string(),
-                action: InputAction::Wm(WmCommand::KillFocused),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "b".to_string(),
-                action: InputAction::Wm(WmCommand::Split(SplitOrientation::Horizontal)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "v".to_string(),
-                action: InputAction::Wm(WmCommand::Split(SplitOrientation::Vertical)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "h".to_string(),
-                action: InputAction::Wm(WmCommand::FocusDirection(Direction::Left)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "j".to_string(),
-                action: InputAction::Wm(WmCommand::FocusDirection(Direction::Down)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "k".to_string(),
-                action: InputAction::Wm(WmCommand::FocusDirection(Direction::Up)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "l".to_string(),
-                action: InputAction::Wm(WmCommand::FocusDirection(Direction::Right)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "h".to_string(),
-                action: InputAction::Wm(WmCommand::MoveDirection(Direction::Left)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "j".to_string(),
-                action: InputAction::Wm(WmCommand::MoveDirection(Direction::Down)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "k".to_string(),
-                action: InputAction::Wm(WmCommand::MoveDirection(Direction::Up)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "l".to_string(),
-                action: InputAction::Wm(WmCommand::MoveDirection(Direction::Right)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "w".to_string(),
-                action: InputAction::Wm(WmCommand::SetLayout(LayoutMode::Tabbed)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "s".to_string(),
-                action: InputAction::Wm(WmCommand::SetLayout(LayoutMode::Stacked)),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "e".to_string(),
-                action: InputAction::Wm(WmCommand::ToggleSplitLayout),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "f".to_string(),
-                action: InputAction::Wm(WmCommand::ToggleFullscreen),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "space".to_string(),
-                action: InputAction::Wm(WmCommand::ToggleFloating),
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "tab".to_string(),
-                action: InputAction::ToggleOverview,
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: "o".to_string(),
-                action: InputAction::ToggleClonePreview,
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "c".to_string(),
-                action: InputAction::ReloadConfig,
-            },
-            Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: "e".to_string(),
-                action: InputAction::Quit,
-            },
+            Keybinding::simple(Modifiers::SUPER, "return", InputAction::Spawn(terminal)),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "q",
+                InputAction::Wm(WmCommand::KillFocused),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "q",
+                InputAction::Wm(WmCommand::KillFocused),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "b",
+                InputAction::Wm(WmCommand::Split(SplitOrientation::Horizontal)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "v",
+                InputAction::Wm(WmCommand::Split(SplitOrientation::Vertical)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "h",
+                InputAction::Wm(WmCommand::FocusDirection(Direction::Left)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "j",
+                InputAction::Wm(WmCommand::FocusDirection(Direction::Down)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "k",
+                InputAction::Wm(WmCommand::FocusDirection(Direction::Up)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "l",
+                InputAction::Wm(WmCommand::FocusDirection(Direction::Right)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "h",
+                InputAction::Wm(WmCommand::MoveDirection(Direction::Left)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "j",
+                InputAction::Wm(WmCommand::MoveDirection(Direction::Down)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "k",
+                InputAction::Wm(WmCommand::MoveDirection(Direction::Up)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "l",
+                InputAction::Wm(WmCommand::MoveDirection(Direction::Right)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "w",
+                InputAction::Wm(WmCommand::SetLayout(LayoutMode::Tabbed)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "s",
+                InputAction::Wm(WmCommand::SetLayout(LayoutMode::Stacked)),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "e",
+                InputAction::Wm(WmCommand::ToggleSplitLayout),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER,
+                "f",
+                InputAction::Wm(WmCommand::ToggleFullscreen),
+            ),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "space",
+                InputAction::Wm(WmCommand::ToggleFloating),
+            ),
+            Keybinding::simple(Modifiers::SUPER, "tab", InputAction::ToggleOverview),
+            Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
+            Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
+            Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),
         ];
 
         for n in 1..=9 {
             let key = n.to_string();
+            bindings.push(Keybinding::simple(
+                Modifiers::SUPER,
+                key.clone(),
+                InputAction::Wm(WmCommand::FocusWorkspace(key.clone())),
+            ));
+            bindings.push(Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                key.clone(),
+                InputAction::Wm(WmCommand::MoveToWorkspace(key)),
+            ));
+        }
+
+        // Standard Linux VT switching (Ctrl+Alt+F1..F12 + XF86Switch_VT_1..12), always active even when locked.
+        for vt in 1..=12 {
             bindings.push(Keybinding {
-                modifiers: Modifiers::SUPER,
-                key: key.clone(),
-                action: InputAction::Wm(WmCommand::FocusWorkspace(key.clone())),
+                mode: "default".to_string(),
+                modifiers: Modifiers::CTRL_ALT,
+                key: format!("f{vt}"),
+                on_release: false,
+                no_repeat: true,
+                locked: true,
+                raw_command: format!("vt {vt}"),
+                action: InputAction::SwitchVt(vt),
             });
             bindings.push(Keybinding {
-                modifiers: Modifiers::SUPER_SHIFT,
-                key: key.clone(),
-                action: InputAction::Wm(WmCommand::MoveToWorkspace(key)),
+                mode: "default".to_string(),
+                modifiers: Modifiers::CTRL_ALT,
+                key: format!("xf86switch_vt_{vt}"),
+                on_release: false,
+                no_repeat: true,
+                locked: true,
+                raw_command: format!("vt {vt}"),
+                action: InputAction::SwitchVt(vt),
             });
         }
 
-        Self { bindings }
+        Self {
+            bindings,
+            switch_bindings: Vec::new(),
+        }
     }
 
     #[must_use]
     pub fn lookup(&self, modifiers: Modifiers, key: &str) -> Option<&InputAction> {
-        let normalized = key.to_ascii_lowercase();
-        self.bindings
-            .iter()
-            .find(|b| b.modifiers == modifiers && b.key == normalized)
+        self.lookup_full("default", modifiers, key, true, false, false)
             .map(|b| &b.action)
+    }
+
+    #[must_use]
+    pub fn lookup_full(
+        &self,
+        mode: &str,
+        modifiers: Modifiers,
+        key: &str,
+        pressed: bool,
+        is_repeat: bool,
+        is_locked: bool,
+    ) -> Option<&Keybinding> {
+        let normalized = key.to_ascii_lowercase();
+        // Always check Ctrl+Alt+F1..F12 and XF86Switch_VT_1..12 VT switch regardless of binding mode.
+        if pressed && modifiers == Modifiers::CTRL_ALT {
+            let vt_num = normalized
+                .strip_prefix('f')
+                .or_else(|| normalized.strip_prefix("xf86switch_vt_"))
+                .and_then(|n| n.parse::<i32>().ok())
+                .filter(|vt| (1..=12).contains(vt));
+            if let Some(vt) = vt_num
+                && let Some(vt_bind) = self
+                    .bindings
+                    .iter()
+                    .find(|b| matches!(b.action, InputAction::SwitchVt(n) if n == vt))
+            {
+                return Some(vt_bind);
+            }
+        }
+
+        self.bindings.iter().find(|b| {
+            b.mode == mode
+                && b.modifiers == modifiers
+                && b.key == normalized
+                && b.on_release == !pressed
+                && (!is_repeat || !b.no_repeat)
+                && (!is_locked || b.locked)
+        })
+    }
+
+    #[must_use]
+    pub fn lookup_switch(&self, trigger: &str, is_locked: bool) -> Vec<&SwitchBinding> {
+        self.switch_bindings
+            .iter()
+            .filter(|b| b.trigger.eq_ignore_ascii_case(trigger) && (!is_locked || b.locked))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_keymap_binds_ctrl_alt_fn_to_vt_switch() {
+        let km = Keymap::default_sway_like("foot");
+        for vt in 1..=12 {
+            assert_eq!(
+                km.lookup(Modifiers::CTRL_ALT, &format!("f{vt}")),
+                Some(&InputAction::SwitchVt(vt))
+            );
+            assert_eq!(
+                km.lookup(Modifiers::CTRL_ALT, &format!("XF86Switch_VT_{vt}")),
+                Some(&InputAction::SwitchVt(vt))
+            );
+        }
     }
 }

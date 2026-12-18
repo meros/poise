@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = []
-gles = ["dep:smithay"]
+gles = ["dep:smithay", "dep:image"]
 
 [dependencies]
 poise-math = { workspace = true }
@@ -19,3 +19,7 @@ poise-scene = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 smithay = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+
+[dev-dependencies]
+poise-input = { workspace = true }

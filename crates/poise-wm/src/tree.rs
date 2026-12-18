@@ -29,9 +29,14 @@ impl LayoutMode {
 pub struct Output {
     pub id: OutputId,
     pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
     pub rect: Rect,
     pub usable_area: Rect,
     pub scale: f32,
+    pub refresh_mhz: i32,
+    pub power: bool,
     pub active_workspace: WorkspaceId,
 }
 
@@ -52,9 +57,40 @@ pub struct WindowMeta {
     pub window: WindowId,
     pub title: String,
     pub app_id: String,
+    pub pid: Option<i32>,
+    pub foreign_toplevel_id: String,
     pub floating: bool,
     pub fullscreen: bool,
+    pub sticky: bool,
+    pub border_none: bool,
+    pub title_format: Option<String>,
     pub floating_rect: Rect,
+}
+
+/// Rule matched against newly opened or updated windows (`for_window [...]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowRule {
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub floating: Option<bool>,
+    pub sticky: Option<bool>,
+    pub border_none: Option<bool>,
+    pub title_format: Option<String>,
+}
+
+impl WindowRule {
+    #[must_use]
+    pub fn matches(&self, app_id: &str, title: &str) -> bool {
+        let app_ok = self
+            .app_id
+            .as_deref()
+            .is_none_or(|pat| app_id == pat || app_id.contains(pat));
+        let title_ok = self
+            .title
+            .as_deref()
+            .is_none_or(|pat| title == pat || title.contains(pat));
+        (self.app_id.is_some() || self.title.is_some()) && app_ok && title_ok
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

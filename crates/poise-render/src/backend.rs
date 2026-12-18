@@ -13,6 +13,7 @@ pub struct FrameStats {
     pub pass_count: usize,
     pub draw_op_count: usize,
     pub direct_scanout: bool,
+    pub hardware_cursor_plane: bool,
     pub mipmap_passes: usize,
     pub offscreen_group_passes: usize,
     pub liquid_glass_passes: usize,
@@ -49,6 +50,7 @@ impl RenderBackend for RecordingBackend {
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
             direct_scanout: graph.direct_scanout,
+            hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
             ..FrameStats::default()
         };
@@ -207,5 +209,117 @@ mod tests {
         assert_eq!(stats.unique_surface_sources, 1);
         assert_eq!(stats.mipmap_passes, 1, "3 clones must share 1 mipmap pass");
         assert_eq!(stats.draw_op_count, 3);
+    }
+
+    #[test]
+    fn kms_scanout_planner_handles_hw_cursor_fractional_scale_and_session_lock() {
+        use poise_math::Point;
+
+        use crate::graph::{
+            CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan,
+            ScanoutDemotionReason,
+        };
+
+        // 2880x1800 @ 1.5x fractional scale => 1920x1200 logical rect placed at x = 1920.
+        let output = Rect::new(1920.0, 0.0, 1920.0, 1200.0);
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 99,
+                width: 2880,
+                height: 1800,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+
+        let caps = KmsCapabilities {
+            atomic: true,
+            direct_scanout_enabled: true,
+            hardware_cursor_enabled: true,
+            cursor_max_size: (64, 64),
+            scale: 1.5,
+            session_locked: false,
+        };
+        let cursor = CursorDescriptor {
+            position: Point::new(2020.0, 100.0),
+            hotspot: Point::new(4.0, 4.0),
+            surface: None,
+            buffer: None,
+            size: (64, 64),
+            visible: true,
+        };
+
+        let mut backend = RecordingBackend::new();
+        let g_hw =
+            RenderGraph::compile_for_output(&scene, output, vec![output], caps, Some(cursor));
+        let s_hw = backend.execute(&g_hw).unwrap();
+        assert!(
+            s_hw.direct_scanout,
+            "hardware cursor plane must preserve primary Direct Scanout"
+        );
+        assert!(s_hw.hardware_cursor_plane);
+        match &g_hw.kms_plan.primary {
+            PrimaryPlanePlan::DirectScanout { dst_rect, .. } => {
+                assert!(dst_rect.approx_eq(Rect::new(0.0, 0.0, 2880.0, 1800.0), 0.5));
+            }
+            other => panic!("expected DirectScanout, got {other:?}"),
+        }
+        match g_hw.kms_plan.cursor {
+            CursorPlanePlan::HardwarePlane { dst_x, dst_y, .. } => {
+                // (2020 - 4 - 1920) * 1.5 = 96 * 1.5 = 144; (100 - 4) * 1.5 = 144
+                assert_eq!((dst_x, dst_y), (144, 144));
+            }
+            other => panic!("expected HardwarePlane cursor, got {other:?}"),
+        }
+
+        // Oversized cursor (> 64x64) falls back to SoftwareComposite and demotes Direct Scanout.
+        let huge_cursor = CursorDescriptor {
+            size: (128, 128),
+            ..cursor
+        };
+        let g_sw =
+            RenderGraph::compile_for_output(&scene, output, vec![output], caps, Some(huge_cursor));
+        let s_sw = backend.execute(&g_sw).unwrap();
+        assert!(!s_sw.direct_scanout);
+        assert!(!s_sw.hardware_cursor_plane);
+        assert_eq!(
+            g_sw.kms_plan.primary,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::SoftwareCursorRequired
+            }
+        );
+
+        // Session lock unconditionally blocks direct scanout of regular client surfaces.
+        let locked_caps = KmsCapabilities {
+            session_locked: true,
+            ..caps
+        };
+        let g_locked = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            locked_caps,
+            Some(cursor),
+        );
+        assert!(!g_locked.direct_scanout);
+        assert_eq!(
+            g_locked.kms_plan.primary,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::SessionLocked
+            }
+        );
     }
 }

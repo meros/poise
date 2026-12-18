@@ -17,13 +17,34 @@ use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
+use poise_render::RgbaFrame;
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::{
+    self, ZwpLinuxDmabufV1,
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -74,6 +95,27 @@ impl HeadlessCompositor {
     }
 
     pub fn start_with_config(width: u32, height: u32, config: PoiseConfig) -> Self {
+        Self::start_internal(width, height, config, false, false)
+    }
+
+    /// Start a headless compositor with a live Mesa `llvmpipe` offscreen GLES3 renderer enabled
+    /// so tests can capture real GPU-rendered PNGs via [`Self::capture_png`].
+    pub fn start_with_gles(
+        width: u32,
+        height: u32,
+        config: PoiseConfig,
+        manual_clock: bool,
+    ) -> Self {
+        Self::start_internal(width, height, config, true, manual_clock)
+    }
+
+    fn start_internal(
+        width: u32,
+        height: u32,
+        config: PoiseConfig,
+        enable_offscreen_gles: bool,
+        manual_clock: bool,
+    ) -> Self {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");
@@ -88,18 +130,23 @@ impl HeadlessCompositor {
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
             config,
+            config_path: None,
             exec_on_start: None,
             stop_flag: Some(stop.clone()),
+            enable_offscreen_gles,
+            manual_clock,
         };
 
         let handle = std::thread::spawn(move || {
-            let _ = run_headless_with_ready(cfg, |_, _| {
+            if let Err(err) = run_headless_with_ready(cfg, |_, _| {
                 let _ = ready_tx.send(());
-            });
+            }) {
+                eprintln!("headless poise compositor exited with error: {err}");
+            }
         });
 
         ready_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(10))
             .expect("headless poise compositor did not become ready");
 
         Self {
@@ -109,6 +156,31 @@ impl HeadlessCompositor {
             stop,
             handle: Some(handle),
         }
+    }
+
+    /// Deterministically advance compositor scene springs by `ms` milliseconds.
+    pub fn tick_ms(&self, ms: f32) {
+        let reply = self.run_command(&format!("poise_tick {ms}"));
+        assert!(
+            reply.contains("\"success\":true"),
+            "poise_tick failed: {reply}"
+        );
+    }
+
+    /// Render the live Wayland scene through the headless compositor's Mesa `llvmpipe` GLES3
+    /// backend, save it to `path`, and return the decoded `RgbaFrame` + render metadata JSON.
+    pub fn capture_png(&self, path: impl AsRef<Path>) -> (RgbaFrame, serde_json::Value) {
+        let path = path.as_ref();
+        let reply = self.run_command(&format!("poise_capture_png {}", path.display()));
+        let meta: serde_json::Value =
+            serde_json::from_str(&reply).expect("valid poise_capture_png json");
+        assert_eq!(
+            meta["success"].as_bool(),
+            Some(true),
+            "poise_capture_png failed: {reply}"
+        );
+        let frame = RgbaFrame::load_png(path).expect("load captured png");
+        (frame, meta)
     }
 
     pub fn ipc(&self) -> IpcClient {
@@ -156,24 +228,46 @@ pub struct WaylandTestClient {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor: Option<wl_compositor::WlCompositor>,
+    pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     pub shm: Option<wl_shm::WlShm>,
+    pub output: Option<wl_output::WlOutput>,
+    pub dmabuf: Option<ZwpLinuxDmabufV1>,
     pub wm_base: Option<xdg_wm_base::XdgWmBase>,
+    pub decoration_mgr: Option<ZxdgDecorationManagerV1>,
+    pub viewporter: Option<WpViewporter>,
+    pub fractional_scale_mgr: Option<WpFractionalScaleManagerV1>,
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub effect_shape_mgr: Option<WlrfxBackgroundEffectShapeManagerV1>,
     pub alpha_mgr: Option<WpAlphaModifierV1>,
+    pub session_lock_mgr: Option<ExtSessionLockManagerV1>,
 
     pub surface: Option<wl_surface::WlSurface>,
+    pub child_surface: Option<wl_surface::WlSurface>,
+    pub subsurface: Option<wl_subsurface::WlSubsurface>,
     pub xdg_surface: Option<xdg_surface::XdgSurface>,
     pub toplevel: Option<xdg_toplevel::XdgToplevel>,
+    pub decoration: Option<ZxdgToplevelDecorationV1>,
+    pub viewport: Option<WpViewport>,
+    pub fractional_scale: Option<WpFractionalScaleV1>,
     pub layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     pub effect_shape: Option<WlrfxBackgroundEffectShapeV1>,
     pub alpha_surface: Option<WpAlphaModifierSurfaceV1>,
+    pub session_lock: Option<ExtSessionLockV1>,
+    pub lock_surface: Option<ExtSessionLockSurfaceV1>,
+
+    pub advertised_globals: Vec<String>,
+    pub dmabuf_formats: Vec<u32>,
+    pub session_locked_event: bool,
+    pub session_finished_event: bool,
+    pub pending_lock_configure: Option<(u32, u32, u32)>,
 
     pub last_configure_size: Option<(i32, i32)>,
     pub configure_count: usize,
     pub close_requested: bool,
     pub pending_configure_serial: Option<u32>,
     pub pending_layer_serial: Option<u32>,
+    pub decoration_mode: Option<zxdg_toplevel_decoration_v1::Mode>,
+    pub preferred_scale_120: Option<u32>,
 }
 
 impl WaylandTestClient {
@@ -243,6 +337,161 @@ impl WaylandTestClient {
             ls.ack_configure(serial);
         }
         self.commit_solid_shm_buffer(0x8032_302F);
+    }
+
+    pub fn open_layer_surface_anchored(
+        &mut self,
+        namespace: &str,
+        anchor: zwlr_layer_surface_v1::Anchor,
+        width: u32,
+        height: u32,
+        exclusive_zone: i32,
+    ) {
+        self.open_layer_surface_configured(
+            zwlr_layer_shell_v1::Layer::Top,
+            namespace,
+            anchor,
+            (0, 0, 0, 0),
+            (width, height),
+            exclusive_zone,
+            zwlr_layer_surface_v1::KeyboardInteractivity::None,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_layer_surface_configured(
+        &mut self,
+        layer: zwlr_layer_shell_v1::Layer,
+        namespace: &str,
+        anchor: zwlr_layer_surface_v1::Anchor,
+        margins: (i32, i32, i32, i32),
+        size: (u32, u32),
+        exclusive_zone: i32,
+        keyboard_interactivity: zwlr_layer_surface_v1::KeyboardInteractivity,
+        input_rects: Option<&[(i32, i32, i32, i32)]>,
+    ) {
+        let qh = self.queue.handle();
+        let comp = self.state.compositor.as_ref().expect("wl_compositor");
+        let ls = self
+            .state
+            .layer_shell
+            .as_ref()
+            .expect("zwlr_layer_shell_v1");
+        let surface = comp.create_surface(&qh, ());
+        if let Some(rects) = input_rects {
+            let region = comp.create_region(&qh, ());
+            for &(x, y, w, h) in rects {
+                region.add(x, y, w, h);
+            }
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        }
+        let layer_surf = ls.get_layer_surface(
+            &surface,
+            None::<&wl_output::WlOutput>,
+            layer,
+            namespace.to_string(),
+            &qh,
+            (),
+        );
+        layer_surf.set_anchor(anchor);
+        layer_surf.set_margin(margins.0, margins.1, margins.2, margins.3);
+        layer_surf.set_size(size.0, size.1);
+        layer_surf.set_exclusive_zone(exclusive_zone);
+        layer_surf.set_keyboard_interactivity(keyboard_interactivity);
+        surface.commit();
+
+        self.state.surface = Some(surface);
+        self.state.layer_surface = Some(layer_surf);
+        self.pump(Duration::from_millis(80));
+        if let Some(serial) = self.state.pending_layer_serial.take()
+            && let Some(ls) = &self.state.layer_surface
+        {
+            ls.ack_configure(serial);
+        }
+        self.commit_solid_shm_buffer(0x8032_302F);
+    }
+
+    pub fn request_decoration(&mut self) {
+        let qh = self.queue.handle();
+        let mgr = self
+            .state
+            .decoration_mgr
+            .as_ref()
+            .expect("zxdg_decoration_manager_v1");
+        let toplevel = self.state.toplevel.as_ref().expect("xdg_toplevel");
+        let dec = mgr.get_toplevel_decoration(toplevel, &qh, ());
+        dec.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+        self.state.decoration = Some(dec);
+        self.pump(Duration::from_millis(80));
+    }
+
+    pub fn bind_fractional_scale(&mut self) {
+        let qh = self.queue.handle();
+        let mgr = self
+            .state
+            .fractional_scale_mgr
+            .as_ref()
+            .expect("wp_fractional_scale_manager_v1");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let fs = mgr.get_fractional_scale(surface, &qh, ());
+        self.state.fractional_scale = Some(fs);
+        self.pump(Duration::from_millis(60));
+    }
+
+    pub fn set_viewport(&mut self, src: (f64, f64, f64, f64), dst: (i32, i32)) {
+        let qh = self.queue.handle();
+        let vp_mgr = self.state.viewporter.as_ref().expect("wp_viewporter");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let vp = self
+            .state
+            .viewport
+            .get_or_insert_with(|| vp_mgr.get_viewport(surface, &qh, ()));
+        vp.set_source(src.0, src.1, src.2, src.3);
+        vp.set_destination(dst.0, dst.1);
+        surface.commit();
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    pub fn attach_child_subsurface(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let qh = self.queue.handle();
+        let comp = self.state.compositor.as_ref().expect("wl_compositor");
+        let subcomp = self.state.subcompositor.as_ref().expect("wl_subcompositor");
+        let parent = self.state.surface.as_ref().expect("parent wl_surface");
+        let child = comp.create_surface(&qh, ());
+        let sub = subcomp.get_subsurface(&child, parent, &qh, ());
+        sub.set_position(x, y);
+
+        // Attach a small SHM buffer to the subsurface.
+        let stride = w * 4;
+        let byte_len = (stride * h) as usize;
+        let mut file = tempfile::NamedTempFile::new().expect("sub shm tempfile");
+        let pixels = vec![0xFFu8; byte_len];
+        file.write_all(&pixels).expect("write sub shm");
+        file.flush().expect("flush sub shm");
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        child.attach(Some(&buffer), 0, 0);
+        child.commit();
+        parent.commit();
+        pool.destroy();
+        self._shm_files.push(file);
+        self.state.child_surface = Some(child);
+        self.state.subsurface = Some(sub);
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    pub fn destroy_layer_surface(&mut self) {
+        if let Some(ls) = self.state.layer_surface.take() {
+            ls.destroy();
+        }
+        if let Some(surf) = self.state.surface.take() {
+            surf.destroy();
+        }
+        let _ = self.queue.roundtrip(&mut self.state);
+        self.pump(Duration::from_millis(60));
     }
 
     pub fn set_feathered_effect_shapes(&mut self, shapes: &[poise_scene::EffectShape]) {
@@ -317,6 +566,48 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Commit a top-down RGBA8 buffer (`rgba.len() == width * height * 4`) over `wl_shm` ARGB8888.
+    pub fn commit_rgba_shm_buffer(&mut self, width: u32, height: u32, rgba: &[u8]) {
+        assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+        let stride = (width as i32) * 4;
+        let byte_len = rgba.len();
+
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let mut argb_bytes = Vec::with_capacity(byte_len);
+        for px in rgba.chunks_exact(4) {
+            // WL_SHM ARGB8888 little-endian memory order is [B, G, R, A].
+            argb_bytes.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        file.write_all(&argb_bytes).expect("write shm");
+        file.flush().expect("flush shm");
+
+        let qh = self.queue.handle();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            width as i32,
+            height as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        if let Some(serial) = self.state.pending_configure_serial.take()
+            && let Some(xdg) = &self.state.xdg_surface
+        {
+            xdg.ack_configure(serial);
+        }
+        if let Some(surface) = &self.state.surface {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, width as i32, height as i32);
+            surface.commit();
+        }
+        pool.destroy();
+        self._shm_files.push(file);
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
     pub fn pump(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
         while Instant::now() < deadline {
@@ -381,15 +672,37 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             version,
         } = event
         {
+            state.advertised_globals.push(interface.clone());
             match interface.as_str() {
                 "wl_compositor" => {
                     state.compositor = Some(registry.bind(name, version.min(5), qh, ()));
                 }
+                "wl_subcompositor" => {
+                    state.subcompositor = Some(registry.bind(name, version.min(1), qh, ()));
+                }
                 "wl_shm" => {
                     state.shm = Some(registry.bind(name, 1, qh, ()));
                 }
+                "wl_output" => {
+                    if state.output.is_none() {
+                        state.output = Some(registry.bind(name, version.min(4), qh, ()));
+                    }
+                }
+                "zwp_linux_dmabuf_v1" => {
+                    // Bind at v3 so legacy Format/Modifier events arrive for protocol tests.
+                    state.dmabuf = Some(registry.bind(name, version.min(3), qh, ()));
+                }
                 "xdg_wm_base" => {
                     state.wm_base = Some(registry.bind(name, version.min(5), qh, ()));
+                }
+                "zxdg_decoration_manager_v1" => {
+                    state.decoration_mgr = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "wp_viewporter" => {
+                    state.viewporter = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "wp_fractional_scale_manager_v1" => {
+                    state.fractional_scale_mgr = Some(registry.bind(name, version.min(1), qh, ()));
                 }
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
@@ -399,6 +712,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 }
                 "wp_alpha_modifier_v1" => {
                     state.alpha_mgr = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "ext_session_lock_manager_v1" => {
+                    state.session_lock_mgr = Some(registry.bind(name, version.min(1), qh, ()));
                 }
                 _ => {}
             }
@@ -483,16 +799,117 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for ClientState {
     }
 }
 
+impl Dispatch<ZxdgToplevelDecorationV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure {
+            mode: WEnum::Value(mode),
+        } = event
+        {
+            state.decoration_mode = Some(mode);
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.preferred_scale_120 = Some(scale);
+        }
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufV1,
+        event: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_linux_dmabuf_v1::Event::Format { format }
+            | zwp_linux_dmabuf_v1::Event::Modifier { format, .. }
+                if !state.dmabuf_formats.contains(&format) =>
+            {
+                state.dmabuf_formats.push(format);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => state.session_locked_event = true,
+            ext_session_lock_v1::Event::Finished => state.session_finished_event = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            state.pending_lock_configure = Some((serial, width, height));
+            state.last_configure_size = Some((width as i32, height as i32));
+        }
+    }
+}
+
 delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
+delegate_noop!(ClientState: ignore wl_output::WlOutput);
+delegate_noop!(ClientState: ignore ZxdgDecorationManagerV1);
+delegate_noop!(ClientState: ignore WpViewporter);
+delegate_noop!(ClientState: ignore WpViewport);
+delegate_noop!(ClientState: ignore WpFractionalScaleManagerV1);
 delegate_noop!(ClientState: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(ClientState: ignore WlrfxBackgroundEffectShapeManagerV1);
 delegate_noop!(ClientState: ignore WlrfxBackgroundEffectShapeV1);
 delegate_noop!(ClientState: ignore WpAlphaModifierV1);
 delegate_noop!(ClientState: ignore WpAlphaModifierSurfaceV1);
+delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 
 #[cfg(test)]
 mod tests {
@@ -644,6 +1061,500 @@ mod tests {
         assert!(
             body.contains("\"name\":\"2\""),
             "unexpected event payload: {body}"
+        );
+    }
+
+    #[test]
+    fn gtk4_protocols_dmabuf_decoration_viewporter_fractional_scale_and_subsurfaces() {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+
+        assert!(
+            client.state.dmabuf.is_some(),
+            "compositor must advertise zwp_linux_dmabuf_v1"
+        );
+        assert!(
+            client.state.decoration_mgr.is_some(),
+            "compositor must advertise zxdg_decoration_manager_v1"
+        );
+        assert!(
+            client.state.viewporter.is_some(),
+            "compositor must advertise wp_viewporter"
+        );
+        assert!(
+            client.state.fractional_scale_mgr.is_some(),
+            "compositor must advertise wp_fractional_scale_manager_v1"
+        );
+        assert!(
+            client.state.subcompositor.is_some(),
+            "compositor must advertise wl_subcompositor"
+        );
+
+        client.open_toplevel("gtk-app", "swaypplet");
+        client.request_decoration();
+        assert_eq!(
+            client.state.decoration_mode,
+            Some(zxdg_toplevel_decoration_v1::Mode::ServerSide)
+        );
+
+        client.bind_fractional_scale();
+        assert_eq!(client.state.preferred_scale_120, Some(120));
+
+        client.set_viewport((0.0, 0.0, 640.0, 360.0), (1280, 720));
+        client.attach_child_subsurface(16, 12, 64, 32);
+
+        let inspect: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_glass")).expect("inspect json");
+        let surfaces = inspect["surfaces"].as_array().expect("surfaces array");
+        assert!(
+            surfaces.iter().any(|s| s["subsurface_count"] == 1),
+            "expected parent surface to track 1 child subsurface: {inspect}"
+        );
+        assert!(
+            surfaces.iter().any(|s| !s["viewport_dst"].is_null()),
+            "expected wp_viewporter dst to be recorded: {inspect}"
+        );
+    }
+
+    #[test]
+    fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping() {
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // Open a tiled window taking full 1280x720 initially.
+        let mut win = WaylandTestClient::connect(&comp.wayland_socket);
+        win.open_toplevel("terminal", "alacritty");
+        assert_eq!(
+            win.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        // Open a swaypplet top bar (height=40, margin.top=6, exclusive_zone=40) with a centered
+        // pill input_region (x=400..880) so clicks outside the pill pass through.
+        let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
+        bar.open_layer_surface_configured(
+            zwlr_layer_shell_v1::Layer::Top,
+            "swaypplet-bar",
+            zwlr_layer_surface_v1::Anchor::Top
+                | zwlr_layer_surface_v1::Anchor::Left
+                | zwlr_layer_surface_v1::Anchor::Right,
+            (6, 0, 0, 0),
+            (0, 40),
+            40,
+            zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+            Some(&[(400, 0, 480, 40)]),
+        );
+
+        // Exclusive zone (40 + 6 = 46px) must shrink WmState::usable_area and re-configure `win`!
+        assert_eq!(
+            win.wait_for_size((1280, 674), Duration::from_secs(2)),
+            (1280, 674)
+        );
+
+        let inspect: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_layers")).expect("layers json");
+        assert_eq!(inspect["usable_area"]["y"].as_f64().unwrap().round(), 46.0);
+        assert_eq!(inspect["usable_area"]["h"].as_f64().unwrap().round(), 674.0);
+
+        // Clicking inside bar's pill input region (500, 20) gives OnDemand keyboard focus to bar!
+        let click_bar: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_click 500 20")).unwrap();
+        assert_eq!(click_bar[0]["focused_layer"], "swaypplet-bar");
+
+        // Clicking outside bar's pill input region (50, 20) passes through and clears layer focus!
+        let click_outside: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_click 50 20")).unwrap();
+        assert!(click_outside[0]["focused_layer"].is_null());
+
+        // Open a swaypplet-helm Overlay with KeyboardInteractivity::Exclusive -> immediately steals focus!
+        let mut helm = WaylandTestClient::connect(&comp.wayland_socket);
+        helm.open_layer_surface_configured(
+            zwlr_layer_shell_v1::Layer::Overlay,
+            "swaypplet-helm",
+            zwlr_layer_surface_v1::Anchor::Top
+                | zwlr_layer_surface_v1::Anchor::Bottom
+                | zwlr_layer_surface_v1::Anchor::Left
+                | zwlr_layer_surface_v1::Anchor::Right,
+            (0, 0, 0, 0),
+            (0, 0),
+            -1,
+            zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+            None,
+        );
+        let with_helm: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+        assert_eq!(with_helm["keyboard_focus_layer"], "swaypplet-helm");
+
+        // Destroying helm returns keyboard focus cleanly to the tiled window.
+        helm.destroy_layer_surface();
+        let after_helm: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+        assert!(after_helm["keyboard_focus_layer"].is_null());
+    }
+
+    #[test]
+    fn layer_shell_exclusive_zone_reserves_bar_space_for_tiled_windows() {
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
+        bar.open_layer_surface_anchored(
+            "swaypplet-bar",
+            zwlr_layer_surface_v1::Anchor::Top
+                | zwlr_layer_surface_v1::Anchor::Left
+                | zwlr_layer_surface_v1::Anchor::Right,
+            0,
+            40,
+            40,
+        );
+
+        let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("alacritty", "Alacritty");
+        assert_eq!(
+            app.wait_for_size((1280, 680), Duration::from_secs(2)),
+            (1280, 680)
+        );
+    }
+
+    #[test]
+    fn daily_driver_protocols_and_session_lock_work_end_to_end() {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+
+        for required in [
+            "zxdg_decoration_manager_v1",
+            "zwlr_layer_shell_v1",
+            "wlrfx_background_effect_shape_manager_v1",
+            "wp_alpha_modifier_v1",
+            "ext_session_lock_manager_v1",
+            "ext_idle_notifier_v1",
+            "ext_foreign_toplevel_list_v1",
+            "wp_single_pixel_buffer_manager_v1",
+            "wp_viewporter",
+            "wp_fractional_scale_manager_v1",
+            "wp_cursor_shape_manager_v1",
+            "xdg_activation_v1",
+        ] {
+            assert!(
+                client
+                    .state
+                    .advertised_globals
+                    .iter()
+                    .any(|g| g == required),
+                "missing required daily-driver Wayland global `{required}`"
+            );
+        }
+
+        let qh = client.queue.handle();
+        let lock = client
+            .state
+            .session_lock_mgr
+            .as_ref()
+            .expect("session_lock_mgr")
+            .lock(&qh, ());
+        client.state.session_lock = Some(lock);
+        client.pump(Duration::from_millis(120));
+        assert!(
+            client.state.session_locked_event,
+            "session must confirm locked"
+        );
+
+        let inspect: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_glass")).unwrap();
+        assert_eq!(inspect["locked"], true);
+
+        if let Some(lock) = client.state.session_lock.take() {
+            lock.unlock_and_destroy();
+        }
+        client.pump(Duration::from_millis(80));
+        let inspect2: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_glass")).unwrap();
+        assert_eq!(inspect2["locked"], false);
+    }
+
+    #[test]
+    fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let mut ipc = comp.ipc();
+        let inputs = ipc
+            .send(poise_ipc::MessageType::GetInputs, &[])
+            .expect("get_inputs");
+        assert!(inputs.payload_str().unwrap().contains("keyboard"));
+
+        let seats = ipc
+            .send(poise_ipc::MessageType::GetSeats, &[])
+            .expect("get_seats");
+        assert!(seats.payload_str().unwrap().contains("seat0"));
+
+        let _ = comp.run_command("mode swaypplet-jump");
+        let state = ipc
+            .send(poise_ipc::MessageType::GetBindingState, &[])
+            .expect("get_binding_state");
+        assert!(state.payload_str().unwrap().contains("swaypplet-jump"));
+
+        let mut sub = comp.ipc();
+        assert!(sub.subscribe(&["binding"]).unwrap().contains("true"));
+        let _ = comp.run_command("nop swaypplet toggle");
+        let ev = sub.next_event().expect("binding event");
+        assert!(ev.payload_str().unwrap().contains("nop swaypplet toggle"));
+    }
+
+    #[test]
+    fn dmabuf_and_fractional_scale_protocols_work_end_to_end() {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.pump(Duration::from_millis(60));
+        assert!(
+            client.state.dmabuf.is_some(),
+            "compositor must advertise zwp_linux_dmabuf_v1"
+        );
+        assert!(
+            !client.state.dmabuf_formats.is_empty(),
+            "zwp_linux_dmabuf_v1 must advertise DRM fourcc formats"
+        );
+        assert!(
+            client.state.fractional_scale_mgr.is_some(),
+            "compositor must advertise wp_fractional_scale_manager_v1"
+        );
+
+        client.open_toplevel("scaled-app", "demo");
+        client.bind_fractional_scale();
+        assert_eq!(
+            client.state.preferred_scale_120,
+            Some(120),
+            "initial scale 1.0 => 120/120"
+        );
+
+        let reply = comp.run_command("poise_set_scale 1.5");
+        assert!(reply.contains("\"success\":true"));
+        client.pump(Duration::from_millis(80));
+        assert_eq!(
+            client.state.preferred_scale_120,
+            Some(180),
+            "scale 1.5 => 180/120"
+        );
+
+        let inspect: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+        assert_eq!(inspect["dmabuf_enabled"], true);
+        assert_eq!(inspect["fractional_scale_enabled"], true);
+        assert_eq!(inspect["outputs"][0]["scale"], 1.5);
+    }
+
+    #[test]
+    fn session_lock_protocol_locks_configures_rejects_duplicate_and_unlocks() {
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let mut locker = WaylandTestClient::connect(&comp.wayland_socket);
+        assert!(
+            locker.state.session_lock_mgr.is_some(),
+            "compositor must advertise ext_session_lock_manager_v1"
+        );
+        assert!(locker.state.output.is_some(), "wl_output bound");
+
+        let qh = locker.queue.handle();
+        let lock = locker
+            .state
+            .session_lock_mgr
+            .as_ref()
+            .unwrap()
+            .lock(&qh, ());
+        let lock_wl_surface = locker
+            .state
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&qh, ());
+        let lock_surface = lock.get_lock_surface(
+            &lock_wl_surface,
+            locker.state.output.as_ref().unwrap(),
+            &qh,
+            (),
+        );
+        locker.state.surface = Some(lock_wl_surface);
+        locker.state.session_lock = Some(lock);
+        locker.state.lock_surface = Some(lock_surface);
+
+        locker.pump(Duration::from_millis(120));
+        assert!(
+            locker.state.session_locked_event,
+            "lock client must receive ext_session_lock_v1.locked"
+        );
+        let (serial, w, h) = locker
+            .state
+            .pending_lock_configure
+            .take()
+            .expect("lock surface must receive configure(1280, 720)");
+        assert_eq!((w, h), (1280, 720));
+        locker
+            .state
+            .lock_surface
+            .as_ref()
+            .unwrap()
+            .ack_configure(serial);
+        locker.commit_solid_shm_buffer(0xFF10_1014);
+
+        let inspect_locked: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+        assert_eq!(inspect_locked["session_locked"], true);
+        assert_eq!(inspect_locked["lock_surface_count"], 1);
+
+        let mut intruder = WaylandTestClient::connect(&comp.wayland_socket);
+        let iqh = intruder.queue.handle();
+        let dup_lock = intruder
+            .state
+            .session_lock_mgr
+            .as_ref()
+            .unwrap()
+            .lock(&iqh, ());
+        intruder.state.session_lock = Some(dup_lock);
+        intruder.pump(Duration::from_millis(80));
+        assert!(
+            intruder.state.session_finished_event,
+            "duplicate lock request must be rejected with ext_session_lock_v1.finished"
+        );
+        assert!(!intruder.state.session_locked_event);
+
+        locker
+            .state
+            .session_lock
+            .take()
+            .unwrap()
+            .unlock_and_destroy();
+        locker.pump(Duration::from_millis(80));
+        let inspect_unlocked: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+        assert_eq!(inspect_unlocked["session_locked"], false);
+        assert_eq!(inspect_unlocked["lock_surface_count"], 0);
+    }
+
+    #[test]
+    fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
+        let mut cfg = PoiseConfig::default();
+        cfg.layout.inner_gap = 8.0;
+        cfg.layout.outer_gap = 10.0;
+        cfg.appearance.border_width = 3.0;
+        cfg.appearance.corner_radius = 10.0;
+        cfg.appearance.animate_layout = false;
+
+        let comp = HeadlessCompositor::start_with_gles(640, 360, cfg, true);
+        let out_dir = TempDir::new().expect("temp capture dir");
+
+        let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        c1.open_toplevel("client-one", "demo.one");
+        let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        c2.open_toplevel("client-two", "demo.two");
+        assert!(comp.run_command("split v").contains("\"success\":true"));
+        let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
+        c3.open_toplevel("client-three", "demo.three");
+
+        let make_striped = |w: u32, h: u32, a: [u8; 4], b: [u8; 4]| -> Vec<u8> {
+            let mut buf = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let px = if ((x + y) / 14).is_multiple_of(2) {
+                        a
+                    } else {
+                        b
+                    };
+                    buf.extend_from_slice(&px);
+                }
+            }
+            buf
+        };
+
+        c1.commit_rgba_shm_buffer(
+            300,
+            340,
+            &make_striped(300, 340, [48, 84, 152, 255], [26, 44, 86, 255]),
+        );
+        c2.commit_rgba_shm_buffer(
+            300,
+            166,
+            &make_striped(300, 166, [186, 92, 68, 255], [108, 48, 36, 255]),
+        );
+        c3.commit_rgba_shm_buffer(
+            300,
+            166,
+            &make_striped(300, 166, [66, 156, 118, 255], [34, 86, 66, 255]),
+        );
+
+        let tiled_png = out_dir.path().join("tier3-tiled.png");
+        let (tiled_frame, tiled_meta) = comp.capture_png(&tiled_png);
+        assert_eq!(tiled_frame.width, 640);
+        assert_eq!(tiled_frame.height, 360);
+        assert!(
+            tiled_meta["draw_op_count"].as_u64().unwrap_or(0) >= 6,
+            "expected borders + 3 surfaces in draw_op_count: {tiled_meta}"
+        );
+        let left_mean = tiled_frame.region_mean_rgb(Rect::new(40.0, 40.0, 200.0, 200.0));
+        let tr_mean = tiled_frame.region_mean_rgb(Rect::new(360.0, 40.0, 200.0, 100.0));
+        let br_mean = tiled_frame.region_mean_rgb(Rect::new(360.0, 220.0, 200.0, 100.0));
+        assert!(
+            left_mean[2] > left_mean[0],
+            "left tile should be blue: {left_mean:?}"
+        );
+        assert!(
+            tr_mean[0] > tr_mean[2],
+            "top-right tile should be warm red: {tr_mean:?}"
+        );
+        assert!(
+            br_mean[1] > br_mean[0],
+            "bottom-right tile should be emerald: {br_mean:?}"
+        );
+
+        let fx_cmd = r#"layer_effects "swaypplet-hud" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_frost_radius 18.0; liquid_glass_refraction 1.52; liquid_glass_fill_color #202634; liquid_glass_fill_alpha 0.30""#;
+        assert!(comp.run_command(fx_cmd).contains("\"success\":true"));
+
+        let mut hud = WaylandTestClient::connect(&comp.wayland_socket);
+        hud.open_layer_surface_configured(
+            zwlr_layer_shell_v1::Layer::Overlay,
+            "swaypplet-hud",
+            zwlr_layer_surface_v1::Anchor::Top
+                | zwlr_layer_surface_v1::Anchor::Bottom
+                | zwlr_layer_surface_v1::Anchor::Left
+                | zwlr_layer_surface_v1::Anchor::Right,
+            (0, 0, 0, 0),
+            (0, 0),
+            -1,
+            zwlr_layer_surface_v1::KeyboardInteractivity::None,
+            None,
+        );
+        let glass_card = Rect::new(150.0, 110.0, 340.0, 140.0);
+        hud.set_feathered_effect_shapes(&[EffectShape {
+            rect: glass_card,
+            radii: [20.0; 4],
+            feather: 3.0,
+        }]);
+        hud.set_alpha_multiplier(0.92);
+        hud.commit_rgba_shm_buffer(640, 360, &vec![0u8; 640 * 360 * 4]);
+
+        let glass_png = out_dir.path().join("tier3-glass.png");
+        let (glass_frame, glass_meta) = comp.capture_png(&glass_png);
+        assert_eq!(glass_meta["liquid_glass_passes"].as_u64(), Some(1));
+
+        let interior = Rect::new(190.0, 140.0, 110.0, 80.0);
+        let std_before = tiled_frame.region_luma_stddev(interior);
+        let std_after = glass_frame.region_luma_stddev(interior);
+        assert!(
+            std_after < std_before * 0.78,
+            "expected Tier 3 glass card to frost backdrop: before={std_before:.2}, after={std_after:.2}"
+        );
+
+        assert!(
+            comp.run_command("poise_overview")
+                .contains("\"success\":true")
+        );
+        let overview_png = out_dir.path().join("tier3-overview.png");
+        let (overview_frame, overview_meta) = comp.capture_png(&overview_png);
+        assert_eq!(
+            overview_meta["mipmap_passes"].as_u64(),
+            Some(3),
+            "overview should emit 3 live clone mipmap passes: {overview_meta}"
+        );
+        let margin = overview_frame.pixel(12, 12);
+        assert!(
+            margin[0] < 45 && margin[1] < 48,
+            "overview margin should be dimmed backdrop: {margin:?}"
         );
     }
 }

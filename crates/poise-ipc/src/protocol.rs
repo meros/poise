@@ -21,6 +21,9 @@ pub enum MessageType {
     GetConfig = 9,
     SendTick = 10,
     Sync = 11,
+    GetBindingState = 12,
+    GetInputs = 100,
+    GetSeats = 101,
 }
 
 impl MessageType {
@@ -39,6 +42,9 @@ impl MessageType {
             9 => Some(Self::GetConfig),
             10 => Some(Self::SendTick),
             11 => Some(Self::Sync),
+            12 => Some(Self::GetBindingState),
+            100 => Some(Self::GetInputs),
+            101 => Some(Self::GetSeats),
             _ => None,
         }
     }
@@ -52,8 +58,12 @@ pub enum EventType {
     Output = EVENT_MASK | 1,
     Mode = EVENT_MASK | 2,
     Window = EVENT_MASK | 3,
+    BarConfigUpdate = EVENT_MASK | 4,
+    Binding = EVENT_MASK | 5,
     Shutdown = EVENT_MASK | 6,
     Tick = EVENT_MASK | 7,
+    BarStateUpdate = EVENT_MASK | 20,
+    Input = EVENT_MASK | 21,
 }
 
 impl EventType {
@@ -64,8 +74,12 @@ impl EventType {
             "output" => Some(Self::Output),
             "mode" => Some(Self::Mode),
             "window" => Some(Self::Window),
+            "barconfig_update" => Some(Self::BarConfigUpdate),
+            "binding" => Some(Self::Binding),
             "shutdown" => Some(Self::Shutdown),
             "tick" => Some(Self::Tick),
+            "bar_state_update" => Some(Self::BarStateUpdate),
+            "input" => Some(Self::Input),
             _ => None,
         }
     }

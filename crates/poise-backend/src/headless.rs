@@ -9,7 +9,9 @@ use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcMessage, IpcRouter, MessageType};
+use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
+use serde_json::json;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::{debug, info, warn};
 
@@ -27,9 +29,15 @@ pub struct HeadlessConfig {
     pub wayland_socket_path: Option<PathBuf>,
     pub ipc_socket: PathBuf,
     pub config: PoiseConfig,
+    pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
     /// Optional external stop flag for clean in-process harness shutdown.
     pub stop_flag: Option<Arc<AtomicBool>>,
+    /// Enable headless Mesa `llvmpipe` offscreen GLES3 renderer (`poise_capture_png <path>`).
+    pub enable_offscreen_gles: bool,
+    /// When true, springs only advance via explicit `poise_tick <ms>` IPC calls for deterministic
+    /// mid-flight golden-frame capture.
+    pub manual_clock: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -44,13 +52,17 @@ impl Default for HeadlessConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             config: PoiseConfig::default(),
+            config_path: None,
             exec_on_start: None,
             stop_flag: None,
+            enable_offscreen_gles: false,
+            manual_clock: false,
         }
     }
 }
 
-/// Run Poise headlessly with an isolated Wayland socket, `SWAYSOCK` IPC, and `RecordingBackend`.
+/// Run Poise headlessly with an isolated Wayland socket, `SWAYSOCK` IPC, and `RecordingBackend`
+/// (plus optional offscreen `llvmpipe` GLES3 frame capture).
 pub fn run_headless(cfg: HeadlessConfig) -> Result<(), Box<dyn std::error::Error>> {
     run_headless_with_ready(cfg, |_, _| {})
 }
@@ -63,19 +75,16 @@ pub fn run_headless_with_ready<F>(
 where
     F: FnOnce(&str, &std::path::Path),
 {
+    let mut offscreen_gles = if cfg.enable_offscreen_gles {
+        Some(OffscreenGlesRenderer::new_software()?)
+    } else {
+        None
+    };
+
     let mut display: Display<PoiseState> = Display::new()?;
     let dh = display.handle();
 
     let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
-    let mut state = PoiseState::new(
-        dh.clone(),
-        cfg.config.clone(),
-        &cfg.output_name,
-        cfg.width,
-        cfg.height,
-        false,
-    );
-
     let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
 
@@ -123,31 +132,35 @@ where
         label
     };
 
+    let mut state = PoiseState::new(
+        dh.clone(),
+        handle.clone(),
+        cfg.config.clone(),
+        cfg.config_path.clone(),
+        wayland_label.clone(),
+        cfg.ipc_socket.clone(),
+        &cfg.output_name,
+        cfg.width,
+        cfg.height,
+        cfg.config.appearance.animate_layout,
+    );
+
     info!(
-        wayland_display = %wayland_label,
+        wayland = %wayland_label,
         swaysock = %cfg.ipc_socket.display(),
         width = cfg.width,
         height = cfg.height,
+        offscreen_gles = offscreen_gles.is_some(),
         "poise headless compositor ready"
-    );
-    println!(
-        "POISE_READY WAYLAND_DISPLAY={wayland_label} SWAYSOCK={}",
-        cfg.ipc_socket.display()
     );
     on_ready(&wayland_label, &cfg.ipc_socket);
 
     if let Some(cmd) = &cfg.exec_on_start {
-        let mut child_cmd = std::process::Command::new("sh");
-        child_cmd
-            .arg("-c")
-            .arg(cmd)
-            .env("WAYLAND_DISPLAY", &wayland_label)
-            .env("SWAYSOCK", &cfg.ipc_socket);
-        let _ = child_cmd.spawn();
+        state.spawn_command(cmd);
     }
 
-    let mut last_frame = Instant::now();
     let mut renderer = RecordingBackend::new();
+    let mut last_tick = Instant::now();
 
     while state.running {
         if let Some(flag) = &cfg.stop_flag
@@ -156,22 +169,25 @@ where
             break;
         }
 
-        event_loop.dispatch(Some(Duration::from_millis(2)), &mut state)?;
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
 
-        let dt = last_frame.elapsed().as_secs_f32();
-        if dt >= 0.016 {
-            last_frame = Instant::now();
-            state.sync_scene(dt);
+        let dt = last_tick.elapsed().as_secs_f32();
+        if dt >= 1.0 / 60.0 {
+            last_tick = Instant::now();
+            let tick_dt = if cfg.manual_clock { 0.0 } else { dt };
+            state.sync_scene(tick_dt);
             let out_rect = state.output_rect();
             let dmg = state.scene.damage.take_clipped(out_rect);
-            if !dmg.is_empty() {
+            if !dmg.is_empty() || state.is_session_locked() {
                 let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
                 let _ = renderer.execute(&graph);
+                state.confirm_session_lock_presented();
             }
+            state.send_frame_callbacks();
         }
 
-        poll_ipc_with_state(&mut ipc_server, &mut state);
+        poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, offscreen_gles.as_mut());
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
@@ -187,38 +203,151 @@ where
     Ok(())
 }
 
+fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state: &mut PoiseState) {
+    if state.pending_shm_uploads.is_empty() {
+        return;
+    }
+    let uploads = std::mem::take(&mut state.pending_shm_uploads);
+    for up in uploads {
+        if let Err(err) = gles.import_rgba(up.buffer_id, up.width, up.height, &up.rgba_bytes) {
+            warn!("offscreen shm upload failed: {err}");
+        }
+    }
+}
+
 /// Drain and handle all pending IPC requests against `PoiseState` (standard Sway IPC + Poise extensions).
 pub(crate) fn poll_ipc_with_state(ipc_server: &mut IpcServer, state: &mut PoiseState) {
-    for (mut stream, msg) in ipc_server.drain_requests() {
-        if msg.msg_type == MessageType::RunCommand as u32
-            && let Ok(text) = msg.payload_str()
-            && let Some((reply_json, events)) = state.handle_custom_ipc_command(text)
-        {
-            let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
-            if let Err(err) = reply.write_to(&mut stream) {
-                debug!("ipc custom reply write failed: {err}");
+    poll_ipc_with_state_and_gles(ipc_server, state, None);
+}
+
+pub(crate) fn poll_ipc_with_state_and_gles(
+    ipc_server: &mut IpcServer,
+    state: &mut PoiseState,
+    mut offscreen_gles: Option<&mut OffscreenGlesRenderer>,
+) {
+    for (mut client, msgs) in ipc_server.drain_requests() {
+        let mut subscribed_events = Vec::new();
+        let mut keep_alive = true;
+
+        for msg in msgs {
+            if msg.msg_type == MessageType::RunCommand as u32
+                && let Ok(text) = msg.payload_str()
+            {
+                let trimmed = text.trim();
+                if let Some(rest) = trimmed.strip_prefix("poise_tick ")
+                    && let Ok(ms) = rest.trim().parse::<f32>()
+                {
+                    let dt_secs = (ms / 1000.0).max(0.0);
+                    state.sync_scene(dt_secs);
+                    let reply_json = json!({
+                        "success": true,
+                        "tick_ms": ms,
+                    })
+                    .to_string();
+                    let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
+                    if let Err(err) = client.write_reply(&reply) {
+                        debug!("ipc poise_tick reply write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                    continue;
+                }
+
+                if let Some(path_str) = trimmed.strip_prefix("poise_capture_png ") {
+                    let path = path_str.trim();
+                    let reply_json = match offscreen_gles.as_deref_mut() {
+                        Some(gles) => {
+                            flush_pending_shm_uploads(gles, state);
+                            state.sync_scene(0.0);
+                            let out_rect = state.output_rect();
+                            let graph =
+                                RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
+                            match gles.render_graph(&graph) {
+                                Ok((frame, stats)) => match frame.save_png(path) {
+                                    Ok(()) => json!({
+                                        "success": true,
+                                        "path": path,
+                                        "width": frame.width,
+                                        "height": frame.height,
+                                        "gl_renderer": gles.gl_renderer_name(),
+                                        "pass_count": stats.pass_count,
+                                        "draw_op_count": stats.draw_op_count,
+                                        "liquid_glass_passes": stats.liquid_glass_passes,
+                                        "mipmap_passes": stats.mipmap_passes,
+                                        "direct_scanout": stats.direct_scanout,
+                                    })
+                                    .to_string(),
+                                    Err(err) => json!({
+                                        "success": false,
+                                        "error": format!("save_png failed: {err}"),
+                                    })
+                                    .to_string(),
+                                },
+                                Err(err) => json!({
+                                    "success": false,
+                                    "error": format!("render_graph failed: {err}"),
+                                })
+                                .to_string(),
+                            }
+                        }
+                        None => json!({
+                            "success": false,
+                            "error": "offscreen GLES renderer not enabled in this headless session",
+                        })
+                        .to_string(),
+                    };
+                    let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
+                    if let Err(err) = client.write_reply(&reply) {
+                        debug!("ipc poise_capture_png reply write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                    continue;
+                }
+
+                if let Some((reply_json, events)) = state.handle_custom_ipc_command(text) {
+                    let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
+                    if let Err(err) = client.write_reply(&reply) {
+                        debug!("ipc custom reply write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                    if !events.is_empty() {
+                        state.process_wm_events(events);
+                    }
+                    continue;
+                }
             }
-            if !events.is_empty() {
-                state.process_wm_events(events);
+
+            let mode_name = state.mode_stack.active_mode_name().to_string();
+            let config_raw = state.config_raw.clone();
+            match IpcRouter::handle_message(&msg, &mut state.wm, &mode_name, &config_raw) {
+                Ok(outcome) => {
+                    if let Err(err) = client.write_reply(&outcome.reply) {
+                        debug!("ipc reply write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                    if !outcome.wm_events.is_empty() {
+                        state.process_wm_events(outcome.wm_events);
+                    }
+                    if !outcome.subscribed_events.is_empty() {
+                        subscribed_events = outcome.subscribed_events;
+                        break;
+                    }
+                }
+                Err(err) => {
+                    warn!("ipc routing error: {err}");
+                    keep_alive = false;
+                    break;
+                }
             }
-            continue;
         }
 
-        let mode_name = state.mode_stack.active_mode_name().to_string();
-        let cfg_raw = state.config_raw.clone();
-        match IpcRouter::handle_message(&msg, &mut state.wm, &mode_name, &cfg_raw) {
-            Ok(outcome) => {
-                if let Err(err) = outcome.reply.write_to(&mut stream) {
-                    debug!("ipc reply write failed: {err}");
-                }
-                if !outcome.wm_events.is_empty() {
-                    state.process_wm_events(outcome.wm_events);
-                }
-                if !outcome.subscribed_events.is_empty() {
-                    ipc_server.register_subscriber(stream, outcome.subscribed_events);
-                }
-            }
-            Err(err) => warn!("ipc router error: {err}"),
+        if !subscribed_events.is_empty() {
+            ipc_server.register_subscriber(client.stream, subscribed_events);
+        } else if keep_alive {
+            ipc_server.return_client(client);
         }
     }
 }

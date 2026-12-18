@@ -8,24 +8,25 @@ use calloop::{Interest, Mode, PostAction};
 use poise_config::PoiseConfig;
 use poise_math::Point;
 use poise_render::RenderGraph;
-use poise_render::gles::GlesRenderBackend;
-use smithay::backend::allocator::Fourcc;
+use poise_render::gles::{GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer};
+use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::input::{
-    AbsolutePositionEvent, ButtonState, Event, InputEvent as SmithayInputEvent, KeyboardKeyEvent,
-    PointerButtonEvent,
+    AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
+    InputEvent as SmithayInput, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
-use smithay::backend::renderer::ImportMem;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{ImportDma, ImportMem};
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use smithay::utils::{Physical, Rectangle, Size};
 use tracing::{error, info, warn};
 
-use crate::headless::poll_ipc_with_state;
+use crate::headless::{poll_ipc_with_state, poll_ipc_with_state_and_gles};
 use crate::ipc::IpcServer;
 use crate::state::{PoiseClientState, PoiseState};
 
-/// Configuration for running Poise inside a nested Wayland/X11 window via Smithay winit + GLES3.
+/// Configuration for running Poise inside a nested Wayland/X11 window (or offscreen EGL target)
+/// via Smithay + GLES3.
 #[derive(Debug, Clone)]
 pub struct NestedConfig {
     pub width: u32,
@@ -33,21 +34,76 @@ pub struct NestedConfig {
     pub wayland_socket: Option<String>,
     pub ipc_socket: PathBuf,
     pub config: PoiseConfig,
+    pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
+    pub run_config_exec: bool,
 }
 
 impl Default for NestedConfig {
     fn default() -> Self {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        // SAFETY: `getuid` is always safe and side-effect free.
+        let uid = unsafe { libc::getuid() };
         Self {
             width: 1280,
             height: 720,
             wayland_socket: None,
             ipc_socket: PathBuf::from(runtime)
-                .join(format!("poise-ipc-{}.sock", std::process::id())),
+                .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             config: PoiseConfig::default(),
+            config_path: None,
             exec_on_start: None,
+            run_config_exec: false,
         }
+    }
+}
+
+/// Upload newly committed SHM, single-pixel, and zero-copy DMA-BUF buffers into `GlesRenderer`.
+pub(crate) fn flush_pending_buffer_uploads(renderer: &mut GlesRenderer, state: &mut PoiseState) {
+    if !state.pending_shm_uploads.is_empty() {
+        let uploads = std::mem::take(&mut state.pending_shm_uploads);
+        for up in uploads {
+            match renderer.import_memory(
+                &up.rgba_bytes,
+                Fourcc::Abgr8888,
+                Size::from((up.width as i32, up.height as i32)),
+                false,
+            ) {
+                Ok(tex) => {
+                    state
+                        .gles_textures
+                        .insert(up.buffer_id, ImportedTexture::from_2d(tex, up.opaque));
+                }
+                Err(err) => warn!("shm texture upload failed: {err}"),
+            }
+        }
+        state.prune_unused_textures();
+    }
+
+    if !state.pending_dmabuf_imports.is_empty() {
+        let imports = std::mem::take(&mut state.pending_dmabuf_imports);
+        for imp in imports {
+            let is_external = !renderer
+                .egl_context()
+                .dmabuf_render_formats()
+                .contains(&imp.dmabuf.format());
+            let opaque = state
+                .committed_buffers
+                .get(&imp.buffer_id)
+                .is_some_and(|r| r.opaque);
+            match renderer.import_dmabuf(&imp.dmabuf, None) {
+                Ok(tex) => {
+                    state.gles_textures.insert(
+                        imp.buffer_id,
+                        ImportedTexture::from_dmabuf(tex, is_external, opaque),
+                    );
+                }
+                Err(err) => {
+                    warn!("zero-copy dmabuf import failed: {err}");
+                }
+            }
+        }
+        state.prune_unused_textures();
     }
 }
 
@@ -70,6 +126,23 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "wayland-poise-0".to_string());
 
     let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
+    let handle = event_loop.handle();
+
+    let mut state = PoiseState::new(
+        dh.clone(),
+        handle.clone(),
+        cfg.config.clone(),
+        cfg.config_path.clone(),
+        wayland_name.clone(),
+        cfg.ipc_socket.clone(),
+        "winit-0",
+        width,
+        height,
+        cfg.config.appearance.animate_layout,
+    );
+    state.init_dmabuf_from_renderer(backend.renderer());
+
     info!(
         wayland_display = %wayland_name,
         swaysock = %cfg.ipc_socket.display(),
@@ -82,27 +155,225 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.ipc_socket.display()
     );
 
-    let mut state = PoiseState::new(
-        dh.clone(),
-        cfg.config.clone(),
-        "winit-0",
-        width,
-        height,
-        cfg.config.appearance.animate_layout,
-    );
-
+    if cfg.run_config_exec {
+        state.run_startup_commands();
+    }
     if let Some(cmd) = &cfg.exec_on_start {
-        let mut child_cmd = std::process::Command::new("sh");
-        child_cmd
-            .arg("-c")
-            .arg(cmd)
-            .env("WAYLAND_DISPLAY", &wayland_name)
-            .env("SWAYSOCK", &cfg.ipc_socket);
-        let _ = child_cmd.spawn();
+        state.spawn_command(cmd);
     }
 
+    handle.insert_source(
+        Generic::new(listening_socket, Interest::READ, Mode::Level),
+        |_, socket, state| {
+            while let Ok(Some(stream)) = socket.accept() {
+                if let Err(err) = state
+                    .display_handle
+                    .insert_client(stream, Arc::new(PoiseClientState::default()))
+                {
+                    error!("failed to insert Wayland client: {err}");
+                }
+            }
+            Ok(PostAction::Continue)
+        },
+    )?;
+
+    let mut gles_backend = GlesRenderBackend::new();
+    let mut last_frame = Instant::now();
+
+    while state.running {
+        let _ = winit_evt_loop.dispatch_new_events(|event| match event {
+            WinitEvent::Resized { size, .. } => {
+                state.resize_primary_output(size.w.max(1) as u32, size.h.max(1) as u32);
+            }
+            WinitEvent::CloseRequested => {
+                state.running = false;
+            }
+            WinitEvent::Redraw => {
+                state.scene.damage.mark_full();
+            }
+            WinitEvent::Input(input) => match input {
+                SmithayInput::Keyboard { event } => {
+                    state.forward_key(event.key_code(), event.state(), event.time_msec());
+                }
+                SmithayInput::PointerMotionAbsolute { event } => {
+                    let out = state.output_rect();
+                    let x = event.x_transformed(out.w as i32) as f32;
+                    let y = event.y_transformed(out.h as i32) as f32;
+                    state.forward_pointer_motion(Point::new(x, y), event.time_msec());
+                }
+                SmithayInput::PointerButton { event } => {
+                    state.forward_pointer_button(
+                        event.button_code(),
+                        event.state() == smithay::backend::input::ButtonState::Pressed,
+                        event.time_msec(),
+                    );
+                }
+                SmithayInput::PointerAxis { event } => {
+                    let source = event.source();
+                    let h = event
+                        .amount(Axis::Horizontal)
+                        .or_else(|| {
+                            event
+                                .amount_v120(Axis::Horizontal)
+                                .map(|v| v / 120.0 * 15.0)
+                        })
+                        .unwrap_or(0.0);
+                    let v = event
+                        .amount(Axis::Vertical)
+                        .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
+                        .unwrap_or(0.0);
+                    let scale = if source == AxisSource::Finger {
+                        state.config.input.touchpad.scroll_factor
+                    } else {
+                        1.0
+                    };
+                    state.forward_pointer_axis_simple(
+                        h * scale,
+                        v * scale,
+                        source,
+                        event.time_msec(),
+                    );
+                }
+                _ => {}
+            },
+            _ => {}
+        });
+
+        event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
+        let _ = display.dispatch_clients(&mut state);
+        poll_ipc_with_state(&mut ipc_server, &mut state);
+
+        if !state.queued_ipc_events.is_empty() {
+            let queued = std::mem::take(&mut state.queued_ipc_events);
+            ipc_server.broadcast(&queued);
+        }
+
+        flush_pending_buffer_uploads(backend.renderer(), &mut state);
+
+        let dt = last_frame.elapsed().as_secs_f32();
+        if dt >= 1.0 / 60.0 {
+            last_frame = Instant::now();
+            state.sync_scene(dt);
+
+            let out_rect = state.output_rect();
+            let damage = state.scene.damage.take_clipped(out_rect);
+            let graph = RenderGraph::compile(&state.scene, out_rect, damage);
+            let screenshot_path = state.pending_screenshot_path.take();
+            let wallpaper = state.wallpaper_path.clone();
+
+            let bound_ok = if let Ok((renderer, mut framebuffer)) = backend.bind() {
+                gles_backend.ensure_wallpaper(renderer, wallpaper.as_deref());
+                if let Some(path) = screenshot_path {
+                    match gles_backend.render_into_frame_with_readback(
+                        renderer,
+                        &mut framebuffer,
+                        &graph,
+                        &state.gles_textures,
+                    ) {
+                        Ok((_, pixels)) => {
+                            let w = out_rect.w.round().max(1.0) as u32;
+                            let h = out_rect.h.round().max(1.0) as u32;
+                            match poise_render::RgbaFrame::from_rgba(w, h, pixels)
+                                .and_then(|f| f.save_png(&path))
+                            {
+                                Ok(()) => {
+                                    info!(path = %path.display(), "saved nested GLES3 screenshot");
+                                }
+                                Err(err) => {
+                                    warn!("failed to write screenshot {}: {err}", path.display());
+                                }
+                            }
+                        }
+                        Err(err) => warn!("frame render+readback failed: {err}"),
+                    }
+                } else if let Err(err) = gles_backend.render_into_frame(
+                    renderer,
+                    &mut framebuffer,
+                    &graph,
+                    &state.gles_textures,
+                ) {
+                    warn!("frame render failed: {err}");
+                }
+                true
+            } else {
+                false
+            };
+
+            if bound_ok {
+                let full: Rectangle<i32, Physical> = Rectangle::from_size(
+                    (
+                        out_rect.w.round().max(1.0) as i32,
+                        out_rect.h.round().max(1.0) as i32,
+                    )
+                        .into(),
+                );
+                let _ = backend.submit(Some(&[full]));
+                state.confirm_session_lock_presented();
+                state.send_frame_callbacks();
+            }
+        }
+
+        let _ = display.flush_clients();
+    }
+
+    Ok(())
+}
+
+/// Run Poise with a real offscreen EGL/GLES3 shader pipeline (no host window needed) so real
+/// Wayland apps (`swaypplet`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
+/// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
+pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let mut offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
+
+    let mut display: Display<PoiseState> = Display::new()?;
+    let dh = display.handle();
+
+    let listening_socket = match &cfg.wayland_socket {
+        Some(name) => ListeningSocket::bind(name)?,
+        None => ListeningSocket::bind_auto("wayland-poise", 0..32)?,
+    };
+    let wayland_name = listening_socket
+        .socket_name()
+        .and_then(|s| s.to_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "wayland-poise-0".to_string());
+
+    let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
     let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
+
+    let mut state = PoiseState::new(
+        dh.clone(),
+        handle.clone(),
+        cfg.config.clone(),
+        cfg.config_path.clone(),
+        wayland_name.clone(),
+        cfg.ipc_socket.clone(),
+        "OFFSCREEN-1",
+        cfg.width,
+        cfg.height,
+        cfg.config.appearance.animate_layout,
+    );
+    state.init_dmabuf_from_renderer(&offscreen.renderer);
+
+    info!(
+        wayland_display = %wayland_name,
+        swaysock = %cfg.ipc_socket.display(),
+        width = cfg.width,
+        height = cfg.height,
+        "poise offscreen GLES3 compositor ready"
+    );
+    println!(
+        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={}",
+        cfg.ipc_socket.display()
+    );
+
+    if cfg.run_config_exec {
+        state.run_startup_commands();
+    }
+    if let Some(cmd) = &cfg.exec_on_start {
+        state.spawn_command(cmd);
+    }
+
     handle.insert_source(
         Generic::new(listening_socket, Interest::READ, Mode::Level),
         |_, socket, state| {
@@ -121,95 +392,46 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_frame = Instant::now();
 
     while state.running {
-        winit_evt_loop.dispatch_new_events(|event| match event {
-            WinitEvent::Resized { size, .. } => {
-                state.resize_primary_output(size.w.max(1) as u32, size.h.max(1) as u32);
-            }
-            WinitEvent::Input(input) => match input {
-                SmithayInputEvent::Keyboard { event } => {
-                    state.forward_key(event.key_code(), event.state(), event.time_msec());
-                }
-                SmithayInputEvent::PointerMotionAbsolute { event } => {
-                    let out = state.output_rect();
-                    let x = event.x_transformed(out.w.round().max(1.0) as i32) as f32;
-                    let y = event.y_transformed(out.h.round().max(1.0) as i32) as f32;
-                    state.forward_pointer_motion(Point::new(x, y), event.time_msec());
-                }
-                SmithayInputEvent::PointerButton { event } => {
-                    state.forward_pointer_button(
-                        event.button_code(),
-                        event.state() == ButtonState::Pressed,
-                        event.time_msec(),
-                    );
-                }
-                _ => {}
-            },
-            WinitEvent::CloseRequested => {
-                state.running = false;
-            }
-            _ => {}
-        });
-
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
-        poll_ipc_with_state(&mut ipc_server, &mut state);
+        poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
             ipc_server.broadcast(&queued);
         }
 
-        // Upload any newly committed SHM buffers to GLES textures.
-        if !state.pending_shm_uploads.is_empty() {
-            let uploads = std::mem::take(&mut state.pending_shm_uploads);
-            let renderer = backend.renderer();
-            for up in uploads {
-                match renderer.import_memory(
-                    &up.rgba_bytes,
-                    Fourcc::Abgr8888,
-                    Size::from((up.width as i32, up.height as i32)),
-                    false,
-                ) {
-                    Ok(tex) => {
-                        state.gles_textures.insert(up.buffer_id, tex);
-                    }
-                    Err(err) => warn!("shm texture upload failed: {err}"),
-                }
-            }
-        }
+        flush_pending_buffer_uploads(&mut offscreen.renderer, &mut state);
 
         let dt = last_frame.elapsed().as_secs_f32();
-        if dt >= 1.0 / 65.0 {
+        if dt >= 1.0 / 60.0 {
             last_frame = Instant::now();
             state.sync_scene(dt);
 
             let out_rect = state.output_rect();
             let damage = state.scene.damage.take_clipped(out_rect);
-            let graph = RenderGraph::compile(&state.scene, out_rect, damage);
-
-            let bound_ok = if let Ok((renderer, mut framebuffer)) = backend.bind() {
-                if let Err(err) = GlesRenderBackend::render_into_frame(
-                    renderer,
-                    &mut framebuffer,
-                    &graph,
-                    &state.gles_textures,
-                ) {
-                    warn!("frame render failed: {err}");
+            let screenshot_path = state.pending_screenshot_path.take();
+            if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
+                let wallpaper = state.wallpaper_path.clone();
+                offscreen
+                    .backend
+                    .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_deref());
+                let graph = RenderGraph::compile(&state.scene, out_rect, damage);
+                match offscreen.render_rgba(&graph, &state.gles_textures) {
+                    Ok((_, img)) => {
+                        state.confirm_session_lock_presented();
+                        if let Some(path) = screenshot_path {
+                            if let Err(err) = img.save_png(&path) {
+                                warn!("failed to save screenshot to {}: {err}", path.display());
+                            } else {
+                                info!(path = %path.display(), "saved offscreen GLES3 screenshot");
+                            }
+                        }
+                    }
+                    Err(err) => warn!("offscreen GLES3 render failed: {err}"),
                 }
-                true
-            } else {
-                false
-            };
-            if bound_ok {
-                let full: Rectangle<i32, Physical> = Rectangle::from_size(
-                    (
-                        out_rect.w.round().max(1.0) as i32,
-                        out_rect.h.round().max(1.0) as i32,
-                    )
-                        .into(),
-                );
-                let _ = backend.submit(Some(&[full]));
             }
+            state.send_frame_callbacks();
         }
 
         let _ = display.flush_clients();

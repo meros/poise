@@ -173,8 +173,14 @@ impl SceneReconciler {
             } else {
                 target_rect
             };
-            let clip = if self.config.corner_radius > 0.0 && !meta.fullscreen {
+            let outer_clip = if self.config.corner_radius > 0.0 && !meta.fullscreen {
                 Some(Squircle::smooth(self.config.corner_radius))
+            } else {
+                None
+            };
+            let inner_radius = (self.config.corner_radius - border_w).max(0.0);
+            let inner_clip = if inner_radius > 0.0 && !meta.fullscreen {
+                Some(Squircle::smooth(inner_radius))
             } else {
                 None
             };
@@ -209,7 +215,7 @@ impl SceneReconciler {
             if let Some(bn) = scene.get_mut(entry.border_node) {
                 bn.visible = visible && border_w > 0.0;
                 bn.z_index = base_z;
-                bn.clip = clip;
+                bn.clip = outer_clip;
                 bn.kind = SceneNodeKind::SolidRect {
                     color: if is_focused {
                         focused_color
@@ -221,7 +227,7 @@ impl SceneReconciler {
             if let Some(sn) = scene.get_mut(entry.surface_node) {
                 sn.visible = visible;
                 sn.z_index = base_z + 1;
-                sn.clip = clip;
+                sn.clip = inner_clip;
                 sn.kind = SceneNodeKind::SurfaceInstance {
                     surface: surface_id,
                     window: Some(win),

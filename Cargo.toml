@@ -58,14 +58,21 @@ proptest = "1"
 smithay = { version = "0.7", default-features = false, features = [
     "wayland_frontend",
     "backend_winit",
+    "backend_drm",
+    "backend_gbm",
+    "backend_udev",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_egl",
     "renderer_gl",
     "desktop",
 ] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 calloop = "0.14"
 wayland-server = "0.31"
 wayland-client = "0.31"
 wayland-scanner = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "server", "staging"] }
+wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }
 tempfile = "3"
 libc = "0.2"

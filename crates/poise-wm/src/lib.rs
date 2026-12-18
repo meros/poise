@@ -5,15 +5,23 @@
 pub mod command;
 pub mod glass;
 pub mod id;
+pub mod layer;
 pub mod layout;
 pub mod state;
 pub mod transaction;
 pub mod tree;
 
-pub use command::{Direction, ParseCommandError, SplitOrientation, WmCommand, parse_sway_commands};
+pub use command::{
+    Direction, OutputPowerAction, ParseCommandError, SplitOrientation, WindowCriteria, WmCommand,
+    parse_sway_commands, parse_workspace_num,
+};
 pub use glass::{GlassSurfaceKind, LayerEffects};
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
+pub use layer::{
+    LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
+    LayerPlane, LayerSpec, arrange_layers,
+};
 pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
 pub use state::{WmEvent, WmState};
 pub use transaction::{ConfigureTracker, PendingConfigure};
-pub use tree::{Container, ContainerKind, LayoutMode, Output, WindowMeta, Workspace};
+pub use tree::{Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule, Workspace};

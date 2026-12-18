@@ -1,8 +1,8 @@
 use poise_math::Rect;
-use poise_wm::{Container, ContainerKind, NodeId, WmState};
+use poise_wm::{Container, ContainerKind, LayoutMode, NodeId, WmState};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcRect {
     pub x: i32,
     pub y: i32,
@@ -34,14 +34,31 @@ pub struct SubscribeReply {
     pub success: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcOutputMode {
+    pub width: i32,
+    pub height: i32,
+    pub refresh: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IpcOutput {
     pub id: u64,
     pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
     pub active: bool,
+    pub dpms: bool,
+    pub power: bool,
+    pub primary: bool,
     pub focused: bool,
     pub scale: f32,
+    pub transform: String,
+    pub subpixel_hinting: String,
     pub current_workspace: Option<String>,
+    pub current_mode: IpcOutputMode,
+    pub modes: Vec<IpcOutputMode>,
     pub rect: IpcRect,
 }
 
@@ -57,23 +74,44 @@ pub struct IpcWorkspace {
     pub rect: IpcRect,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Sway-compatible `GET_TREE` node (deserializes cleanly with `swayipc::Node`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IpcTreeNode {
     pub id: u64,
     pub name: Option<String>,
     #[serde(rename = "type")]
     pub node_type: String,
+    pub border: String,
+    pub current_border_width: i32,
     pub layout: String,
-    pub focused: bool,
+    pub orientation: String,
+    pub percent: Option<f64>,
     pub rect: IpcRect,
+    pub window_rect: IpcRect,
+    pub deco_rect: IpcRect,
+    pub geometry: IpcRect,
+    pub urgent: bool,
+    pub sticky: bool,
+    pub marks: Vec<String>,
+    pub focused: bool,
+    pub focus: Vec<u64>,
+    pub nodes: Vec<IpcTreeNode>,
+    pub floating_nodes: Vec<IpcTreeNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub representation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_toplevel_identifier: Option<String>,
     pub fullscreen_mode: u8,
-    pub marks: Vec<String>,
-    pub nodes: Vec<IpcTreeNode>,
-    pub floating_nodes: Vec<IpcTreeNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,29 +127,69 @@ impl Default for IpcVersion {
     fn default() -> Self {
         Self {
             major: 0,
-            minor: 1,
+            minor: 2,
             patch: 0,
-            human_readable: "poise 0.1.0-alpha".to_string(),
+            human_readable: "poise 0.2.0".to_string(),
             variant: "poise".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcInput {
+    pub identifier: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub input_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xkb_layout_names: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xkb_active_layout_index: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xkb_active_layout_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSeat {
+    pub name: String,
+    pub capabilities: i32,
+    pub focus: i64,
+    pub devices: Vec<IpcInput>,
 }
 
 #[must_use]
 pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
     wm.outputs
         .values()
-        .map(|o| IpcOutput {
-            id: o.id.raw(),
-            name: o.name.clone(),
-            active: true,
-            focused: wm.focused_output == Some(o.id),
-            scale: o.scale,
-            current_workspace: wm
-                .workspaces
-                .get(&o.active_workspace)
-                .map(|w| w.name.clone()),
-            rect: IpcRect::from(o.rect),
+        .map(|o| {
+            let rect = IpcRect::from(o.rect);
+            let mode = IpcOutputMode {
+                width: rect.width,
+                height: rect.height,
+                refresh: o.refresh_mhz,
+            };
+            IpcOutput {
+                id: o.id.raw(),
+                name: o.name.clone(),
+                make: o.make.clone(),
+                model: o.model.clone(),
+                serial: o.serial.clone(),
+                active: true,
+                dpms: o.power,
+                power: o.power,
+                primary: wm.focused_output == Some(o.id),
+                focused: wm.focused_output == Some(o.id),
+                scale: o.scale,
+                transform: "normal".to_string(),
+                subpixel_hinting: "none".to_string(),
+                current_workspace: wm
+                    .workspaces
+                    .get(&o.active_workspace)
+                    .map(|w| w.name.clone()),
+                current_mode: mode.clone(),
+                modes: vec![mode],
+                rect,
+            }
         })
         .collect()
 }
@@ -147,15 +225,22 @@ pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcWorkspace> {
 #[must_use]
 pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
     let mut output_nodes = Vec::new();
+    let mut output_focus = Vec::new();
     for out in wm.outputs.values() {
         let mut ws_nodes = Vec::new();
+        let mut ws_focus = Vec::new();
         for ws in wm.workspaces.values().filter(|w| w.output == Some(out.id)) {
             let root = wm.containers.get(&ws.root);
-            let layout = root
+            let layout_mode = root
                 .and_then(Container::layout_mode)
-                .map_or("splith", |m| m.sway_name())
-                .to_string();
-            let tiled_children = root
+                .unwrap_or(LayoutMode::SplitH);
+            let layout = layout_mode.sway_name().to_string();
+            let orientation = match layout_mode {
+                LayoutMode::SplitV | LayoutMode::Stacked => "vertical",
+                LayoutMode::SplitH | LayoutMode::Tabbed => "horizontal",
+            }
+            .to_string();
+            let tiled_children: Vec<IpcTreeNode> = root
                 .map(|r| {
                     r.children()
                         .iter()
@@ -163,105 +248,261 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
                         .collect()
                 })
                 .unwrap_or_default();
-            let floating_children = ws
+            let floating_children: Vec<IpcTreeNode> = ws
                 .floating
                 .iter()
                 .filter_map(|&fid| serialize_container(wm, fid))
                 .collect();
+            let ws_ipc_id = ws.id.raw() + 10_000;
+            let focus_ids: Vec<u64> = ws
+                .focus_history
+                .iter()
+                .rev()
+                .map(|nid| nid.raw() + 100_000)
+                .collect();
+            let rect = IpcRect::from(wm.workspace_area(ws.id));
 
             ws_nodes.push(IpcTreeNode {
-                id: ws.id.raw() + 10_000,
+                id: ws_ipc_id,
                 name: Some(ws.name.clone()),
                 node_type: "workspace".to_string(),
+                border: "none".to_string(),
+                current_border_width: 0,
                 layout,
-                focused: wm.active_workspace_id() == Some(ws.id) && wm.focused_node.is_none(),
-                rect: IpcRect::from(wm.workspace_area(ws.id)),
-                app_id: None,
-                window_id: None,
-                fullscreen_mode: 0,
+                orientation,
+                percent: None,
+                rect,
+                window_rect: IpcRect::default(),
+                deco_rect: IpcRect::default(),
+                geometry: IpcRect::default(),
+                urgent: false,
+                sticky: false,
                 marks: Vec::new(),
+                focused: wm.active_workspace_id() == Some(ws.id) && wm.focused_node.is_none(),
+                focus: focus_ids,
                 nodes: tiled_children,
                 floating_nodes: floating_children,
+                representation: None,
+                app_id: None,
+                pid: None,
+                visible: Some(out.active_workspace == ws.id),
+                shell: None,
+                window_id: None,
+                foreign_toplevel_identifier: None,
+                fullscreen_mode: 0,
             });
+            if out.active_workspace == ws.id {
+                ws_focus.insert(0, ws_ipc_id);
+            } else {
+                ws_focus.push(ws_ipc_id);
+            }
         }
 
+        let out_ipc_id = out.id.raw() + 1_000;
+        let out_rect = IpcRect::from(out.rect);
         output_nodes.push(IpcTreeNode {
-            id: out.id.raw() + 1_000,
+            id: out_ipc_id,
             name: Some(out.name.clone()),
             node_type: "output".to_string(),
+            border: "none".to_string(),
+            current_border_width: 0,
             layout: "output".to_string(),
-            focused: false,
-            rect: IpcRect::from(out.rect),
-            app_id: None,
-            window_id: None,
-            fullscreen_mode: 0,
+            orientation: "none".to_string(),
+            percent: Some(1.0),
+            rect: out_rect,
+            window_rect: IpcRect::default(),
+            deco_rect: IpcRect::default(),
+            geometry: IpcRect::default(),
+            urgent: false,
+            sticky: false,
             marks: Vec::new(),
+            focused: false,
+            focus: ws_focus,
             nodes: ws_nodes,
             floating_nodes: Vec::new(),
+            representation: None,
+            app_id: None,
+            pid: None,
+            visible: Some(out.power),
+            shell: None,
+            window_id: None,
+            foreign_toplevel_identifier: None,
+            fullscreen_mode: 0,
         });
+        if wm.focused_output == Some(out.id) {
+            output_focus.insert(0, out_ipc_id);
+        } else {
+            output_focus.push(out_ipc_id);
+        }
     }
 
     IpcTreeNode {
         id: 1,
         name: Some("root".to_string()),
         node_type: "root".to_string(),
+        border: "none".to_string(),
+        current_border_width: 0,
         layout: "splith".to_string(),
-        focused: false,
-        rect: IpcRect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        },
-        app_id: None,
-        window_id: None,
-        fullscreen_mode: 0,
+        orientation: "horizontal".to_string(),
+        percent: None,
+        rect: IpcRect::default(),
+        window_rect: IpcRect::default(),
+        deco_rect: IpcRect::default(),
+        geometry: IpcRect::default(),
+        urgent: false,
+        sticky: false,
         marks: Vec::new(),
+        focused: false,
+        focus: output_focus,
         nodes: output_nodes,
         floating_nodes: Vec::new(),
+        representation: None,
+        app_id: None,
+        pid: None,
+        visible: None,
+        shell: None,
+        window_id: None,
+        foreign_toplevel_identifier: None,
+        fullscreen_mode: 0,
     }
 }
 
 fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
     let c = wm.containers.get(&id)?;
     let focused = wm.focused_node == Some(id);
+    let rect = IpcRect::from(c.rect);
     match &c.kind {
         ContainerKind::Branch {
-            layout, children, ..
-        } => Some(IpcTreeNode {
-            id: id.raw() + 100_000,
-            name: None,
-            node_type: "con".to_string(),
-            layout: layout.sway_name().to_string(),
-            focused,
-            rect: IpcRect::from(c.rect),
-            app_id: None,
-            window_id: None,
-            fullscreen_mode: 0,
-            marks: c.marks.clone(),
-            nodes: children
-                .iter()
-                .filter_map(|&cid| serialize_container(wm, cid))
-                .collect(),
-            floating_nodes: Vec::new(),
-        }),
-        ContainerKind::Leaf(meta) => Some(IpcTreeNode {
-            id: id.raw() + 100_000,
-            name: Some(meta.title.clone()),
-            node_type: if meta.floating {
-                "floating_con".to_string()
-            } else {
-                "con".to_string()
-            },
-            layout: "none".to_string(),
-            focused,
-            rect: IpcRect::from(c.rect),
-            app_id: Some(meta.app_id.clone()),
-            window_id: Some(meta.window.raw()),
-            fullscreen_mode: u8::from(meta.fullscreen),
-            marks: c.marks.clone(),
-            nodes: Vec::new(),
-            floating_nodes: Vec::new(),
-        }),
+            layout,
+            children,
+            active_child,
+        } => {
+            let mut focus = Vec::new();
+            if let Some(ac) = active_child {
+                focus.push(ac.raw() + 100_000);
+            }
+            for &cid in children {
+                if Some(cid) != *active_child {
+                    focus.push(cid.raw() + 100_000);
+                }
+            }
+            Some(IpcTreeNode {
+                id: id.raw() + 100_000,
+                name: None,
+                node_type: "con".to_string(),
+                border: "none".to_string(),
+                current_border_width: 0,
+                layout: layout.sway_name().to_string(),
+                orientation: match layout {
+                    LayoutMode::SplitV | LayoutMode::Stacked => "vertical",
+                    LayoutMode::SplitH | LayoutMode::Tabbed => "horizontal",
+                }
+                .to_string(),
+                percent: Some(f64::from(c.weight)),
+                rect,
+                window_rect: IpcRect::default(),
+                deco_rect: IpcRect::default(),
+                geometry: IpcRect::default(),
+                urgent: false,
+                sticky: false,
+                marks: c.marks.clone(),
+                focused,
+                focus,
+                nodes: children
+                    .iter()
+                    .filter_map(|&cid| serialize_container(wm, cid))
+                    .collect(),
+                floating_nodes: Vec::new(),
+                representation: None,
+                app_id: None,
+                pid: None,
+                visible: None,
+                shell: None,
+                window_id: None,
+                foreign_toplevel_identifier: None,
+                fullscreen_mode: 0,
+            })
+        }
+        ContainerKind::Leaf(meta) => {
+            let visible = wm.is_window_visible(meta.window);
+            Some(IpcTreeNode {
+                id: id.raw() + 100_000,
+                name: Some(
+                    meta.title_format
+                        .clone()
+                        .unwrap_or_else(|| meta.title.clone()),
+                ),
+                node_type: if meta.floating {
+                    "floating_con".to_string()
+                } else {
+                    "con".to_string()
+                },
+                border: if meta.border_none {
+                    "none".to_string()
+                } else {
+                    "pixel".to_string()
+                },
+                current_border_width: i32::from(!meta.border_none),
+                layout: "none".to_string(),
+                orientation: "none".to_string(),
+                percent: Some(f64::from(c.weight)),
+                rect,
+                window_rect: IpcRect {
+                    x: 0,
+                    y: 0,
+                    width: rect.width,
+                    height: rect.height,
+                },
+                deco_rect: IpcRect::default(),
+                geometry: rect,
+                urgent: false,
+                sticky: meta.sticky,
+                marks: c.marks.clone(),
+                focused,
+                focus: Vec::new(),
+                nodes: Vec::new(),
+                floating_nodes: Vec::new(),
+                representation: None,
+                app_id: Some(meta.app_id.clone()),
+                pid: meta.pid,
+                visible: Some(visible),
+                shell: Some("xdg_shell".to_string()),
+                window_id: Some(meta.window.raw()),
+                foreign_toplevel_identifier: Some(meta.foreign_toplevel_id.clone()),
+                fullscreen_mode: u8::from(meta.fullscreen),
+            })
+        }
     }
+}
+
+#[must_use]
+pub fn default_inputs(xkb_layout: &str) -> Vec<IpcInput> {
+    vec![
+        IpcInput {
+            identifier: "1:1:poise-keyboard".to_string(),
+            name: "Poise Keyboard".to_string(),
+            input_type: "keyboard".to_string(),
+            xkb_layout_names: Some(vec![xkb_layout.to_string()]),
+            xkb_active_layout_index: Some(0),
+            xkb_active_layout_name: Some(xkb_layout.to_string()),
+        },
+        IpcInput {
+            identifier: "2:1:poise-pointer".to_string(),
+            name: "Poise Pointer".to_string(),
+            input_type: "pointer".to_string(),
+            xkb_layout_names: None,
+            xkb_active_layout_index: None,
+            xkb_active_layout_name: None,
+        },
+    ]
+}
+
+#[must_use]
+pub fn default_seats(wm: &WmState, xkb_layout: &str) -> Vec<IpcSeat> {
+    vec![IpcSeat {
+        name: "seat0".to_string(),
+        capabilities: 3,
+        focus: wm.focused_node.map_or(0, |n| (n.raw() + 100_000) as i64),
+        devices: default_inputs(xkb_layout),
+    }]
 }

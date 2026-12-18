@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Mat4, Rect, Squircle};
+use poise_math::{LinearRgba, Mat4, Point, Rect, Squircle};
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
@@ -8,6 +8,135 @@ use poise_wm::LayerEffects;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
+
+/// Hardware & policy capabilities for a KMS output, supplied by `poise-backend` without
+/// leaking any DRM/Smithay types into `poise-render`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KmsCapabilities {
+    /// Whether the underlying DRM device supports atomic modesetting.
+    pub atomic: bool,
+    /// Policy toggle allowing zero-copy primary-plane direct scanout.
+    pub direct_scanout_enabled: bool,
+    /// Policy toggle allowing dedicated KMS hardware cursor planes.
+    pub hardware_cursor_enabled: bool,
+    /// Maximum hardware cursor dimensions supported by the KMS driver (typically 64x64 or 256x256).
+    pub cursor_max_size: (u32, u32),
+    /// Output scale factor (integer or fractional, e.g. `1.0`, `1.25`, `1.5`, `2.0`).
+    pub scale: f32,
+    /// Whether `ext-session-lock-v1` is active (must prevent regular client scanout).
+    pub session_locked: bool,
+}
+
+impl Default for KmsCapabilities {
+    fn default() -> Self {
+        Self {
+            atomic: true,
+            direct_scanout_enabled: true,
+            hardware_cursor_enabled: true,
+            cursor_max_size: (64, 64),
+            scale: 1.0,
+            session_locked: false,
+        }
+    }
+}
+
+/// Cursor presentation state passed into the Render Graph fast-path analyzer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorDescriptor {
+    /// Pointer location in global logical compositor space.
+    pub position: Point,
+    /// Hotspot offset inside the cursor buffer in logical pixels.
+    pub hotspot: Point,
+    /// Client cursor `SurfaceId`, or `None` for the compositor's built-in default cursor.
+    pub surface: Option<SurfaceId>,
+    /// Client cursor `BufferHandle`, or `None` for the built-in default cursor.
+    pub buffer: Option<BufferHandle>,
+    /// Cursor image size in physical pixels.
+    pub size: (u32, u32),
+    /// Whether the cursor is currently visible (`false` when hidden by client).
+    pub visible: bool,
+}
+
+/// Diagnostic reason why primary-plane Direct Scanout fell back to GPU composition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanoutDemotionReason {
+    DisabledByConfig,
+    NonAtomicDevice,
+    SessionLocked,
+    SoftwareCursorRequired,
+    NoFullscreenCandidate,
+    MultipleVisibleSurfaces,
+    GlassEffectActive,
+    FractionalOpacity,
+    RoundedClip,
+    NonAxisAlignedTransform,
+    BoundsMismatch,
+    NonOpaqueBuffer,
+    NoBufferAttached,
+    AtomicTestRejected,
+}
+
+/// Planned assignment for an output's KMS primary plane.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrimaryPlanePlan {
+    /// Zero-copy direct scanout of a fullscreen client buffer onto the KMS primary plane.
+    DirectScanout {
+        surface: SurfaceId,
+        buffer: BufferHandle,
+        /// Source crop in buffer pixels.
+        src_rect: Rect,
+        /// Destination rectangle on CRTC in physical pixels.
+        dst_rect: Rect,
+    },
+    /// GPU composition into the primary plane swapchain.
+    GpuComposite { reason: ScanoutDemotionReason },
+}
+
+/// Planned assignment for an output's cursor presentation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CursorPlanePlan {
+    /// Cursor is hidden or does not intersect this output.
+    Hidden,
+    /// Offload cursor to the dedicated KMS hardware cursor plane (compatible with Direct Scanout).
+    HardwarePlane {
+        surface: Option<SurfaceId>,
+        buffer: Option<BufferHandle>,
+        /// Top-left position on the CRTC in physical pixels.
+        dst_x: i32,
+        dst_y: i32,
+        width: u32,
+        height: u32,
+    },
+    /// Fall back to compositing the cursor in the GPU pass.
+    SoftwareComposite {
+        surface: Option<SurfaceId>,
+        buffer: Option<BufferHandle>,
+        logical_x: f32,
+        logical_y: f32,
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Complete atomic KMS plane plan produced by `poise-render`'s fast-path analyzer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KmsScanoutPlan {
+    pub primary: PrimaryPlanePlan,
+    pub cursor: CursorPlanePlan,
+    pub scale: f32,
+}
+
+impl KmsScanoutPlan {
+    #[must_use]
+    pub fn is_direct_scanout(&self) -> bool {
+        matches!(self.primary, PrimaryPlanePlan::DirectScanout { .. })
+    }
+
+    #[must_use]
+    pub fn uses_hardware_cursor(&self) -> bool {
+        matches!(self.cursor, CursorPlanePlan::HardwarePlane { .. })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
@@ -21,6 +150,8 @@ pub enum DrawOp {
         node_id: SceneNodeId,
         surface: SurfaceId,
         buffer: BufferHandle,
+        /// Optional `wp_viewporter` source crop rectangle in buffer pixels.
+        src_rect: Option<Rect>,
         local_rect: Rect,
         world_transform: Mat4,
         world_bounds: Rect,
@@ -35,6 +166,14 @@ pub enum DrawOp {
         shapes: Vec<EffectShape>,
         material: LayerEffects,
         effective_alpha: f32,
+        /// Optional backing surface buffer for fill-key detection / alpha fallback.
+        surface_buffer: Option<BufferHandle>,
+    },
+    BackdropBlurOverlay {
+        node_id: SceneNodeId,
+        rect: Rect,
+        radius: f32,
+        opacity: f32,
     },
 }
 
@@ -91,29 +230,110 @@ pub struct RenderGraph {
     pub expanded_damage: Vec<Rect>,
     pub direct_scanout: bool,
     pub unique_surface_sources: usize,
+    pub kms_plan: KmsScanoutPlan,
 }
 
 impl RenderGraph {
-    /// Compile `scene` for `output_rect` into an explicit pass DAG.
+    /// Compile `scene` for `output_rect` into an explicit pass DAG using default KMS capabilities.
     #[must_use]
     pub fn compile(scene: &SceneGraph, output_rect: Rect, initial_damage: Vec<Rect>) -> Self {
+        Self::compile_for_output(
+            scene,
+            output_rect,
+            initial_damage,
+            KmsCapabilities::default(),
+            None,
+        )
+    }
+
+    /// Compile `scene` for one physical output with explicit KMS capabilities, fractional scale,
+    /// and cursor state so `poise-backend` can directly execute atomic KMS direct scanout and
+    /// hardware cursor planes.
+    #[must_use]
+    pub fn compile_for_output(
+        scene: &SceneGraph,
+        output_rect: Rect,
+        initial_damage: Vec<Rect>,
+        caps: KmsCapabilities,
+        cursor: Option<CursorDescriptor>,
+    ) -> Self {
         let paint_list = scene.collect_paint_order();
+        let scale = caps.scale.clamp(0.25, 8.0);
+        let cursor_plan = plan_cursor_plane(cursor, output_rect, caps);
 
         // Step 1: Fast-path Direct Scanout Analyzer.
-        if let Some((surface, buffer)) = try_direct_scanout(&paint_list, output_rect) {
-            return Self {
+        match analyze_direct_scanout(&paint_list, output_rect, caps, cursor_plan) {
+            Ok((surface, buffer, src_rect, dst_rect)) => {
+                let kms_plan = KmsScanoutPlan {
+                    primary: PrimaryPlanePlan::DirectScanout {
+                        surface,
+                        buffer,
+                        src_rect,
+                        dst_rect,
+                    },
+                    cursor: cursor_plan,
+                    scale,
+                };
+                Self {
+                    output_rect,
+                    passes: vec![RenderPass {
+                        id: PassId(0),
+                        depends_on: Vec::new(),
+                        kind: PassKind::DirectScanout { surface, buffer },
+                    }],
+                    expanded_damage: initial_damage,
+                    direct_scanout: true,
+                    unique_surface_sources: 1,
+                    kms_plan,
+                }
+            }
+            Err(demotion_reason) => Self::compile_composited_internal(
+                &paint_list,
                 output_rect,
-                passes: vec![RenderPass {
-                    id: PassId(0),
-                    depends_on: Vec::new(),
-                    kind: PassKind::DirectScanout { surface, buffer },
-                }],
-                expanded_damage: initial_damage,
-                direct_scanout: true,
-                unique_surface_sources: 1,
-            };
+                initial_damage,
+                KmsScanoutPlan {
+                    primary: PrimaryPlanePlan::GpuComposite {
+                        reason: demotion_reason,
+                    },
+                    cursor: cursor_plan,
+                    scale,
+                },
+            ),
         }
+    }
 
+    /// Force GPU composition (used when KMS atomic `test_state` rejects a direct-scanout candidate
+    /// due to unsupported format/modifier/bandwidth constraints).
+    #[must_use]
+    pub fn compile_composited_fallback(
+        scene: &SceneGraph,
+        output_rect: Rect,
+        initial_damage: Vec<Rect>,
+        caps: KmsCapabilities,
+        cursor: Option<CursorDescriptor>,
+        reason: ScanoutDemotionReason,
+    ) -> Self {
+        let paint_list = scene.collect_paint_order();
+        let scale = caps.scale.clamp(0.25, 8.0);
+        let cursor_plan = plan_cursor_plane(cursor, output_rect, caps);
+        Self::compile_composited_internal(
+            &paint_list,
+            output_rect,
+            initial_damage,
+            KmsScanoutPlan {
+                primary: PrimaryPlanePlan::GpuComposite { reason },
+                cursor: cursor_plan,
+                scale,
+            },
+        )
+    }
+
+    fn compile_composited_internal(
+        paint_list: &[ResolvedNode],
+        output_rect: Rect,
+        initial_damage: Vec<Rect>,
+        kms_plan: KmsScanoutPlan,
+    ) -> Self {
         let mut passes = Vec::new();
         let mut main_deps = Vec::new();
         let mut mipmap_passes: BTreeMap<SurfaceId, PassId> = BTreeMap::new();
@@ -121,7 +341,7 @@ impl RenderGraph {
         let mut expanded_damage = initial_damage;
         let mut ops = Vec::new();
 
-        for node in &paint_list {
+        for node in paint_list {
             if !node.world_bounds.intersects(output_rect) {
                 continue;
             }
@@ -167,6 +387,7 @@ impl RenderGraph {
                     shapes: glass.shapes.clone(),
                     material: glass.material.clone(),
                     effective_alpha: glass.effective_alpha,
+                    surface_buffer: node.buffer,
                 });
             }
 
@@ -198,6 +419,12 @@ impl RenderGraph {
                         *radius,
                         output_rect,
                     );
+                    ops.push(DrawOp::BackdropBlurOverlay {
+                        node_id: node.id,
+                        rect: node.world_bounds,
+                        radius: *radius,
+                        opacity: node.opacity,
+                    });
                 }
                 SceneNodeKind::SurfaceInstance { surface, .. }
                 | SceneNodeKind::LayerSurface { surface, .. } => {
@@ -222,6 +449,7 @@ impl RenderGraph {
                             node_id: node.id,
                             surface: *surface,
                             buffer,
+                            src_rect: node.src_rect,
                             local_rect: node.local_rect,
                             world_transform: node.world_transform,
                             world_bounds: node.world_bounds,
@@ -256,6 +484,7 @@ impl RenderGraph {
                             node_id: node.id,
                             surface: *source,
                             buffer,
+                            src_rect: node.src_rect,
                             local_rect: node.local_rect,
                             world_transform: node.world_transform,
                             world_bounds: node.world_bounds,
@@ -283,14 +512,80 @@ impl RenderGraph {
             expanded_damage,
             direct_scanout: false,
             unique_surface_sources: unique_sources.len(),
+            kms_plan,
         }
     }
 }
 
-fn try_direct_scanout(
+fn plan_cursor_plane(
+    cursor: Option<CursorDescriptor>,
+    output_rect: Rect,
+    caps: KmsCapabilities,
+) -> CursorPlanePlan {
+    let Some(cur) = cursor else {
+        return CursorPlanePlan::Hidden;
+    };
+    if !cur.visible || cur.size.0 == 0 || cur.size.1 == 0 {
+        return CursorPlanePlan::Hidden;
+    }
+
+    let scale = caps.scale.clamp(0.25, 8.0);
+    let logical_x = cur.position.x - cur.hotspot.x;
+    let logical_y = cur.position.y - cur.hotspot.y;
+    let logical_w = (cur.size.0 as f32) / scale;
+    let logical_h = (cur.size.1 as f32) / scale;
+    let cursor_rect = Rect::new(logical_x, logical_y, logical_w, logical_h);
+    if !cursor_rect.intersects(output_rect) {
+        return CursorPlanePlan::Hidden;
+    }
+
+    let fits_hw_plane = caps.atomic
+        && caps.hardware_cursor_enabled
+        && cur.size.0 <= caps.cursor_max_size.0
+        && cur.size.1 <= caps.cursor_max_size.1;
+
+    if fits_hw_plane {
+        let dst_x = ((logical_x - output_rect.x) * scale).round() as i32;
+        let dst_y = ((logical_y - output_rect.y) * scale).round() as i32;
+        CursorPlanePlan::HardwarePlane {
+            surface: cur.surface,
+            buffer: cur.buffer,
+            dst_x,
+            dst_y,
+            width: cur.size.0,
+            height: cur.size.1,
+        }
+    } else {
+        CursorPlanePlan::SoftwareComposite {
+            surface: cur.surface,
+            buffer: cur.buffer,
+            logical_x,
+            logical_y,
+            width: cur.size.0,
+            height: cur.size.1,
+        }
+    }
+}
+
+fn analyze_direct_scanout(
     paint_list: &[ResolvedNode],
     output_rect: Rect,
-) -> Option<(SurfaceId, BufferHandle)> {
+    caps: KmsCapabilities,
+    cursor_plan: CursorPlanePlan,
+) -> Result<(SurfaceId, BufferHandle, Rect, Rect), ScanoutDemotionReason> {
+    if !caps.direct_scanout_enabled {
+        return Err(ScanoutDemotionReason::DisabledByConfig);
+    }
+    if !caps.atomic {
+        return Err(ScanoutDemotionReason::NonAtomicDevice);
+    }
+    if caps.session_locked {
+        return Err(ScanoutDemotionReason::SessionLocked);
+    }
+    if matches!(cursor_plan, CursorPlanePlan::SoftwareComposite { .. }) {
+        return Err(ScanoutDemotionReason::SoftwareCursorRequired);
+    }
+
     // Ignore pure background solid rects that sit strictly underneath everything.
     let foreground: Vec<&ResolvedNode> = paint_list
         .iter()
@@ -298,26 +593,47 @@ fn try_direct_scanout(
         .filter(|n| !matches!(n.kind, SceneNodeKind::SolidRect { .. }))
         .collect();
 
+    if foreground.is_empty() {
+        return Err(ScanoutDemotionReason::NoFullscreenCandidate);
+    }
     if foreground.len() != 1 {
-        return None;
+        return Err(ScanoutDemotionReason::MultipleVisibleSurfaces);
     }
     let candidate = foreground[0];
-    if candidate.glass.is_some()
-        || candidate.opacity < 0.999
-        || candidate.clip.is_some_and(|c| !c.is_sharp())
-        || !candidate.world_transform.is_pure_2d_translation()
-        || !candidate.world_bounds.approx_eq(output_rect, 0.5)
-    {
-        return None;
+    if candidate.glass.is_some() {
+        return Err(ScanoutDemotionReason::GlassEffectActive);
+    }
+    if candidate.opacity < 0.999 {
+        return Err(ScanoutDemotionReason::FractionalOpacity);
+    }
+    if candidate.clip.is_some_and(|c| !c.is_sharp()) {
+        return Err(ScanoutDemotionReason::RoundedClip);
+    }
+    if !candidate.world_transform.is_pure_2d_translation() {
+        return Err(ScanoutDemotionReason::NonAxisAlignedTransform);
+    }
+    if !candidate.world_bounds.approx_eq(output_rect, 0.5) {
+        return Err(ScanoutDemotionReason::BoundsMismatch);
     }
     let SceneNodeKind::SurfaceInstance { surface, .. } = candidate.kind else {
-        return None;
+        return Err(ScanoutDemotionReason::NoFullscreenCandidate);
     };
-    let buffer = candidate.buffer?;
+    let buffer = candidate
+        .buffer
+        .ok_or(ScanoutDemotionReason::NoBufferAttached)?;
     if !buffer.opaque {
-        return None;
+        return Err(ScanoutDemotionReason::NonOpaqueBuffer);
     }
-    Some((surface, buffer))
+
+    let scale = caps.scale.clamp(0.25, 8.0);
+    let src_rect = Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32);
+    let dst_rect = Rect::new(
+        0.0,
+        0.0,
+        (output_rect.w * scale).round().max(1.0),
+        (output_rect.h * scale).round().max(1.0),
+    );
+    Ok((surface, buffer, src_rect, dst_rect))
 }
 
 fn expand_damage_for_region(damage: &mut Vec<Rect>, region: Rect, radius: f32, output_rect: Rect) {

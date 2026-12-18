@@ -6,15 +6,83 @@ use poise_ipc::{EventType, IpcError, IpcMessage, IpcRouter};
 use poise_wm::WmEvent;
 use tracing::{debug, warn};
 
+const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
+const IPC_HEADER_LEN: usize = 14;
+
 struct Subscriber {
     stream: UnixStream,
     events: Vec<EventType>,
+}
+
+/// Persistent connected IPC client with non-blocking read buffer so clients like
+/// `swayipc` can reuse one Unix socket across arbitrary sequential requests.
+pub struct IpcClient {
+    pub stream: UnixStream,
+    buf: Vec<u8>,
+}
+
+impl IpcClient {
+    fn new(stream: UnixStream) -> Self {
+        let _ = stream.set_nonblocking(true);
+        Self {
+            stream,
+            buf: Vec::new(),
+        }
+    }
+
+    /// Write a reply blocking briefly so large `GET_TREE` responses never truncate on `WouldBlock`.
+    pub fn write_reply(&mut self, msg: &IpcMessage) -> Result<(), IpcError> {
+        let _ = self.stream.set_nonblocking(false);
+        let _ = self
+            .stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(250)));
+        let res = msg.write_to(&mut self.stream);
+        let _ = self.stream.set_nonblocking(true);
+        res
+    }
+
+    /// Try to read available bytes without blocking. Returns `false` if the peer closed/errored.
+    fn pump_read(&mut self) -> bool {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return false,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    debug!("ipc read error: {err}");
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Pop the next complete `i3-ipc` framed message from `self.buf`, if available.
+    fn pop_message(&mut self) -> Result<Option<IpcMessage>, IpcError> {
+        if self.buf.len() < IPC_HEADER_LEN {
+            return Ok(None);
+        }
+        if &self.buf[..6] != IPC_MAGIC {
+            return Err(IpcError::InvalidMagic);
+        }
+        let len = u32::from_le_bytes(self.buf[6..10].try_into().unwrap()) as usize;
+        let msg_type = u32::from_le_bytes(self.buf[10..14].try_into().unwrap());
+        let total = IPC_HEADER_LEN + len;
+        if self.buf.len() < total {
+            return Ok(None);
+        }
+        let payload = self.buf[IPC_HEADER_LEN..total].to_vec();
+        self.buf.drain(..total);
+        Ok(Some(IpcMessage { msg_type, payload }))
+    }
 }
 
 /// Non-blocking `SWAYSOCK` Unix socket server polled from the compositor's event loop.
 pub struct IpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
+    clients: Vec<IpcClient>,
     subscribers: Vec<Subscriber>,
 }
 
@@ -32,6 +100,7 @@ impl IpcServer {
         Ok(Self {
             socket_path,
             listener,
+            clients: Vec::new(),
             subscribers: Vec::new(),
         })
     }
@@ -41,27 +110,11 @@ impl IpcServer {
         &self.socket_path
     }
 
-    /// Accept and read all immediately available IPC requests without holding any borrow on `PoiseState`.
-    pub fn drain_requests(&self) -> Vec<(UnixStream, IpcMessage)> {
-        let mut requests = Vec::new();
+    /// Accept new IPC clients and drain all ready framed messages from persistent clients.
+    pub fn drain_requests(&mut self) -> Vec<(IpcClient, Vec<IpcMessage>)> {
         loop {
             match self.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
-                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
-                    match IpcMessage::read_from(&mut stream) {
-                        Ok(msg) => requests.push((stream, msg)),
-                        Err(IpcError::Io(e))
-                            if matches!(
-                                e.kind(),
-                                ErrorKind::UnexpectedEof
-                                    | ErrorKind::WouldBlock
-                                    | ErrorKind::TimedOut
-                            ) => {}
-                        Err(err) => debug!("ipc read error: {err}"),
-                    }
-                }
+                Ok((stream, _)) => self.clients.push(IpcClient::new(stream)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(err) => {
                     warn!("ipc accept error: {err}");
@@ -69,7 +122,40 @@ impl IpcServer {
                 }
             }
         }
-        requests
+
+        let mut ready = Vec::new();
+        let mut idle = Vec::new();
+        for mut client in std::mem::take(&mut self.clients) {
+            let alive = client.pump_read();
+            let mut msgs = Vec::new();
+            let mut protocol_ok = true;
+            loop {
+                match client.pop_message() {
+                    Ok(Some(m)) => msgs.push(m),
+                    Ok(None) => break,
+                    Err(err) => {
+                        debug!("ipc frame error: {err}");
+                        protocol_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !protocol_ok {
+                continue;
+            }
+            if !msgs.is_empty() {
+                ready.push((client, msgs));
+            } else if alive {
+                idle.push(client);
+            }
+        }
+        self.clients = idle;
+        ready
+    }
+
+    /// Return a persistent client connection back to the idle pool after replying.
+    pub fn return_client(&mut self, client: IpcClient) {
+        self.clients.push(client);
     }
 
     pub fn register_subscriber(&mut self, stream: UnixStream, events: Vec<EventType>) {

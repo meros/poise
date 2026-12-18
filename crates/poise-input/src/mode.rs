@@ -80,7 +80,7 @@ impl CompositionMode for NormalMode {
     fn handle_event(
         &mut self,
         event: &InputEvent,
-        _wm: &WmState,
+        wm: &WmState,
         scene: &SceneGraph,
         keymap: &Keymap,
     ) -> ModeOutcome {
@@ -88,14 +88,20 @@ impl CompositionMode for NormalMode {
             InputEvent::Key {
                 modifiers,
                 key,
-                pressed: true,
+                pressed,
             } => {
-                if let Some(action) = keymap.lookup(*modifiers, key) {
-                    return ModeOutcome::Action(action.clone());
+                if let Some(binding) = keymap.lookup_full(
+                    &wm.active_binding_mode,
+                    *modifiers,
+                    key,
+                    *pressed,
+                    false,
+                    false,
+                ) {
+                    return ModeOutcome::Action(binding.action.clone());
                 }
                 ModeOutcome::ForwardToClient { hit: None }
             }
-            InputEvent::Key { pressed: false, .. } => ModeOutcome::ForwardToClient { hit: None },
             InputEvent::PointerMotion { pos } => ModeOutcome::ForwardToClient {
                 hit: hit_test(scene, *pos),
             },

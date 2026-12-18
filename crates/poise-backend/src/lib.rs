@@ -1,13 +1,14 @@
-//! Smithay compositor backend: headless (CI/harness) and nested winit/GLES3,
-//! plus swaypplet glass surface protocol extensions (`wlrfx-background-effect-shape-v1` v2,
-//! `wp-alpha-modifier-v1`, `zwlr-layer-shell-v1`).
+//! Smithay Wayland protocol + backend adapter for Poise (headless, nested winit, offscreen GLES3,
+//! and bare-metal DRM/KMS + libinput + libseat).
 
+pub mod drm;
 pub mod headless;
 pub mod ipc;
 pub mod nested;
 pub mod protocols;
 pub mod state;
 
-pub use headless::{HeadlessConfig, run_headless};
-pub use nested::{NestedConfig, run_nested};
+pub use drm::{DrmConfig, run_drm};
+pub use headless::{HeadlessConfig, run_headless, run_headless_with_ready};
+pub use nested::{NestedConfig, run_nested, run_offscreen_gles};
 pub use state::PoiseState;

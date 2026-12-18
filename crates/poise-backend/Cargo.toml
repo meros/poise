@@ -21,6 +21,8 @@ calloop = { workspace = true }
 wayland-server = { workspace = true }
 wayland-scanner = { workspace = true }
 wayland-protocols = { workspace = true }
+wayland-protocols-wlr = { workspace = true }
+libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

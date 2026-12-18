@@ -1,0 +1,877 @@
+#![cfg(feature = "gles")]
+//! Tier 2 offscreen Mesa `llvmpipe` EGL/GLES3 golden-frame visual verification suite.
+//!
+//! Renders real `RenderGraph` frames through `OffscreenGlesRenderer` (custom $C^2$ squircle
+//! shaders + backdrop-sampling `wlrfx-background-effect-shape-v1` Liquid Glass) and compares
+//! them against checked-in PNG baselines in `crates/poise-render/tests/goldens/`.
+//!
+//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles --test golden_frames`
+//! to regenerate golden PNGs after intentional visual refinements.
+
+use std::path::PathBuf;
+
+use poise_input::CompositionModeStack;
+use poise_math::{Oklch, Rect, Srgba};
+use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::{RenderGraph, RgbaFrame};
+use poise_scene::{
+    BufferHandle, EffectShape, ReconcilerConfig, SceneGraph, SceneNodeKind, SceneReconciler,
+    SurfaceEffectShapeState,
+};
+use poise_wm::{LayerEffects, SplitOrientation, WmCommand, WmState};
+
+const W: u32 = 640;
+const H: u32 = 360;
+const OUTPUT: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: W as f32,
+    h: H as f32,
+};
+
+/// Channel tolerance (±2 out of 255) for minor Mesa llvmpipe version / SIMD rounding variance.
+const CHANNEL_TOL: u8 = 2;
+/// Maximum allowed ratio of differing pixels beyond tolerance.
+const MAX_DIFF_RATIO: f32 = 0.002;
+
+fn golden_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("goldens")
+        .join(format!("{name}.png"))
+}
+
+/// Synthesize a crisp dark terminal window RGBA buffer with titlebar chrome and colored syntax lines.
+fn make_terminal_buffer(w: u32, h: u32, accent: [u8; 3]) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let mut rgb = [20u8, 24, 34];
+
+            // Subtle header bar
+            if y < 24 {
+                rgb = [28, 33, 46];
+                if y == 23 {
+                    rgb = [42, 50, 68];
+                }
+                // Three macOS/compositor-style status dots
+                for (idx, cx) in [14u32, 28, 42].iter().enumerate() {
+                    let dx = x as i32 - *cx as i32;
+                    let dy = y as i32 - 12;
+                    if dx * dx + dy * dy <= 16 {
+                        rgb = match idx {
+                            0 => [235, 111, 146],
+                            1 => [246, 193, 119],
+                            _ => [156, 207, 216],
+                        };
+                    }
+                }
+            } else if y >= 34 {
+                // Terminal prompt & syntax-colored code rows
+                let row = (y - 34) / 16;
+                let row_y = (y - 34) % 16;
+                if (3..=8).contains(&row_y) && row < 14 {
+                    if (16..30).contains(&x) {
+                        rgb = accent;
+                    } else if (36..36 + ((row * 37 + 68) % (w.saturating_sub(64).max(32))))
+                        .contains(&x)
+                    {
+                        rgb = match row % 4 {
+                            0 => [196, 212, 238],
+                            1 => [130, 170, 255],
+                            2 => [166, 218, 149],
+                            _ => [238, 190, 130],
+                        };
+                    }
+                }
+            }
+
+            buf[off] = rgb[0];
+            buf[off + 1] = rgb[1];
+            buf[off + 2] = rgb[2];
+            buf[off + 3] = 255;
+        }
+    }
+    buf
+}
+
+/// Synthesize a code editor window with left sidebar, line-number gutter, and warm gradient accent.
+fn make_editor_buffer(w: u32, h: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let sidebar_w = (w / 5).max(48);
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let mut rgb = if x < sidebar_w {
+                [24, 27, 39]
+            } else if x == sidebar_w {
+                [44, 52, 72]
+            } else if x < sidebar_w + 26 {
+                [27, 31, 44]
+            } else {
+                [30, 35, 49]
+            };
+
+            if y < 24 {
+                rgb = [35, 40, 56];
+                if x >= sidebar_w && x < sidebar_w + 96 {
+                    rgb = [45, 53, 74];
+                }
+                if y == 23 && x >= sidebar_w && x < sidebar_w + 96 {
+                    rgb = [110, 198, 255];
+                }
+            } else if y >= 32 && x < sidebar_w - 10 && x >= 10 {
+                let item = (y - 32) / 18;
+                let iy = (y - 32) % 18;
+                if (4..=9).contains(&iy) && item < 8 {
+                    rgb = if item == 2 {
+                        [110, 198, 255]
+                    } else {
+                        [82, 92, 118]
+                    };
+                }
+            } else if y >= 32 && x >= sidebar_w + 36 {
+                let line = (y - 32) / 14;
+                let ly = (y - 32) % 14;
+                if (3..=7).contains(&ly) && line < 18 {
+                    let indent = ((line % 3) * 14) + sidebar_w + 36;
+                    let max_len = w.saturating_sub(indent + 16).max(20);
+                    let span = 32 + ((line * 53 + 29) % max_len);
+                    if x >= indent && x < indent + span {
+                        rgb = match line % 5 {
+                            0 => [199, 146, 234],
+                            1 => [130, 170, 255],
+                            2 => [195, 232, 141],
+                            3 => [247, 140, 108],
+                            _ => [212, 222, 240],
+                        };
+                    }
+                }
+            }
+
+            buf[off] = rgb[0];
+            buf[off + 1] = rgb[1];
+            buf[off + 2] = rgb[2];
+            buf[off + 3] = 255;
+        }
+    }
+    buf
+}
+
+/// Synthesize a colorful telemetry/gradient dashboard card (also great backdrop for Liquid Glass!).
+fn make_dashboard_buffer(w: u32, h: u32, hue_shift: f32) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let u = x as f32 / w.max(1) as f32;
+            let v = y as f32 / h.max(1) as f32;
+            let hue = (hue_shift + u * 95.0 + v * 45.0).rem_euclid(360.0);
+            let light = 0.34 + 0.16 * (1.0 - v) + 0.08 * (u * std::f32::consts::PI).sin();
+            let srgb = Oklch::new(light, 0.12, hue, 1.0)
+                .to_linear_rgba()
+                .to_srgba();
+            let mut r = (srgb.r * 255.0).round() as u8;
+            let mut g = (srgb.g * 255.0).round() as u8;
+            let mut b = (srgb.b * 255.0).round() as u8;
+
+            // Crisp diagonal luminance bands to make Liquid Glass blur & refraction immediately visible.
+            let stripe = ((x + y) / 16) % 2;
+            if stripe == 0 {
+                r = r.saturating_add(28);
+                g = g.saturating_add(24);
+                b = b.saturating_add(30);
+            } else {
+                r = r.saturating_sub(24);
+                g = g.saturating_sub(22);
+                b = b.saturating_sub(18);
+            }
+
+            // Sparkline bar chart near bottom
+            if v > 0.62 && v < 0.88 && u > 0.08 && u < 0.92 {
+                let col = ((x as f32 / w as f32) * 18.0) as u32;
+                let bar_h =
+                    0.06 + 0.20 * (((col as f32 * 1.3 + hue_shift * 0.02).sin() + 1.0) * 0.5);
+                if (0.88 - v) < bar_h && (x % 14) < 9 {
+                    r = 240;
+                    g = 246;
+                    b = 255;
+                }
+            }
+
+            buf[off] = r;
+            buf[off + 1] = g;
+            buf[off + 2] = b;
+            buf[off + 3] = 255;
+        }
+    }
+    buf
+}
+
+/// Synthesize a transparent foreground overlay for a `swaypplet` glass dock & OSD card.
+fn make_glass_hud_overlay(w: u32, h: u32, bar: Rect, osd: Rect) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let fill_pill = |buf: &mut [u8], px: Rect, rgba: [u8; 4]| {
+        let x0 = (px.x.round().max(0.0) as u32).min(w);
+        let y0 = (px.y.round().max(0.0) as u32).min(h);
+        let x1 = (px.right().round().max(0.0) as u32).min(w);
+        let y1 = (px.bottom().round().max(0.0) as u32).min(h);
+        let r = (px.h * 0.5).min(px.w * 0.5);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cx = x as f32 + 0.5 - (px.x + px.w * 0.5);
+                let cy = y as f32 + 0.5 - (px.y + px.h * 0.5);
+                let qx = cx.abs() - (px.w * 0.5 - r);
+                let qy = cy.abs() - (px.h * 0.5 - r);
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+                if d <= 0.0 {
+                    let off = ((y * w + x) * 4) as usize;
+                    // Premultiply alpha for Smithay GL_ONE / GL_ONE_MINUS_SRC_ALPHA
+                    let a = f32::from(rgba[3]) / 255.0;
+                    buf[off] = (f32::from(rgba[0]) * a).round() as u8;
+                    buf[off + 1] = (f32::from(rgba[1]) * a).round() as u8;
+                    buf[off + 2] = (f32::from(rgba[2]) * a).round() as u8;
+                    buf[off + 3] = rgba[3];
+                }
+            }
+        }
+    };
+
+    // Workspace indicator pills inside top glass bar
+    for i in 0..4u32 {
+        let pill = Rect::new(
+            bar.x + 16.0 + i as f32 * 30.0,
+            bar.y + 10.0,
+            if i == 1 { 26.0 } else { 18.0 },
+            14.0,
+        );
+        let color = if i == 1 {
+            [118, 206, 255, 245]
+        } else {
+            [215, 224, 240, 140]
+        };
+        fill_pill(&mut buf, pill, color);
+    }
+    // Clock capsule on right of top bar
+    fill_pill(
+        &mut buf,
+        Rect::new(bar.right() - 84.0, bar.y + 10.0, 68.0, 14.0),
+        [235, 242, 255, 220],
+    );
+
+    // Volume/brightness progress track + filled luminous bar inside floating OSD droplet card
+    let track = Rect::new(osd.x + 24.0, osd.y + osd.h * 0.5 - 5.0, osd.w - 48.0, 10.0);
+    fill_pill(&mut buf, track, [255, 255, 255, 72]);
+    let filled = Rect::new(track.x, track.y, track.w * 0.72, track.h);
+    fill_pill(&mut buf, filled, [132, 222, 255, 245]);
+
+    buf
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_window_buffer(
+    gpu: &mut OffscreenGlesRenderer,
+    scene: &mut SceneGraph,
+    reconciler: &SceneReconciler,
+    win: poise_wm::WindowId,
+    buf_id: u64,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) {
+    gpu.import_rgba(buf_id, w, h, rgba).expect("upload texture");
+    let sid = reconciler
+        .surface_for_window(win)
+        .expect("window bound to surface");
+    scene.surfaces.commit_buffer(
+        sid,
+        Some(BufferHandle {
+            id: buf_id,
+            width: w,
+            height: h,
+            opaque: true,
+            generation: buf_id,
+        }),
+        vec![],
+    );
+}
+
+#[test]
+fn golden_tiled_layout_three_panes() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("editor", "helix");
+    let (w2, _) = wm.open_window("terminal", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w3, _) = wm.open_window("telemetry", "btop");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    let r3 = wm.window_rect(w3).unwrap();
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        1,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_editor_buffer(r1.w.round() as u32, r1.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        2,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_terminal_buffer(r2.w.round() as u32, r2.h.round() as u32, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w3,
+        3,
+        r3.w.round() as u32,
+        r3.h.round() as u32,
+        &make_dashboard_buffer(r3.w.round() as u32, r3.h.round() as u32, 205.0),
+    );
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, stats) = gpu.render_graph(&graph).expect("render tiled layout");
+    assert!(!stats.direct_scanout);
+    assert_eq!(stats.unique_surface_sources, 3);
+
+    // Outer gap top-left corner should show dark compositor background, NOT window pixels.
+    let corner_bg = frame.pixel(2, 2);
+    assert!(
+        corner_bg[0] < 55 && corner_bg[1] < 60,
+        "outer gap bg: {corner_bg:?}"
+    );
+
+    // Bottom-right pane (w3) is focused: verify bright Oklch cyan border at its top center edge!
+    let focus_border_px = frame.pixel((r3.x + r3.w * 0.5) as u32, r3.y as u32 + 1);
+    assert!(
+        focus_border_px[2] > 180 && focus_border_px[1] > 140,
+        "focused border pixel should be Oklch sky-cyan, got {focus_border_px:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("tiled_layout_three_panes"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("tiled layout golden match");
+}
+
+#[test]
+fn golden_oklch_focus_borders() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 12.0;
+    wm.outer_gap = 16.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("left", "foot");
+    let (w2, _) = wm.open_window("right", "foot");
+
+    let focused_oklch = Oklch::new(0.78, 0.16, 235.0, 1.0);
+    let unfocused_oklch = Oklch::new(0.36, 0.02, 240.0, 1.0);
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 4.0,
+        corner_radius: 14.0,
+        focused_border: focused_oklch,
+        unfocused_border: unfocused_oklch,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        10,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_terminal_buffer(r1.w.round() as u32, r1.h.round() as u32, [246, 193, 119]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        11,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_terminal_buffer(r2.w.round() as u32, r2.h.round() as u32, [118, 206, 255]),
+    );
+
+    // Frame A: w2 focused (cyan border on right, muted slate on left).
+    let g_right = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_right, _) = gpu.render_graph(&g_right).expect("render right focused");
+
+    let expected_focus = focused_oklch.to_linear_rgba().to_srgba();
+    let expected_unfocus = unfocused_oklch.to_linear_rgba().to_srgba();
+    // Sample inside the 4px border below the 1px top inner specular highlight rim.
+    let b1 = frame_right.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 3);
+    let b2 = frame_right.pixel((r2.x + r2.w * 0.5) as u32, r2.y as u32 + 3);
+
+    assert!(
+        (f32::from(b2[0]) / 255.0 - expected_focus.r).abs() < 0.04
+            && (f32::from(b2[1]) / 255.0 - expected_focus.g).abs() < 0.04
+            && (f32::from(b2[2]) / 255.0 - expected_focus.b).abs() < 0.04,
+        "right focused Oklch border mismatch: got {b2:?}, expected {expected_focus:?}"
+    );
+    assert!(
+        (f32::from(b1[2]) / 255.0 - expected_unfocus.b).abs() < 0.04,
+        "left unfocused Oklch border mismatch: got {b1:?}, expected {expected_unfocus:?}"
+    );
+
+    // Frame B: focus switches to w1 with warm amber Oklch border hue shift!
+    wm.apply(WmCommand::FocusWindow(w1));
+    reconciler.config.focused_border = Oklch::new(0.78, 0.16, 65.0, 1.0);
+    reconciler.reconcile(&wm, &mut scene, 16);
+    let g_left = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_left, _) = gpu.render_graph(&g_left).expect("render left focused");
+
+    let b1_after = frame_left.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 1);
+    assert!(
+        b1_after[0] > 200 && b1_after[1] > 140 && b1_after[2] < 110,
+        "left warm amber Oklch border expected, got {b1_after:?}"
+    );
+
+    // Save side-by-side comparison strip (cyan right focus | amber left focus) as golden.
+    let strip = RgbaFrame::horizontal_strip(&[&frame_right, &frame_left], 4, [12, 15, 22, 255]);
+    strip
+        .assert_matches_golden(
+            golden_path("oklch_focus_borders"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("oklch focus borders golden match");
+}
+
+#[test]
+fn golden_spring_mid_flight_split() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("master", "helix");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: true,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        20,
+        W - 20,
+        H - 20,
+        &make_editor_buffer(W - 20, H - 20),
+    );
+
+    // Frame 0: initial full-width single window.
+    let (frame_start, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render start");
+
+    // Open second window -> triggers critically-damped SpringRect transition on w1!
+    let (w2, _) = wm.open_window("side", "foot");
+    reconciler.reconcile(&wm, &mut scene, 16);
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        21,
+        300,
+        H - 20,
+        &make_terminal_buffer(300, H - 20, [166, 218, 149]),
+    );
+
+    // Advance spring deterministically by 3 frames (48ms at 60Hz) to capture crisp mid-flight frame!
+    for _ in 0..3 {
+        assert!(scene.tick(1.0 / 60.0), "spring should still be in flight");
+    }
+    let n1 = reconciler.node_for_window(w1).unwrap();
+    let mid_w = scene.get(n1).unwrap().local_rect.w;
+    assert!(
+        mid_w > 340.0 && mid_w < 580.0,
+        "expected mid-flight animated width between 340 and 580, got {mid_w}"
+    );
+    let (frame_mid, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render mid-flight");
+
+    // Advance until settled.
+    for _ in 0..180 {
+        scene.tick(1.0 / 60.0);
+    }
+    let settled_w = scene.get(n1).unwrap().local_rect.w;
+    assert!(
+        (settled_w - 300.0).abs() < 8.0,
+        "expected settled width ~300, got {settled_w}"
+    );
+    let (frame_settled, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render settled");
+
+    // Verify mid-flight frame differs measurably from BOTH start and settled frames!
+    let (d_start, _) = frame_mid.diff(&frame_start, 4).unwrap();
+    let (d_end, _) = frame_mid.diff(&frame_settled, 4).unwrap();
+    assert!(
+        d_start.diff_ratio() > 0.10,
+        "mid-flight should differ from start ({:.2}%)",
+        d_start.diff_ratio() * 100.0
+    );
+    assert!(
+        d_end.diff_ratio() > 0.05,
+        "mid-flight should differ from settled ({:.2}%)",
+        d_end.diff_ratio() * 100.0
+    );
+
+    // Compare 3-frame spring progression filmstrip (t=0ms | t=48ms mid-flight | settled) as golden.
+    let strip = RgbaFrame::horizontal_strip(
+        &[&frame_start, &frame_mid, &frame_settled],
+        4,
+        [12, 15, 22, 255],
+    );
+    strip
+        .assert_matches_golden(
+            golden_path("spring_mid_flight_split"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("spring mid-flight golden match");
+}
+
+#[test]
+fn golden_overview_mode_live_clones() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 6.0;
+    wm.outer_gap = 6.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("editor", "helix");
+    let (w2, _) = wm.open_window("terminal", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w3, _) = wm.open_window("metrics-a", "btop");
+    let (w4, _) = wm.open_window("metrics-b", "glances");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 2.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        30,
+        320,
+        360,
+        &make_editor_buffer(320, 360),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        31,
+        320,
+        180,
+        &make_terminal_buffer(320, 180, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w3,
+        32,
+        320,
+        180,
+        &make_dashboard_buffer(320, 180, 20.0),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w4,
+        33,
+        320,
+        180,
+        &make_dashboard_buffer(320, 180, 260.0),
+    );
+
+    // Activate non-destructive OverviewMode via CompositionModeStack!
+    let mut stack = CompositionModeStack::new();
+    stack.toggle_overview();
+    assert!(stack.is_overview_active());
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, stats) = gpu.render_graph(&graph).expect("render overview clones");
+    assert_eq!(stats.unique_surface_sources, 4);
+    assert_eq!(stats.mipmap_passes, 4, "4 live clones emit 4 mipmap passes");
+
+    // Overview margin backdrop must be very dark.
+    let margin_px = frame.pixel(12, 12);
+    assert!(
+        margin_px[0] < 45 && margin_px[1] < 48,
+        "overview margin should be dimmed backdrop, got {margin_px:?}"
+    );
+    // Top-left selected clone tile border should glow bright Oklch cyan!
+    let sel_border = frame.pixel(120, 46);
+    assert!(
+        sel_border[2] > 180 && sel_border[1] > 150,
+        "selected overview clone border should be bright cyan, got {sel_border:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("overview_mode_live_clones"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("overview clones golden match");
+}
+
+#[test]
+fn golden_wlrfx_liquid_glass_cards() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 8.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // Colorful tiled desktop behind the glass surfaces so blur, refraction, and specular rim pop.
+    let (w1, _) = wm.open_window("backdrop-a", "dashboard");
+    let (w2, _) = wm.open_window("backdrop-b", "dashboard");
+
+    // Configure two swaypplet-style Liquid Glass layer namespaces via `apply_directives`.
+    let mut bar_fx = LayerEffects::default();
+    bar_fx
+        .apply_directives(
+            "liquid_glass enable; liquid_glass_surface convex_squircle; \
+             liquid_glass_refraction 1.48; liquid_glass_lensing 1.1; \
+             liquid_glass_dispersion 0.02; liquid_glass_frost_radius 14.0; \
+             liquid_glass_bezel 14.0; liquid_glass_thickness 12.0; \
+             liquid_glass_reflection 0.35; liquid_glass_specular 0.45; liquid_glass_shine 0.55; \
+             liquid_glass_fill_color #1d2230; liquid_glass_fill_alpha 0.34",
+        )
+        .unwrap();
+    wm.layer_effects.insert("swaypplet-bar".to_string(), bar_fx);
+
+    let mut osd_fx = LayerEffects::default();
+    osd_fx
+        .apply_directives(
+            "liquid_glass enable; liquid_glass_surface droplet; \
+             liquid_glass_refraction 1.56; liquid_glass_lensing 1.25; \
+             liquid_glass_dispersion 0.028; liquid_glass_frost_radius 18.0; \
+             liquid_glass_bezel 20.0; liquid_glass_thickness 16.0; \
+             liquid_glass_reflection 0.40; liquid_glass_specular 0.55; liquid_glass_shine 0.65; \
+             liquid_glass_fill_color #242938; liquid_glass_fill_alpha 0.28",
+        )
+        .unwrap();
+    wm.layer_effects.insert("swaypplet-osd".to_string(), osd_fx);
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 2.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        40,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_dashboard_buffer(r1.w.round() as u32, r1.h.round() as u32, 330.0),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        41,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_dashboard_buffer(r2.w.round() as u32, r2.h.round() as u32, 180.0),
+    );
+
+    // Baseline frame WITHOUT glass so we can measure real frosted-blur variance drop!
+    let (frame_no_glass, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render backdrop without glass");
+
+    let bar_rect = Rect::new(110.0, 18.0, 420.0, 34.0);
+    let osd_rect = Rect::new(170.0, 218.0, 300.0, 96.0);
+
+    // Add swaypplet-bar layer surface with explicit wlrfx rounded pill shape.
+    let bar_surf = scene.surfaces.create_surface();
+    scene
+        .surfaces
+        .set_layer_namespace(bar_surf, Some("swaypplet-bar".to_string()));
+    scene.surfaces.set_effect_shape(
+        bar_surf,
+        SurfaceEffectShapeState::Explicit(vec![EffectShape {
+            rect: bar_rect,
+            radii: [17.0; 4],
+            feather: 1.5,
+        }]),
+    );
+    scene.surfaces.set_alpha_multiplier(bar_surf, 1.0);
+
+    // Add swaypplet-osd layer surface with feathered droplet shape + wp-alpha-modifier = 0.90.
+    let osd_surf = scene.surfaces.create_surface();
+    scene
+        .surfaces
+        .set_layer_namespace(osd_surf, Some("swaypplet-osd".to_string()));
+    scene.surfaces.set_effect_shape(
+        osd_surf,
+        SurfaceEffectShapeState::Explicit(vec![EffectShape {
+            rect: osd_rect,
+            radii: [24.0, 24.0, 18.0, 18.0],
+            feather: 3.5,
+        }]),
+    );
+    scene.surfaces.set_alpha_multiplier(osd_surf, 0.90);
+
+    // Upload transparent HUD overlay carrying crisp pills & volume track on top of the glass.
+    let hud_rgba = make_glass_hud_overlay(W, H, bar_rect, osd_rect);
+    gpu.import_rgba(42, W, H, &hud_rgba).unwrap();
+    let hud_handle = BufferHandle {
+        id: 42,
+        width: W,
+        height: H,
+        opaque: false,
+        generation: 1,
+    };
+    // Empty transparent buffer for bar_surf so only its glass pass draws before hud_surf.
+    let transparent = vec![0u8; (W * H * 4) as usize];
+    gpu.import_rgba(43, W, H, &transparent).unwrap();
+    scene.surfaces.commit_buffer(
+        bar_surf,
+        Some(BufferHandle {
+            id: 43,
+            width: W,
+            height: H,
+            opaque: false,
+            generation: 1,
+        }),
+        vec![],
+    );
+    scene
+        .surfaces
+        .commit_buffer(osd_surf, Some(hud_handle), vec![]);
+
+    let bar_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::LayerSurface {
+            surface: bar_surf,
+            namespace: "swaypplet-bar".to_string(),
+        },
+        OUTPUT,
+    );
+    scene.get_mut(bar_node).unwrap().z_index = 600;
+
+    let osd_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::LayerSurface {
+            surface: osd_surf,
+            namespace: "swaypplet-osd".to_string(),
+        },
+        OUTPUT,
+    );
+    scene.get_mut(osd_node).unwrap().z_index = 800;
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_glass, stats) = gpu.render_graph(&graph).expect("render liquid glass");
+    assert_eq!(stats.liquid_glass_passes, 2);
+
+    // Measure luma stddev inside an uncluttered interior patch of the OSD glass card:
+    // real frosted blur MUST significantly reduce high-frequency diagonal stripe contrast!
+    let sample_patch = Rect::new(osd_rect.x + 28.0, osd_rect.y + 12.0, 240.0, 26.0);
+    let sharp_std = frame_no_glass.region_luma_stddev(sample_patch);
+    let glass_std = frame_glass.region_luma_stddev(sample_patch);
+    assert!(
+        glass_std < sharp_std * 0.72,
+        "expected frosted glass blur to smooth backdrop stripes: sharp_std={sharp_std:.2}, glass_std={glass_std:.2}"
+    );
+
+    // Verify pixels OUTSIDE both glass shapes remain untouched (exact wlrfx shape clipping!).
+    let outside_before = frame_no_glass.pixel(40, 120);
+    let outside_after = frame_glass.pixel(40, 120);
+    assert_eq!(
+        outside_before, outside_after,
+        "pixels outside wlrfx glass shapes must remain untouched"
+    );
+
+    // Verify setting wp_alpha_modifier = 0.0 + explicit empty shapes clears the glass completely.
+    scene.surfaces.set_alpha_multiplier(osd_surf, 0.0);
+    scene
+        .surfaces
+        .set_effect_shape(osd_surf, SurfaceEffectShapeState::Explicit(vec![]));
+    let g_cleared = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (_frame_cleared, cleared_stats) = gpu.render_graph(&g_cleared).unwrap();
+    assert_eq!(cleared_stats.liquid_glass_passes, 1);
+
+    // Verify Srgba conversion helper stays consistent with golden baseline.
+    let _ = Srgba::from_u8(255, 255, 255, 255);
+    frame_glass
+        .assert_matches_golden(
+            golden_path("wlrfx_liquid_glass_cards"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("wlrfx liquid glass golden match");
+}

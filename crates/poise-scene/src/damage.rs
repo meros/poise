@@ -52,11 +52,10 @@ impl DamageTracker {
         self.full_damage || !self.rects.is_empty()
     }
 
-    /// Resolve damage rects clipped to `output_bounds` and reset tracker for the next frame.
-    pub fn take_clipped(&mut self, output_bounds: Rect) -> Vec<Rect> {
+    /// Non-destructively resolve damage rects clipped to `output_bounds` (for multi-output frames).
+    #[must_use]
+    pub fn clipped(&self, output_bounds: Rect) -> Vec<Rect> {
         if self.full_damage {
-            self.full_damage = false;
-            self.rects.clear();
             return if output_bounds.is_empty() {
                 Vec::new()
             } else {
@@ -64,9 +63,22 @@ impl DamageTracker {
             };
         }
         self.rects
-            .drain(..)
+            .iter()
             .filter_map(|r| r.intersection(output_bounds))
             .collect()
+    }
+
+    /// Clear all accumulated damage after every output has consumed it.
+    pub fn clear(&mut self) {
+        self.full_damage = false;
+        self.rects.clear();
+    }
+
+    /// Resolve damage rects clipped to `output_bounds` and reset tracker for the next frame.
+    pub fn take_clipped(&mut self, output_bounds: Rect) -> Vec<Rect> {
+        let out = self.clipped(output_bounds);
+        self.clear();
+        out
     }
 }
 

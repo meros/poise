@@ -1,12 +1,15 @@
-//! Configuration schema, validation, and hot-reload diffing for Poise.
+//! Configuration schema, Sway/SwayFX config loader, validation, and hot-reload diffing for Poise.
 //!
 //! Zero Wayland, Smithay, or GPU dependencies.
 
-use std::path::Path;
+pub mod sway;
 
-use poise_input::Keymap;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use poise_input::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
 use poise_math::{Oklch, SpringConfig};
-use poise_wm::LayoutMode;
+use poise_wm::{LayerEffects, LayoutMode, WindowRule};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -20,6 +23,104 @@ pub enum ConfigError {
     Validation(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccelProfile {
+    #[default]
+    Adaptive,
+    Flat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointerConfig {
+    pub accel_profile: AccelProfile,
+    pub pointer_accel: f64,
+    pub natural_scroll: bool,
+}
+
+impl Default for PointerConfig {
+    fn default() -> Self {
+        Self {
+            accel_profile: AccelProfile::Adaptive,
+            pointer_accel: 0.0,
+            natural_scroll: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TouchpadConfig {
+    pub accel_profile: AccelProfile,
+    pub pointer_accel: f64,
+    pub natural_scroll: bool,
+    pub tap: bool,
+    pub dwt: bool,
+    pub middle_emulation: bool,
+    pub click_method: String,
+    pub scroll_factor: f64,
+}
+
+impl Default for TouchpadConfig {
+    fn default() -> Self {
+        Self {
+            accel_profile: AccelProfile::Flat,
+            pointer_accel: 0.2,
+            natural_scroll: true,
+            tap: false,
+            dwt: true,
+            middle_emulation: true,
+            click_method: "clickfinger".to_string(),
+            scroll_factor: 0.35,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputConfig {
+    pub xkb_layout: String,
+    pub xkb_variant: Option<String>,
+    pub xkb_options: Option<String>,
+    pub xkb_numlock: bool,
+    pub repeat_delay: i32,
+    pub repeat_rate: i32,
+    pub pointer: PointerConfig,
+    pub touchpad: TouchpadConfig,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            xkb_layout: "us".to_string(),
+            xkb_variant: None,
+            xkb_options: None,
+            xkb_numlock: false,
+            repeat_delay: 200,
+            repeat_rate: 40,
+            pointer: PointerConfig::default(),
+            touchpad: TouchpadConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperConfig {
+    pub path: Option<PathBuf>,
+    pub mode: String,
+}
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            path: None,
+            mode: "fill".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LayoutConfig {
@@ -31,8 +132,8 @@ pub struct LayoutConfig {
 impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
-            inner_gap: 6.0,
-            outer_gap: 6.0,
+            inner_gap: 4.0,
+            outer_gap: 0.0,
             default_layout: LayoutMode::SplitH,
         }
     }
@@ -53,7 +154,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             border_width: 2.0,
-            corner_radius: 8.0,
+            corner_radius: 12.0,
             spring_stiffness: 420.0,
             animate_layout: true,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
@@ -69,20 +170,86 @@ impl AppearanceConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputModeConfig {
+    pub width: u32,
+    pub height: u32,
+    /// Optional refresh rate in millihertz (e.g. `60000` for 60 Hz, `144000` for 144 Hz).
+    pub refresh_mhz: Option<u32>,
+}
+
+/// Per-output bare-metal DRM/KMS configuration (mode, fractional scale, layout position, scanout).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    /// Connector name (e.g. `"eDP-1"`, `"DP-1"`, `"HDMI-A-1"`).
+    pub name: String,
+    /// Optional preferred resolution & refresh rate.
+    pub mode: Option<OutputModeConfig>,
+    /// Optional fractional scale factor (e.g. `1.0`, `1.25`, `1.5`, `2.0`).
+    pub scale: Option<f32>,
+    /// Optional logical `(x, y)` placement in global compositor space.
+    pub position: Option<(i32, i32)>,
+    /// Whether this output is enabled for scanout.
+    pub enabled: bool,
+    /// Allow zero-copy atomic KMS direct scanout on this output.
+    pub direct_scanout: bool,
+    /// Allow dedicated KMS hardware cursor plane on this output.
+    pub hardware_cursor: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            mode: None,
+            scale: None,
+            position: None,
+            enabled: true,
+            direct_scanout: true,
+            hardware_cursor: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoiseConfig {
     pub terminal: String,
+    pub focus_follows_mouse: bool,
+    pub focus_on_window_activation: bool,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
+    pub input: InputConfig,
+    pub wallpaper: WallpaperConfig,
+    pub outputs: Vec<OutputConfig>,
+    pub window_rules: Vec<WindowRule>,
+    pub workspace_outputs: BTreeMap<String, String>,
+    pub layer_effects: BTreeMap<String, LayerEffects>,
+    pub custom_keybindings: Vec<Keybinding>,
+    pub switch_bindings: Vec<SwitchBinding>,
+    pub startup_exec: Vec<String>,
+    pub startup_exec_always: Vec<String>,
 }
 
 impl Default for PoiseConfig {
     fn default() -> Self {
         Self {
-            terminal: "foot".to_string(),
+            terminal: "alacritty".to_string(),
+            focus_follows_mouse: true,
+            focus_on_window_activation: true,
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
+            input: InputConfig::default(),
+            wallpaper: WallpaperConfig::default(),
+            outputs: Vec::new(),
+            window_rules: Vec::new(),
+            workspace_outputs: BTreeMap::new(),
+            layer_effects: BTreeMap::new(),
+            custom_keybindings: Vec::new(),
+            switch_bindings: Vec::new(),
+            startup_exec: Vec::new(),
+            startup_exec_always: Vec::new(),
         }
     }
 }
@@ -93,12 +260,20 @@ pub struct ConfigDiff {
     pub layout_changed: bool,
     pub appearance_changed: bool,
     pub keymap_changed: bool,
+    pub input_changed: bool,
+    pub wallpaper_changed: bool,
+    pub outputs_changed: bool,
 }
 
 impl ConfigDiff {
     #[must_use]
     pub fn any(self) -> bool {
-        self.layout_changed || self.appearance_changed || self.keymap_changed
+        self.layout_changed
+            || self.appearance_changed
+            || self.keymap_changed
+            || self.input_changed
+            || self.wallpaper_changed
+            || self.outputs_changed
     }
 }
 
@@ -109,9 +284,47 @@ impl PoiseConfig {
         Ok(cfg)
     }
 
+    #[must_use]
+    pub fn from_sway_config(src: &str) -> Self {
+        sway::parse_sway_config(src)
+    }
+
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let path = path.as_ref();
         let text = std::fs::read_to_string(path)?;
-        Self::from_toml(&text)
+        let is_toml = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+        if is_toml {
+            Self::from_toml(&text)
+        } else {
+            let cfg = Self::from_sway_config(&text);
+            cfg.validate()?;
+            Ok(cfg)
+        }
+    }
+
+    /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` -> `~/.config/sway/config` -> defaults.
+    pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
+        if let Some(p) = explicit {
+            return Ok((Self::load_file(p)?, Some(p.to_path_buf())));
+        }
+        let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+
+        if let Some(base) = cfg_home {
+            let poise_toml = base.join("poise").join("config.toml");
+            if poise_toml.exists() {
+                return Ok((Self::load_file(&poise_toml)?, Some(poise_toml)));
+            }
+            let sway_cfg = base.join("sway").join("config");
+            if sway_cfg.exists() {
+                return Ok((Self::load_file(&sway_cfg)?, Some(sway_cfg)));
+            }
+        }
+        Ok((Self::default(), None))
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -128,7 +341,35 @@ impl PoiseConfig {
                 "spring_stiffness must be >= 10".to_string(),
             ));
         }
+        for out in &self.outputs {
+            if out.name.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "output name must not be empty".to_string(),
+                ));
+            }
+            if let Some(scale) = out.scale
+                && (!scale.is_finite() || !(0.25..=8.0).contains(&scale))
+            {
+                return Err(ConfigError::Validation(format!(
+                    "output '{}' scale {scale} must be within [0.25, 8.0]",
+                    out.name
+                )));
+            }
+            if let Some(mode) = out.mode
+                && (mode.width == 0 || mode.height == 0)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "output '{}' mode width/height must be > 0",
+                    out.name
+                )));
+            }
+        }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn output_config(&self, name: &str) -> Option<&OutputConfig> {
+        self.outputs.iter().find(|o| o.name == name)
     }
 
     #[must_use]
@@ -136,13 +377,40 @@ impl PoiseConfig {
         ConfigDiff {
             layout_changed: self.layout != next.layout,
             appearance_changed: self.appearance != next.appearance,
-            keymap_changed: self.terminal != next.terminal,
+            keymap_changed: self.terminal != next.terminal
+                || self.custom_keybindings != next.custom_keybindings
+                || self.switch_bindings != next.switch_bindings,
+            input_changed: self.input != next.input,
+            wallpaper_changed: self.wallpaper != next.wallpaper,
+            outputs_changed: self.outputs != next.outputs,
         }
     }
 
     #[must_use]
     pub fn build_keymap(&self) -> Keymap {
-        Keymap::default_sway_like(self.terminal.clone())
+        if self.custom_keybindings.is_empty() {
+            let mut km = Keymap::default_sway_like(self.terminal.clone());
+            km.switch_bindings = self.switch_bindings.clone();
+            return km;
+        }
+        let mut bindings = self.custom_keybindings.clone();
+        // Always retain VT switching (Ctrl+Alt+F1..F12) & emergency quit fallback.
+        for vt in 1..=12 {
+            bindings.push(Keybinding {
+                mode: "default".to_string(),
+                modifiers: Modifiers::CTRL_ALT,
+                key: format!("f{vt}"),
+                on_release: false,
+                no_repeat: true,
+                locked: true,
+                raw_command: format!("vt {vt}"),
+                action: InputAction::SwitchVt(vt),
+            });
+        }
+        Keymap {
+            bindings,
+            switch_bindings: self.switch_bindings.clone(),
+        }
     }
 
     #[must_use]
@@ -160,7 +428,7 @@ mod tests {
         let base = PoiseConfig::default();
         let next = PoiseConfig::from_toml(
             r#"
-            terminal = "alacritty"
+            terminal = "foot"
             [layout]
             inner_gap = 12.0
             outer_gap = 8.0
@@ -179,5 +447,25 @@ mod tests {
         assert!(diff.keymap_changed);
 
         assert!(PoiseConfig::from_toml("[layout]\ninner_gap = -5.0").is_err());
+
+        let with_outputs = PoiseConfig::from_toml(
+            r#"
+            [[outputs]]
+            name = "eDP-1"
+            scale = 1.5
+            direct_scanout = true
+            hardware_cursor = true
+            [outputs.mode]
+            width = 2880
+            height = 1800
+            refresh_mhz = 120000
+            "#,
+        )
+        .expect("valid output config");
+        assert!(base.diff(&with_outputs).outputs_changed);
+        let edp = with_outputs.output_config("eDP-1").expect("eDP-1");
+        assert!((edp.scale.unwrap() - 1.5).abs() < 1e-6);
+        assert_eq!(edp.mode.unwrap().refresh_mhz, Some(120_000));
+        assert!(PoiseConfig::from_toml("[[outputs]]\nname = \"eDP-1\"\nscale = 0.1").is_err());
     }
 }

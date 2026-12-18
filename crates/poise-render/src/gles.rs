@@ -1,178 +1,1560 @@
-//! Stage 1 GLES3 backend built on Smithay's `GlesRenderer`.
+//! Stage 1 GLES3 linear-light `F16` compositor backend built on Smithay's `GlesRenderer`.
+//!
+//! Pipeline per frame:
+//! 1. Render background, Oklch $C^2$ squircle borders, and sRGB->linear client surfaces
+//!    (`TEXTURE_2D` + zero-copy `TEXTURE_EXTERNAL_OES` DMA-BUFs) into an `F16` (`GL_RGBA16F`)
+//!    linear scene FBO.
+//! 2. Before each `LiquidGlassOverlay` or `BackdropBlurOverlay`, snapshot the current linear
+//!    scene into `backdrop_copy_fbo`, execute a multi-level Dual-Kawase blur pyramid scaled by
+//!    `scaled_frost_radius`, and shade authentic `liquid_glass` optics driven by
+//!    `wlrfx-background-effect-shape-v1` v2 + `wp-alpha-modifier-v1`.
+//! 3. Present the linear `F16` scene to the output `GlesTarget` via Linear -> sRGB encoding.
 
 use std::collections::HashMap;
+use std::ffi::CString;
+use std::path::Path;
+use std::ptr;
 
-use poise_math::LinearRgba;
-use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Color32F, Frame, Renderer, Texture};
-use smithay::utils::{Physical, Rectangle, Size, Transform};
+use poise_math::{LinearRgba, Rect, Squircle, Srgba};
+use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_wm::{GlassSurfaceKind, LayerEffects};
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
+use smithay::backend::renderer::sync::SyncPoint;
+use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
+use smithay::utils::{Physical, Size, Transform};
+use tracing::{debug, warn};
 
 use crate::backend::{FrameStats, RenderError};
-use crate::graph::{DrawOp, PassKind, RenderGraph};
+use crate::graph::{CursorPlanePlan, DrawOp, PassKind, RenderGraph};
+pub use crate::offscreen::OffscreenGlesRenderer;
+use crate::shaders::{
+    BACKDROP_BLUR_FRAG_SHADER, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER,
+    KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER,
+    SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER,
+};
 
-/// Executes a compiled `RenderGraph` onto an active Smithay `GlesRenderer` framebuffer.
-pub struct GlesRenderBackend;
+const MAX_KAWASE_LEVELS: usize = 5;
+
+/// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
+#[derive(Debug, Clone)]
+pub struct ImportedTexture {
+    pub texture: GlesTexture,
+    pub is_external: bool,
+    pub opaque: bool,
+}
+
+impl ImportedTexture {
+    #[must_use]
+    pub fn from_2d(texture: GlesTexture, opaque: bool) -> Self {
+        Self {
+            texture,
+            is_external: false,
+            opaque,
+        }
+    }
+
+    #[must_use]
+    pub fn from_dmabuf(texture: GlesTexture, is_external: bool, opaque: bool) -> Self {
+        Self {
+            texture,
+            is_external,
+            opaque,
+        }
+    }
+}
+
+impl From<GlesTexture> for ImportedTexture {
+    fn from(texture: GlesTexture) -> Self {
+        Self {
+            texture,
+            is_external: false,
+            opaque: false,
+        }
+    }
+}
+
+struct FboTarget {
+    fbo: GLuint,
+    tex: GLuint,
+    width: i32,
+    height: i32,
+    is_f16: bool,
+}
+
+struct SolidProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_color: GLint,
+    u_rect_size: GLint,
+    u_corner_radius: GLint,
+    u_squircle_exp: GLint,
+    u_opacity: GLint,
+    u_rim_highlight: GLint,
+}
+
+struct SurfaceTexProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_tex: GLint,
+    u_src_uv: GLint,
+    u_y_inverted: GLint,
+    u_opaque: GLint,
+    u_rect_size: GLint,
+    u_corner_radius: GLint,
+    u_squircle_exp: GLint,
+    u_opacity: GLint,
+}
+
+struct KawaseProgram {
+    id: GLuint,
+    u_tex: GLint,
+    u_halfpixel: GLint,
+    u_offset: GLint,
+}
+
+struct BackdropBlurProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_blur_tex: GLint,
+    u_opacity: GLint,
+}
+
+struct LiquidGlassProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_backdrop_tex: GLint,
+    u_blur_tex: GLint,
+    u_surface_tex: GLint,
+    u_surface_rect: GLint,
+    u_has_surface_tex: GLint,
+    u_surface_y_inverted: GLint,
+    u_shape_count: GLint,
+    u_shape_rects: GLint,
+    u_shape_radii: GLint,
+    u_shape_feathers: GLint,
+    u_surface_kind: GLint,
+    u_refraction: GLint,
+    u_dispersion: GLint,
+    u_reflection: GLint,
+    u_reflect_blur: GLint,
+    u_lensing: GLint,
+    u_frost: GLint,
+    u_absorb: GLint,
+    u_photochromic: GLint,
+    u_specular: GLint,
+    u_shine: GLint,
+    u_contact_angle: GLint,
+    u_tail: GLint,
+    u_tail_length: GLint,
+    u_bezel: GLint,
+    u_thickness: GLint,
+    u_mask_threshold: GLint,
+    u_fill_color: GLint,
+    u_fill_alpha: GLint,
+    u_has_fill_color: GLint,
+    u_effective_alpha: GLint,
+}
+
+struct PresentProgram {
+    id: GLuint,
+    u_scene_tex: GLint,
+    u_flip_y: GLint,
+}
+
+struct GlesPipeline {
+    vao: GLuint,
+    _vbo: GLuint,
+    solid_prog: SolidProgram,
+    tex_2d_prog: SurfaceTexProgram,
+    tex_ext_prog: Option<SurfaceTexProgram>,
+    kawase_down_prog: KawaseProgram,
+    kawase_up_prog: KawaseProgram,
+    backdrop_blur_prog: BackdropBlurProgram,
+    liquid_glass_prog: LiquidGlassProgram,
+    present_prog: PresentProgram,
+
+    output_w: i32,
+    output_h: i32,
+    scene_fbo: Option<FboTarget>,
+    backdrop_copy_fbo: Option<FboTarget>,
+    kawase_down_fbos: Vec<FboTarget>,
+    kawase_up_fbos: Vec<FboTarget>,
+}
+
+/// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with `F16` FBOs,
+/// Dual-Kawase blur pyramids, `liquid_glass`, wallpaper rendering, multi-output fractional scale,
+/// software cursor fallback, and $C^2$ squircle shaders.
+#[derive(Default)]
+pub struct GlesRenderBackend {
+    pipeline: Option<GlesPipeline>,
+    wallpaper_path: Option<String>,
+    wallpaper_texture: Option<ImportedTexture>,
+}
+
+/// Default Poise deep-slate linear clear color (~#0f121a sRGB).
+pub const DEFAULT_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
 
 impl GlesRenderBackend {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pipeline: None,
+            wallpaper_path: None,
+            wallpaper_texture: None,
+        }
+    }
+
+    /// Lazily load and upload a wallpaper image (`PNG`/`JPEG`/`WebP`) into a 2D texture.
+    pub fn ensure_wallpaper(&mut self, renderer: &mut GlesRenderer, path: Option<&Path>) {
+        let wanted = path.map(|p| p.display().to_string());
+        if self.wallpaper_path == wanted {
+            return;
+        }
+        self.wallpaper_path = wanted;
+        self.wallpaper_texture = None;
+        let Some(p) = path else {
+            return;
+        };
+        match image::open(p) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                match renderer.import_memory(
+                    rgba.as_raw(),
+                    Fourcc::Abgr8888,
+                    Size::from((w as i32, h as i32)),
+                    false,
+                ) {
+                    Ok(tex) => self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true)),
+                    Err(err) => warn!("failed to upload wallpaper texture: {err}"),
+                }
+            }
+            Err(err) => warn!("failed to load wallpaper {}: {err}", p.display()),
+        }
+    }
+
+    /// Execute `graph` onto a winit/windowed or offscreen `target` using our full linear `F16`
+    /// GLES3 shader pipeline.
     pub fn render_into_frame(
+        &mut self,
         renderer: &mut GlesRenderer,
-        target: &mut smithay::backend::renderer::gles::GlesTarget<'_>,
+        target: &mut GlesTarget<'_>,
         graph: &RenderGraph,
-        textures: &HashMap<u64, GlesTexture>,
+        textures: &HashMap<u64, ImportedTexture>,
     ) -> Result<FrameStats, RenderError> {
-        let out_size = Size::<i32, Physical>::from((
-            graph.output_rect.w.round().max(1.0) as i32,
-            graph.output_rect.h.round().max(1.0) as i32,
-        ));
-        let full_damage = Rectangle::from_size(out_size);
+        let out_w = graph.output_rect.w.round().max(1.0) as i32;
+        let out_h = graph.output_rect.h.round().max(1.0) as i32;
+        let (stats, _sync) = self.render_internal(
+            renderer,
+            target,
+            graph,
+            textures,
+            Size::from((out_w, out_h)),
+            graph.kms_plan.scale,
+            Transform::Flipped180,
+            DEFAULT_CLEAR_LINEAR,
+            None,
+            None,
+        )?;
+        Ok(stats)
+    }
 
-        let mut frame: GlesFrame<'_, '_> = renderer
-            .render(target, out_size, Transform::Flipped180)
+    /// Execute `graph` onto `target` with explicit physical output size, fractional scale,
+    /// transform (`Transform::Normal` for DRM/KMS scanout FBOs, `Transform::Flipped180` for
+    /// winit/windowed EGL), clear color, and optional software cursor texture, returning a GPU
+    /// `SyncPoint` for explicit KMS/atomic synchronization.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_output_frame(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        physical_size: Size<i32, Physical>,
+        scale: f32,
+        output_transform: Transform,
+        clear_color: LinearRgba,
+        software_cursor_texture: Option<&ImportedTexture>,
+    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+        self.render_internal(
+            renderer,
+            target,
+            graph,
+            textures,
+            physical_size,
+            scale,
+            output_transform,
+            clear_color,
+            software_cursor_texture,
+            None,
+        )
+    }
+
+    /// Execute `graph` onto `target` and read back top-down sRGB `RGBA8` pixels directly from GL.
+    pub fn render_into_frame_with_readback(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+    ) -> Result<(FrameStats, Vec<u8>), RenderError> {
+        let out_w = graph.output_rect.w.round().max(1.0) as i32;
+        let out_h = graph.output_rect.h.round().max(1.0) as i32;
+        let mut rgba = Vec::new();
+        let (stats, _sync) = self.render_internal(
+            renderer,
+            target,
+            graph,
+            textures,
+            Size::from((out_w, out_h)),
+            graph.kms_plan.scale,
+            Transform::Flipped180,
+            DEFAULT_CLEAR_LINEAR,
+            None,
+            Some(&mut rgba),
+        )?;
+        Ok((stats, rgba))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_internal(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        physical_size: Size<i32, Physical>,
+        scale: f32,
+        output_transform: Transform,
+        clear_color: LinearRgba,
+        software_cursor_texture: Option<&ImportedTexture>,
+        readback_out: Option<&mut Vec<u8>>,
+    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+        let out_w = physical_size.w.max(1);
+        let out_h = physical_size.h.max(1);
+        let out_size = Size::<i32, Physical>::from((out_w, out_h));
+        let scale = scale.clamp(0.25, 8.0);
+        // DRM/KMS GBM scanout FBOs (Transform::Normal) scan out memory row 0 at the top of the
+        // monitor, whereas winit EGL windows and flipped ReadPixels (Transform::Flipped180) treat
+        // GL NDC +1 as top.
+        let flip_y_on_present = matches!(output_transform, Transform::Normal);
+
+        let mut frame = renderer
+            .render(target, out_size, Transform::Normal)
             .map_err(|e| RenderError::Backend(format!("gles render start failed: {e}")))?;
-
-        frame
-            .clear(Color32F::new(0.06, 0.07, 0.10, 1.0), &[full_damage])
-            .map_err(|e| RenderError::Backend(format!("gles clear failed: {e}")))?;
 
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
             direct_scanout: graph.direct_scanout,
+            hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
             ..FrameStats::default()
         };
 
-        for pass in &graph.passes {
-            match &pass.kind {
-                PassKind::DirectScanout { buffer, .. } => {
-                    stats.direct_scanout = true;
-                    if let Some(tex) = textures.get(&buffer.id) {
-                        let dst = rect_to_physical(graph.output_rect);
-                        let src = Rectangle::from_size(tex.size()).to_f64();
-                        let _ = frame.render_texture_from_to(
-                            tex,
-                            src,
-                            dst,
-                            &[dst],
-                            &[],
-                            Transform::Normal,
-                            1.0,
-                            None,
-                            &[],
-                        );
-                    }
-                }
-                PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
-                PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
-                PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
-                PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::MainComposite { ops } => {
-                    stats.draw_op_count += ops.len();
-                    for op in ops {
-                        draw_op(&mut frame, op, textures)?;
-                    }
-                }
-            }
-        }
+        let mut render_res: Result<(), RenderError> = Ok(());
+        frame
+            .with_context(|gl| {
+                render_res = self.execute_in_gl(
+                    gl,
+                    out_w,
+                    out_h,
+                    scale,
+                    flip_y_on_present,
+                    clear_color,
+                    graph,
+                    textures,
+                    software_cursor_texture,
+                    &mut stats,
+                    readback_out,
+                );
+            })
+            .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
 
-        let _sync_point = frame
+        let sync = frame
             .finish()
             .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
-        Ok(stats)
-    }
-}
 
-fn draw_op(
-    frame: &mut GlesFrame<'_, '_>,
-    op: &DrawOp,
-    textures: &HashMap<u64, GlesTexture>,
-) -> Result<(), RenderError> {
-    match op {
-        DrawOp::SolidRect {
-            rect,
-            color,
-            opacity,
-            ..
-        } => {
-            let dst = rect_to_physical(*rect);
-            if dst.size.w <= 0 || dst.size.h <= 0 {
-                return Ok(());
+        render_res?;
+        Ok((stats, sync))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_in_gl(
+        &mut self,
+        gl: &ffi::Gles2,
+        out_w: i32,
+        out_h: i32,
+        scale: f32,
+        flip_y_on_present: bool,
+        clear_color: LinearRgba,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        software_cursor_texture: Option<&ImportedTexture>,
+        stats: &mut FrameStats,
+        readback_out: Option<&mut Vec<u8>>,
+    ) -> Result<(), RenderError> {
+        let saved = unsafe { SavedGlState::capture(gl) };
+        let origin_x = graph.output_rect.x;
+        let origin_y = graph.output_rect.y;
+        let wallpaper_tex = self.wallpaper_texture.clone();
+
+        let result = (|| -> Result<(), RenderError> {
+            if self.pipeline.is_none() {
+                self.pipeline = Some(GlesPipeline::init(gl)?);
             }
-            let c = linear_to_color32f(*color, *opacity);
-            frame
-                .draw_solid(dst, &[dst], c)
-                .map_err(|e| RenderError::Backend(format!("gles draw_solid failed: {e}")))?;
-        }
-        DrawOp::Surface {
-            buffer,
-            world_bounds,
-            opacity,
-            ..
-        } => {
-            let dst = rect_to_physical(*world_bounds);
-            if dst.size.w <= 0 || dst.size.h <= 0 {
-                return Ok(());
+            let pipe = self.pipeline.as_mut().expect("pipeline initialized");
+            pipe.ensure_fbos(gl, out_w, out_h)?;
+
+            let scene_fbo_id = pipe.scene_fbo.as_ref().expect("scene_fbo").fbo;
+            unsafe {
+                gl.Disable(ffi::SCISSOR_TEST);
+                gl.Disable(ffi::DEPTH_TEST);
+                gl.Disable(ffi::CULL_FACE);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo_id);
+                gl.Viewport(0, 0, out_w, out_h);
+                gl.ClearColor(clear_color.r, clear_color.g, clear_color.b, clear_color.a);
+                gl.Clear(ffi::COLOR_BUFFER_BIT);
+                gl.Enable(ffi::BLEND);
+                gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+                gl.BindVertexArray(pipe.vao);
             }
-            if let Some(tex) = textures.get(&buffer.id) {
-                let src = Rectangle::from_size(tex.size()).to_f64();
-                frame
-                    .render_texture_from_to(
-                        tex,
-                        src,
-                        dst,
-                        &[dst],
-                        &[],
-                        Transform::Normal,
-                        *opacity,
-                        None,
-                        &[],
-                    )
-                    .map_err(|e| {
-                        RenderError::Backend(format!("gles render_texture failed: {e}"))
-                    })?;
-            } else {
-                // Placeholder slate tile until client commits its first buffer.
-                frame
-                    .draw_solid(dst, &[dst], Color32F::new(0.11, 0.13, 0.17, *opacity))
-                    .map_err(|e| RenderError::Backend(format!("gles placeholder failed: {e}")))?;
+
+            // Optional aspect-fill desktop wallpaper rendered in linear F16 space.
+            if let Some(wp) = wallpaper_tex.as_ref() {
+                let wp_w = wp.texture.width().max(1) as f32;
+                let wp_h = wp.texture.height().max(1) as f32;
+                let dst_w = out_w as f32;
+                let dst_h = out_h as f32;
+                let src_aspect = wp_w / wp_h;
+                let dst_aspect = dst_w / dst_h;
+                let src_crop = if src_aspect > dst_aspect {
+                    let crop_w = wp_h * dst_aspect;
+                    Rect::new((wp_w - crop_w) * 0.5, 0.0, crop_w, wp_h)
+                } else {
+                    let crop_h = wp_w / dst_aspect;
+                    Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
+                };
+                pipe.draw_surface(
+                    gl,
+                    Rect::new(0.0, 0.0, dst_w, dst_h),
+                    wp,
+                    true,
+                    Some(src_crop),
+                    1.0,
+                    None,
+                    out_w,
+                    out_h,
+                );
             }
-        }
-        DrawOp::LiquidGlassOverlay {
-            origin,
-            shapes,
-            material,
-            effective_alpha,
-            ..
-        } => {
-            // Stage 1 GLES preview: tinted frosted glass backing over exact wlrfx shapes.
-            let alpha = (if material.fill_alpha >= 0.0 {
-                material.fill_alpha
-            } else {
-                0.35
-            } * *effective_alpha)
-                .clamp(0.0, 0.95);
-            for shape in shapes {
-                let dst = rect_to_physical(poise_math::Rect::new(
-                    origin.x + shape.rect.x,
-                    origin.y + shape.rect.y,
-                    shape.rect.w,
-                    shape.rect.h,
-                ));
-                if dst.size.w > 0 && dst.size.h > 0 {
-                    let _ = frame.draw_solid(dst, &[dst], Color32F::new(0.18, 0.21, 0.27, alpha));
+
+            for pass in &graph.passes {
+                match &pass.kind {
+                    PassKind::DirectScanout { buffer, .. } => {
+                        stats.direct_scanout = true;
+                        if let Some(tex) = textures.get(&buffer.id) {
+                            pipe.draw_surface(
+                                gl,
+                                Rect::new(0.0, 0.0, out_w as f32, out_h as f32),
+                                tex,
+                                tex.opaque || buffer.opaque,
+                                None,
+                                1.0,
+                                None,
+                                out_w,
+                                out_h,
+                            );
+                        }
+                    }
+                    PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
+                    PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
+                    PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
+                    PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
+                    PassKind::MainComposite { ops } => {
+                        stats.draw_op_count += ops.len();
+                        for op in ops {
+                            pipe.execute_op(
+                                gl,
+                                op,
+                                textures,
+                                origin_x,
+                                origin_y,
+                                scale,
+                                wallpaper_tex.is_some(),
+                                graph.output_rect,
+                                out_w,
+                                out_h,
+                            );
+                        }
+                    }
                 }
             }
+
+            // Software cursor fallback when KMS hardware cursor plane is unavailable/disabled.
+            if let CursorPlanePlan::SoftwareComposite {
+                buffer,
+                logical_x,
+                logical_y,
+                width,
+                height,
+                ..
+            } = graph.kms_plan.cursor
+            {
+                let cursor_rect = Rect::new(
+                    (logical_x - origin_x) * scale,
+                    (logical_y - origin_y) * scale,
+                    width.max(1) as f32,
+                    height.max(1) as f32,
+                );
+                let cursor_tex = buffer
+                    .and_then(|b| textures.get(&b.id))
+                    .or(software_cursor_texture);
+                if let Some(tex) = cursor_tex {
+                    pipe.draw_surface(gl, cursor_rect, tex, false, None, 1.0, None, out_w, out_h);
+                } else {
+                    let fallback = Rect::new(
+                        cursor_rect.x,
+                        cursor_rect.y,
+                        (14.0 * scale).max(6.0),
+                        (20.0 * scale).max(8.0),
+                    );
+                    pipe.draw_solid_squircle(
+                        gl,
+                        fallback,
+                        LinearRgba::new(0.95, 0.96, 1.0, 0.92),
+                        1.0,
+                        None,
+                        0.0,
+                        out_w,
+                        out_h,
+                    );
+                }
+            }
+
+            // Final pass: Linear F16 scene -> sRGB output framebuffer.
+            let scene_tex = pipe.scene_fbo.as_ref().expect("scene_fbo").tex;
+            unsafe {
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, saved.framebuffer as GLuint);
+                gl.Viewport(0, 0, out_w, out_h);
+                gl.Disable(ffi::BLEND);
+                gl.UseProgram(pipe.present_prog.id);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                gl.BindTexture(ffi::TEXTURE_2D, scene_tex);
+                gl.Uniform1i(pipe.present_prog.u_scene_tex, 0);
+                gl.Uniform1i(pipe.present_prog.u_flip_y, i32::from(flip_y_on_present));
+                gl.BindVertexArray(pipe.vao);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
+
+            // Optional direct top-down RGBA8 readback (for golden frames & screenshots).
+            if let Some(out_buf) = readback_out {
+                let row_bytes = (out_w as usize) * 4;
+                let total_bytes = row_bytes * (out_h as usize);
+                let mut bottom_up = vec![0u8; total_bytes];
+                unsafe {
+                    gl.Finish();
+                    gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
+                    gl.ReadPixels(
+                        0,
+                        0,
+                        out_w,
+                        out_h,
+                        ffi::RGBA,
+                        ffi::UNSIGNED_BYTE,
+                        bottom_up.as_mut_ptr().cast(),
+                    );
+                }
+                out_buf.clear();
+                out_buf.resize(total_bytes, 0);
+                for y in 0..(out_h as usize) {
+                    let src_row = (out_h as usize - 1 - y) * row_bytes;
+                    let dst_row = y * row_bytes;
+                    out_buf[dst_row..dst_row + row_bytes]
+                        .copy_from_slice(&bottom_up[src_row..src_row + row_bytes]);
+                }
+            }
+
+            Ok(())
+        })();
+
+        unsafe { saved.restore(gl) };
+        result
+    }
+}
+
+impl GlesPipeline {
+    fn init(gl: &ffi::Gles2) -> Result<Self, RenderError> {
+        let solid_prog_id = link_program(gl, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER)?;
+        let tex_2d_id = link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_2D_FRAG_SHADER)?;
+        let tex_ext_id = match link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_EXT_FRAG_SHADER) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                debug!("external OES shader unavailable ({err}); using 2D textures only");
+                None
+            }
+        };
+        let kawase_down_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER)?;
+        let kawase_up_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
+        let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
+        let liquid_glass_id = link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_FRAG_SHADER)?;
+        let present_id = link_program(gl, FULLSCREEN_VERT_SHADER, TONEMAP_PRESENT_FRAG_SHADER)?;
+
+        let mut vao = 0;
+        let mut vbo = 0;
+        let quad_verts: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        unsafe {
+            gl.GenVertexArrays(1, &mut vao);
+            gl.GenBuffers(1, &mut vbo);
+            gl.BindVertexArray(vao);
+            gl.BindBuffer(ffi::ARRAY_BUFFER, vbo);
+            gl.BufferData(
+                ffi::ARRAY_BUFFER,
+                std::mem::size_of_val(&quad_verts) as isize,
+                quad_verts.as_ptr().cast(),
+                ffi::STATIC_DRAW,
+            );
+            gl.EnableVertexAttribArray(0);
+            gl.VertexAttribPointer(0, 2, ffi::FLOAT, ffi::FALSE, 0, ptr::null());
+            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+            gl.BindVertexArray(0);
+        }
+
+        Ok(Self {
+            vao,
+            _vbo: vbo,
+            solid_prog: SolidProgram {
+                id: solid_prog_id,
+                u_rect: uniform_loc(gl, solid_prog_id, "u_rect"),
+                u_output_size: uniform_loc(gl, solid_prog_id, "u_output_size"),
+                u_color: uniform_loc(gl, solid_prog_id, "u_color"),
+                u_rect_size: uniform_loc(gl, solid_prog_id, "u_rect_size"),
+                u_corner_radius: uniform_loc(gl, solid_prog_id, "u_corner_radius"),
+                u_squircle_exp: uniform_loc(gl, solid_prog_id, "u_squircle_exp"),
+                u_opacity: uniform_loc(gl, solid_prog_id, "u_opacity"),
+                u_rim_highlight: uniform_loc(gl, solid_prog_id, "u_rim_highlight"),
+            },
+            tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
+            tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
+            kawase_down_prog: KawaseProgram {
+                id: kawase_down_id,
+                u_tex: uniform_loc(gl, kawase_down_id, "u_tex"),
+                u_halfpixel: uniform_loc(gl, kawase_down_id, "u_halfpixel"),
+                u_offset: uniform_loc(gl, kawase_down_id, "u_offset"),
+            },
+            kawase_up_prog: KawaseProgram {
+                id: kawase_up_id,
+                u_tex: uniform_loc(gl, kawase_up_id, "u_tex"),
+                u_halfpixel: uniform_loc(gl, kawase_up_id, "u_halfpixel"),
+                u_offset: uniform_loc(gl, kawase_up_id, "u_offset"),
+            },
+            backdrop_blur_prog: BackdropBlurProgram {
+                id: backdrop_blur_id,
+                u_rect: uniform_loc(gl, backdrop_blur_id, "u_rect"),
+                u_output_size: uniform_loc(gl, backdrop_blur_id, "u_output_size"),
+                u_blur_tex: uniform_loc(gl, backdrop_blur_id, "u_blur_tex"),
+                u_opacity: uniform_loc(gl, backdrop_blur_id, "u_opacity"),
+            },
+            liquid_glass_prog: LiquidGlassProgram {
+                id: liquid_glass_id,
+                u_rect: uniform_loc(gl, liquid_glass_id, "u_rect"),
+                u_output_size: uniform_loc(gl, liquid_glass_id, "u_output_size"),
+                u_backdrop_tex: uniform_loc(gl, liquid_glass_id, "u_backdrop_tex"),
+                u_blur_tex: uniform_loc(gl, liquid_glass_id, "u_blur_tex"),
+                u_surface_tex: uniform_loc(gl, liquid_glass_id, "u_surface_tex"),
+                u_surface_rect: uniform_loc(gl, liquid_glass_id, "u_surface_rect"),
+                u_has_surface_tex: uniform_loc(gl, liquid_glass_id, "u_has_surface_tex"),
+                u_surface_y_inverted: uniform_loc(gl, liquid_glass_id, "u_surface_y_inverted"),
+                u_shape_count: uniform_loc(gl, liquid_glass_id, "u_shape_count"),
+                u_shape_rects: uniform_loc(gl, liquid_glass_id, "u_shape_rects[0]"),
+                u_shape_radii: uniform_loc(gl, liquid_glass_id, "u_shape_radii[0]"),
+                u_shape_feathers: uniform_loc(gl, liquid_glass_id, "u_shape_feathers[0]"),
+                u_surface_kind: uniform_loc(gl, liquid_glass_id, "u_surface_kind"),
+                u_refraction: uniform_loc(gl, liquid_glass_id, "u_refraction"),
+                u_dispersion: uniform_loc(gl, liquid_glass_id, "u_dispersion"),
+                u_reflection: uniform_loc(gl, liquid_glass_id, "u_reflection"),
+                u_reflect_blur: uniform_loc(gl, liquid_glass_id, "u_reflect_blur"),
+                u_lensing: uniform_loc(gl, liquid_glass_id, "u_lensing"),
+                u_frost: uniform_loc(gl, liquid_glass_id, "u_frost"),
+                u_absorb: uniform_loc(gl, liquid_glass_id, "u_absorb"),
+                u_photochromic: uniform_loc(gl, liquid_glass_id, "u_photochromic"),
+                u_specular: uniform_loc(gl, liquid_glass_id, "u_specular"),
+                u_shine: uniform_loc(gl, liquid_glass_id, "u_shine"),
+                u_contact_angle: uniform_loc(gl, liquid_glass_id, "u_contact_angle"),
+                u_tail: uniform_loc(gl, liquid_glass_id, "u_tail"),
+                u_tail_length: uniform_loc(gl, liquid_glass_id, "u_tail_length"),
+                u_bezel: uniform_loc(gl, liquid_glass_id, "u_bezel"),
+                u_thickness: uniform_loc(gl, liquid_glass_id, "u_thickness"),
+                u_mask_threshold: uniform_loc(gl, liquid_glass_id, "u_mask_threshold"),
+                u_fill_color: uniform_loc(gl, liquid_glass_id, "u_fill_color"),
+                u_fill_alpha: uniform_loc(gl, liquid_glass_id, "u_fill_alpha"),
+                u_has_fill_color: uniform_loc(gl, liquid_glass_id, "u_has_fill_color"),
+                u_effective_alpha: uniform_loc(gl, liquid_glass_id, "u_effective_alpha"),
+            },
+            present_prog: PresentProgram {
+                id: present_id,
+                u_scene_tex: uniform_loc(gl, present_id, "u_scene_tex"),
+                u_flip_y: uniform_loc(gl, present_id, "u_flip_y"),
+            },
+            output_w: 0,
+            output_h: 0,
+            scene_fbo: None,
+            backdrop_copy_fbo: None,
+            kawase_down_fbos: Vec::new(),
+            kawase_up_fbos: Vec::new(),
+        })
+    }
+
+    fn ensure_fbos(&mut self, gl: &ffi::Gles2, w: i32, h: i32) -> Result<(), RenderError> {
+        if self.output_w == w && self.output_h == h && self.scene_fbo.is_some() {
+            return Ok(());
+        }
+        self.destroy_fbos(gl);
+
+        let scene = create_fbo(gl, w, h, true)?;
+        let copy = create_fbo(gl, w, h, scene.is_f16)?;
+        debug!(
+            w,
+            h,
+            f16 = scene.is_f16,
+            "allocated Poise GLES3 linear scene + Dual-Kawase pyramid FBOs"
+        );
+
+        let mut down = Vec::with_capacity(MAX_KAWASE_LEVELS);
+        let mut up = Vec::with_capacity(MAX_KAWASE_LEVELS);
+        let mut lw = (w / 2).max(1);
+        let mut lh = (h / 2).max(1);
+        for _ in 0..MAX_KAWASE_LEVELS {
+            down.push(create_fbo(gl, lw, lh, scene.is_f16)?);
+            up.push(create_fbo(gl, lw, lh, scene.is_f16)?);
+            lw = (lw / 2).max(1);
+            lh = (lh / 2).max(1);
+        }
+
+        self.scene_fbo = Some(scene);
+        self.backdrop_copy_fbo = Some(copy);
+        self.kawase_down_fbos = down;
+        self.kawase_up_fbos = up;
+        self.output_w = w;
+        self.output_h = h;
+        Ok(())
+    }
+
+    fn destroy_fbos(&mut self, gl: &ffi::Gles2) {
+        if let Some(f) = self.scene_fbo.take() {
+            f.destroy(gl);
+        }
+        if let Some(f) = self.backdrop_copy_fbo.take() {
+            f.destroy(gl);
+        }
+        for f in self.kawase_down_fbos.drain(..) {
+            f.destroy(gl);
+        }
+        for f in self.kawase_up_fbos.drain(..) {
+            f.destroy(gl);
         }
     }
-    Ok(())
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_op(
+        &self,
+        gl: &ffi::Gles2,
+        op: &DrawOp,
+        textures: &HashMap<u64, ImportedTexture>,
+        origin_x: f32,
+        origin_y: f32,
+        scale: f32,
+        has_wallpaper: bool,
+        output_rect: Rect,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let to_phys = |r: Rect| -> Rect {
+            Rect::new(
+                (r.x - origin_x) * scale,
+                (r.y - origin_y) * scale,
+                r.w * scale,
+                r.h * scale,
+            )
+        };
+        let scale_clip = |clip: Option<Squircle>| -> Option<Squircle> {
+            clip.map(|c| Squircle::new(c.radius * scale, c.exponent))
+        };
+        match op {
+            DrawOp::SolidRect {
+                rect,
+                color,
+                opacity,
+                clip,
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 {
+                    return;
+                }
+                // Skip opaque fullscreen backdrop clear when a desktop wallpaper is active.
+                if has_wallpaper
+                    && clip.is_none()
+                    && *opacity >= 0.99
+                    && color.a >= 0.99
+                    && rect.approx_eq(output_rect, 1.0)
+                {
+                    return;
+                }
+                let phys_rect = to_phys(*rect);
+                let phys_clip = scale_clip(*clip);
+                let rim = if phys_clip.is_some_and(|c| !c.is_sharp()) {
+                    0.06
+                } else {
+                    0.0
+                };
+                self.draw_solid_squircle(
+                    gl, phys_rect, *color, *opacity, phys_clip, rim, out_w, out_h,
+                );
+            }
+            DrawOp::Surface {
+                buffer,
+                src_rect,
+                world_bounds,
+                opacity,
+                clip,
+                ..
+            } => {
+                if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
+                    return;
+                }
+                let phys_rect = to_phys(*world_bounds);
+                let phys_clip = scale_clip(*clip);
+                if let Some(tex) = textures.get(&buffer.id) {
+                    self.draw_surface(
+                        gl,
+                        phys_rect,
+                        tex,
+                        tex.opaque || buffer.opaque,
+                        *src_rect,
+                        *opacity,
+                        phys_clip,
+                        out_w,
+                        out_h,
+                    );
+                } else {
+                    // Subtle dark linear slate placeholder until client commits first buffer.
+                    self.draw_solid_squircle(
+                        gl,
+                        phys_rect,
+                        LinearRgba::new(0.012, 0.016, 0.025, 1.0),
+                        *opacity,
+                        phys_clip,
+                        0.0,
+                        out_w,
+                        out_h,
+                    );
+                }
+            }
+            DrawOp::BackdropBlurOverlay {
+                rect,
+                radius,
+                opacity,
+                ..
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 {
+                    return;
+                }
+                let phys_rect = to_phys(*rect);
+                let blur_tex = self.snapshot_and_kawase_blur(gl, *radius * scale, out_w, out_h);
+                let scene_fbo = self.scene_fbo.as_ref().expect("scene_fbo").fbo;
+                unsafe {
+                    gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo);
+                    gl.Viewport(0, 0, out_w, out_h);
+                    gl.Enable(ffi::BLEND);
+                    gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+                    gl.UseProgram(self.backdrop_blur_prog.id);
+                    gl.Uniform4f(
+                        self.backdrop_blur_prog.u_rect,
+                        phys_rect.x,
+                        phys_rect.y,
+                        phys_rect.w,
+                        phys_rect.h,
+                    );
+                    gl.Uniform2f(
+                        self.backdrop_blur_prog.u_output_size,
+                        out_w as f32,
+                        out_h as f32,
+                    );
+                    gl.ActiveTexture(ffi::TEXTURE0);
+                    gl.BindTexture(ffi::TEXTURE_2D, blur_tex);
+                    gl.Uniform1i(self.backdrop_blur_prog.u_blur_tex, 0);
+                    gl.Uniform1f(self.backdrop_blur_prog.u_opacity, *opacity);
+                    gl.BindVertexArray(self.vao);
+                    gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                }
+            }
+            DrawOp::LiquidGlassOverlay {
+                origin,
+                shapes,
+                material,
+                effective_alpha,
+                surface_buffer,
+                ..
+            } => {
+                if shapes.is_empty() || *effective_alpha <= 0.001 {
+                    return;
+                }
+                let scaled_frost = material.effective_blur_radius() * *effective_alpha * scale;
+                let blur_tex = self.snapshot_and_kawase_blur(gl, scaled_frost, out_w, out_h);
+                let backdrop_tex = self.backdrop_copy_fbo.as_ref().expect("backdrop").tex;
+                let surface_tex = surface_buffer
+                    .and_then(|b| textures.get(&b.id))
+                    .filter(|t| !t.is_external);
+                let phys_origin = to_phys(*origin);
+                self.draw_liquid_glass(
+                    gl,
+                    phys_origin,
+                    scale,
+                    shapes,
+                    material,
+                    *effective_alpha,
+                    backdrop_tex,
+                    blur_tex,
+                    surface_tex,
+                    out_w,
+                    out_h,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_solid_squircle(
+        &self,
+        gl: &ffi::Gles2,
+        rect: Rect,
+        color: LinearRgba,
+        opacity: f32,
+        clip: Option<Squircle>,
+        rim_highlight: f32,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        unsafe {
+            gl.UseProgram(self.solid_prog.id);
+            gl.Uniform4f(self.solid_prog.u_rect, rect.x, rect.y, rect.w, rect.h);
+            gl.Uniform2f(self.solid_prog.u_output_size, out_w as f32, out_h as f32);
+            gl.Uniform4f(self.solid_prog.u_color, color.r, color.g, color.b, color.a);
+            gl.Uniform2f(self.solid_prog.u_rect_size, rect.w, rect.h);
+            gl.Uniform1f(self.solid_prog.u_corner_radius, radius);
+            gl.Uniform1f(self.solid_prog.u_squircle_exp, exp);
+            gl.Uniform1f(self.solid_prog.u_opacity, opacity);
+            gl.Uniform1f(self.solid_prog.u_rim_highlight, rim_highlight);
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_surface(
+        &self,
+        gl: &ffi::Gles2,
+        rect: Rect,
+        imported: &ImportedTexture,
+        opaque: bool,
+        src_rect: Option<Rect>,
+        opacity: f32,
+        clip: Option<Squircle>,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let prog = if imported.is_external {
+            match &self.tex_ext_prog {
+                Some(p) => p,
+                None => return,
+            }
+        } else {
+            &self.tex_2d_prog
+        };
+        let target = if imported.is_external {
+            ffi::TEXTURE_EXTERNAL_OES
+        } else {
+            ffi::TEXTURE_2D
+        };
+
+        let tex_w = imported.texture.width().max(1) as f32;
+        let tex_h = imported.texture.height().max(1) as f32;
+        let (u0, v0, du, dv) = match src_rect {
+            Some(sr) if sr.w > 0.0 && sr.h > 0.0 => (
+                (sr.x / tex_w).clamp(0.0, 1.0),
+                (sr.y / tex_h).clamp(0.0, 1.0),
+                (sr.w / tex_w).clamp(0.0, 1.0),
+                (sr.h / tex_h).clamp(0.0, 1.0),
+            ),
+            _ => (0.0, 0.0, 1.0, 1.0),
+        };
+        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+
+        unsafe {
+            gl.UseProgram(prog.id);
+            gl.Uniform4f(prog.u_rect, rect.x, rect.y, rect.w, rect.h);
+            gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(target, imported.texture.tex_id());
+            gl.TexParameteri(target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
+            gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
+            gl.Uniform1i(prog.u_tex, 0);
+            gl.Uniform4f(prog.u_src_uv, u0, v0, du, dv);
+            gl.Uniform1i(
+                prog.u_y_inverted,
+                i32::from(imported.texture.is_y_inverted()),
+            );
+            gl.Uniform1i(prog.u_opaque, i32::from(opaque));
+            gl.Uniform2f(prog.u_rect_size, rect.w, rect.h);
+            gl.Uniform1f(prog.u_corner_radius, radius);
+            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform1f(prog.u_opacity, opacity);
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    /// Snapshot current `scene_fbo` into `backdrop_copy_fbo` and run a multi-level Dual-Kawase
+    /// blur pyramid scaled smoothly by `blur_radius`. Returns the blurred linear texture id.
+    fn snapshot_and_kawase_blur(
+        &self,
+        gl: &ffi::Gles2,
+        blur_radius: f32,
+        out_w: i32,
+        out_h: i32,
+    ) -> GLuint {
+        let scene = self.scene_fbo.as_ref().expect("scene_fbo");
+        let copy = self.backdrop_copy_fbo.as_ref().expect("backdrop_copy_fbo");
+
+        // Copy current scene FBO -> backdrop_copy_fbo so shaders never read/write the same FBO.
+        unsafe {
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, scene.fbo);
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, copy.fbo);
+            gl.BlitFramebuffer(
+                0,
+                0,
+                out_w,
+                out_h,
+                0,
+                0,
+                out_w,
+                out_h,
+                ffi::COLOR_BUFFER_BIT,
+                ffi::NEAREST,
+            );
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene.fbo);
+        }
+
+        if blur_radius <= 0.25 || self.kawase_down_fbos.is_empty() {
+            return copy.tex;
+        }
+
+        // Map blur_radius (px) continuously onto Dual-Kawase pyramid levels + tap offset.
+        let levels = if blur_radius < 4.0 {
+            1
+        } else if blur_radius < 10.0 {
+            2
+        } else if blur_radius < 20.0 {
+            3
+        } else if blur_radius < 36.0 {
+            4
+        } else {
+            MAX_KAWASE_LEVELS
+        }
+        .min(self.kawase_down_fbos.len());
+
+        let base_radius_for_levels = (1u32 << levels) as f32 * 1.5;
+        let offset = (blur_radius / base_radius_for_levels).clamp(0.45, 2.5);
+
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+
+            // Downsample pyramid: copy -> down[0] -> down[1] -> ... -> down[levels - 1].
+            gl.UseProgram(self.kawase_down_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.kawase_down_prog.u_tex, 0);
+            gl.Uniform1f(self.kawase_down_prog.u_offset, offset);
+
+            let mut src_tex = copy.tex;
+            for lvl in 0..levels {
+                let dst = &self.kawase_down_fbos[lvl];
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
+                gl.Viewport(0, 0, dst.width, dst.height);
+                gl.BindTexture(ffi::TEXTURE_2D, src_tex);
+                gl.Uniform2f(
+                    self.kawase_down_prog.u_halfpixel,
+                    0.5 / (dst.width.max(1) as f32),
+                    0.5 / (dst.height.max(1) as f32),
+                );
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                src_tex = dst.tex;
+            }
+
+            // Upsample pyramid back up to half-res (`up[0]`) for smooth, artifact-free frost.
+            gl.UseProgram(self.kawase_up_prog.id);
+            gl.Uniform1i(self.kawase_up_prog.u_tex, 0);
+            gl.Uniform1f(self.kawase_up_prog.u_offset, offset);
+
+            if levels == 1 {
+                let dst = &self.kawase_up_fbos[0];
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
+                gl.Viewport(0, 0, dst.width, dst.height);
+                gl.BindTexture(ffi::TEXTURE_2D, self.kawase_down_fbos[0].tex);
+                gl.Uniform2f(
+                    self.kawase_up_prog.u_halfpixel,
+                    0.5 / (dst.width.max(1) as f32),
+                    0.5 / (dst.height.max(1) as f32),
+                );
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                return dst.tex;
+            }
+
+            let mut cur_tex = self.kawase_down_fbos[levels - 1].tex;
+            for lvl in (0..(levels - 1)).rev() {
+                let dst = &self.kawase_up_fbos[lvl];
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
+                gl.Viewport(0, 0, dst.width, dst.height);
+                gl.BindTexture(ffi::TEXTURE_2D, cur_tex);
+                gl.Uniform2f(
+                    self.kawase_up_prog.u_halfpixel,
+                    0.5 / (dst.width.max(1) as f32),
+                    0.5 / (dst.height.max(1) as f32),
+                );
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                cur_tex = dst.tex;
+            }
+            cur_tex
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_liquid_glass(
+        &self,
+        gl: &ffi::Gles2,
+        origin: Rect,
+        scale: f32,
+        shapes: &[EffectShape],
+        material: &LayerEffects,
+        effective_alpha: f32,
+        backdrop_tex: GLuint,
+        blur_tex: GLuint,
+        surface_tex: Option<&ImportedTexture>,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let count = shapes.len().min(MAX_EFFECT_SHAPES);
+        if count == 0 {
+            return;
+        }
+
+        let mut shape_rects = [0.0f32; MAX_EFFECT_SHAPES * 4];
+        let mut shape_radii = [0.0f32; MAX_EFFECT_SHAPES * 4];
+        let mut shape_feathers = [0.0f32; MAX_EFFECT_SHAPES];
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+
+        for (i, s) in shapes.iter().take(count).enumerate() {
+            let wx = origin.x + s.rect.x * scale;
+            let wy = origin.y + s.rect.y * scale;
+            let ww = s.rect.w * scale;
+            let wh = s.rect.h * scale;
+            shape_rects[i * 4] = wx;
+            shape_rects[i * 4 + 1] = wy;
+            shape_rects[i * 4 + 2] = ww;
+            shape_rects[i * 4 + 3] = wh;
+            shape_radii[i * 4] = s.radii[0] * scale;
+            shape_radii[i * 4 + 1] = s.radii[1] * scale;
+            shape_radii[i * 4 + 2] = s.radii[2] * scale;
+            shape_radii[i * 4 + 3] = s.radii[3] * scale;
+            shape_feathers[i] = s.feather * scale;
+
+            min_x = min_x.min(wx - 2.0);
+            min_y = min_y.min(wy - 2.0);
+            max_x = max_x.max(wx + ww + 2.0);
+            max_y = max_y.max(wy + wh + 2.0);
+        }
+
+        let bounds = Rect::new(
+            min_x.max(0.0),
+            min_y.max(0.0),
+            (max_x.min(out_w as f32) - min_x.max(0.0)).max(0.0),
+            (max_y.min(out_h as f32) - min_y.max(0.0)).max(0.0),
+        );
+        if bounds.w <= 0.0 || bounds.h <= 0.0 {
+            return;
+        }
+
+        let (has_fill_color, fill_rgb) = parse_hex_linear_rgb(&material.fill_color);
+        let p = &self.liquid_glass_prog;
+        let scene_fbo = self.scene_fbo.as_ref().expect("scene_fbo").fbo;
+
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo);
+            gl.Viewport(0, 0, out_w, out_h);
+            gl.Enable(ffi::BLEND);
+            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+            gl.UseProgram(p.id);
+
+            gl.Uniform4f(p.u_rect, bounds.x, bounds.y, bounds.w, bounds.h);
+            gl.Uniform2f(p.u_output_size, out_w as f32, out_h as f32);
+
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, backdrop_tex);
+            gl.Uniform1i(p.u_backdrop_tex, 0);
+
+            gl.ActiveTexture(ffi::TEXTURE1);
+            gl.BindTexture(ffi::TEXTURE_2D, blur_tex);
+            gl.Uniform1i(p.u_blur_tex, 1);
+
+            if let Some(stex) = surface_tex {
+                gl.ActiveTexture(ffi::TEXTURE2);
+                gl.BindTexture(ffi::TEXTURE_2D, stex.texture.tex_id());
+                gl.Uniform1i(p.u_surface_tex, 2);
+                gl.Uniform1i(p.u_has_surface_tex, 1);
+                gl.Uniform1i(
+                    p.u_surface_y_inverted,
+                    i32::from(stex.texture.is_y_inverted()),
+                );
+                gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
+            } else {
+                gl.Uniform1i(p.u_has_surface_tex, 0);
+                gl.Uniform1i(p.u_surface_y_inverted, 0);
+                gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
+            }
+
+            gl.Uniform1i(p.u_shape_count, count as GLint);
+            gl.Uniform4fv(p.u_shape_rects, count as GLsizei, shape_rects.as_ptr());
+            gl.Uniform4fv(p.u_shape_radii, count as GLsizei, shape_radii.as_ptr());
+            gl.Uniform1fv(
+                p.u_shape_feathers,
+                count as GLsizei,
+                shape_feathers.as_ptr(),
+            );
+
+            let surface_kind = match material.surface {
+                GlassSurfaceKind::ConvexSquircle => 0,
+                GlassSurfaceKind::Droplet => 1,
+            };
+            gl.Uniform1i(p.u_surface_kind, surface_kind);
+            gl.Uniform1f(p.u_refraction, material.refraction);
+            gl.Uniform1f(p.u_dispersion, material.dispersion);
+            gl.Uniform1f(p.u_reflection, material.reflection);
+            gl.Uniform1f(p.u_reflect_blur, material.reflect_blur);
+            gl.Uniform1f(p.u_lensing, material.lensing);
+            gl.Uniform1f(p.u_frost, material.frost);
+            gl.Uniform1f(p.u_absorb, material.absorb);
+            gl.Uniform1f(p.u_photochromic, material.photochromic);
+            gl.Uniform1f(p.u_specular, material.specular);
+            gl.Uniform1f(p.u_shine, material.shine);
+            gl.Uniform1f(p.u_contact_angle, material.contact_angle);
+            gl.Uniform1f(p.u_tail, material.tail);
+            gl.Uniform1f(p.u_tail_length, material.tail_length);
+            gl.Uniform1f(p.u_bezel, material.bezel * scale);
+            gl.Uniform1f(p.u_thickness, material.thickness * scale);
+            gl.Uniform1f(p.u_mask_threshold, material.mask_threshold);
+            gl.Uniform3f(p.u_fill_color, fill_rgb[0], fill_rgb[1], fill_rgb[2]);
+            gl.Uniform1f(p.u_fill_alpha, material.fill_alpha);
+            gl.Uniform1i(p.u_has_fill_color, i32::from(has_fill_color));
+            gl.Uniform1f(p.u_effective_alpha, effective_alpha);
+
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
 }
 
-fn rect_to_physical(r: poise_math::Rect) -> Rectangle<i32, Physical> {
-    let (x, y, w, h) = r.to_i32_rounded();
-    Rectangle::new((x, y).into(), (w, h).into())
+impl FboTarget {
+    fn destroy(self, gl: &ffi::Gles2) {
+        unsafe {
+            gl.DeleteFramebuffers(1, &self.fbo);
+            gl.DeleteTextures(1, &self.tex);
+        }
+    }
 }
 
-fn linear_to_color32f(c: LinearRgba, opacity: f32) -> Color32F {
-    let s = c.to_srgba();
-    let a = (s.a * opacity).clamp(0.0, 1.0);
-    Color32F::new(s.r * a, s.g * a, s.b * a, a)
+fn create_fbo(
+    gl: &ffi::Gles2,
+    width: i32,
+    height: i32,
+    prefer_f16: bool,
+) -> Result<FboTarget, RenderError> {
+    let attempts: &[(GLenum, GLenum, bool)] = if prefer_f16 {
+        &[
+            (ffi::RGBA16F, ffi::HALF_FLOAT, true),
+            (ffi::RGBA8, ffi::UNSIGNED_BYTE, false),
+        ]
+    } else {
+        &[(ffi::RGBA8, ffi::UNSIGNED_BYTE, false)]
+    };
+
+    for &(internal_fmt, pixel_type, is_f16) in attempts {
+        let mut fbo = 0;
+        let mut tex = 0;
+        let status = unsafe {
+            gl.GetError();
+            gl.GenTextures(1, &mut tex);
+            gl.BindTexture(ffi::TEXTURE_2D, tex);
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_MIN_FILTER,
+                ffi::LINEAR as GLint,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_MAG_FILTER,
+                ffi::LINEAR as GLint,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_WRAP_S,
+                ffi::CLAMP_TO_EDGE as GLint,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_WRAP_T,
+                ffi::CLAMP_TO_EDGE as GLint,
+            );
+            gl.TexImage2D(
+                ffi::TEXTURE_2D,
+                0,
+                internal_fmt as GLint,
+                width,
+                height,
+                0,
+                ffi::RGBA,
+                pixel_type,
+                ptr::null(),
+            );
+            gl.GenFramebuffers(1, &mut fbo);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+            gl.FramebufferTexture2D(
+                ffi::FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                tex,
+                0,
+            );
+            let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            status
+        };
+        if status == ffi::FRAMEBUFFER_COMPLETE {
+            return Ok(FboTarget {
+                fbo,
+                tex,
+                width,
+                height,
+                is_f16,
+            });
+        }
+        if is_f16 {
+            warn!(
+                status = format_args!("{status:#x}"),
+                "RGBA16F FBO incomplete; falling back to RGBA8"
+            );
+        }
+        unsafe {
+            gl.DeleteFramebuffers(1, &fbo);
+            gl.DeleteTextures(1, &tex);
+        }
+    }
+
+    Err(RenderError::Backend(format!(
+        "failed to create complete FBO ({width}x{height})"
+    )))
+}
+
+fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceTexProgram {
+    SurfaceTexProgram {
+        id,
+        u_rect: uniform_loc(gl, id, "u_rect"),
+        u_output_size: uniform_loc(gl, id, "u_output_size"),
+        u_tex: uniform_loc(gl, id, "u_tex"),
+        u_src_uv: uniform_loc(gl, id, "u_src_uv"),
+        u_y_inverted: uniform_loc(gl, id, "u_y_inverted"),
+        u_opaque: uniform_loc(gl, id, "u_opaque"),
+        u_rect_size: uniform_loc(gl, id, "u_rect_size"),
+        u_corner_radius: uniform_loc(gl, id, "u_corner_radius"),
+        u_squircle_exp: uniform_loc(gl, id, "u_squircle_exp"),
+        u_opacity: uniform_loc(gl, id, "u_opacity"),
+    }
+}
+
+fn compile_shader(gl: &ffi::Gles2, stage: GLenum, src: &str) -> Result<GLuint, RenderError> {
+    let c_src = CString::new(src).map_err(|_| RenderError::Backend("nul in shader".into()))?;
+    unsafe {
+        let shader = gl.CreateShader(stage);
+        let ptr = c_src.as_ptr();
+        gl.ShaderSource(shader, 1, &ptr, ptr::null());
+        gl.CompileShader(shader);
+        let mut ok: GLint = 0;
+        gl.GetShaderiv(shader, ffi::COMPILE_STATUS, &mut ok);
+        if ok == 0 {
+            let mut len: GLint = 0;
+            gl.GetShaderiv(shader, ffi::INFO_LOG_LENGTH, &mut len);
+            let mut buf = vec![0u8; (len.max(1)) as usize];
+            gl.GetShaderInfoLog(shader, len, ptr::null_mut(), buf.as_mut_ptr().cast());
+            gl.DeleteShader(shader);
+            let log = String::from_utf8_lossy(&buf);
+            return Err(RenderError::Backend(format!(
+                "GLSL compile failed: {}",
+                log.trim_end_matches('\0')
+            )));
+        }
+        Ok(shader)
+    }
+}
+
+fn link_program(gl: &ffi::Gles2, vert_src: &str, frag_src: &str) -> Result<GLuint, RenderError> {
+    let vs = compile_shader(gl, ffi::VERTEX_SHADER, vert_src)?;
+    let fs = match compile_shader(gl, ffi::FRAGMENT_SHADER, frag_src) {
+        Ok(s) => s,
+        Err(err) => {
+            unsafe { gl.DeleteShader(vs) };
+            return Err(err);
+        }
+    };
+    unsafe {
+        let prog = gl.CreateProgram();
+        gl.AttachShader(prog, vs);
+        gl.AttachShader(prog, fs);
+        gl.LinkProgram(prog);
+        gl.DeleteShader(vs);
+        gl.DeleteShader(fs);
+        let mut ok: GLint = 0;
+        gl.GetProgramiv(prog, ffi::LINK_STATUS, &mut ok);
+        if ok == 0 {
+            let mut len: GLint = 0;
+            gl.GetProgramiv(prog, ffi::INFO_LOG_LENGTH, &mut len);
+            let mut buf = vec![0u8; (len.max(1)) as usize];
+            gl.GetProgramInfoLog(prog, len, ptr::null_mut(), buf.as_mut_ptr().cast());
+            gl.DeleteProgram(prog);
+            let log = String::from_utf8_lossy(&buf);
+            return Err(RenderError::Backend(format!(
+                "GLSL link failed: {}",
+                log.trim_end_matches('\0')
+            )));
+        }
+        Ok(prog)
+    }
+}
+
+fn uniform_loc(gl: &ffi::Gles2, prog: GLuint, name: &str) -> GLint {
+    let cname = CString::new(name).expect("valid uniform name");
+    unsafe { gl.GetUniformLocation(prog, cname.as_ptr()) }
+}
+
+fn parse_hex_linear_rgb(spec: &str) -> (bool, [f32; 3]) {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return (false, [0.0; 3]);
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 {
+        return (false, [0.0; 3]);
+    }
+    let (Ok(r), Ok(g), Ok(b)) = (
+        u8::from_str_radix(&hex[0..2], 16),
+        u8::from_str_radix(&hex[2..4], 16),
+        u8::from_str_radix(&hex[4..6], 16),
+    ) else {
+        return (false, [0.0; 3]);
+    };
+    let lin = Srgba::from_u8(r, g, b, 255).to_linear();
+    (true, [lin.r, lin.g, lin.b])
+}
+
+struct SavedGlState {
+    framebuffer: GLint,
+    program: GLint,
+    vao: GLint,
+    active_tex: GLint,
+    viewport: [GLint; 4],
+    blend_enabled: bool,
+    scissor_enabled: bool,
+    blend_src_rgb: GLint,
+    blend_dst_rgb: GLint,
+    blend_src_alpha: GLint,
+    blend_dst_alpha: GLint,
+}
+
+impl SavedGlState {
+    unsafe fn capture(gl: &ffi::Gles2) -> Self {
+        let mut framebuffer = 0;
+        let mut program = 0;
+        let mut vao = 0;
+        let mut active_tex = 0;
+        let mut viewport = [0; 4];
+        let mut blend_src_rgb = 0;
+        let mut blend_dst_rgb = 0;
+        let mut blend_src_alpha = 0;
+        let mut blend_dst_alpha = 0;
+        unsafe {
+            gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut framebuffer);
+            gl.GetIntegerv(ffi::CURRENT_PROGRAM, &mut program);
+            gl.GetIntegerv(ffi::VERTEX_ARRAY_BINDING, &mut vao);
+            gl.GetIntegerv(ffi::ACTIVE_TEXTURE, &mut active_tex);
+            gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+            gl.GetIntegerv(ffi::BLEND_SRC_RGB, &mut blend_src_rgb);
+            gl.GetIntegerv(ffi::BLEND_DST_RGB, &mut blend_dst_rgb);
+            gl.GetIntegerv(ffi::BLEND_SRC_ALPHA, &mut blend_src_alpha);
+            gl.GetIntegerv(ffi::BLEND_DST_ALPHA, &mut blend_dst_alpha);
+            let blend_enabled = gl.IsEnabled(ffi::BLEND) != 0;
+            let scissor_enabled = gl.IsEnabled(ffi::SCISSOR_TEST) != 0;
+            Self {
+                framebuffer,
+                program,
+                vao,
+                active_tex,
+                viewport,
+                blend_enabled,
+                scissor_enabled,
+                blend_src_rgb,
+                blend_dst_rgb,
+                blend_src_alpha,
+                blend_dst_alpha,
+            }
+        }
+    }
+
+    unsafe fn restore(&self, gl: &ffi::Gles2) {
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, self.framebuffer as GLuint);
+            gl.Viewport(
+                self.viewport[0],
+                self.viewport[1],
+                self.viewport[2],
+                self.viewport[3],
+            );
+            gl.UseProgram(self.program as GLuint);
+            gl.BindVertexArray(self.vao as GLuint);
+            gl.ActiveTexture(self.active_tex as GLenum);
+            if self.blend_enabled {
+                gl.Enable(ffi::BLEND);
+            } else {
+                gl.Disable(ffi::BLEND);
+            }
+            if self.scissor_enabled {
+                gl.Enable(ffi::SCISSOR_TEST);
+            } else {
+                gl.Disable(ffi::SCISSOR_TEST);
+            }
+            gl.BlendFuncSeparate(
+                self.blend_src_rgb as GLenum,
+                self.blend_dst_rgb as GLenum,
+                self.blend_src_alpha as GLenum,
+                self.blend_dst_alpha as GLenum,
+            );
+        }
+    }
 }
