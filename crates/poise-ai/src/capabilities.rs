@@ -26,6 +26,19 @@ impl Capability {
             Self::InjectInput => "inject_input",
         }
     }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read_tree" | "read-tree" => Some(Self::ReadTree),
+            "capture_window" | "capture-window" => Some(Self::CaptureWindow),
+            "arrange_windows" | "arrange-windows" => Some(Self::ArrangeWindows),
+            "spawn" => Some(Self::Spawn),
+            "annotate" => Some(Self::Annotate),
+            "inject_input" | "inject-input" => Some(Self::InjectInput),
+            _ => None,
+        }
+    }
 }
 
 /// Explicit per-session capability grant mask with optional workspace sandbox scoping.
@@ -55,6 +68,10 @@ pub struct AgentCapabilities {
     /// workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_workspaces: Option<Vec<String>>,
+    /// Capabilities that are granted only with compositor-native human-in-the-loop approval.
+    /// Defaults to empty for 100% backward compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require_approval_for: Vec<Capability>,
 }
 
 impl Default for AgentCapabilities {
@@ -76,6 +93,7 @@ impl AgentCapabilities {
             annotate: true,
             inject_input: true,
             allowed_workspaces: None,
+            require_approval_for: Vec::new(),
         }
     }
 
@@ -92,6 +110,7 @@ impl AgentCapabilities {
             annotate: true,
             inject_input: false,
             allowed_workspaces: None,
+            require_approval_for: Vec::new(),
         }
     }
 
@@ -106,6 +125,7 @@ impl AgentCapabilities {
             annotate: false,
             inject_input: false,
             allowed_workspaces: None,
+            require_approval_for: Vec::new(),
         }
     }
 
@@ -120,6 +140,7 @@ impl AgentCapabilities {
             annotate: false,
             inject_input: false,
             allowed_workspaces: None,
+            require_approval_for: Vec::new(),
         }
     }
 
@@ -135,6 +156,23 @@ impl AgentCapabilities {
     pub fn with_allowed_workspaces(mut self, workspaces: Vec<String>) -> Self {
         self.allowed_workspaces = Some(workspaces);
         self
+    }
+
+    /// Require human-in-the-loop approval before executing RPCs needing any of `caps`.
+    #[must_use]
+    pub fn with_require_approval_for(mut self, caps: Vec<Capability>) -> Self {
+        for cap in caps {
+            if !self.require_approval_for.contains(&cap) {
+                self.require_approval_for.push(cap);
+            }
+        }
+        self
+    }
+
+    /// Whether executing an action requiring `cap` must pause in the approval queue.
+    #[must_use]
+    pub fn requires_approval(&self, cap: Capability) -> bool {
+        self.require_approval_for.contains(&cap)
     }
 
     #[must_use]
@@ -186,6 +224,12 @@ impl AgentCapabilities {
                     .collect(),
             ),
         };
+        let mut require_approval_for = self.require_approval_for.clone();
+        for cap in requested.require_approval_for {
+            if !require_approval_for.contains(&cap) {
+                require_approval_for.push(cap);
+            }
+        }
         Self {
             read_tree: self.read_tree && requested.read_tree,
             capture_window: self.capture_window && requested.capture_window,
@@ -194,6 +238,7 @@ impl AgentCapabilities {
             annotate: self.annotate && requested.annotate,
             inject_input: self.inject_input && requested.inject_input,
             allowed_workspaces,
+            require_approval_for,
         }
     }
 

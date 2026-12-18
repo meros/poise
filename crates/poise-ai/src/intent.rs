@@ -153,6 +153,29 @@ pub enum IntentAction {
     },
     /// Stop the currently active guided walkthrough (`ai.stop_walkthrough`).
     StopWalkthrough,
+    /// Enable or disable Human-Priority Focus Guard (`ai.set_focus_guard`).
+    SetFocusGuard {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cooldown_ms: Option<u64>,
+    },
+    /// List human-in-the-loop approval requests (`ai.list_approvals`).
+    ListApprovals {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
+    /// Approve a pending human-in-the-loop request (`ai.approve_request`).
+    ApproveRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Reject a pending human-in-the-loop request (`ai.reject_request`).
+    RejectRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 impl IntentAction {
@@ -269,6 +292,11 @@ pub fn compile_intent_with_profiles(
 
     // 4b. Spotlight dimming, spatial callouts & walkthrough stop
     if let Some(res) = try_compile_overlays_and_spotlight(&raw_tokens, &lref, snapshot)? {
+        return Ok(res);
+    }
+
+    // 4c. Human-Priority Focus Guard & Approval Queue intents
+    if let Some(res) = try_compile_approvals_and_focus_guard(&raw_tokens, &lref)? {
         return Ok(res);
     }
 
@@ -888,6 +916,164 @@ fn try_compile_modes_and_capture(
 // ---------------------------------------------------------------------------
 // 4b. Spotlight Focus Dimming, Spatial Callouts & Walkthrough Controls
 // ---------------------------------------------------------------------------
+
+fn parse_duration_ms(raw: &str) -> Option<u64> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some(ms) = lower.strip_suffix("ms") {
+        return ms.parse::<u64>().ok();
+    }
+    if let Some(secs) = lower.strip_suffix('s') {
+        return secs.parse::<u64>().ok().map(|s| s.saturating_mul(1_000));
+    }
+    lower.parse::<u64>().ok()
+}
+
+fn try_compile_approvals_and_focus_guard(
+    raw: &[String],
+    lower: &[&str],
+) -> Result<Option<CompiledIntent>, IntentCompileError> {
+    // Enable Focus Guard:
+    // "enable focus guard", "enable focus guard 3000ms", "focus guard on", "turn on focus guard"
+    match lower {
+        ["enable" | "start" | "activate", "focus", "guard"]
+        | ["focus", "guard", "on" | "enable" | "enabled"]
+        | ["turn", "on", "focus", "guard"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "Enable Human-Priority Focus Guard".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::SetFocusGuard {
+                    enabled: true,
+                    cooldown_ms: None,
+                },
+            }));
+        }
+        ["enable" | "start" | "activate", "focus", "guard", dur]
+        | ["focus", "guard", "on" | "enable", dur] => {
+            if let Some(ms) = parse_duration_ms(dur) {
+                return Ok(Some(CompiledIntent {
+                    summary: format!("Enable Human-Priority Focus Guard ({ms}ms cooldown)"),
+                    confidence: 1.0,
+                    matched_windows: Vec::new(),
+                    plan: IntentAction::SetFocusGuard {
+                        enabled: true,
+                        cooldown_ms: Some(ms),
+                    },
+                }));
+            }
+        }
+        ["disable" | "stop" | "deactivate", "focus", "guard"]
+        | ["focus", "guard", "off" | "disable" | "disabled"]
+        | ["turn", "off", "focus", "guard"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "Disable Human-Priority Focus Guard".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::SetFocusGuard {
+                    enabled: false,
+                    cooldown_ms: None,
+                },
+            }));
+        }
+        ["list" | "show", "approvals"] | ["approvals"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "List human-in-the-loop approval requests".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ListApprovals { status: None },
+            }));
+        }
+        ["pending", "approvals"]
+        | ["list" | "show", "pending", "approvals"]
+        | ["list" | "show", "approvals", "pending"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "List pending approval requests".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ListApprovals {
+                    status: Some("pending".to_string()),
+                },
+            }));
+        }
+        ["approve"]
+        | ["approve", "pending" | "latest" | "next" | "request"]
+        | ["approve", "pending" | "latest", "request"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "Approve latest pending request".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ApproveRequest { id: None },
+            }));
+        }
+        ["approve", _] => {
+            let req_id = raw[1].clone();
+            return Ok(Some(CompiledIntent {
+                summary: format!("Approve request `{req_id}`"),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ApproveRequest { id: Some(req_id) },
+            }));
+        }
+        ["approve", "request", _] => {
+            let req_id = raw[2].clone();
+            return Ok(Some(CompiledIntent {
+                summary: format!("Approve request `{req_id}`"),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::ApproveRequest { id: Some(req_id) },
+            }));
+        }
+        ["reject" | "deny"]
+        | ["reject" | "deny", "pending" | "latest" | "next" | "request"]
+        | ["reject" | "deny", "pending" | "latest", "request"] => {
+            return Ok(Some(CompiledIntent {
+                summary: "Reject latest pending request".to_string(),
+                confidence: 1.0,
+                matched_windows: Vec::new(),
+                plan: IntentAction::RejectRequest {
+                    id: None,
+                    reason: None,
+                },
+            }));
+        }
+        _ => {}
+    }
+
+    if matches!(lower.first().copied(), Some("reject" | "deny")) && raw.len() >= 2 {
+        let (target_id, reason_start) = if matches!(lower[1], "pending" | "latest" | "next") {
+            let start = if lower.get(2).copied() == Some("request") {
+                3
+            } else {
+                2
+            };
+            (None, start)
+        } else if lower[1] == "request" && raw.len() >= 3 {
+            (Some(raw[2].clone()), 3)
+        } else {
+            (Some(raw[1].clone()), 2)
+        };
+        let reason = if raw.len() > reason_start {
+            Some(raw[reason_start..].join(" "))
+        } else {
+            None
+        };
+        let summary = match &target_id {
+            Some(id) => format!("Reject request `{id}`"),
+            None => "Reject latest pending request".to_string(),
+        };
+        return Ok(Some(CompiledIntent {
+            summary,
+            confidence: 1.0,
+            matched_windows: Vec::new(),
+            plan: IntentAction::RejectRequest {
+                id: target_id,
+                reason,
+            },
+        }));
+    }
+
+    Ok(None)
+}
 
 fn try_compile_overlays_and_spotlight(
     raw: &[String],
@@ -1866,6 +2052,8 @@ mod tests {
             inner_gap: 8.0,
             outer_gap: 8.0,
             history: HistorySummary::default(),
+            focus_guard: poise_wm::FocusGuardStatus::default(),
+            pending_approvals: 0,
         }
     }
 
@@ -2105,6 +2293,70 @@ mod tests {
         assert_eq!(
             compile_intent("stop walkthrough", &snap).unwrap().plan,
             IntentAction::StopWalkthrough
+        );
+    }
+
+    #[test]
+    fn compiles_focus_guard_and_approval_queue_intents() {
+        let snap = sample_snapshot();
+        assert_eq!(
+            compile_intent("enable focus guard", &snap).unwrap().plan,
+            IntentAction::SetFocusGuard {
+                enabled: true,
+                cooldown_ms: None,
+            }
+        );
+        assert_eq!(
+            compile_intent("enable focus guard 3500ms", &snap)
+                .unwrap()
+                .plan,
+            IntentAction::SetFocusGuard {
+                enabled: true,
+                cooldown_ms: Some(3_500),
+            }
+        );
+        assert_eq!(
+            compile_intent("disable focus guard", &snap).unwrap().plan,
+            IntentAction::SetFocusGuard {
+                enabled: false,
+                cooldown_ms: None,
+            }
+        );
+        assert_eq!(
+            compile_intent("list approvals", &snap).unwrap().plan,
+            IntentAction::ListApprovals { status: None }
+        );
+        assert_eq!(
+            compile_intent("pending approvals", &snap).unwrap().plan,
+            IntentAction::ListApprovals {
+                status: Some("pending".to_string()),
+            }
+        );
+        assert_eq!(
+            compile_intent("approve pending", &snap).unwrap().plan,
+            IntentAction::ApproveRequest { id: None }
+        );
+        assert_eq!(
+            compile_intent("approve apr-7", &snap).unwrap().plan,
+            IntentAction::ApproveRequest {
+                id: Some("apr-7".to_string()),
+            }
+        );
+        assert_eq!(
+            compile_intent("reject pending", &snap).unwrap().plan,
+            IntentAction::RejectRequest {
+                id: None,
+                reason: None,
+            }
+        );
+        assert_eq!(
+            compile_intent("reject apr-7 unsafe click", &snap)
+                .unwrap()
+                .plan,
+            IntentAction::RejectRequest {
+                id: Some("apr-7".to_string()),
+                reason: Some("unsafe click".to_string()),
+            }
         );
     }
 

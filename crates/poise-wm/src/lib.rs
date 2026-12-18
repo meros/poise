@@ -3,6 +3,7 @@
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
 pub mod command;
+pub mod focus_guard;
 pub mod glass;
 pub mod history;
 pub mod id;
@@ -18,6 +19,9 @@ pub mod tree;
 pub use command::{
     Direction, OutputPowerAction, ParseCommandError, SplitOrientation, WindowCriteria, WmCommand,
     parse_sway_commands, parse_workspace_num,
+};
+pub use focus_guard::{
+    DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
 };
 pub use glass::{GlassSurfaceKind, LayerEffects};
 pub use history::{

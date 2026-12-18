@@ -1,4 +1,4 @@
-use poise_wm::{Direction, LayoutMode, SplitOrientation, WmCommand};
+use poise_wm::{Direction, LayoutMode, SplitOrientation, WindowId, WmCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::mode::AgentPeekStyle;
@@ -66,6 +66,16 @@ pub enum InputAction {
     /// Commit a natural-language intent typed or selected inside [`crate::mode::CommandPaletteMode`].
     SubmitPaletteIntent {
         query: String,
+    },
+    /// Approve a pending human-in-the-loop agent request from [`crate::mode::AgentHudMode`] (`a`).
+    ApprovePendingRequest {
+        workspace: Option<String>,
+        window: Option<WindowId>,
+    },
+    /// Reject a pending human-in-the-loop agent request from [`crate::mode::AgentHudMode`] (`x`).
+    RejectPendingRequest {
+        workspace: Option<String>,
+        window: Option<WindowId>,
     },
     ToggleClonePreview,
     PeekWorkspace {

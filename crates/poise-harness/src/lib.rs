@@ -1984,14 +1984,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
@@ -2592,7 +2592,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
 
         // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -3062,14 +3062,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         // Verify poise_solve_layout preview returned active LayoutPreviewMode result.
@@ -3521,7 +3521,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(mcp_responses[2].result.as_ref().unwrap()["isError"], false);
         assert_eq!(mcp_responses[3].result.as_ref().unwrap()["isError"], false);
@@ -3892,14 +3892,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         let prof_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4254,14 +4254,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         let rules_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4644,14 +4644,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         let tl_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4944,7 +4944,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
 
         let dry_intent_text = mcp_responses[2].result.as_ref().unwrap()["content"][0]["text"]
@@ -5395,14 +5395,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
 
         let ov_res = &mcp_responses[5].result.as_ref().unwrap()["contents"][0];
@@ -5448,5 +5448,458 @@ mod tests {
         drop(c_sandbox);
         drop(c_browser);
         drop(c_term);
+    }
+
+    #[test]
+    fn tier3_v05_m3_approval_queue_and_focus_guard() {
+        use std::io::Cursor;
+
+        use poise_ai::{
+            AgentCapabilities, AiClientError, ApprovalListResult, ApprovalQueuedResult,
+            ApprovalStatus, AuditOutcome, AuditQueryParams, BTN_LEFT, Capability,
+            CompileIntentParams, ERR_PERMISSION_DENIED, EventTopic, FocusGuardStatus,
+            JsonRpcResponse, McpServer, PaneConstraint, PaneRole, RESOURCE_DESKTOP_APPROVALS,
+            SocketMcpBridge, SolveLayoutParams, WindowId,
+        };
+        use serde_json::json;
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // 1. Boot two real Human Wayland clients on Workspace 1 and one Agent Wayland client on
+        //    offscreen `WorkspaceKind::Agent` ("agent:runner").
+        let mut human_editor = WaylandTestClient::connect(&comp.wayland_socket);
+        human_editor.open_toplevel("main.rs - Helix", "human.helix");
+        assert_eq!(
+            human_editor.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut human_term = WaylandTestClient::connect(&comp.wayland_socket);
+        human_term.open_toplevel("shell", "human.foot");
+        human_editor.pump(Duration::from_millis(60));
+        human_term.pump(Duration::from_millis(60));
+
+        let mut admin = comp.ai();
+        let snap0 = admin.get_desktop().expect("initial desktop snapshot");
+        assert!(!snap0.focus_guard.enabled);
+        assert_eq!(snap0.pending_approvals, 0);
+
+        let human_editor_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "human.helix")
+            .expect("human editor window")
+            .id;
+        let human_term_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "human.foot")
+            .expect("human terminal window")
+            .id;
+
+        admin
+            .create_agent_workspace("agent:runner", "runner", 1024.0, 768.0)
+            .expect("create agent:runner");
+
+        let mut agent_client = WaylandTestClient::connect(&comp.wayland_socket);
+        assert!(
+            agent_client.state.pointer.is_some(),
+            "agent wl_pointer bound"
+        );
+        agent_client.open_toplevel("agent-browser", "agent.browser");
+
+        let snap1 = admin.get_desktop().expect("snapshot with agent client");
+        let agent_win = snap1
+            .windows
+            .iter()
+            .find(|w| w.app_id == "agent.browser")
+            .expect("agent window")
+            .id;
+
+        admin
+            .move_window_to_workspace(agent_win, "agent:runner")
+            .expect("move agent_win to agent:runner");
+        admin
+            .focus_window(human_editor_win)
+            .expect("focus human editor");
+
+        human_editor.pump(Duration::from_millis(50));
+        human_term.pump(Duration::from_millis(50));
+        agent_client.pump(Duration::from_millis(50));
+        human_editor.clear_input_events();
+        human_term.clear_input_events();
+        agent_client.clear_input_events();
+
+        // Subscribe a watcher connection to `approval` events.
+        let mut watcher = comp.ai();
+        let sub = watcher
+            .subscribe(&["approval"])
+            .expect("subscribe approval topic");
+        assert_eq!(sub.topics, vec![EventTopic::Approval]);
+
+        // 2. Mint scoped token with `inject_input: true` + `require_approval_for: ["inject_input"]`
+        //    restricted to `agent:runner`.
+        let tok = admin
+            .mint_token(
+                "runner",
+                Some(
+                    AgentCapabilities::scoped_default()
+                        .with_inject_input(true)
+                        .with_require_approval_for(vec![Capability::InjectInput]),
+                ),
+                Some(vec!["agent:runner".to_string()]),
+                Some(60_000),
+            )
+            .expect("mint approval-gated token");
+        assert_eq!(
+            tok.capabilities.require_approval_for,
+            vec![Capability::InjectInput]
+        );
+
+        let mut runner_ai = comp.ai();
+        runner_ai
+            .authenticate(&tok.token)
+            .expect("authenticate runner");
+
+        // 3. Runner calls `ai.click_window` -> queued as `Pending`, lights up `NeedsApproval`,
+        //    emits `approval.requested`, and delivers ZERO pointer events while pending!
+        let click_val = runner_ai
+            .call_raw(
+                "ai.click_window",
+                json!({
+                    "window_id": agent_win,
+                    "x": 144.0,
+                    "y": 96.0,
+                    "button": "left",
+                    "action": "click",
+                }),
+            )
+            .expect("gated click_window returns queued");
+        let queued: ApprovalQueuedResult =
+            serde_json::from_value(click_val).expect("parse ApprovalQueuedResult");
+        assert!(queued.queued);
+        assert_eq!(queued.status, "pending");
+
+        let pending_snap = admin.get_desktop().expect("snapshot while pending");
+        assert_eq!(pending_snap.pending_approvals, 1);
+        let agent_sem = pending_snap
+            .windows
+            .iter()
+            .find(|w| w.id == agent_win)
+            .expect("agent semantic window");
+        assert_eq!(
+            agent_sem.annotations.status.as_deref(),
+            Some("needs_approval"),
+            "pending approval must activate warm amber NeedsApproval halo"
+        );
+
+        let req_ev = watcher.next_event().expect("approval.requested event");
+        assert_eq!(req_ev.topic, EventTopic::Approval);
+        assert_eq!(req_ev.kind, "approval.requested");
+        assert_eq!(req_ev.payload["approval_id"], queued.approval_id);
+
+        // ZERO pointer events delivered to the Wayland client while pending!
+        agent_client.pump(Duration::from_millis(60));
+        assert!(
+            agent_client.state.pointer_events.is_empty(),
+            "expected ZERO pointer events while pending, got {:?}",
+            agent_client.state.pointer_events
+        );
+
+        // Non-admin agent MUST NOT be able to self-approve!
+        match runner_ai.approve_request(&queued.approval_id) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected ERR_PERMISSION_DENIED for self-approval, got {other:?}"),
+        }
+
+        // 4. Admin approves via `ai.approve_request` -> delivers EXACT pointer click to Wayland
+        //    client, clears `NeedsApproval` tag, emits `approval.resolved`, and never touches human!
+        let approved = admin
+            .approve_request(&queued.approval_id)
+            .expect("approve queued click");
+        assert_eq!(approved.status, ApprovalStatus::Approved);
+        assert!(approved.execution_result.is_some());
+
+        agent_client.pump(Duration::from_millis(60));
+        human_editor.pump(Duration::from_millis(60));
+        assert!(
+            agent_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Enter { x: 144.0, y: 96.0 }),
+            "expected approved pointer enter at (144, 96), got {:?}",
+            agent_client.state.pointer_events
+        );
+        assert!(
+            agent_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Button {
+                    button: BTN_LEFT,
+                    pressed: true,
+                }),
+            "expected approved BTN_LEFT press"
+        );
+        assert!(
+            agent_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Button {
+                    button: BTN_LEFT,
+                    pressed: false,
+                }),
+            "expected approved BTN_LEFT release"
+        );
+        assert!(
+            human_editor.state.pointer_events.is_empty(),
+            "human client must receive zero synthetic pointer events"
+        );
+
+        let after_app_snap = admin.get_desktop().expect("snapshot after approval");
+        assert_eq!(after_app_snap.pending_approvals, 0);
+        assert_eq!(
+            after_app_snap
+                .windows
+                .iter()
+                .find(|w| w.id == agent_win)
+                .unwrap()
+                .annotations
+                .status,
+            None,
+            "temporary NeedsApproval tag must clear after approval"
+        );
+
+        let res_ev = watcher.next_event().expect("approval.resolved event");
+        assert_eq!(res_ev.topic, EventTopic::Approval);
+        assert_eq!(res_ev.kind, "approval.resolved");
+        assert_eq!(res_ev.payload["status"], "approved");
+
+        // 5. Queue a second click and reject it via `ai.reject_request` -> ZERO side effects,
+        //    tag cleared, `Denied` logged in `AuditJournal`!
+        agent_client.clear_input_events();
+        let click2_val = runner_ai
+            .call_raw(
+                "ai.click_window",
+                json!({
+                    "window_id": agent_win,
+                    "x": 200.0,
+                    "y": 150.0,
+                }),
+            )
+            .expect("second gated click");
+        let queued2: ApprovalQueuedResult = serde_json::from_value(click2_val).unwrap();
+        let _ = watcher.next_event().expect("second approval.requested");
+
+        let rejected = admin
+            .reject_request(&queued2.approval_id, Some("human declined click"))
+            .expect("reject queued click");
+        assert_eq!(rejected.status, ApprovalStatus::Rejected);
+        assert!(rejected.execution_result.is_none());
+
+        agent_client.pump(Duration::from_millis(60));
+        assert!(
+            agent_client.state.pointer_events.is_empty(),
+            "rejected click must deliver ZERO pointer events"
+        );
+        let rej_ev = watcher.next_event().expect("rejected approval.resolved");
+        assert_eq!(rej_ev.kind, "approval.resolved");
+        assert_eq!(rej_ev.payload["status"], "rejected");
+
+        let denied_audit = admin
+            .audit_log(&AuditQueryParams {
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQueryParams::default()
+            })
+            .expect("query denied audit log");
+        assert!(
+            denied_audit
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "runner" && e.method == "ai.click_window"),
+            "rejected approval must record Denied in AuditJournal: {:?}",
+            denied_audit.entries
+        );
+
+        // 6. Human-Priority Focus Guard via natural-language intent `"enable focus guard"`,
+        //    real human click cooldown protection, and offscreen agent freedom!
+        let enable_fg = admin
+            .compile_intent(&CompileIntentParams {
+                text: "enable focus guard 5000ms".into(),
+                dry_run: false,
+                preview: false,
+                execute: Some(true),
+            })
+            .expect("intent enable focus guard");
+        assert!(enable_fg.executed);
+
+        let fg_snap = admin.get_desktop().expect("snapshot with focus guard");
+        assert!(fg_snap.focus_guard.enabled);
+        assert_eq!(fg_snap.focus_guard.cooldown_ms, 5_000);
+        let orig_editor_rect = fg_snap
+            .windows
+            .iter()
+            .find(|w| w.id == human_editor_win)
+            .unwrap()
+            .rect;
+
+        // Trigger real human pointer activity on Workspace 1 (records human input timestamp).
+        let _ = comp.run_command("poise_click 100 100");
+        let fg_status: FocusGuardStatus = admin.get_focus_guard().expect("get_focus_guard");
+        assert!(fg_status.enabled);
+        assert!(
+            fg_status.in_cooldown,
+            "human click should activate Focus Guard cooldown: {fg_status:?}"
+        );
+
+        // Attempting to rearrange the human's focused window during cooldown MUST BE BLOCKED!
+        let blocked = admin.solve_layout(&SolveLayoutParams {
+            workspace: Some("1".into()),
+            constraints: vec![
+                PaneConstraint {
+                    weight: 3.0,
+                    ..PaneConstraint::new(WindowId(human_editor_win), PaneRole::Primary)
+                },
+                PaneConstraint {
+                    weight: 1.0,
+                    ..PaneConstraint::new(WindowId(human_term_win), PaneRole::Secondary)
+                },
+            ],
+            ..SolveLayoutParams::default()
+        });
+        match blocked {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected Focus Guard to block human rearrangement, got {other:?}"),
+        }
+        let post_block_snap = admin.get_desktop().expect("snapshot after blocked solve");
+        assert_eq!(
+            post_block_snap
+                .windows
+                .iter()
+                .find(|w| w.id == human_editor_win)
+                .unwrap()
+                .rect,
+            orig_editor_rect,
+            "Focus Guard must keep human editor geometry 100% untouched"
+        );
+
+        // Offscreen agent workspace rearrangement is STILL ALLOWED while human types!
+        let agent_solve = runner_ai
+            .solve_layout(&SolveLayoutParams {
+                workspace: Some("agent:runner".into()),
+                constraints: vec![PaneConstraint::new(WindowId(agent_win), PaneRole::Primary)],
+                ..SolveLayoutParams::default()
+            })
+            .expect("offscreen agent solve allowed during human cooldown");
+        assert_eq!(agent_solve.workspace, "agent:runner");
+
+        // 7. Queue a third click, inspect via MCP `poise://desktop/approvals` + tools, and
+        //    resolve via natural-language intent `"approve pending"`!
+        agent_client.clear_input_events();
+        let click3_val = runner_ai
+            .call_raw(
+                "ai.click_window",
+                json!({
+                    "window_id": agent_win,
+                    "x": 75.0,
+                    "y": 50.0,
+                }),
+            )
+            .expect("third gated click");
+        let queued3: ApprovalQueuedResult = serde_json::from_value(click3_val).unwrap();
+
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{{"uri":"{approvals_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_list_approvals","arguments":{{"status":"pending"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"poise_set_focus_guard","arguments":{{"enabled":true,"cooldown_ms":3000}}}}}}"#,
+                "\n",
+            ),
+            approvals_uri = RESOURCE_DESKTOP_APPROVALS,
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 6);
+        assert!(
+            mcp_responses.iter().all(|r| r.error.is_none()),
+            "unexpected MCP error: {mcp_responses:?}"
+        );
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            57
+        );
+        assert_eq!(
+            mcp_responses[2].result.as_ref().unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            9
+        );
+
+        let res_contents = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
+        assert_eq!(res_contents["uri"], RESOURCE_DESKTOP_APPROVALS);
+        let res_list: ApprovalListResult =
+            serde_json::from_str(res_contents["text"].as_str().unwrap())
+                .expect("parse approvals resource");
+        assert_eq!(res_list.pending_count, 1);
+        assert!(
+            res_list
+                .approvals
+                .iter()
+                .any(|r| r.id == queued3.approval_id)
+        );
+
+        // Resolve the pending click via natural-language intent `"approve pending"`!
+        let nl_approve = admin
+            .compile_intent(&CompileIntentParams {
+                text: "approve pending".into(),
+                dry_run: false,
+                preview: false,
+                execute: Some(true),
+            })
+            .expect("intent approve pending");
+        assert!(nl_approve.executed);
+
+        agent_client.pump(Duration::from_millis(60));
+        assert!(
+            agent_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Enter { x: 75.0, y: 50.0 }),
+            "intent 'approve pending' must deliver queued click at (75, 50): {:?}",
+            agent_client.state.pointer_events
+        );
+
+        // Verify Telemetry exposes focus_guard & approval counters accurately!
+        let tel = admin.get_telemetry().expect("get_telemetry");
+        assert!(tel.ai.focus_guard.enabled);
+        assert_eq!(tel.ai.focus_guard.cooldown_ms, 3_000);
+        assert!(tel.ai.focus_guard_blocks >= 1);
+        assert_eq!(tel.ai.approvals_approved, 2);
+        assert_eq!(tel.ai.approvals_rejected, 1);
+        assert_eq!(tel.ai.pending_approvals, 0);
+
+        drop(agent_client);
+        drop(human_term);
+        drop(human_editor);
     }
 }

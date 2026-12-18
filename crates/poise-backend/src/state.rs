@@ -6,10 +6,11 @@ use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_ai::{
-    AgentSessionRegistry, AiBackendError, AiEvent, AuditJournal, CommandPaletteResult, EventTopic,
-    IntentAction, RgbaBuffer, RuntimeDesktopInfo, TelemetryCollector, TimelineError,
-    TimelineKeyframe, TimelineRecorder, TimelineScrubResult, WorkspaceRecipe,
-    build_semantic_snapshot, compile_intent_with_profiles, compile_recipe, translate_wm_event,
+    AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
+    CommandPaletteResult, EventTopic, IntentAction, RgbaBuffer, RuntimeDesktopInfo,
+    TelemetryCollector, TimelineError, TimelineKeyframe, TimelineRecorder, TimelineScrubResult,
+    WorkspaceRecipe, build_semantic_snapshot, compile_intent_with_profiles, compile_recipe,
+    translate_wm_event,
 };
 use poise_config::PoiseConfig;
 use poise_input::{
@@ -365,6 +366,8 @@ pub struct PoiseState {
     pub timeline: TimelineRecorder,
     /// Real-time bounded-memory compositor and AI control-plane telemetry collector.
     pub telemetry: TelemetryCollector,
+    /// Compositor-native human-in-the-loop approval queue for gated AI RPCs.
+    pub approval_queue: ApprovalQueue,
     /// Active AI session `agent_id` attributed to WM transitions triggered inside an AI RPC.
     pub active_ai_actor: Option<String>,
     /// Per-(session_id, window_id) last captured RGBA8 framebuffer used by `ai.capture_window_diff`.
@@ -589,6 +592,7 @@ impl PoiseState {
             audit_journal: AuditJournal::default(),
             timeline: TimelineRecorder::default(),
             telemetry: TelemetryCollector::default(),
+            approval_queue: ApprovalQueue::default(),
             active_ai_actor: None,
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
@@ -2227,6 +2231,16 @@ impl PoiseState {
                     }),
                 );
             }
+            InputAction::ApprovePendingRequest { workspace, window } => {
+                crate::ai_ipc::dispatch_local_approval_action(self, true, workspace, window);
+                self.sync_agent_hud_state();
+                self.sync_scene(0.0);
+            }
+            InputAction::RejectPendingRequest { workspace, window } => {
+                crate::ai_ipc::dispatch_local_approval_action(self, false, workspace, window);
+                self.sync_agent_hud_state();
+                self.sync_scene(0.0);
+            }
             InputAction::Spawn(cmd) => self.spawn_command(&cmd),
             InputAction::ToggleOverview => {
                 self.mode_stack.toggle_overview();
@@ -2245,6 +2259,7 @@ impl PoiseState {
             }
             InputAction::ToggleAgentHud => {
                 self.mode_stack.toggle_agent_hud();
+                self.sync_agent_hud_state();
                 self.sync_scene(0.0);
                 self.push_ai_event(
                     EventTopic::Mode,
@@ -2255,6 +2270,8 @@ impl PoiseState {
                         "agent_hud_active": self.mode_stack.is_agent_hud_active(),
                         "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
                         "peek_workspace": self.mode_stack.peek_workspace(),
+                        "pending_approvals": self.approval_queue.pending_count(),
+                        "focus_guard_active": self.wm.focus_guard.enabled,
                     }),
                 );
             }
@@ -2927,8 +2944,20 @@ impl PoiseState {
     }
 
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
+    /// Keep any active `AgentHudMode` synchronized with live pending approvals & Focus Guard state.
+    pub fn sync_agent_hud_state(&mut self) {
+        let pending = self.approval_queue.pending_count();
+        let fg_active = self.wm.focus_guard.enabled;
+        if let Some(hud) = self.mode_stack.active_agent_hud_mut() {
+            hud.pending_approvals = pending;
+            hud.focus_guard_active = fg_active;
+        }
+    }
+
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        let now_ms = self.now_ms();
+        self.wm.focus_guard.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         if let Some(oid) = self.wm.output_at(self.pointer_pos) {
             self.wm.focused_output = Some(oid);
@@ -3048,6 +3077,8 @@ impl PoiseState {
 
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        let now_ms = self.now_ms();
+        self.wm.focus_guard.record_human_input(now_ms);
 
         if !pressed && self.floating_drag.is_some() {
             self.floating_drag = None;
@@ -3161,6 +3192,8 @@ impl PoiseState {
 
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        let now_ms = self.now_ms();
+        self.wm.focus_guard.record_human_input(now_ms);
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.axis(self, frame);
             pointer.frame(self);
@@ -3191,6 +3224,8 @@ impl PoiseState {
         time_msec: u32,
     ) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        let now_ms = self.now_ms();
+        self.wm.focus_guard.record_human_input(now_ms);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };

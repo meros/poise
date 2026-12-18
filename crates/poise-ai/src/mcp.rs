@@ -28,6 +28,7 @@ pub const RESOURCE_DESKTOP_RULES: &str = "poise://desktop/rules";
 pub const RESOURCE_DESKTOP_TIMELINE: &str = "poise://desktop/timeline";
 pub const RESOURCE_DESKTOP_TELEMETRY: &str = "poise://desktop/telemetry";
 pub const RESOURCE_DESKTOP_OVERLAYS: &str = "poise://desktop/overlays";
+pub const RESOURCE_DESKTOP_APPROVALS: &str = "poise://desktop/approvals";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -98,6 +99,8 @@ impl McpBridge for SocketMcpBridge {
                     "layer",
                     "mode",
                     "input",
+                    "overlay",
+                    "approval",
                 ])
                 .map_err(|e| e.to_string())?;
             self.subscribed_stream = true;
@@ -180,6 +183,20 @@ impl<B: McpBridge> McpServer<B> {
                 method: "notifications/resources/updated".to_string(),
                 params: json!({
                     "uri": RESOURCE_DESKTOP_OVERLAYS,
+                    "event": event,
+                }),
+            });
+        }
+        if event.topic == EventTopic::Approval
+            && self
+                .subscribed_resources
+                .contains(RESOURCE_DESKTOP_APPROVALS)
+        {
+            out.push(JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: "notifications/resources/updated".to_string(),
+                params: json!({
+                    "uri": RESOURCE_DESKTOP_APPROVALS,
                     "event": event,
                 }),
             });
@@ -339,6 +356,10 @@ impl<B: McpBridge> McpServer<B> {
             "poise_start_walkthrough" => "ai.start_walkthrough",
             "poise_step_walkthrough" => "ai.step_walkthrough",
             "poise_stop_walkthrough" => "ai.stop_walkthrough",
+            "poise_list_approvals" => "ai.list_approvals",
+            "poise_approve_request" => "ai.approve_request",
+            "poise_reject_request" => "ai.reject_request",
+            "poise_set_focus_guard" => "ai.set_focus_guard",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -459,6 +480,7 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_TIMELINE => "ai.timeline_list",
             RESOURCE_DESKTOP_TELEMETRY => "ai.get_telemetry",
             RESOURCE_DESKTOP_OVERLAYS => "ai.list_overlays",
+            RESOURCE_DESKTOP_APPROVALS => "ai.list_approvals",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -505,6 +527,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_TIMELINE
                 | RESOURCE_DESKTOP_TELEMETRY
                 | RESOURCE_DESKTOP_OVERLAYS
+                | RESOURCE_DESKTOP_APPROVALS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -537,6 +560,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_TIMELINE
                 | RESOURCE_DESKTOP_TELEMETRY
                 | RESOURCE_DESKTOP_OVERLAYS
+                | RESOURCE_DESKTOP_APPROVALS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -1327,6 +1351,54 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "poise_list_approvals",
+            "description": "List human-in-the-loop approval requests queued on POISE_AI_SOCK, optionally filtered by status or agent_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+                    "agent_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_approve_request",
+            "description": "Approve a pending human-in-the-loop request by ID, executing the exact queued action atomically with undo checkpoint and audit log.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Approval request ID (e.g. 'apr-1')" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_reject_request",
+            "description": "Reject a pending human-in-the-loop request by ID with zero side effects and log Denied in the AuditJournal.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Approval request ID (e.g. 'apr-1')" },
+                    "reason": { "type": "string", "description": "Optional human rejection reason" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_set_focus_guard",
+            "description": "Configure Human-Priority Focus Guard to protect active human typing/pointer cooldowns and protected workspaces from AI disruption.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "cooldown_ms": { "type": "integer", "description": "Human interaction cooldown window in milliseconds (default 2000)" },
+                    "protect_focused_window": { "type": "boolean", "description": "Shield the human's focused window during cooldown (default true)" },
+                    "protected_workspaces": { "type": "array", "items": { "type": "string" }, "description": "Workspaces shielded from autonomous AI mutations" }
+                }
+            }
+        }),
     ]
 }
 
@@ -1380,6 +1452,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "uri": RESOURCE_DESKTOP_OVERLAYS,
             "name": "Poise Spatial Overlays & Walkthrough State",
             "description": "Active window-anchored spatial visual callouts (with clamped output projections), Spotlight Focus Dimming config, and guided walkthrough status.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_DESKTOP_APPROVALS,
+            "name": "Poise Human-in-the-Loop Approval Queue",
+            "description": "Bounded queue of pending and resolved human-in-the-loop AI agent approval requests.",
             "mimeType": "application/json",
         }),
     ]
@@ -1473,14 +1551,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            57
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1595,6 +1673,10 @@ mod tests {
             "poise_start_walkthrough",
             "poise_step_walkthrough",
             "poise_stop_walkthrough",
+            "poise_list_approvals",
+            "poise_approve_request",
+            "poise_reject_request",
+            "poise_set_focus_guard",
         ] {
             assert!(
                 tool_names.contains(&required),

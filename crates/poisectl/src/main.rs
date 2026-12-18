@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use poise_ai::{
     AgentAnnotation, AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, CalloutAccent,
-    CalloutKind, ClearCalloutsParams, CompileIntentParams, ConfigFormat, FocusPolicy, KeyAction,
-    PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction, RuleMatcher, SemanticRule,
-    SetCalloutsParams, SetSpotlightParams, SocketMcpBridge, SolveLayoutParams, SpatialCallout,
-    StartWalkthroughParams, StepWalkthroughParams, TimelineListParams, VirtualPointerButton,
-    WaitForWindowParams, WalkthroughDirection, WindowId, WorkflowPlan, base64, run_mcp_stdio,
+    CalloutKind, Capability, ClearCalloutsParams, CompileIntentParams, ConfigFormat, FocusPolicy,
+    KeyAction, PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction, RuleMatcher,
+    SemanticRule, SetCalloutsParams, SetFocusGuardParams, SetSpotlightParams, SocketMcpBridge,
+    SolveLayoutParams, SpatialCallout, StartWalkthroughParams, StepWalkthroughParams,
+    TimelineListParams, VirtualPointerButton, WaitForWindowParams, WalkthroughDirection, WindowId,
+    WorkflowPlan, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 use poise_math::Rect;
@@ -34,7 +35,7 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai commit-preview\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai cancel-preview\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--ttl-ms <ms>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--require-approval <c1,c2>] [--ttl-ms <ms>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token revoke <token_id>\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token list\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai audit [--agent <id>] [--outcome <allowed|denied|dry_run|failed>] [--since-seq <n>] [--limit <n>]\n  \
@@ -71,6 +72,10 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai spotlight status\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai walkthrough start <guide.json|->\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai walkthrough next|prev|goto <index>|stop|status\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai approvals [--status <pending|approved|rejected|expired>] [--agent <id>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai approve <approval_id>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai reject <approval_id> [--reason <text>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai focus-guard [status | enable | disable] [--cooldown-ms <ms>] [--protect-focused <true|false>] [--protect-workspace <ws> ...]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
@@ -714,6 +719,7 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     let mut allowed_workspaces: Option<Vec<String>> = None;
                     let mut caps: Option<AgentCapabilities> = None;
                     let mut inject_input = false;
+                    let mut require_approval: Vec<Capability> = Vec::new();
                     let mut ttl_ms: Option<u64> = None;
                     let mut idx = 1;
                     while idx < rest.len() {
@@ -759,6 +765,25 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                                 inject_input = true;
                                 idx += 1;
                             }
+                            "--require-approval" | "--require-approval-for" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --require-approval");
+                                    std::process::exit(2);
+                                };
+                                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty())
+                                {
+                                    let Some(cap) = Capability::parse(part) else {
+                                        eprintln!(
+                                            "invalid capability `{part}` for --require-approval (expected read_tree, capture_window, arrange_windows, spawn, annotate, inject_input)"
+                                        );
+                                        std::process::exit(2);
+                                    };
+                                    if !require_approval.contains(&cap) {
+                                        require_approval.push(cap);
+                                    }
+                                }
+                                idx += 2;
+                            }
                             "--ttl-ms" => {
                                 let Some(raw) = rest.get(idx + 1) else {
                                     eprintln!("missing value for --ttl-ms");
@@ -787,9 +812,14 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                         );
                         std::process::exit(2);
                     };
-                    if inject_input {
+                    if inject_input || !require_approval.is_empty() {
                         let mut c = caps.unwrap_or_else(AgentCapabilities::scoped_default);
-                        c.inject_input = true;
+                        if inject_input {
+                            c.inject_input = true;
+                        }
+                        if !require_approval.is_empty() {
+                            c = c.with_require_approval_for(require_approval);
+                        }
                         caps = Some(c);
                     }
                     let res = client
@@ -2375,6 +2405,167 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                 other => {
                     eprintln!(
                         "unknown walkthrough subcommand `{other}` (expected start|next|prev|goto|stop|status)"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+        "approvals" => {
+            let mut status: Option<String> = None;
+            let mut agent_id: Option<String> = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--status" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --status");
+                            std::process::exit(2);
+                        };
+                        status = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--agent" | "--agent-id" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --agent");
+                            std::process::exit(2);
+                        };
+                        agent_id = Some(v.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for approvals: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client
+                .list_approvals(status.as_deref(), agent_id.as_deref())
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai approvals: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "approve" => {
+            let Some(id) = rest.first() else {
+                eprintln!("usage: poisectl ai approve <approval_id>");
+                std::process::exit(2);
+            };
+            let res = client.approve_request(id).unwrap_or_else(|e| {
+                eprintln!("poisectl ai approve: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "reject" => {
+            let Some(id) = rest.first() else {
+                eprintln!("usage: poisectl ai reject <approval_id> [--reason <text>]");
+                std::process::exit(2);
+            };
+            let mut reason: Option<String> = None;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--reason" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --reason");
+                            std::process::exit(2);
+                        };
+                        reason = Some(v.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for reject: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client
+                .reject_request(id, reason.as_deref())
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai reject: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "focus-guard" | "focus_guard" => {
+            let action = rest.first().map(String::as_str).unwrap_or("status");
+            match action {
+                "status" | "get" => {
+                    let res = client.get_focus_guard().unwrap_or_else(|e| {
+                        eprintln!("poisectl ai focus-guard: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "enable" | "on" | "disable" | "off" => {
+                    let enabled = matches!(action, "enable" | "on");
+                    let mut cooldown_ms: Option<u64> = None;
+                    let mut protect_focused_window: Option<bool> = None;
+                    let mut protected_workspaces: Option<Vec<String>> = None;
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--cooldown-ms" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --cooldown-ms");
+                                    std::process::exit(2);
+                                };
+                                cooldown_ms = Some(raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --cooldown-ms: {raw}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            "--protect-focused" | "--protect-focused-window" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --protect-focused");
+                                    std::process::exit(2);
+                                };
+                                let val = match raw.to_ascii_lowercase().as_str() {
+                                    "true" | "1" | "yes" | "on" => true,
+                                    "false" | "0" | "no" | "off" => false,
+                                    _ => {
+                                        eprintln!("invalid boolean for --protect-focused: {raw}");
+                                        std::process::exit(2);
+                                    }
+                                };
+                                protect_focused_window = Some(val);
+                                idx += 2;
+                            }
+                            "--protect-workspace" | "--protected-workspaces" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --protect-workspace");
+                                    std::process::exit(2);
+                                };
+                                let list = protected_workspaces.get_or_insert_with(Vec::new);
+                                for ws in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                                    list.push(ws.to_string());
+                                }
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for focus-guard: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .set_focus_guard(&SetFocusGuardParams {
+                            enabled,
+                            cooldown_ms,
+                            protect_focused_window,
+                            protected_workspaces,
+                        })
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai focus-guard: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!(
+                        "unknown focus-guard subcommand `{other}` (expected status|enable|disable)"
                     );
                     std::process::exit(2);
                 }

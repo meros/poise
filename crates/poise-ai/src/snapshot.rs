@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use poise_math::{Rect, Size};
 use poise_wm::{
-    AgentAnnotation, HistoryEntrySummary, LayoutEngineKind, LayoutMode, OutputId, WindowId,
-    WmState, WorkspaceId,
+    AgentAnnotation, FocusGuardStatus, HistoryEntrySummary, LayoutEngineKind, LayoutMode, OutputId,
+    WindowId, WmState, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +121,10 @@ pub struct SemanticDesktopSnapshot {
     pub inner_gap: f32,
     pub outer_gap: f32,
     pub history: HistorySummary,
+    #[serde(default)]
+    pub focus_guard: FocusGuardStatus,
+    #[serde(default)]
+    pub pending_approvals: usize,
 }
 
 /// Runtime-only backend state combined with `WmState` to construct a `SemanticDesktopSnapshot`.
@@ -135,6 +139,8 @@ pub struct RuntimeDesktopInfo {
     pub peek_style: Option<String>,
     pub preview_label: Option<String>,
     pub session_locked: bool,
+    pub now_ms: u64,
+    pub pending_approvals: usize,
 }
 
 /// Extract a [`HistorySummary`] directly from [`WmState`].
@@ -291,5 +297,7 @@ pub fn build_semantic_snapshot(
         inner_gap: wm.inner_gap,
         outer_gap: wm.outer_gap,
         history: build_history_summary(wm),
+        focus_guard: wm.focus_guard.status(runtime.now_ms),
+        pending_approvals: runtime.pending_approvals,
     }
 }

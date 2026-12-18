@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use poise_ai::{
-    AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError, AiControlBackend,
-    AiEvent, AiStateBundle, AuditJournal, ClearCalloutsResult, CommandPaletteResult,
-    ConfigImportResult, DesktopProfile, EventFilter, EventTopic, HistoryStepResult,
-    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer,
-    RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
-    SessionIdentity, SessionRpcOutcome, SetCalloutsResult, SetSpotlightResult, SpatialCallout,
+    AgentAnnotation, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError,
+    AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest, AuditJournal,
+    ClearCalloutsResult, CommandPaletteResult, ConfigImportResult, DesktopProfile, EventFilter,
+    EventTopic, FocusGuardStatus, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult,
+    ModeToggleResult, OverlaySnapshot, OverlayState, PeekWorkspaceResult, PreviewCancelResult,
+    PreviewCommitResult, ProfileError, RgbaBuffer, RuleError, RuntimeDesktopInfo,
+    SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule, SessionIdentity,
+    SessionRpcOutcome, SetCalloutsResult, SetFocusGuardParams, SetSpotlightResult, SpatialCallout,
     SpotlightConfig, TelemetryCollector, TimelineError, TimelineRecorder, TimelineRestoreResult,
     TimelineScrubResult, TransactionResult, VirtualInputCommand, VirtualInputResult,
     VisualChangeWaitResult, VisualDiff, WaitResult, WalkthroughDirection, WalkthroughGuide,
@@ -668,6 +669,8 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 .active_layout_preview()
                 .map(|p| p.label.clone()),
             session_locked: self.state.is_session_locked(),
+            now_ms: self.state.now_ms(),
+            pending_approvals: self.state.approval_queue.pending_count(),
         };
         build_semantic_snapshot(&self.state.wm, &runtime)
     }
@@ -1142,6 +1145,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             Some(on) => self.state.mode_stack.set_agent_hud(on),
             None => self.state.mode_stack.toggle_agent_hud(),
         }
+        self.state.sync_agent_hud_state();
         self.state.sync_scene(0.0);
         let active = self.state.mode_stack.is_agent_hud_active();
         let raw_cards = AgentHudMode::collect_cards(&self.state.wm);
@@ -1163,12 +1167,16 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 selected: active && idx == selected_index,
             })
             .collect();
+        let pending_approvals = self.state.approval_queue.pending_count();
+        let focus_guard_active = self.state.wm.focus_guard.enabled;
         let res = AgentHudResult {
             active,
             composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             card_count: cards.len(),
             selected_index,
             cards,
+            pending_approvals,
+            focus_guard_active,
         };
         self.state.push_ai_event(
             EventTopic::Mode,
@@ -1178,6 +1186,8 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 "agent_hud_active": res.active,
                 "card_count": res.card_count,
                 "selected_index": res.selected_index,
+                "pending_approvals": res.pending_approvals,
+                "focus_guard_active": res.focus_guard_active,
             }),
         );
         res
@@ -1545,6 +1555,174 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             walkthrough: None,
             overlay,
         }
+    }
+
+    fn approval_queue(&self) -> &ApprovalQueue {
+        &self.state.approval_queue
+    }
+
+    fn approval_queue_mut(&mut self) -> &mut ApprovalQueue {
+        &mut self.state.approval_queue
+    }
+
+    fn set_focus_guard(&mut self, params: SetFocusGuardParams) -> FocusGuardStatus {
+        self.state.wm.focus_guard.enabled = params.enabled;
+        if let Some(cd) = params.cooldown_ms {
+            self.state.wm.focus_guard.cooldown_ms = cd;
+        }
+        if let Some(pfw) = params.protect_focused_window {
+            self.state.wm.focus_guard.protect_focused_window = pfw;
+        }
+        if let Some(workspaces) = params.protected_workspaces {
+            self.state
+                .wm
+                .focus_guard
+                .set_protected_workspaces(workspaces);
+        }
+        let status = self.state.wm.focus_guard.status(self.state.now_ms());
+        self.state.sync_agent_hud_state();
+        self.state.sync_scene(0.0);
+        self.state.push_ai_event(
+            EventTopic::Approval,
+            "focus_guard.updated",
+            json!({
+                "enabled": status.enabled,
+                "cooldown_ms": status.cooldown_ms,
+                "protect_focused_window": status.protect_focused_window,
+                "protected_workspaces": status.protected_workspaces,
+                "in_cooldown": status.in_cooldown,
+            }),
+        );
+        status
+    }
+
+    fn apply_approval_annotations(
+        &mut self,
+        windows: &[WindowId],
+        agent_id: &str,
+    ) -> BTreeMap<u64, AgentAnnotation> {
+        let mut prev = BTreeMap::new();
+        let mut all_events = Vec::new();
+        for &win in windows {
+            if let Some(existing) = self.state.wm.window_annotation(win).cloned() {
+                let mut next = existing.clone();
+                next.badge = Some("APPROVE".to_string());
+                next.status = Some("needs_approval".to_string());
+                next.owner = Some(agent_id.to_string());
+                all_events.extend(self.state.wm.annotate_window(win, next));
+                prev.insert(win.raw(), existing);
+            }
+        }
+        if !all_events.is_empty() {
+            self.state.process_wm_events(all_events);
+        }
+        self.state.sync_agent_hud_state();
+        self.state.sync_scene(0.0);
+        prev
+    }
+
+    fn restore_approval_annotations(
+        &mut self,
+        previous: &BTreeMap<u64, AgentAnnotation>,
+        exclude_id: &str,
+    ) {
+        let mut all_events = Vec::new();
+        for (&wid, ann) in previous {
+            if !self
+                .state
+                .approval_queue
+                .has_other_pending_for_window(wid, exclude_id)
+                && self.state.wm.window_to_node.contains_key(&WindowId(wid))
+            {
+                all_events.extend(self.state.wm.annotate_window(WindowId(wid), ann.clone()));
+            }
+        }
+        if !all_events.is_empty() {
+            self.state.process_wm_events(all_events);
+        }
+        self.state.sync_agent_hud_state();
+        self.state.sync_scene(0.0);
+    }
+
+    fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest) {
+        self.state.sync_agent_hud_state();
+        self.state.sync_scene(0.0);
+        let payload = json!({
+            "approval_id": req.id,
+            "agent_id": req.agent_id,
+            "token_id": req.token_id,
+            "method": req.method,
+            "summary": req.summary,
+            "status": req.status.as_str(),
+            "target_workspace": req.target_workspace,
+            "target_windows": req.target_windows,
+            "reason": req.reason,
+            "resolved_by": req.resolved_by,
+            "pending_approvals": self.state.approval_queue.pending_count(),
+        });
+        if let Some(&first_win) = req.target_windows.first() {
+            self.state.push_window_ai_event(
+                EventTopic::Approval,
+                kind,
+                WindowId(first_win),
+                payload,
+            );
+        } else {
+            self.state
+                .push_ai_event(EventTopic::Approval, kind, payload);
+        }
+    }
+}
+
+/// Dispatch an interactive [`poise_input::AgentHudMode`] approval (`a`) or rejection (`x`) locally
+/// through the full `ai.approve_request` / `ai.reject_request` pipeline so it inherits undo
+/// checkpoints, audit logging, tag cleanup, and live event emission.
+pub(crate) fn dispatch_local_approval_action(
+    state: &mut PoiseState,
+    approve: bool,
+    workspace: Option<String>,
+    window: Option<WindowId>,
+) {
+    let target_id = window
+        .and_then(|w| state.approval_queue.latest_pending_for_window(w.raw()))
+        .or_else(|| {
+            workspace
+                .as_deref()
+                .and_then(|ws| state.approval_queue.latest_pending_for_workspace(ws))
+        })
+        .or_else(|| state.approval_queue.latest_pending())
+        .map(|r| r.id.clone());
+
+    let Some(id) = target_id else {
+        return;
+    };
+
+    let (method, params) = if approve {
+        ("ai.approve_request", json!({ "id": id }))
+    } else {
+        (
+            "ai.reject_request",
+            json!({ "id": id, "reason": "rejected from Agent HUD" }),
+        )
+    };
+    let req = poise_ai::JsonRpcRequest {
+        jsonrpc: poise_ai::JSONRPC_VERSION.to_string(),
+        id: Some(json!(0)),
+        method: method.to_string(),
+        params,
+    };
+    let mut session = SessionIdentity::local_admin(0, state.now_ms());
+    let mut adapter = PoiseAiAdapter { state };
+    let outcome = dispatch_session_rpc_with_identity(&req, &mut session, &mut adapter);
+    if let SessionRpcOutcome::Reply(resp) = outcome
+        && let Some(err) = resp.error
+    {
+        warn!(
+            method,
+            code = err.code,
+            "agent HUD approval action failed: {}",
+            err.message
+        );
     }
 }
 

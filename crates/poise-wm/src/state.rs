@@ -5,6 +5,7 @@ use poise_math::{Rect, Size};
 use crate::command::{
     Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand, parse_workspace_num,
 };
+use crate::focus_guard::FocusGuard;
 use crate::glass::LayerEffects;
 use crate::history::{
     HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory, WmRollbackToken,
@@ -146,6 +147,8 @@ pub struct WmState {
     pub profiles: ProfileStore,
     /// Pure-Rust semantic auto-routing & focus-isolation rule engine.
     pub semantic_rules: SemanticRuleEngine,
+    /// Human-Priority Focus Guard protecting active human interactions from AI disruption.
+    pub focus_guard: FocusGuard,
     clock_ms: u64,
 }
 
@@ -181,6 +184,7 @@ impl WmState {
             history: WmHistory::default(),
             profiles: ProfileStore::with_builtins(),
             semantic_rules: SemanticRuleEngine::new(),
+            focus_guard: FocusGuard::default(),
             clock_ms: 0,
         }
     }

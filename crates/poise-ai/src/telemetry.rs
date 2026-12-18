@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use poise_wm::WmState;
+use poise_wm::{FocusGuardStatus, WmState};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditOutcome;
@@ -56,6 +56,20 @@ pub struct AiControlPlaneTelemetry {
     pub overlay_updates: u64,
     #[serde(default)]
     pub walkthrough_runs: u64,
+    #[serde(default)]
+    pub pending_approval_calls: u64,
+    #[serde(default)]
+    pub approvals_approved: u64,
+    #[serde(default)]
+    pub approvals_rejected: u64,
+    #[serde(default)]
+    pub pending_approvals: usize,
+    #[serde(default)]
+    pub focus_guard_blocks: u64,
+    #[serde(default)]
+    pub focus_guard_deferrals: u64,
+    #[serde(default)]
+    pub focus_guard: FocusGuardStatus,
 }
 
 /// Complete real-time telemetry payload returned by `ai.get_telemetry` and
@@ -92,6 +106,11 @@ pub struct TelemetryCollector {
     intents_executed: u64,
     overlay_updates: u64,
     walkthrough_runs: u64,
+    pending_approval_calls: u64,
+    approvals_approved: u64,
+    approvals_rejected: u64,
+    focus_guard_blocks: u64,
+    focus_guard_deferrals: u64,
 }
 
 impl Default for TelemetryCollector {
@@ -125,6 +144,11 @@ impl TelemetryCollector {
             intents_executed: 0,
             overlay_updates: 0,
             walkthrough_runs: 0,
+            pending_approval_calls: 0,
+            approvals_approved: 0,
+            approvals_rejected: 0,
+            focus_guard_blocks: 0,
+            focus_guard_deferrals: 0,
         }
     }
 
@@ -173,6 +197,9 @@ impl TelemetryCollector {
             AuditOutcome::DryRun => {
                 self.dry_run_calls = self.dry_run_calls.saturating_add(1);
             }
+            AuditOutcome::PendingApproval => {
+                self.pending_approval_calls = self.pending_approval_calls.saturating_add(1);
+            }
             AuditOutcome::Failed => {
                 self.failed_calls = self.failed_calls.saturating_add(1);
             }
@@ -219,6 +246,25 @@ impl TelemetryCollector {
         self.walkthrough_runs = self.walkthrough_runs.saturating_add(1);
     }
 
+    /// Record one human approval resolution (`approved = true` vs rejected `false`).
+    pub fn record_approval_resolved(&mut self, approved: bool) {
+        if approved {
+            self.approvals_approved = self.approvals_approved.saturating_add(1);
+        } else {
+            self.approvals_rejected = self.approvals_rejected.saturating_add(1);
+        }
+    }
+
+    /// Record one Focus Guard immediate block during active human interaction cooldown.
+    pub fn record_focus_guard_block(&mut self) {
+        self.focus_guard_blocks = self.focus_guard_blocks.saturating_add(1);
+    }
+
+    /// Record one Focus Guard deferral to the human-in-the-loop approval queue.
+    pub fn record_focus_guard_deferral(&mut self) {
+        self.focus_guard_deferrals = self.focus_guard_deferrals.saturating_add(1);
+    }
+
     #[must_use]
     pub fn avg_frame_time_us(&self) -> f64 {
         if self.frame_times_us.is_empty() {
@@ -250,6 +296,19 @@ impl TelemetryCollector {
         uptime_ms: u64,
         wm: &WmState,
         active_scoped_sessions: usize,
+    ) -> DesktopTelemetrySnapshot {
+        self.snapshot_with_approvals(uptime_ms, wm, active_scoped_sessions, 0)
+    }
+
+    /// Build a complete [`DesktopTelemetrySnapshot`] including live pending approval count and
+    /// [`FocusGuardStatus`] computed at `uptime_ms`.
+    #[must_use]
+    pub fn snapshot_with_approvals(
+        &self,
+        uptime_ms: u64,
+        wm: &WmState,
+        active_scoped_sessions: usize,
+        pending_approvals: usize,
     ) -> DesktopTelemetrySnapshot {
         let active_agent_workspaces = wm
             .workspaces
@@ -287,6 +346,13 @@ impl TelemetryCollector {
                 intents_executed: self.intents_executed,
                 overlay_updates: self.overlay_updates,
                 walkthrough_runs: self.walkthrough_runs,
+                pending_approval_calls: self.pending_approval_calls,
+                approvals_approved: self.approvals_approved,
+                approvals_rejected: self.approvals_rejected,
+                pending_approvals,
+                focus_guard_blocks: self.focus_guard_blocks,
+                focus_guard_deferrals: self.focus_guard_deferrals,
+                focus_guard: wm.focus_guard.status(uptime_ms),
             },
         }
     }

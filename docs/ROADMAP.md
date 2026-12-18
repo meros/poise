@@ -134,8 +134,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Native non-destructive linear `F16` Liquid Glass Command Palette Mode (`CommandPaletteMode` in `poise-input/src/mode.rs`, toggled via `Mod+P` or `ai.toggle_command_palette`) rendering a floating centered `LiquidGlassRect` palette with Oklch focus rim, tokenized query bar, quick suggestion chips, and simultaneous translucent zero-copy `CloneNode` ghost target layout tiles underneath when a spatial preview is attached.
   - 10th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/command_palette_intent_preview.png`) + Tier 3 E2E integration test (`tier3_v05_m1_intent_compiler_and_command_palette`).
 
-### `v0.5` M2 — Spatial Visual Callouts, Spotlight Focus Dimming & Guided Agent Walkthrough Overlays (`feat/v0.5-ai-spatial-callouts-and-spotlight`)
-- **Status:** Completed
+### `v0.5` M2 — Spatial Visual Callouts, Spotlight Focus Dimming & Guided Agent Walkthrough Overlays (`main` `b19a06d`)
+- **Status:** Shipped
 - **Scope:**
   - Pure-Rust spatial overlay engine (`poise-scene/src/overlay.rs`, `poise-ai/src/overlay.rs`, zero Smithay/Wayland/DRM/GPU deps) with `CalloutKind::{Highlight, BoundingBox, PointerBeacon, CalloutCard}`, perceptually uniform `CalloutAccent::{Info, Warning, Success, Urgent}`, window-local `SpatialCallout` (clamped cleanly to window bounds with deterministic `now_ms` expiration), `SpotlightConfig` (whole-window + 4-strip region cutouts), and atomic multi-step `WalkthroughGuide` / `WalkthroughStep` transitions.
   - Projected active callouts, Spotlight Focus Dimming scrims, Oklch region boxes & pulsing beacons, frosted Liquid Glass callout cards, and a bottom-center Liquid Glass walkthrough progress HUD directly inside `SceneReconciler` (`poise-scene/src/reconciler.rs`).
@@ -143,7 +143,15 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Extended `poise-ai/src/intent.rs` with natural-language spotlight/callout intents (`"spotlight focused"`, `"spotlight terminal"`, `"clear spotlight"`, `"clear callouts"`, `"highlight ..."`, `"stop walkthrough"`), exposed 6 new MCP tools (`poise_set_callouts`, `poise_clear_callouts`, `poise_set_spotlight`, `poise_start_walkthrough`, `poise_step_walkthrough`, `poise_stop_walkthrough` — 53 tools total) + 8th MCP resource (`poise://desktop/overlays`), and added `poisectl ai {callout, spotlight, walkthrough}`.
   - 11th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/spatial_callouts_and_spotlight.png`) + Tier 3 E2E integration test (`tier3_v05_m2_spatial_callouts_spotlight_and_walkthrough`).
 
-### `v0.5` M3 — Daily-Driver Dogfood Consolidation
+### `v0.5` M3 — Human-in-the-Loop Agent Approval Queue & Human-Priority Focus Guard (`feat/v0.5-ai-approval-queue-and-focus-guard`)
+- **Status:** Completed
+- **Scope:**
+  - Extended `AgentCapabilities` / `ScopedAgentToken` with optional `require_approval_for: Vec<Capability>` (default empty for backward compatibility; configurable via `ai.mint_token` and `poisectl ai token mint --require-approval ...`) and added bounded pure-Rust `ApprovalQueue` (`poise-ai/src/approval.rs`) gating mutating & input-injection RPCs into `Pending` approval requests that activate Poise's warm amber Oklch `NeedsApproval` halo, emit `approval.requested` / `approval.resolved` on `EventTopic::Approval`, record `AuditOutcome::PendingApproval` / `Denied` / `Allowed` in `AuditJournal`, and execute atomically on `ai.approve_request` (or drop with zero side effects on `ai.reject_request`).
+  - Added pure-Rust Human-Priority `FocusGuard` (`poise-wm/src/focus_guard.rs`) tracking real human keyboard & pointer activity timestamps (`record_human_input(now_ms)`) and evaluating `check_agent_action` (`Allow | DeferToApproval | Block`) to shield the human's focused window during interaction cooldowns and protect configured workspaces while leaving offscreen `WorkspaceKind::Agent` sandboxes unrestricted.
+  - Wired `ai.list_approvals`, `ai.approve_request`, `ai.reject_request`, `ai.set_focus_guard`, and `ai.get_focus_guard`, exposed `focus_guard` & `pending_approvals` in `SemanticDesktopSnapshot` and `DesktopTelemetrySnapshot`, extended `poise-ai/src/intent.rs` (`"enable focus guard"`, `"disable focus guard"`, `"list approvals"`, `"approve pending"`, `"reject pending"`), exposed 4 new MCP tools (`poise_list_approvals`, `poise_approve_request`, `poise_reject_request`, `poise_set_focus_guard` — 57 tools total) + 9th MCP resource (`poise://desktop/approvals`), and added `poisectl ai {approvals, approve, reject, focus-guard}`.
+  - Integrated pending approval count badge, active Focus Guard indicator pill, Liquid Glass approval action bar, and `a`/`x` keyboard shortcuts into `AgentHudMode` (`poise-input/src/mode.rs`), checked in the 12th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/approval_queue_hud_overlay.png`), and added Tier 3 E2E verification (`tier3_v05_m3_approval_queue_and_focus_guard`).
+
+### `v0.5` M4 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -154,7 +162,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.5` M4 — Vulkan / HDR Linear Compositor Backend
+### `v0.5` M5 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -187,5 +195,6 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 | `v0.4` M3 Semantic Auto-Routing Rules, Visual-Diff Triggers & Config Export/Import | `main` (`1d3ceee`) | Shipped |
 | `v0.4` M4 Deterministic Time-Travel Session Timeline, Scrubbing Mode & Live Telemetry | `main` (`d4be89b`) | Shipped |
 | `v0.5` M1 Natural-Language Spatial Intent Compiler & Liquid Glass Command Palette | `main` (`a1fe55b`) | Shipped |
-| `v0.5` M2 Spatial Visual Callouts, Spotlight Focus Dimming & Guided Walkthroughs | `feat/v0.5-ai-spatial-callouts-and-spotlight` | Completed |
-| `v0.5` M3 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.5` M2 Spatial Visual Callouts, Spotlight Focus Dimming & Guided Walkthroughs | `main` (`b19a06d`) | Shipped |
+| `v0.5` M3 Human-in-the-Loop Approval Queue & Human-Priority Focus Guard | `feat/v0.5-ai-approval-queue-and-focus-guard` | Completed |
+| `v0.5` M4 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

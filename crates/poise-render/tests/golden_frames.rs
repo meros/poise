@@ -1925,3 +1925,204 @@ fn golden_spatial_callouts_and_spotlight() {
         )
         .expect("spatial callouts and spotlight golden match");
 }
+
+#[test]
+fn golden_approval_queue_hud_overlay() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // Enable Human-Priority Focus Guard with active typing cooldown on workspace 1.
+    wm.focus_guard.enabled = true;
+    wm.focus_guard.cooldown_ms = 2_000;
+    wm.focus_guard.protect_focused_window = true;
+    wm.focus_guard.set_protected_workspaces(vec!["1".into()]);
+    wm.focus_guard.record_human_input(550);
+
+    // 1. Live human desktop underneath: editor on left, terminal + telemetry dashboard on right.
+    let (h1, _) = wm.open_window("main.rs - Helix", "helix");
+    let (h2, _) = wm.open_window("cargo nextest", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (h3, _) = wm.open_window("telemetry", "btop");
+
+    // 2. Three active offscreen Agent Workspaces:
+    //    - agent:alpha (`working` cyan)
+    //    - agent:beta (`needs_approval` warm amber/gold — selected card!)
+    //    - agent:gamma (`done` emerald)
+    let (ws_alpha, _) = wm
+        .create_agent_workspace("agent:alpha", "claude", Size::new(640.0, 360.0))
+        .expect("agent:alpha");
+    let (a1, _) = wm
+        .open_window_on_workspace(ws_alpha, "alpha-code", "helix")
+        .expect("a1");
+    wm.annotate_window(
+        a1,
+        AgentAnnotation {
+            badge: Some("WORKING".into()),
+            status: Some("working".into()),
+            owner: Some("claude".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let (ws_beta, _) = wm
+        .create_agent_workspace("agent:beta", "runner", Size::new(640.0, 360.0))
+        .expect("agent:beta");
+    let (b1, _) = wm
+        .open_window_on_workspace(ws_beta, "beta-browser-click", "foot")
+        .expect("b1");
+    wm.annotate_window(
+        b1,
+        AgentAnnotation {
+            badge: Some("APPROVE".into()),
+            status: Some("needs_approval".into()),
+            owner: Some("runner".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let (ws_gamma, _) = wm
+        .create_agent_workspace("agent:gamma", "verifier", Size::new(640.0, 360.0))
+        .expect("agent:gamma");
+    let (g1, _) = wm
+        .open_window_on_workspace(ws_gamma, "gamma-tests", "btop")
+        .expect("g1");
+    wm.annotate_window(
+        g1,
+        AgentAnnotation {
+            badge: Some("DONE".into()),
+            status: Some("done".into()),
+            owner: Some("verifier".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let orig_h1 = wm.window_rect(h1).unwrap();
+    let orig_h2 = wm.window_rect(h2).unwrap();
+    let orig_h3 = wm.window_rect(h3).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 600);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h1,
+        110,
+        orig_h1.w.round() as u32,
+        orig_h1.h.round() as u32,
+        &make_editor_buffer(orig_h1.w.round() as u32, orig_h1.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h2,
+        111,
+        orig_h2.w.round() as u32,
+        orig_h2.h.round() as u32,
+        &make_terminal_buffer(
+            orig_h2.w.round() as u32,
+            orig_h2.h.round() as u32,
+            [118, 206, 255],
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h3,
+        112,
+        orig_h3.w.round() as u32,
+        orig_h3.h.round() as u32,
+        &make_dashboard_buffer(orig_h3.w.round() as u32, orig_h3.h.round() as u32, 215.0),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        a1,
+        113,
+        360,
+        240,
+        &make_editor_buffer(360, 240),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        b1,
+        114,
+        360,
+        240,
+        &make_terminal_buffer(360, 240, [246, 193, 119]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        g1,
+        115,
+        360,
+        240,
+        &make_dashboard_buffer(360, 240, 148.0),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render live desktop before approval HUD");
+
+    // 3. Activate AgentHudMode with selected amber NeedsApproval card (index 1),
+    //    2 pending approvals (activating the Liquid Glass approval action bar & header badge),
+    //    and active Focus Guard indicator pill!
+    let mut stack = CompositionModeStack::new();
+    stack.push(Box::new(
+        AgentHudMode::new()
+            .with_phase_ms(600)
+            .with_selected_index(1)
+            .with_pending_approvals(2)
+            .with_focus_guard(true),
+    ));
+    assert!(stack.is_agent_hud_active());
+
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_hud, stats) = gpu
+        .render_graph(&graph)
+        .expect("render Approval Queue & Focus Guard HUD overlay");
+    assert_eq!(
+        stats.mipmap_passes, 3,
+        "all 3 offscreen agent workspace windows must render as zero-copy CloneNodes"
+    );
+    assert!(
+        stats.liquid_glass_passes >= 6,
+        "expected Liquid Glass Command Deck + Focus Guard pill + 3 agent cards + Approval Action Bar, got {}",
+        stats.liquid_glass_passes
+    );
+
+    let (diff_vs_live, _) = frame_hud.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.50,
+        "Approval Queue HUD overlay should compose visibly over dimmed desktop ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_hud
+        .assert_matches_golden(
+            golden_path("approval_queue_hud_overlay"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("approval queue HUD overlay golden match");
+}

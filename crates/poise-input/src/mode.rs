@@ -110,6 +110,10 @@ pub trait CompositionMode {
         None
     }
 
+    fn as_agent_hud_mut(&mut self) -> Option<&mut AgentHudMode> {
+        None
+    }
+
     fn as_timeline_scrub(&self) -> Option<&TimelineScrubMode> {
         None
     }
@@ -971,12 +975,16 @@ fn status_priority(status: AgentStatus) -> u8 {
 /// Interactive controls:
 /// - `Left` / `Right` / `Tab` (`h` / `l`): cycle selected agent card
 /// - `Enter`: peek selected agent workspace (or focus selected annotated window)
+/// - `a`: approve the selected/latest pending human-in-the-loop approval request
+/// - `x`: reject the selected/latest pending human-in-the-loop approval request
 /// - `u`: trigger `poise_undo` of the last AI action
 /// - `Escape` (or `Mod+Shift+A`): dismiss cleanly with zero WM mutation
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentHudMode {
     pub selected_index: usize,
     pub phase_ms: u64,
+    pub pending_approvals: usize,
+    pub focus_guard_active: bool,
 }
 
 impl Default for AgentHudMode {
@@ -991,12 +999,32 @@ impl AgentHudMode {
         Self {
             selected_index: 0,
             phase_ms: 600,
+            pending_approvals: 0,
+            focus_guard_active: false,
         }
     }
 
     #[must_use]
     pub const fn with_phase_ms(mut self, phase_ms: u64) -> Self {
         self.phase_ms = phase_ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_selected_index(mut self, selected_index: usize) -> Self {
+        self.selected_index = selected_index;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pending_approvals(mut self, pending_approvals: usize) -> Self {
+        self.pending_approvals = pending_approvals;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_focus_guard(mut self, focus_guard_active: bool) -> Self {
+        self.focus_guard_active = focus_guard_active;
         self
     }
 
@@ -1114,6 +1142,10 @@ impl CompositionMode for AgentHudMode {
         Some(self)
     }
 
+    fn as_agent_hud_mut(&mut self) -> Option<&mut AgentHudMode> {
+        Some(self)
+    }
+
     fn handle_event(
         &mut self,
         event: &InputEvent,
@@ -1159,6 +1191,24 @@ impl CompositionMode for AgentHudMode {
                 ) || key.eq_ignore_ascii_case("escape")
                 {
                     return ModeOutcome::Pop { commit: None };
+                }
+                if key.eq_ignore_ascii_case("a") && !modifiers.super_key && !modifiers.ctrl {
+                    let selected = cards.get(self.selected_index);
+                    let workspace = selected.map(|c| c.workspace.clone());
+                    let window = selected.and_then(|c| c.windows.first().copied());
+                    return ModeOutcome::Action(InputAction::ApprovePendingRequest {
+                        workspace,
+                        window,
+                    });
+                }
+                if key.eq_ignore_ascii_case("x") && !modifiers.super_key && !modifiers.ctrl {
+                    let selected = cards.get(self.selected_index);
+                    let workspace = selected.map(|c| c.workspace.clone());
+                    let window = selected.and_then(|c| c.windows.first().copied());
+                    return ModeOutcome::Action(InputAction::RejectPendingRequest {
+                        workspace,
+                        window,
+                    });
                 }
                 if key.eq_ignore_ascii_case("u") {
                     return ModeOutcome::Pop {
@@ -1308,22 +1358,177 @@ impl CompositionMode for AgentHudMode {
             clip: Some(Squircle::new(4.0, 2.0)),
             z_index: 704,
         });
+        let title_w = (deck_w * 0.22).clamp(64.0, 140.0);
         overrides.push(SceneOverride::InjectNode {
             id: SceneNodeId(u64::MAX - 50_011),
             kind: SceneNodeKind::SolidRect {
                 color: Oklch::new(0.92, 0.03, 210.0, 0.90).to_linear_rgba(),
             },
-            local_rect: Rect::new(
-                deck_rect.x + pad + 18.0,
-                header_y + 6.5,
-                (deck_w * 0.22).clamp(64.0, 140.0),
-                5.0,
-            ),
+            local_rect: Rect::new(deck_rect.x + pad + 18.0, header_y + 6.5, title_w, 5.0),
             transform: Mat4::IDENTITY,
             opacity: 0.92,
             clip: Some(Squircle::new(2.5, 2.0)),
             z_index: 704,
         });
+
+        // Optional Focus Guard active indicator pill + pending approval count badge in header.
+        let focus_guard_on = self.focus_guard_active || wm.focus_guard.enabled;
+        let mut header_pill_x = deck_rect.x + pad + 18.0 + title_w + 14.0;
+        if focus_guard_on {
+            let fg_w = 114.0_f32;
+            let fg_h = 18.0_f32;
+            let fg_rect = Rect::new(header_pill_x, header_y, fg_w, fg_h);
+            let fg_oklch = Oklch::new(0.84, 0.16, 158.0, 0.96);
+            let mut fg_mat = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.42,
+                frost_radius: 8.0,
+                frost: 0.42,
+                specular: 0.56,
+                shine: 0.72,
+                bezel: 6.0,
+                thickness: 6.0,
+                fill_color: "#0b241c".to_string(),
+                fill_alpha: 0.64,
+                ..LayerEffects::default()
+            };
+            fg_mat.reflection = 0.34;
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_070),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.76, 0.15, 158.0, 0.24).to_linear_rgba(),
+                },
+                local_rect: fg_rect.expand(2.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(10.0, 2.0)),
+                z_index: 703,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_071),
+                kind: SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(fg_mat),
+                    radii: [9.0; 4],
+                    feather: 0.8,
+                },
+                local_rect: fg_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: None,
+                z_index: 704,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_072),
+                kind: SceneNodeKind::HaloOutline {
+                    color: fg_oklch.to_linear_rgba(),
+                    thickness: 1.6,
+                    rim_highlight: 0.38,
+                },
+                local_rect: fg_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(9.0, 2.0)),
+                z_index: 705,
+            });
+            // Emerald shield beacon dot + label capsule.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_073),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.88, 0.17, 156.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(fg_rect.x + 6.0, fg_rect.y + 5.0, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 706,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_074),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.93, 0.05, 158.0, 0.94).to_linear_rgba(),
+                },
+                local_rect: Rect::new(fg_rect.x + 19.0, fg_rect.y + 6.5, fg_w - 28.0, 5.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 706,
+            });
+            header_pill_x += fg_w + 10.0;
+        }
+
+        if self.pending_approvals > 0 {
+            let pip_count = self.pending_approvals.min(5);
+            let badge_w = (74.0 + (pip_count as f32) * 10.0).min(136.0);
+            let badge_h = 18.0_f32;
+            let badge_rect = Rect::new(header_pill_x, header_y, badge_w, badge_h);
+            let amber_oklch = AgentStatus::NeedsApproval.border_oklch(self.phase_ms);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_080),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.28, 0.08, 72.0, 0.88).to_linear_rgba(),
+                },
+                local_rect: badge_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(9.0, 2.0)),
+                z_index: 704,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_081),
+                kind: SceneNodeKind::HaloOutline {
+                    color: amber_oklch.to_linear_rgba(),
+                    thickness: 1.8,
+                    rim_highlight: 0.42,
+                },
+                local_rect: badge_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(9.0, 2.0)),
+                z_index: 705,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_082),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.92, 0.17, 78.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(badge_rect.x + 6.0, badge_rect.y + 5.0, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 706,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_083),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.95, 0.06, 78.0, 0.92).to_linear_rgba(),
+                },
+                local_rect: Rect::new(badge_rect.x + 19.0, badge_rect.y + 6.5, 42.0, 5.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.95,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 706,
+            });
+            for pi in 0..pip_count {
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(u64::MAX - 50_084 - pi as u64),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.90, 0.18, 74.0, 1.0).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(
+                        badge_rect.x + 67.0 + (pi as f32) * 10.0,
+                        badge_rect.y + 6.0,
+                        6.0,
+                        6.0,
+                    ),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(3.0, 2.0)),
+                    z_index: 706,
+                });
+            }
+        }
 
         // Header right-side live status constellation dots (one per card).
         for (i, card) in cards.iter().enumerate() {
@@ -1361,11 +1566,22 @@ impl CompositionMode for AgentHudMode {
         });
 
         // 4. Live Zero-Copy CloneNode Agent Cards Grid.
+        let approval_bar_h = if self.pending_approvals > 0 {
+            46.0_f32
+        } else {
+            0.0
+        };
+        let approval_bar_gap = if self.pending_approvals > 0 {
+            10.0_f32
+        } else {
+            0.0
+        };
         let cards_area = Rect::new(
             deck_rect.x + pad,
             header_y + header_h + 6.0,
             (deck_w - pad * 2.0).max(40.0),
-            (deck_h - pad * 2.0 - header_h - footer_h - 14.0).max(48.0),
+            (deck_h - pad * 2.0 - header_h - footer_h - approval_bar_h - approval_bar_gap - 14.0)
+                .max(48.0),
         );
 
         if !cards.is_empty() {
@@ -1566,6 +1782,227 @@ impl CompositionMode for AgentHudMode {
                     });
                 }
             }
+        }
+
+        // 4b. Liquid Glass Human-in-the-Loop Approval Action Bar (when approvals are pending).
+        if self.pending_approvals > 0 {
+            let bar_rect = Rect::new(
+                deck_rect.x + pad,
+                cards_area.bottom() + approval_bar_gap,
+                (deck_w - pad * 2.0).max(160.0),
+                approval_bar_h,
+            );
+            let amber_ring = AgentStatus::NeedsApproval.border_oklch(self.phase_ms);
+            let bar_material = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.48,
+                dispersion: 0.018,
+                reflection: 0.38,
+                lensing: 1.06,
+                frost_radius: 12.0,
+                frost: 0.52,
+                absorb: 0.16,
+                photochromic: 0.14,
+                specular: 0.62,
+                shine: 0.78,
+                bezel: 9.0,
+                thickness: 8.0,
+                fill_color: "#2b1d08".to_string(),
+                fill_alpha: 0.58,
+                ..LayerEffects::default()
+            };
+            // Warm amber ambient glow behind the approval bar.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_100),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(amber_ring.l, amber_ring.c, amber_ring.h, 0.24)
+                        .to_linear_rgba(),
+                },
+                local_rect: bar_rect.expand(3.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(15.0)),
+                z_index: 719,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_101),
+                kind: SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(bar_material),
+                    radii: [12.0; 4],
+                    feather: 1.0,
+                },
+                local_rect: bar_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: None,
+                z_index: 720,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_102),
+                kind: SceneNodeKind::HaloOutline {
+                    color: amber_ring.to_linear_rgba(),
+                    thickness: 2.2,
+                    rim_highlight: 0.42,
+                },
+                local_rect: bar_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(12.0)),
+                z_index: 721,
+            });
+
+            // Left status beacon + summary & detail capsules.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_103),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.92, 0.18, 76.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(bar_rect.x + 14.0, bar_rect.y + 16.0, 14.0, 14.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(7.0, 2.0)),
+                z_index: 722,
+            });
+            let summary_w = (bar_rect.w * 0.36).clamp(80.0, 240.0);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_104),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.95, 0.05, 80.0, 0.94).to_linear_rgba(),
+                },
+                local_rect: Rect::new(bar_rect.x + 38.0, bar_rect.y + 13.0, summary_w, 6.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::new(3.0, 2.0)),
+                z_index: 722,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_105),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.84, 0.10, 74.0, 0.78).to_linear_rgba(),
+                },
+                local_rect: Rect::new(bar_rect.x + 38.0, bar_rect.y + 25.0, summary_w * 0.68, 4.5),
+                transform: Mat4::IDENTITY,
+                opacity: 0.90,
+                clip: Some(Squircle::new(2.25, 2.0)),
+                z_index: 722,
+            });
+
+            // Right action buttons: [a] Approve (emerald) & [x] Reject (coral).
+            let btn_w = 96.0_f32;
+            let btn_h = 26.0_f32;
+            let btn_y = bar_rect.y + (bar_rect.h - btn_h) * 0.5;
+            let reject_rect = Rect::new(bar_rect.right() - 12.0 - btn_w, btn_y, btn_w, btn_h);
+            let approve_rect = Rect::new(reject_rect.x - 10.0 - btn_w, btn_y, btn_w, btn_h);
+
+            // [a] Approve button
+            let approve_ring = Oklch::new(0.82, 0.18, 152.0, 0.98).to_linear_rgba();
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_110),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.24, 0.09, 152.0, 0.92).to_linear_rgba(),
+                },
+                local_rect: approve_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(8.0, 2.0)),
+                z_index: 722,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_111),
+                kind: SceneNodeKind::HaloOutline {
+                    color: approve_ring,
+                    thickness: 1.8,
+                    rim_highlight: 0.36,
+                },
+                local_rect: approve_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(8.0, 2.0)),
+                z_index: 723,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_112),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.88, 0.18, 152.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(approve_rect.x + 10.0, approve_rect.y + 8.0, 10.0, 10.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(3.5, 2.0)),
+                z_index: 724,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_113),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.95, 0.04, 152.0, 0.94).to_linear_rgba(),
+                },
+                local_rect: Rect::new(
+                    approve_rect.x + 26.0,
+                    approve_rect.y + 10.5,
+                    btn_w - 38.0,
+                    5.0,
+                ),
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 724,
+            });
+
+            // [x] Reject button
+            let reject_ring = Oklch::new(0.76, 0.20, 24.0, 0.98).to_linear_rgba();
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_120),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.24, 0.10, 24.0, 0.92).to_linear_rgba(),
+                },
+                local_rect: reject_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(8.0, 2.0)),
+                z_index: 722,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_121),
+                kind: SceneNodeKind::HaloOutline {
+                    color: reject_ring,
+                    thickness: 1.8,
+                    rim_highlight: 0.36,
+                },
+                local_rect: reject_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(8.0, 2.0)),
+                z_index: 723,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_122),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.84, 0.20, 24.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(reject_rect.x + 10.0, reject_rect.y + 8.0, 10.0, 10.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(3.5, 2.0)),
+                z_index: 724,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_123),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.95, 0.04, 24.0, 0.94).to_linear_rgba(),
+                },
+                local_rect: Rect::new(
+                    reject_rect.x + 26.0,
+                    reject_rect.y + 10.5,
+                    btn_w - 38.0,
+                    5.0,
+                ),
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 724,
+            });
         }
 
         // 5. Bottom Control Cue Strip (Nav / Enter peek / u undo / Esc dismiss).
@@ -3306,6 +3743,10 @@ impl CompositionModeStack {
         self.overlays.last().and_then(|m| m.as_agent_hud())
     }
 
+    pub fn active_agent_hud_mut(&mut self) -> Option<&mut AgentHudMode> {
+        self.overlays.last_mut().and_then(|m| m.as_agent_hud_mut())
+    }
+
     pub fn toggle_agent_hud(&mut self) {
         if self.is_agent_hud_active() {
             self.overlays.pop();
@@ -4098,5 +4539,97 @@ mod tests {
         assert!(!stack.is_command_palette_active());
         assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
         assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
+    }
+
+    #[test]
+    fn agent_hud_shortcuts_approve_and_reject_and_renders_focus_guard_bar() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let _ = wm.open_window("editor", "helix");
+        let (ws_id, _) = wm
+            .create_agent_workspace("agent:beta", "runner", poise_math::Size::new(640.0, 360.0))
+            .unwrap();
+        let (b1, _) = wm
+            .open_window_on_workspace(ws_id, "browser", "foot")
+            .unwrap();
+        wm.annotate_window(
+            b1,
+            poise_wm::AgentAnnotation {
+                badge: Some("APPROVE".into()),
+                status: Some("needs_approval".into()),
+                owner: Some("runner".into()),
+                ..poise_wm::AgentAnnotation::default()
+            },
+        );
+        wm.focus_guard.enabled = true;
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        reconciler.reconcile(&wm, &mut scene, 600);
+        let keymap = Keymap::default_sway_like("foot");
+
+        let mut stack = CompositionModeStack::new();
+        stack.push(Box::new(
+            AgentHudMode::new()
+                .with_pending_approvals(2)
+                .with_focus_guard(true),
+        ));
+
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        // Should emit Liquid Glass nodes for Deck + Focus Guard pill + card + Approval Action Bar.
+        let glass_count = overrides
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    SceneOverride::InjectNode {
+                        kind: SceneNodeKind::LiquidGlassRect { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(
+            glass_count >= 4,
+            "expected >= 4 glass nodes, got {glass_count}"
+        );
+
+        // Pressing `a` dispatches ApprovePendingRequest targeting the selected card.
+        let approve_out = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "a".into(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(
+            approve_out,
+            ModeOutcome::Action(InputAction::ApprovePendingRequest {
+                workspace: Some("agent:beta".into()),
+                window: Some(b1),
+            })
+        );
+
+        // Pressing `x` dispatches RejectPendingRequest targeting the selected card.
+        let reject_out = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "x".into(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(
+            reject_out,
+            ModeOutcome::Action(InputAction::RejectPendingRequest {
+                workspace: Some("agent:beta".into()),
+                window: Some(b1),
+            })
+        );
     }
 }

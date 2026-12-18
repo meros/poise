@@ -8,14 +8,20 @@ use std::time::Duration;
 
 use poise_math::{Rect, Size};
 use poise_wm::{
-    AgentAnnotation, DesktopProfile, FocusPolicy, HistoryEntrySummary, LayoutDiff, PaneConstraint,
-    PaneRole, ProfileError, RuleAction, RuleMatcher, SemanticRule, SolvedLayout, WindowId,
-    WmCommand, WmRollbackToken, WmState, parse_sway_commands, solve_spatial_constraints,
+    AgentAnnotation, DesktopProfile, FocusGuardStatus, FocusGuardVerdict, FocusPolicy,
+    HistoryEntrySummary, LayoutDiff, PaneConstraint, PaneRole, ProfileError, RuleAction,
+    RuleMatcher, SemanticRule, SolvedLayout, WindowId, WmCommand, WmRollbackToken, WmState,
+    parse_sway_commands, solve_spatial_constraints,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::approval::{
+    ApprovalListResult, ApprovalQueue, ApprovalQueuedResult, ApprovalRequest,
+    ApprovalResolveResult, ApprovalStatus, ApproveRequestParams, ListApprovalsParams,
+    RejectRequestParams, SetFocusGuardParams,
+};
 use crate::audit::{AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams};
 use crate::capabilities::{AgentCapabilities, Capability};
 use crate::config_bundle::{AiStateBundle, ConfigFormat};
@@ -58,7 +64,10 @@ use crate::virtual_input::{
 use crate::vision::{
     DEFAULT_DIFF_TILE_SIZE, VisualDiff, dhash_hamming_distance, format_dhash64, parse_dhash64,
 };
-use crate::workflow::{WorkflowPlan, WorkflowPreflightError, WorkflowRunReport, execute_workflow};
+use crate::workflow::{
+    WorkflowPlan, WorkflowPreflightError, WorkflowRunReport, execute_workflow,
+    validate_workflow_preflight,
+};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
@@ -434,6 +443,10 @@ pub struct AgentHudResult {
     pub card_count: usize,
     pub selected_index: usize,
     pub cards: Vec<AgentHudCardSummary>,
+    #[serde(default)]
+    pub pending_approvals: usize,
+    #[serde(default)]
+    pub focus_guard_active: bool,
 }
 
 /// Session-aware dispatch outcome returned by [`dispatch_session_rpc_line`].
@@ -708,6 +721,34 @@ pub trait AiControlBackend {
 
     /// Stop the active guided walkthrough and clear its overlays (`ai.stop_walkthrough`).
     fn stop_walkthrough(&mut self) -> WalkthroughResult;
+
+    /// Read-only access to the compositor-native human-in-the-loop [`ApprovalQueue`].
+    fn approval_queue(&self) -> &ApprovalQueue;
+
+    /// Mutable access to the compositor-native human-in-the-loop [`ApprovalQueue`].
+    fn approval_queue_mut(&mut self) -> &mut ApprovalQueue;
+
+    /// Configure the Human-Priority Focus Guard (`ai.set_focus_guard`).
+    fn set_focus_guard(&mut self, params: SetFocusGuardParams) -> FocusGuardStatus;
+
+    /// Apply a temporary `needs_approval` annotation onto `windows` (activating the warm amber
+    /// Oklch halo) and return their previous annotations for restoration upon resolution.
+    fn apply_approval_annotations(
+        &mut self,
+        windows: &[WindowId],
+        agent_id: &str,
+    ) -> BTreeMap<u64, AgentAnnotation>;
+
+    /// Restore previous annotations saved when an approval request was enqueued (unless another
+    /// pending approval request still targets the same window).
+    fn restore_approval_annotations(
+        &mut self,
+        previous: &BTreeMap<u64, AgentAnnotation>,
+        exclude_id: &str,
+    );
+
+    /// Emit a structured `approval.requested` or `approval.resolved` event on `POISE_AI_SOCK`.
+    fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest);
 }
 
 #[derive(Debug, Deserialize)]
@@ -973,6 +1014,8 @@ struct MintTokenParams {
     ttl_ms: Option<u64>,
     #[serde(default)]
     inject_input: Option<bool>,
+    #[serde(default)]
+    require_approval_for: Option<Vec<Capability>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1677,7 +1720,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                 }
             }
         }
-        _ => match dispatch_rpc_inner(&id, req, session, backend) {
+        _ => match dispatch_rpc_inner(&id, req, session, backend, false) {
             Ok(val) => SessionRpcOutcome::Reply(JsonRpcResponse::ok(id, val)),
             Err(err_resp) => SessionRpcOutcome::Reply(*err_resp),
         },
@@ -1693,6 +1736,21 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             }
             Some(err) => (AuditOutcome::Failed, Some(err.message.clone())),
             None if is_dry_run => (AuditOutcome::DryRun, None),
+            None if resp
+                .result
+                .as_ref()
+                .and_then(|v| v.get("queued"))
+                .and_then(Value::as_bool)
+                == Some(true) =>
+            {
+                let summary = resp
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                (AuditOutcome::PendingApproval, summary)
+            }
             None => {
                 if matches!(
                     req.method.as_str(),
@@ -1819,20 +1877,218 @@ pub fn dispatch_rpc<B: AiControlBackend>(
     }
 }
 
+enum GateDecision {
+    Proceed,
+    Queued(ApprovalQueuedResult),
+}
+
+fn expire_stale_approvals<B: AiControlBackend>(backend: &mut B) {
+    let now_ms = backend.now_ms();
+    let expired = backend.approval_queue_mut().expire_stale(now_ms);
+    for req in expired {
+        backend.restore_approval_annotations(&req.previous_annotations, &req.id);
+        backend.emit_approval_event("approval.resolved", &req);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_approval_request<B: AiControlBackend>(
+    req: &JsonRpcRequest,
+    session: &SessionIdentity,
+    backend: &mut B,
+    summary: String,
+    target_workspace: Option<String>,
+    annotate_windows: Vec<WindowId>,
+    reason: Option<String>,
+) -> ApprovalQueuedResult {
+    let now_ms = backend.now_ms();
+    let previous_annotations =
+        backend.apply_approval_annotations(&annotate_windows, &session.agent_id);
+    let target_windows: Vec<u64> = annotate_windows.iter().map(|w| w.raw()).collect();
+    let params_json = serde_json::to_string(&req.params).unwrap_or_else(|_| "{}".to_string());
+    let queued_req = backend.approval_queue_mut().enqueue(
+        session.agent_id.clone(),
+        session.token_id.clone(),
+        req.method.clone(),
+        params_json,
+        summary.clone(),
+        target_workspace,
+        target_windows,
+        now_ms,
+        None,
+        reason.clone(),
+        previous_annotations,
+        Some(session.capabilities.clone()),
+    );
+    backend.emit_approval_event("approval.requested", &queued_req);
+    ApprovalQueuedResult {
+        queued: true,
+        approval_id: queued_req.id,
+        status: ApprovalStatus::Pending.as_str().to_string(),
+        summary,
+        reason,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_action_gates<B: AiControlBackend>(
+    id: &Value,
+    req: &JsonRpcRequest,
+    session: &SessionIdentity,
+    backend: &mut B,
+    bypass_gates: bool,
+    required_caps: &[Capability],
+    target_workspace: Option<String>,
+    guard_windows: &[WindowId],
+    annotate_windows: Vec<WindowId>,
+    summary: String,
+) -> Result<GateDecision, Box<JsonRpcResponse>> {
+    if bypass_gates {
+        return Ok(GateDecision::Proceed);
+    }
+
+    // 1. Human-Priority Focus Guard check.
+    let now_ms = backend.now_ms();
+    let focused_window = backend.wm().focused_window();
+    match backend.wm().focus_guard.check_agent_action(
+        now_ms,
+        focused_window,
+        target_workspace.as_deref(),
+        guard_windows,
+    ) {
+        FocusGuardVerdict::Block(reason) => {
+            backend.telemetry_mut().record_focus_guard_block();
+            return Err(Box::new(JsonRpcResponse::err(
+                id.clone(),
+                ERR_PERMISSION_DENIED,
+                reason,
+            )));
+        }
+        FocusGuardVerdict::DeferToApproval(reason) => {
+            backend.telemetry_mut().record_focus_guard_deferral();
+            let queued = enqueue_approval_request(
+                req,
+                session,
+                backend,
+                summary,
+                target_workspace,
+                annotate_windows,
+                Some(reason),
+            );
+            return Ok(GateDecision::Queued(queued));
+        }
+        FocusGuardVerdict::Allow => {}
+    }
+
+    // 2. Per-capability human-in-the-loop approval gate (`require_approval_for`).
+    if let Some(gated_cap) = required_caps
+        .iter()
+        .copied()
+        .find(|cap| session.capabilities.requires_approval(*cap))
+    {
+        let reason = format!(
+            "capability `{}` requires human-in-the-loop approval",
+            gated_cap.as_str()
+        );
+        let queued = enqueue_approval_request(
+            req,
+            session,
+            backend,
+            summary,
+            target_workspace,
+            annotate_windows,
+            Some(reason),
+        );
+        return Ok(GateDecision::Queued(queued));
+    }
+
+    Ok(GateDecision::Proceed)
+}
+
+fn collect_diff_target_windows(
+    wm: &WmState,
+    commands: &[WmCommand],
+) -> (Option<String>, Vec<WindowId>) {
+    let diff = wm.dry_run_transaction(commands);
+    let mut windows = Vec::new();
+    for wc in &diff.window_changes {
+        if !windows.contains(&wc.window) {
+            windows.push(wc.window);
+        }
+    }
+    if diff.focus_before != diff.focus_after {
+        if let Some(fw) = diff.focus_before
+            && !windows.contains(&fw)
+        {
+            windows.push(fw);
+        }
+        if let Some(fw) = diff.focus_after
+            && !windows.contains(&fw)
+        {
+            windows.push(fw);
+        }
+    }
+    if windows.is_empty()
+        && let Some(fw) = wm.focused_window()
+    {
+        windows.push(fw);
+    }
+    let workspace = diff
+        .workspace_changes
+        .first()
+        .and_then(|wsc| wsc.after.clone().or_else(|| wsc.before.clone()))
+        .or_else(|| windows.first().and_then(|&w| window_workspace_name(wm, w)))
+        .or_else(|| {
+            wm.active_workspace_id()
+                .and_then(|wid| wm.workspaces.get(&wid))
+                .map(|w| w.name.clone())
+        });
+    (workspace, windows)
+}
+
+fn collect_command_capabilities(commands: &[WmCommand]) -> Vec<Capability> {
+    let mut caps = vec![Capability::ArrangeWindows];
+    for cmd in commands {
+        match cmd {
+            WmCommand::Exec(_) => {
+                if !caps.contains(&Capability::Spawn) {
+                    caps.push(Capability::Spawn);
+                }
+            }
+            WmCommand::AnnotateWindow { .. } => {
+                if !caps.contains(&Capability::Annotate) {
+                    caps.push(Capability::Annotate);
+                }
+            }
+            WmCommand::WithCriteria { inner, .. } => {
+                for sub in collect_command_capabilities(std::slice::from_ref(inner.as_ref())) {
+                    if !caps.contains(&sub) {
+                        caps.push(sub);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    caps
+}
+
 fn dispatch_rpc_inner<B: AiControlBackend>(
     id: &Value,
     req: &JsonRpcRequest,
     session: &mut SessionIdentity,
     backend: &mut B,
+    bypass_gates: bool,
 ) -> Result<Value, Box<JsonRpcResponse>> {
-    let caps = &mut session.capabilities;
+    let caps = session.capabilities.clone();
+    let caps = &caps;
     match req.method.as_str() {
         "poise.hello" | "ai.hello" => {
             let params: HelloParams = parse_params(id, &req.params)?;
             if let Some(requested) = params.capabilities {
-                *caps = caps.attenuate(requested);
+                session.capabilities = session.capabilities.attenuate(requested);
             }
-            let updated_caps = caps.clone();
+            let updated_caps = session.capabilities.clone();
             backend.session_registry_mut().update_session(session);
             Ok(json!(HelloResult {
                 protocol_version: "0.3.0".to_string(),
@@ -1854,6 +2110,9 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 .unwrap_or_else(AgentCapabilities::scoped_default);
             if let Some(inject_input) = params.inject_input {
                 base_caps.inject_input = inject_input;
+            }
+            if let Some(require_approval_for) = params.require_approval_for {
+                base_caps = base_caps.with_require_approval_for(require_approval_for);
             }
             let minted = backend
                 .session_registry_mut()
@@ -2043,6 +2302,27 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 )));
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
+            let ws_name = window_workspace_name(backend.wm(), win);
+            let mut guard_windows = vec![win];
+            if let Some(fw) = backend.wm().focused_window()
+                && fw != win
+            {
+                guard_windows.push(fw);
+            }
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                ws_name,
+                &guard_windows,
+                vec![win],
+                format!("Focus window #{}", params.window_id),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .apply_transaction(
                     format!("focus_window:{}", params.window_id),
@@ -2085,6 +2365,22 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     diff,
                 }))
             } else {
+                let (target_ws, target_wins) = collect_diff_target_windows(backend.wm(), &cmds);
+                let req_caps = collect_command_capabilities(&cmds);
+                if let GateDecision::Queued(queued) = check_action_gates(
+                    id,
+                    req,
+                    session,
+                    backend,
+                    bypass_gates,
+                    &req_caps,
+                    target_ws,
+                    &target_wins,
+                    target_wins.clone(),
+                    format!("Run commands: {joined}"),
+                )? {
+                    return Ok(json!(queued));
+                }
                 let res = backend.apply_transaction(label, cmds).map_err(|e| {
                     Box::new(JsonRpcResponse::err(
                         id.clone(),
@@ -2125,6 +2421,23 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     diff,
                 }))
             } else {
+                let (target_ws, target_wins) =
+                    collect_diff_target_windows(backend.wm(), &plan.commands);
+                let target_ws = spec.workspace.clone().or(target_ws);
+                if let GateDecision::Queued(queued) = check_action_gates(
+                    id,
+                    req,
+                    session,
+                    backend,
+                    bypass_gates,
+                    &[Capability::ArrangeWindows],
+                    target_ws,
+                    &target_wins,
+                    target_wins.clone(),
+                    format!("Arrange workspace ({})", plan.label),
+                )? {
+                    return Ok(json!(queued));
+                }
                 let res = backend
                     .apply_transaction(plan.label, plan.commands)
                     .map_err(|e| {
@@ -2194,6 +2507,22 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     diff,
                 }))
             } else {
+                let (target_ws, target_wins) = collect_diff_target_windows(backend.wm(), &commands);
+                let target_ws = params.workspace.clone().or(target_ws);
+                if let GateDecision::Queued(queued) = check_action_gates(
+                    id,
+                    req,
+                    session,
+                    backend,
+                    bypass_gates,
+                    &[Capability::ArrangeWindows],
+                    target_ws,
+                    &target_wins,
+                    target_wins.clone(),
+                    format!("Apply recipe `{}`: {}", recipe.name(), plan.summary),
+                )? {
+                    return Ok(json!(queued));
+                }
                 let tx = backend
                     .apply_transaction(plan.label, commands)
                     .map_err(|e| {
@@ -2436,6 +2765,24 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
             require_workspace_scope(id, caps, &params.workspace)?;
+            let src_ws = window_workspace_name(backend.wm(), win);
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                src_ws.or_else(|| Some(params.workspace.clone())),
+                &[win],
+                vec![win],
+                format!(
+                    "Move window #{} to workspace `{}`",
+                    params.window_id, params.workspace
+                ),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .apply_transaction(
                     format!("move_window:{}:{}", params.window_id, params.workspace),
@@ -2746,6 +3093,25 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     composition_mode: None,
                 }))
             } else {
+                let target_wins: Vec<WindowId> =
+                    effective_constraints.iter().map(|c| c.window_id).collect();
+                if let GateDecision::Queued(queued) = check_action_gates(
+                    id,
+                    req,
+                    session,
+                    backend,
+                    bypass_gates,
+                    &[Capability::ArrangeWindows],
+                    Some(ws_name.clone()),
+                    &target_wins,
+                    target_wins.clone(),
+                    format!(
+                        "Solve spatial layout on workspace `{ws_name}` ({} panes)",
+                        target_wins.len()
+                    ),
+                )? {
+                    return Ok(json!(queued));
+                }
                 let tx = backend
                     .apply_transaction(label.clone(), vec![cmd])
                     .map_err(|e| {
@@ -2785,6 +3151,21 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 )));
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
+            let ws_name = window_workspace_name(backend.wm(), win);
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::InjectInput],
+                ws_name,
+                &[win],
+                vec![win],
+                format!("Send key `{}` to window #{}", params.key, params.window_id),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .inject_virtual_input(
                     win,
@@ -2821,6 +3202,25 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 )));
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
+            let ws_name = window_workspace_name(backend.wm(), win);
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::InjectInput],
+                ws_name,
+                &[win],
+                vec![win],
+                format!(
+                    "Type {} chars into window #{}",
+                    params.text.chars().count(),
+                    params.window_id
+                ),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .inject_virtual_input(
                     win,
@@ -2857,6 +3257,24 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 )));
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
+            let ws_name = window_workspace_name(backend.wm(), win);
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::InjectInput],
+                ws_name,
+                &[win],
+                vec![win],
+                format!(
+                    "Click window #{} at ({:.0}, {:.0})",
+                    params.window_id, params.x, params.y
+                ),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .inject_virtual_input(
                     win,
@@ -2899,6 +3317,24 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 )));
             }
             require_window_in_scope(id, caps, backend.wm(), win)?;
+            let ws_name = window_workspace_name(backend.wm(), win);
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::InjectInput],
+                ws_name,
+                &[win],
+                vec![win],
+                format!(
+                    "Scroll window #{} by ({:.1}, {:.1})",
+                    params.window_id, params.dx, params.dy
+                ),
+            )? {
+                return Ok(json!(queued));
+            }
             let res = backend
                 .inject_virtual_input(
                     win,
@@ -2920,6 +3356,54 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         }
         "ai.run_workflow" | "poise.run_workflow" => {
             let plan: WorkflowPlan = parse_params(id, &req.params)?;
+            validate_workflow_preflight(&plan, caps, backend.wm()).map_err(|err| {
+                let code = match err {
+                    WorkflowPreflightError::PermissionDenied { .. } => ERR_PERMISSION_DENIED,
+                    WorkflowPreflightError::InvalidParams { .. } => ERR_INVALID_PARAMS,
+                };
+                Box::new(JsonRpcResponse::err(id.clone(), code, err.to_string()))
+            })?;
+            let mut wf_caps = Vec::new();
+            let mut wf_windows = Vec::new();
+            let mut wf_workspace = None;
+            for step in &plan.steps {
+                let cap = step.required_capability();
+                if !wf_caps.contains(&cap) {
+                    wf_caps.push(cap);
+                }
+                if let Some(wid) = step.primary_window_id() {
+                    let w = WindowId(wid);
+                    if !wf_windows.contains(&w) {
+                        wf_windows.push(w);
+                    }
+                    if wf_workspace.is_none() {
+                        wf_workspace = window_workspace_name(backend.wm(), w);
+                    }
+                }
+                if wf_workspace.is_none()
+                    && let Some(ws) = step.primary_workspace()
+                {
+                    wf_workspace = Some(ws.to_string());
+                }
+            }
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &wf_caps,
+                wf_workspace,
+                &wf_windows,
+                wf_windows.clone(),
+                format!(
+                    "Run workflow `{}` ({} steps)",
+                    plan.name.as_deref().unwrap_or("unnamed"),
+                    plan.steps.len()
+                ),
+            )? {
+                return Ok(json!(queued));
+            }
             let report = execute_workflow(&plan, caps, backend).map_err(|err| {
                 let code = match err {
                     WorkflowPreflightError::PermissionDenied { .. } => ERR_PERMISSION_DENIED,
@@ -3060,6 +3544,25 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     diff,
                 }))
             } else {
+                let (target_ws, target_wins) = collect_diff_target_windows(backend.wm(), &commands);
+                let target_ws = Some(plan.workspace.clone()).or(target_ws);
+                if let GateDecision::Queued(queued) = check_action_gates(
+                    id,
+                    req,
+                    session,
+                    backend,
+                    bypass_gates,
+                    &[Capability::ArrangeWindows],
+                    target_ws,
+                    &target_wins,
+                    target_wins.clone(),
+                    format!(
+                        "Apply profile `{}` on `{}`",
+                        plan.profile_name, plan.workspace
+                    ),
+                )? {
+                    return Ok(json!(queued));
+                }
                 let tx = backend
                     .apply_transaction(plan.label, commands)
                     .map_err(|e| {
@@ -3373,11 +3876,16 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         }
         "ai.get_telemetry" | "poise.get_telemetry" => {
             require_cap(id, caps, Capability::ReadTree)?;
+            expire_stale_approvals(backend);
             let now = backend.now_ms();
             let active_scoped = backend.session_registry().active_scoped_session_count(now);
-            let snap = backend
-                .telemetry()
-                .snapshot(now, backend.wm(), active_scoped);
+            let pending_approvals = backend.approval_queue().pending_count();
+            let snap = backend.telemetry().snapshot_with_approvals(
+                now,
+                backend.wm(),
+                active_scoped,
+                pending_approvals,
+            );
             Ok(json!(snap))
         }
         "ai.toggle_command_palette" | "poise.toggle_command_palette" => {
@@ -3645,6 +4153,229 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             backend.telemetry_mut().record_overlay_update();
             Ok(json!(res))
         }
+        "ai.list_approvals" | "poise.list_approvals" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            expire_stale_approvals(backend);
+            let params: ListApprovalsParams = parse_params(id, &req.params)?;
+            let status_filter = match params.status.as_deref() {
+                None => None,
+                Some(raw) => Some(ApprovalStatus::parse(raw).ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!(
+                            "invalid approval status `{raw}` (expected pending, approved, rejected, or expired)"
+                        ),
+                    ))
+                })?),
+            };
+            let restrict = if session.can_administer_tokens() {
+                None
+            } else {
+                Some(session.agent_id.as_str())
+            };
+            let res =
+                backend
+                    .approval_queue()
+                    .list(status_filter, params.agent_id.as_deref(), restrict);
+            Ok(json!(res))
+        }
+        "ai.approve_request" | "poise.approve_request" => {
+            if !session.can_administer_tokens() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "only unrestricted local admin sessions may approve pending requests",
+                )));
+            }
+            expire_stale_approvals(backend);
+            let params: ApproveRequestParams = parse_params(id, &req.params)?;
+            let pending_req = backend
+                .approval_queue()
+                .get(&params.id)
+                .cloned()
+                .ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("approval request `{}` not found", params.id),
+                    ))
+                })?;
+            if !pending_req.is_pending() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    format!(
+                        "approval request `{}` is already {}",
+                        pending_req.id,
+                        pending_req.status.as_str()
+                    ),
+                )));
+            }
+
+            // Restore temporary NeedsApproval tags before replaying the queued action.
+            backend
+                .restore_approval_annotations(&pending_req.previous_annotations, &pending_req.id);
+
+            // Replay the exact queued RPC atomically with bypass_gates=true.
+            let replay_params: Value =
+                serde_json::from_str(&pending_req.params_json).map_err(|err| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INTERNAL,
+                        format!("failed to parse queued approval params: {err}"),
+                    ))
+                })?;
+            let replay_req = JsonRpcRequest {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                id: Some(id.clone()),
+                method: pending_req.method.clone(),
+                params: replay_params,
+            };
+            let mut replay_caps = pending_req
+                .requester_capabilities
+                .clone()
+                .unwrap_or_else(AgentCapabilities::full);
+            replay_caps.require_approval_for.clear();
+            let mut replay_session = SessionIdentity {
+                session_id: session.session_id,
+                agent_id: pending_req.agent_id.clone(),
+                token_id: pending_req.token_id.clone(),
+                is_admin: pending_req.token_id.is_none(),
+                capabilities: replay_caps,
+                connected_at_ms: session.connected_at_ms,
+            };
+
+            backend.set_active_actor(Some(pending_req.agent_id.clone()));
+            let exec_result =
+                dispatch_rpc_inner(id, &replay_req, &mut replay_session, backend, true);
+            backend.set_active_actor(Some(session.agent_id.clone()));
+
+            let exec_value = exec_result?;
+
+            let now_ms = backend.now_ms();
+            let resolved = backend
+                .approval_queue_mut()
+                .mark_approved(&pending_req.id, session.agent_id.clone(), now_ms)
+                .map_err(|msg| Box::new(JsonRpcResponse::err(id.clone(), ERR_INTERNAL, msg)))?;
+            backend.audit_journal_mut().record(
+                now_ms,
+                resolved.agent_id.clone(),
+                resolved.token_id.clone(),
+                resolved.method.clone(),
+                resolved.target_workspace.clone(),
+                resolved.target_windows.clone(),
+                AuditOutcome::Allowed,
+                Some(format!(
+                    "approved via {} by {}",
+                    resolved.id, session.agent_id
+                )),
+            );
+            backend.telemetry_mut().record_approval_resolved(true);
+            backend.emit_approval_event("approval.resolved", &resolved);
+
+            Ok(json!(ApprovalResolveResult {
+                id: resolved.id,
+                status: resolved.status,
+                method: resolved.method,
+                agent_id: resolved.agent_id,
+                summary: resolved.summary,
+                reason: resolved.reason,
+                execution_result: Some(exec_value),
+            }))
+        }
+        "ai.reject_request" | "poise.reject_request" => {
+            if !session.can_administer_tokens() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "only unrestricted local admin sessions may reject pending requests",
+                )));
+            }
+            expire_stale_approvals(backend);
+            let params: RejectRequestParams = parse_params(id, &req.params)?;
+            let now_ms = backend.now_ms();
+            let existing = backend.approval_queue().get(&params.id).cloned();
+            let Some(existing) = existing else {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("approval request `{}` not found", params.id),
+                )));
+            };
+            if !existing.is_pending() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    format!(
+                        "approval request `{}` is already {}",
+                        existing.id,
+                        existing.status.as_str()
+                    ),
+                )));
+            }
+            let resolved = backend
+                .approval_queue_mut()
+                .mark_rejected(
+                    &params.id,
+                    params.reason.clone(),
+                    session.agent_id.clone(),
+                    now_ms,
+                )
+                .map_err(|msg| Box::new(JsonRpcResponse::err(id.clone(), ERR_INTERNAL, msg)))?;
+            backend.restore_approval_annotations(&resolved.previous_annotations, &resolved.id);
+            let detail = match resolved.reason.as_deref() {
+                Some(r) if !r.trim().is_empty() => {
+                    format!(
+                        "approval `{}` rejected by {}: {r}",
+                        resolved.id, session.agent_id
+                    )
+                }
+                _ => format!(
+                    "approval `{}` rejected by {}",
+                    resolved.id, session.agent_id
+                ),
+            };
+            backend.audit_journal_mut().record(
+                now_ms,
+                resolved.agent_id.clone(),
+                resolved.token_id.clone(),
+                resolved.method.clone(),
+                resolved.target_workspace.clone(),
+                resolved.target_windows.clone(),
+                AuditOutcome::Denied,
+                Some(detail),
+            );
+            backend.telemetry_mut().record_approval_resolved(false);
+            backend.emit_approval_event("approval.resolved", &resolved);
+
+            Ok(json!(ApprovalResolveResult {
+                id: resolved.id,
+                status: resolved.status,
+                method: resolved.method,
+                agent_id: resolved.agent_id,
+                summary: resolved.summary,
+                reason: resolved.reason,
+                execution_result: None,
+            }))
+        }
+        "ai.set_focus_guard" | "poise.set_focus_guard" => {
+            if !session.can_administer_tokens() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "only unrestricted local admin sessions may configure Focus Guard",
+                )));
+            }
+            let params: SetFocusGuardParams = parse_params(id, &req.params)?;
+            let status = backend.set_focus_guard(params);
+            Ok(json!(status))
+        }
+        "ai.get_focus_guard" | "poise.get_focus_guard" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let status = backend.wm().focus_guard.status(backend.now_ms());
+            Ok(json!(status))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -3719,7 +4450,7 @@ fn dispatch_compile_intent<B: AiControlBackend>(
                 method: method.to_string(),
                 params: inner_params,
             };
-            dispatch_rpc_inner(id, &inner_req, session, backend)
+            dispatch_rpc_inner(id, &inner_req, session, backend, false)
         };
 
     let (diff, composition_mode, checkpoint_id, inner_result) = match &compiled.plan {
@@ -4051,6 +4782,78 @@ fn dispatch_compile_intent<B: AiControlBackend>(
             let val = invoke_inner("ai.stop_walkthrough", json!({}), session, backend)?;
             (None, None, None, Some(val))
         }
+        IntentAction::SetFocusGuard {
+            enabled,
+            cooldown_ms,
+        } => {
+            let val = invoke_inner(
+                "ai.set_focus_guard",
+                json!({
+                    "enabled": enabled,
+                    "cooldown_ms": cooldown_ms,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::ListApprovals { status } => {
+            let val = invoke_inner(
+                "ai.list_approvals",
+                json!({ "status": status }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::ApproveRequest { id: req_id } => {
+            expire_stale_approvals(backend);
+            let target_id = match req_id {
+                Some(explicit) => explicit.clone(),
+                None => backend
+                    .approval_queue()
+                    .latest_pending()
+                    .map(|r| r.id.clone())
+                    .ok_or_else(|| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_NOT_FOUND,
+                            "no pending approval requests found",
+                        ))
+                    })?,
+            };
+            let val = invoke_inner(
+                "ai.approve_request",
+                json!({ "id": target_id }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::RejectRequest { id: req_id, reason } => {
+            expire_stale_approvals(backend);
+            let target_id = match req_id {
+                Some(explicit) => explicit.clone(),
+                None => backend
+                    .approval_queue()
+                    .latest_pending()
+                    .map(|r| r.id.clone())
+                    .ok_or_else(|| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_NOT_FOUND,
+                            "no pending approval requests found",
+                        ))
+                    })?,
+            };
+            let val = invoke_inner(
+                "ai.reject_request",
+                json!({ "id": target_id, "reason": reason }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
     };
 
     let executed = effective_execute && inner_result.is_some();
@@ -4165,6 +4968,20 @@ fn enforce_intent_action_policy(
         }
         IntentAction::StopWalkthrough => {
             require_cap(id, caps, Capability::Annotate)?;
+        }
+        IntentAction::SetFocusGuard { .. }
+        | IntentAction::ApproveRequest { .. }
+        | IntentAction::RejectRequest { .. } => {
+            if caps.allowed_workspaces.is_some() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "workspace-scoped sessions cannot execute admin approval or Focus Guard intents",
+                )));
+            }
+        }
+        IntentAction::ListApprovals { .. } => {
+            require_cap(id, caps, Capability::ReadTree)?;
         }
     }
     Ok(())
@@ -5013,6 +5830,54 @@ impl AiClient {
         let val = self.call_raw("ai.stop_walkthrough", json!({}))?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn list_approvals(
+        &mut self,
+        status: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<ApprovalListResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.list_approvals",
+            json!({
+                "status": status,
+                "agent_id": agent_id,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn approve_request(&mut self, id: &str) -> Result<ApprovalResolveResult, AiClientError> {
+        let val = self.call_raw("ai.approve_request", json!({ "id": id }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn reject_request(
+        &mut self,
+        id: &str,
+        reason: Option<&str>,
+    ) -> Result<ApprovalResolveResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.reject_request",
+            json!({
+                "id": id,
+                "reason": reason,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn set_focus_guard(
+        &mut self,
+        params: &SetFocusGuardParams,
+    ) -> Result<FocusGuardStatus, AiClientError> {
+        let val = self.call_raw("ai.set_focus_guard", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn get_focus_guard(&mut self) -> Result<FocusGuardStatus, AiClientError> {
+        let val = self.call_raw("ai.get_focus_guard", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -5044,6 +5909,8 @@ mod tests {
         preview_restore_seq: Option<u64>,
         injected_inputs: Vec<(WindowId, VirtualInputCommand)>,
         overlays: OverlayState,
+        approvals: ApprovalQueue,
+        approval_events: Vec<(String, ApprovalRequest)>,
     }
 
     impl MockBackend {
@@ -5074,6 +5941,8 @@ mod tests {
                 preview_restore_seq: None,
                 injected_inputs: Vec::new(),
                 overlays: OverlayState::default(),
+                approvals: ApprovalQueue::default(),
+                approval_events: Vec::new(),
             }
         }
     }
@@ -5127,6 +5996,8 @@ mod tests {
                     "normal".to_string()
                 },
                 pip_window: self.pip,
+                now_ms: self.clock_ms,
+                pending_approvals: self.approvals.pending_count(),
                 ..RuntimeDesktopInfo::default()
             };
             build_semantic_snapshot(&self.wm, &info)
@@ -5413,6 +6284,8 @@ mod tests {
                 card_count: 0,
                 selected_index: 0,
                 cards: Vec::new(),
+                pending_approvals: self.approvals.pending_count(),
+                focus_guard_active: self.wm.focus_guard.enabled,
             }
         }
 
@@ -5704,6 +6577,65 @@ mod tests {
                 walkthrough: None,
                 overlay,
             }
+        }
+
+        fn approval_queue(&self) -> &ApprovalQueue {
+            &self.approvals
+        }
+
+        fn approval_queue_mut(&mut self) -> &mut ApprovalQueue {
+            &mut self.approvals
+        }
+
+        fn set_focus_guard(&mut self, params: SetFocusGuardParams) -> FocusGuardStatus {
+            self.wm.focus_guard.enabled = params.enabled;
+            if let Some(cd) = params.cooldown_ms {
+                self.wm.focus_guard.cooldown_ms = cd;
+            }
+            if let Some(pfw) = params.protect_focused_window {
+                self.wm.focus_guard.protect_focused_window = pfw;
+            }
+            if let Some(ws) = params.protected_workspaces {
+                self.wm.focus_guard.set_protected_workspaces(ws);
+            }
+            self.wm.focus_guard.status(self.clock_ms)
+        }
+
+        fn apply_approval_annotations(
+            &mut self,
+            windows: &[WindowId],
+            agent_id: &str,
+        ) -> BTreeMap<u64, AgentAnnotation> {
+            let mut prev = BTreeMap::new();
+            for &win in windows {
+                if let Some(existing) = self.wm.window_annotation(win).cloned() {
+                    let mut next = existing.clone();
+                    next.badge = Some("APPROVE".to_string());
+                    next.status = Some("needs_approval".to_string());
+                    next.owner = Some(agent_id.to_string());
+                    self.wm.annotate_window(win, next);
+                    prev.insert(win.raw(), existing);
+                }
+            }
+            prev
+        }
+
+        fn restore_approval_annotations(
+            &mut self,
+            previous: &BTreeMap<u64, AgentAnnotation>,
+            exclude_id: &str,
+        ) {
+            for (&wid, ann) in previous {
+                if !self.approvals.has_other_pending_for_window(wid, exclude_id)
+                    && self.wm.window_to_node.contains_key(&WindowId(wid))
+                {
+                    self.wm.annotate_window(WindowId(wid), ann.clone());
+                }
+            }
+        }
+
+        fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest) {
+            self.approval_events.push((kind.to_string(), req.clone()));
         }
     }
 
@@ -6995,5 +7927,179 @@ mod tests {
                 .iter()
                 .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::Denied)
         );
+    }
+
+    #[test]
+    fn approval_queue_gates_executes_rejects_and_enforces_focus_guard() {
+        let mut backend = MockBackend::new();
+        let mut admin = SessionIdentity::local_admin(1, 1_000);
+
+        // 1. Mint scoped token with inject_input=true + require_approval_for=[InjectInput].
+        let mint_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(1)),
+            method: "ai.mint_token".into(),
+            params: json!({
+                "agent_id": "clicker",
+                "inject_input": true,
+                "require_approval_for": ["inject_input"],
+            }),
+        };
+        let SessionRpcOutcome::Reply(mint_resp) =
+            dispatch_session_rpc_with_identity(&mint_req, &mut admin, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let minted: MintedTokenResult = serde_json::from_value(mint_resp.result.unwrap()).unwrap();
+        assert!(minted.capabilities.inject_input);
+        assert_eq!(
+            minted.capabilities.require_approval_for,
+            vec![Capability::InjectInput]
+        );
+
+        let mut agent = SessionIdentity::local_admin(2, 1_000);
+        let auth_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(2)),
+            method: "ai.authenticate".into(),
+            params: json!({ "token": minted.token }),
+        };
+        let SessionRpcOutcome::Reply(auth_resp) =
+            dispatch_session_rpc_with_identity(&auth_req, &mut agent, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        assert!(auth_resp.error.is_none());
+
+        // 2. Agent calls ai.click_window -> queued as Pending, NeedsApproval tag set, ZERO input injected!
+        let click_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(3)),
+            method: "ai.click_window".into(),
+            params: json!({ "window_id": 1, "x": 42.0, "y": 24.0 }),
+        };
+        let SessionRpcOutcome::Reply(click_resp) =
+            dispatch_session_rpc_with_identity(&click_req, &mut agent, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let queued: ApprovalQueuedResult =
+            serde_json::from_value(click_resp.result.unwrap()).unwrap();
+        assert!(queued.queued);
+        assert_eq!(queued.status, "pending");
+        assert!(backend.injected_inputs.is_empty());
+        assert_eq!(
+            backend
+                .wm
+                .window_annotation(WindowId(1))
+                .and_then(|a| a.status.as_deref()),
+            Some("needs_approval")
+        );
+        assert_eq!(backend.approval_events.len(), 1);
+        assert_eq!(backend.approval_events[0].0, "approval.requested");
+
+        // Non-admin agent cannot self-approve!
+        let self_approve = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(4)),
+            method: "ai.approve_request".into(),
+            params: json!({ "id": queued.approval_id }),
+        };
+        let SessionRpcOutcome::Reply(self_resp) =
+            dispatch_session_rpc_with_identity(&self_approve, &mut agent, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        assert_eq!(self_resp.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // 3. Admin approves -> executes exact click atomically & restores tag!
+        let SessionRpcOutcome::Reply(app_resp) =
+            dispatch_session_rpc_with_identity(&self_approve, &mut admin, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let resolved: ApprovalResolveResult =
+            serde_json::from_value(app_resp.result.unwrap()).unwrap();
+        assert_eq!(resolved.status, ApprovalStatus::Approved);
+        assert!(resolved.execution_result.is_some());
+        assert_eq!(backend.injected_inputs.len(), 1);
+        assert_eq!(backend.injected_inputs[0].0, WindowId(1));
+        assert_eq!(
+            backend
+                .wm
+                .window_annotation(WindowId(1))
+                .and_then(|a| a.status.as_deref()),
+            None
+        );
+
+        // 4. Reject flow logs Denied in AuditJournal with zero side effects.
+        let SessionRpcOutcome::Reply(click_resp2) =
+            dispatch_session_rpc_with_identity(&click_req, &mut agent, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let queued2: ApprovalQueuedResult =
+            serde_json::from_value(click_resp2.result.unwrap()).unwrap();
+        let rej_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(5)),
+            method: "ai.reject_request".into(),
+            params: json!({ "id": queued2.approval_id, "reason": "not now" }),
+        };
+        let SessionRpcOutcome::Reply(rej_resp) =
+            dispatch_session_rpc_with_identity(&rej_req, &mut admin, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let rej: ApprovalResolveResult = serde_json::from_value(rej_resp.result.unwrap()).unwrap();
+        assert_eq!(rej.status, ApprovalStatus::Rejected);
+        assert_eq!(backend.injected_inputs.len(), 1);
+        let denied_entries = backend.audit.query(
+            &AuditQueryParams {
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQueryParams::default()
+            },
+            None,
+        );
+        assert!(
+            denied_entries
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.click_window" && e.agent_id == "clicker")
+        );
+
+        // 5. Focus Guard blocks focused-window rearrangement during human cooldown.
+        let fg_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(6)),
+            method: "ai.set_focus_guard".into(),
+            params: json!({
+                "enabled": true,
+                "cooldown_ms": 2000,
+                "protect_focused_window": true,
+            }),
+        };
+        let SessionRpcOutcome::Reply(fg_resp) =
+            dispatch_session_rpc_with_identity(&fg_req, &mut admin, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        let fg_status: FocusGuardStatus = serde_json::from_value(fg_resp.result.unwrap()).unwrap();
+        assert!(fg_status.enabled);
+
+        backend.wm.focus_guard.record_human_input(1_000);
+        backend.clock_ms = 1_500;
+        let solve_req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: Some(json!(7)),
+            method: "ai.solve_layout".into(),
+            params: json!({ "workspace": "1" }),
+        };
+        let SessionRpcOutcome::Reply(solve_resp) =
+            dispatch_session_rpc_with_identity(&solve_req, &mut admin, &mut backend)
+        else {
+            panic!("expected reply");
+        };
+        assert_eq!(solve_resp.error.unwrap().code, ERR_PERMISSION_DENIED);
     }
 }

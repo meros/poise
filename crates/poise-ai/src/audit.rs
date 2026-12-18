@@ -14,6 +14,7 @@ pub enum AuditOutcome {
     Allowed,
     Denied,
     DryRun,
+    PendingApproval,
     Failed,
 }
 
@@ -24,6 +25,7 @@ impl AuditOutcome {
             Self::Allowed => "allowed",
             Self::Denied => "denied",
             Self::DryRun => "dry_run",
+            Self::PendingApproval => "pending_approval",
             Self::Failed => "failed",
         }
     }
@@ -34,6 +36,7 @@ impl AuditOutcome {
             "allowed" => Some(Self::Allowed),
             "denied" => Some(Self::Denied),
             "dry_run" | "dry-run" | "dryrun" => Some(Self::DryRun),
+            "pending_approval" | "pending-approval" | "pending" => Some(Self::PendingApproval),
             "failed" | "error" => Some(Self::Failed),
             _ => None,
         }

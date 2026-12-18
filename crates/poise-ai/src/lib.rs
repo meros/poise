@@ -3,6 +3,7 @@
 //!
 //! Strict dependency quarantine: ZERO Smithay, Wayland, DRM, or GPU dependencies.
 
+pub mod approval;
 pub mod audit;
 pub mod base64;
 pub mod capabilities;
@@ -21,6 +22,11 @@ pub mod virtual_input;
 pub mod vision;
 pub mod workflow;
 
+pub use approval::{
+    ApprovalListResult, ApprovalQueue, ApprovalQueuedResult, ApprovalRequest,
+    ApprovalResolveResult, ApprovalStatus, ApproveRequestParams, DEFAULT_APPROVAL_CAPACITY,
+    ListApprovalsParams, RejectRequestParams, SetFocusGuardParams,
+};
 pub use audit::{
     AuditEntry, AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams,
     DEFAULT_AUDIT_CAPACITY,
@@ -38,10 +44,11 @@ pub use intent::{
     compile_intent_with_profiles,
 };
 pub use mcp::{
-    MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,
-    RESOURCE_DESKTOP_OVERLAYS, RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES,
-    RESOURCE_DESKTOP_SNAPSHOT, RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE,
-    SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
+    MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_APPROVALS, RESOURCE_DESKTOP_AUDIT,
+    RESOURCE_DESKTOP_HISTORY, RESOURCE_DESKTOP_OVERLAYS, RESOURCE_DESKTOP_PROFILES,
+    RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT, RESOURCE_DESKTOP_TELEMETRY,
+    RESOURCE_DESKTOP_TIMELINE, SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions,
+    run_mcp_stdio,
 };
 pub use overlay::{
     CalloutAccent, CalloutKind, ClearCalloutsParams, ClearCalloutsResult,
@@ -53,7 +60,8 @@ pub use overlay::{
     clamp_local_rect, project_local_rect,
 };
 pub use poise_wm::{
-    AgentAnnotation, DesktopProfile, EvaluatedRuleAction, FocusPolicy, PaneConstraint, PaneRole,
+    AgentAnnotation, DEFAULT_FOCUS_GUARD_COOLDOWN_MS, DesktopProfile, EvaluatedRuleAction,
+    FocusGuard, FocusGuardStatus, FocusGuardVerdict, FocusPolicy, PaneConstraint, PaneRole,
     PinnedEdge, ProfileError, ProfilePlan, ProfileStore, RuleAction, RuleError, RuleMatcher,
     SemanticRule, SemanticRuleEngine, SolvedLayout, SolvedNode, SolvedPane, WindowId,
     WindowProfileSlot, glob_match, solve_spatial_constraints,
