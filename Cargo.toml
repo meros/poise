@@ -76,6 +76,7 @@ wayland-client = "0.31"
 wayland-scanner = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 tempfile = "3"
 libc = "0.2"
 

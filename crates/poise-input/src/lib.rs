@@ -3,11 +3,22 @@
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
+pub mod constraint;
+pub mod gesture;
 pub mod hit_test;
+pub mod inhibit;
 pub mod keymap;
 pub mod mode;
 
+pub use constraint::{RegionOp, confine_point, region_contains};
+pub use gesture::{
+    GestureBinding, GestureDirection, GestureKind, GestureOutcome, GestureTracker,
+    parse_gesture_spec,
+};
 pub use hit_test::{HitResult, hit_test};
+pub use inhibit::{
+    InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
+};
 pub use keymap::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
 pub use mode::{
     AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, AgentPeekStyle, CompositionMode,

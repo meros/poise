@@ -81,6 +81,10 @@ pub struct Keybinding {
     pub on_release: bool,
     pub no_repeat: bool,
     pub locked: bool,
+    /// Sway `bindsym --inhibited`: still fires while a client holds an active
+    /// keyboard-shortcuts inhibitor (e.g. a VM viewer or a remote desktop).
+    #[serde(default)]
+    pub inhibited: bool,
     pub raw_command: String,
     pub action: InputAction,
 }
@@ -95,6 +99,7 @@ impl Keybinding {
             on_release: false,
             no_repeat: false,
             locked: false,
+            inhibited: false,
             raw_command: String::new(),
             action,
         }
@@ -243,6 +248,7 @@ impl Keymap {
                 on_release: false,
                 no_repeat: true,
                 locked: true,
+                inhibited: true,
                 raw_command: format!("vt {vt}"),
                 action: InputAction::SwitchVt(vt),
             });
@@ -253,6 +259,7 @@ impl Keymap {
                 on_release: false,
                 no_repeat: true,
                 locked: true,
+                inhibited: true,
                 raw_command: format!("vt {vt}"),
                 action: InputAction::SwitchVt(vt),
             });

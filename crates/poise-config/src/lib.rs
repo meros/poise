@@ -7,7 +7,10 @@ pub mod sway;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use poise_input::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
+use poise_input::{
+    GestureBinding, InputAction, KeyCombo, Keybinding, Keymap, Modifiers, ShortcutsInhibitorPolicy,
+    SwitchBinding,
+};
 use poise_math::{Oklch, SpringConfig};
 use poise_wm::{LayerEffects, LayoutMode, WindowRule};
 use serde::{Deserialize, Serialize};
@@ -88,6 +91,11 @@ pub struct InputConfig {
     pub repeat_rate: i32,
     pub pointer: PointerConfig,
     pub touchpad: TouchpadConfig,
+    /// Sway `seat * shortcuts_inhibitor enable|disable`.
+    pub shortcuts_inhibitor: ShortcutsInhibitorPolicy,
+    /// Compositor escape combo that is never inhibited and toggles the focused client's
+    /// keyboard-shortcuts inhibitor (Sway-style combo, default `Mod4+Escape`).
+    pub shortcuts_inhibit_escape: String,
 }
 
 impl Default for InputConfig {
@@ -101,6 +109,8 @@ impl Default for InputConfig {
             repeat_rate: 40,
             pointer: PointerConfig::default(),
             touchpad: TouchpadConfig::default(),
+            shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
+            shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
         }
     }
 }
@@ -228,6 +238,8 @@ pub struct PoiseConfig {
     pub layer_effects: BTreeMap<String, LayerEffects>,
     pub custom_keybindings: Vec<Keybinding>,
     pub switch_bindings: Vec<SwitchBinding>,
+    /// Sway `bindgesture` touchpad gesture bindings.
+    pub gesture_bindings: Vec<GestureBinding>,
     pub startup_exec: Vec<String>,
     pub startup_exec_always: Vec<String>,
 }
@@ -248,6 +260,7 @@ impl Default for PoiseConfig {
             layer_effects: BTreeMap::new(),
             custom_keybindings: Vec::new(),
             switch_bindings: Vec::new(),
+            gesture_bindings: Vec::new(),
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
         }
@@ -328,6 +341,12 @@ impl PoiseConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if KeyCombo::parse(&self.input.shortcuts_inhibit_escape).is_none() {
+            return Err(ConfigError::Validation(format!(
+                "input.shortcuts_inhibit_escape '{}' is not a key combo",
+                self.input.shortcuts_inhibit_escape
+            )));
+        }
         if self.layout.inner_gap < 0.0 || self.layout.outer_gap < 0.0 {
             return Err(ConfigError::Validation("gaps must be >= 0".to_string()));
         }
@@ -379,11 +398,19 @@ impl PoiseConfig {
             appearance_changed: self.appearance != next.appearance,
             keymap_changed: self.terminal != next.terminal
                 || self.custom_keybindings != next.custom_keybindings
-                || self.switch_bindings != next.switch_bindings,
+                || self.switch_bindings != next.switch_bindings
+                || self.gesture_bindings != next.gesture_bindings,
             input_changed: self.input != next.input,
             wallpaper_changed: self.wallpaper != next.wallpaper,
             outputs_changed: self.outputs != next.outputs,
         }
+    }
+
+    /// The never-inhibited compositor escape combo (falls back to `Mod4+Escape`).
+    #[must_use]
+    pub fn shortcuts_inhibit_escape(&self) -> KeyCombo {
+        KeyCombo::parse(&self.input.shortcuts_inhibit_escape)
+            .unwrap_or_else(KeyCombo::default_inhibit_escape)
     }
 
     #[must_use]
@@ -403,6 +430,7 @@ impl PoiseConfig {
                 on_release: false,
                 no_repeat: true,
                 locked: true,
+                inhibited: true,
                 raw_command: format!("vt {vt}"),
                 action: InputAction::SwitchVt(vt),
             });

@@ -1,0 +1,910 @@
+//! Tier 3 input-protocol client: a minimal real Wayland client that binds `wl_seat` plus the
+//! dogfood input protocols (`zwp_relative_pointer_v1`, `zwp_pointer_constraints_v1`,
+//! `zwp_text_input_v3`, `zwp_input_method_v2`, `zwp_keyboard_shortcuts_inhibit_v1`,
+//! `zwp_pointer_gestures_v1`, `zwlr_virtual_pointer_v1`) and records the events it receives.
+
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
+};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::{self, ZwpInputMethodV2},
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+
+/// Recorded protocol state of an [`InputTestClient`].
+#[derive(Default)]
+pub struct InputClientState {
+    pub compositor: Option<wl_compositor::WlCompositor>,
+    pub shm: Option<wl_shm::WlShm>,
+    pub wm_base: Option<xdg_wm_base::XdgWmBase>,
+    pub seat: Option<wl_seat::WlSeat>,
+    pub relative_mgr: Option<ZwpRelativePointerManagerV1>,
+    pub constraints: Option<ZwpPointerConstraintsV1>,
+    pub text_input_mgr: Option<ZwpTextInputManagerV3>,
+    pub input_method_mgr: Option<ZwpInputMethodManagerV2>,
+    pub inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    pub gestures_mgr: Option<ZwpPointerGesturesV1>,
+    pub virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
+
+    pub surface: Option<wl_surface::WlSurface>,
+    pub xdg_surface: Option<xdg_surface::XdgSurface>,
+    pub toplevel: Option<xdg_toplevel::XdgToplevel>,
+    pub pointer: Option<wl_pointer::WlPointer>,
+    pub keyboard: Option<wl_keyboard::WlKeyboard>,
+    pub relative_pointer: Option<ZwpRelativePointerV1>,
+    pub locked_pointer: Option<ZwpLockedPointerV1>,
+    pub confined_pointer: Option<ZwpConfinedPointerV1>,
+    pub text_input: Option<ZwpTextInputV3>,
+    pub input_method: Option<ZwpInputMethodV2>,
+    pub inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    pub swipe_gesture: Option<ZwpPointerGestureSwipeV1>,
+    pub virtual_pointer: Option<ZwlrVirtualPointerV1>,
+
+    pub pending_configure_serial: Option<u32>,
+    pub configure_size: Option<(i32, i32)>,
+    pub configure_count: usize,
+    pub mapped: bool,
+
+    pub pointer_inside: bool,
+    pub pointer_motions: Vec<(f64, f64)>,
+    pub relative_motions: Vec<(f64, f64)>,
+    pub constraint_events: Vec<&'static str>,
+    pub keyboard_focused: bool,
+    pub keys: Vec<(u32, bool)>,
+    pub swipe_begins: Vec<u32>,
+
+    pub text_input_entered: bool,
+    pub committed_text: Vec<String>,
+    pub text_input_done: u32,
+
+    pub im_active: bool,
+    pub im_done: u32,
+    pub im_content_purpose: Option<u32>,
+
+    pub inhibitor_active: Option<bool>,
+}
+
+/// Minimal real Wayland client for input-protocol round-trips.
+pub struct InputTestClient {
+    pub conn: Connection,
+    pub queue: EventQueue<InputClientState>,
+    pub state: InputClientState,
+    shm_files: Vec<tempfile::NamedTempFile>,
+}
+
+impl InputTestClient {
+    pub fn connect(socket_path: &Path) -> Self {
+        let stream = UnixStream::connect(socket_path).expect("connect wayland socket");
+        let conn = Connection::from_socket(stream).expect("wayland connection");
+        let mut queue = conn.new_event_queue::<InputClientState>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut state = InputClientState::default();
+        queue
+            .roundtrip(&mut state)
+            .expect("initial registry roundtrip");
+        // Second roundtrip delivers wl_seat capabilities.
+        queue.roundtrip(&mut state).expect("seat roundtrip");
+        Self {
+            conn,
+            queue,
+            state,
+            shm_files: Vec::new(),
+        }
+    }
+
+    fn qh(&self) -> QueueHandle<InputClientState> {
+        self.queue.handle()
+    }
+
+    /// Map an `xdg_toplevel` with a solid buffer at the configured size.
+    pub fn open_toplevel(&mut self, title: &str) {
+        let qh = self.qh();
+        let surface = self
+            .state
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        let xdg = self
+            .state
+            .wm_base
+            .as_ref()
+            .expect("xdg_wm_base")
+            .get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg.get_toplevel(&qh, ());
+        toplevel.set_title(title.to_string());
+        toplevel.set_app_id(title.to_string());
+        surface.commit();
+        self.state.surface = Some(surface);
+        self.state.xdg_surface = Some(xdg);
+        self.state.toplevel = Some(toplevel);
+        self.wait_until(Duration::from_secs(2), |s| s.configure_count > 0);
+        self.commit_buffer();
+    }
+
+    fn commit_buffer(&mut self) {
+        let (w, h) = self.state.configure_size.unwrap_or((256, 256));
+        let (w, h) = (w.max(1), h.max(1));
+        let stride = w * 4;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let row = vec![0x80u8; stride as usize];
+        for _ in 0..h {
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.qh();
+        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
+            file.as_file().as_fd(),
+            stride * h,
+            &qh,
+            (),
+        );
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        if let (Some(serial), Some(xdg)) = (
+            self.state.pending_configure_serial.take(),
+            self.state.xdg_surface.as_ref(),
+        ) {
+            xdg.ack_configure(serial);
+        }
+        let surface = self.state.surface.as_ref().expect("surface");
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        pool.destroy();
+        self.shm_files.push(file);
+        self.state.mapped = true;
+        self.roundtrip();
+    }
+
+    pub fn bind_pointer(&mut self) {
+        let qh = self.qh();
+        let seat = self.state.seat.as_ref().expect("wl_seat");
+        self.state.pointer = Some(seat.get_pointer(&qh, ()));
+        self.roundtrip();
+    }
+
+    pub fn bind_keyboard(&mut self) {
+        let qh = self.qh();
+        let seat = self.state.seat.as_ref().expect("wl_seat");
+        self.state.keyboard = Some(seat.get_keyboard(&qh, ()));
+        self.roundtrip();
+    }
+
+    pub fn bind_relative_pointer(&mut self) {
+        let qh = self.qh();
+        let mgr = self
+            .state
+            .relative_mgr
+            .as_ref()
+            .expect("relative pointer mgr");
+        let pointer = self.state.pointer.as_ref().expect("wl_pointer");
+        self.state.relative_pointer = Some(mgr.get_relative_pointer(pointer, &qh, ()));
+        self.roundtrip();
+    }
+
+    pub fn lock_pointer(&mut self) {
+        let qh = self.qh();
+        let c = self
+            .state
+            .constraints
+            .as_ref()
+            .expect("pointer constraints");
+        let locked = c.lock_pointer(
+            self.state.surface.as_ref().expect("surface"),
+            self.state.pointer.as_ref().expect("wl_pointer"),
+            None,
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
+        self.state.locked_pointer = Some(locked);
+        self.state.surface.as_ref().expect("surface").commit();
+        self.roundtrip();
+    }
+
+    pub fn confine_pointer(&mut self) {
+        let qh = self.qh();
+        let c = self
+            .state
+            .constraints
+            .as_ref()
+            .expect("pointer constraints");
+        let confined = c.confine_pointer(
+            self.state.surface.as_ref().expect("surface"),
+            self.state.pointer.as_ref().expect("wl_pointer"),
+            None,
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
+        self.state.confined_pointer = Some(confined);
+        self.state.surface.as_ref().expect("surface").commit();
+        self.roundtrip();
+    }
+
+    pub fn bind_swipe_gestures(&mut self) {
+        let qh = self.qh();
+        let mgr = self.state.gestures_mgr.as_ref().expect("pointer gestures");
+        let pointer = self.state.pointer.as_ref().expect("wl_pointer");
+        self.state.swipe_gesture = Some(mgr.get_swipe_gesture(pointer, &qh, ()));
+        self.roundtrip();
+    }
+
+    pub fn create_text_input(&mut self) {
+        let qh = self.qh();
+        let mgr = self.state.text_input_mgr.as_ref().expect("text input mgr");
+        let seat = self.state.seat.as_ref().expect("wl_seat");
+        self.state.text_input = Some(mgr.get_text_input(seat, &qh, ()));
+        self.roundtrip();
+    }
+
+    /// `enable` + content type + `commit` on the text input (as a GTK entry does on focus).
+    pub fn enable_text_input(&mut self) {
+        let ti = self.state.text_input.as_ref().expect("text input");
+        ti.enable();
+        ti.set_content_type(
+            zwp_text_input_v3::ContentHint::None,
+            zwp_text_input_v3::ContentPurpose::Email,
+        );
+        ti.commit();
+        self.roundtrip();
+    }
+
+    pub fn create_input_method(&mut self) {
+        let qh = self.qh();
+        let mgr = self
+            .state
+            .input_method_mgr
+            .as_ref()
+            .expect("input method mgr");
+        let seat = self.state.seat.as_ref().expect("wl_seat");
+        self.state.input_method = Some(mgr.get_input_method(seat, &qh, ()));
+        self.roundtrip();
+    }
+
+    /// IME side: commit a string for the active text input.
+    pub fn ime_commit_string(&mut self, text: &str) {
+        let im = self.state.input_method.as_ref().expect("input method");
+        im.commit_string(text.to_string());
+        im.commit(self.state.im_done);
+        self.roundtrip();
+    }
+
+    pub fn inhibit_shortcuts(&mut self) {
+        let qh = self.qh();
+        let mgr = self.state.inhibit_mgr.as_ref().expect("inhibit mgr");
+        let inhibitor = mgr.inhibit_shortcuts(
+            self.state.surface.as_ref().expect("surface"),
+            self.state.seat.as_ref().expect("wl_seat"),
+            &qh,
+            (),
+        );
+        self.state.inhibitor = Some(inhibitor);
+        self.roundtrip();
+    }
+
+    pub fn create_virtual_pointer(&mut self) {
+        let qh = self.qh();
+        let mgr = self
+            .state
+            .virtual_pointer_mgr
+            .as_ref()
+            .expect("virtual pointer mgr");
+        self.state.virtual_pointer =
+            Some(mgr.create_virtual_pointer(self.state.seat.as_ref(), &qh, ()));
+        self.roundtrip();
+    }
+
+    pub fn virtual_pointer_motion(&mut self, dx: f64, dy: f64) {
+        let vp = self
+            .state
+            .virtual_pointer
+            .as_ref()
+            .expect("virtual pointer");
+        vp.motion(1, dx, dy);
+        vp.frame();
+        self.roundtrip();
+    }
+
+    pub fn virtual_pointer_motion_absolute(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let vp = self
+            .state
+            .virtual_pointer
+            .as_ref()
+            .expect("virtual pointer");
+        vp.motion_absolute(1, x, y, w, h);
+        vp.frame();
+        self.roundtrip();
+    }
+
+    pub fn roundtrip(&mut self) {
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    /// Pump events until `pred` holds or `timeout` elapses; returns whether it held.
+    pub fn wait_until(
+        &mut self,
+        timeout: Duration,
+        mut pred: impl FnMut(&InputClientState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.roundtrip();
+            if pred(&self.state) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        else {
+            return;
+        };
+        match interface.as_str() {
+            "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(5), qh, ())),
+            "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+            "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+            "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "zwp_relative_pointer_manager_v1" => {
+                state.relative_mgr = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_pointer_constraints_v1" => {
+                state.constraints = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_text_input_manager_v3" => {
+                state.text_input_mgr = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_input_method_manager_v2" => {
+                state.input_method_mgr = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                state.inhibit_mgr = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_pointer_gestures_v1" => {
+                state.gestures_mgr = Some(registry.bind(name, version.min(3), qh, ()));
+            }
+            "zwlr_virtual_pointer_manager_v1" => {
+                state.virtual_pointer_mgr = Some(registry.bind(name, version.min(2), qh, ()));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for InputClientState {
+    fn event(
+        _: &mut Self,
+        wm_base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        xdg: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            state.configure_count += 1;
+            if state.mapped {
+                // Already mapped: ack and commit the (resizable) shm buffer straight away.
+                xdg.ack_configure(serial);
+                if let Some(surface) = &state.surface {
+                    surface.commit();
+                }
+            } else {
+                state.pending_configure_serial = Some(serial);
+            }
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event
+            && width > 0
+            && height > 0
+        {
+            state.configure_size = Some((width, height));
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for InputClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_seat::WlSeat,
+        _: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { .. } => state.pointer_inside = true,
+            wl_pointer::Event::Leave { .. } => state.pointer_inside = false,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_motions.push((surface_x, surface_y)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { .. } => state.keyboard_focused = true,
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focused = false,
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => state.keys.push((
+                key,
+                key_state == WEnum::Value(wl_keyboard::KeyState::Pressed),
+            )),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            state.relative_motions.push((dx, dy));
+        }
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => state.constraint_events.push("locked"),
+            zwp_locked_pointer_v1::Event::Unlocked => state.constraint_events.push("unlocked"),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_confined_pointer_v1::Event::Confined => state.constraint_events.push("confined"),
+            zwp_confined_pointer_v1::Event::Unconfined => {
+                state.constraint_events.push("unconfined");
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_pointer_gesture_swipe_v1::Event::Begin { fingers, .. } = event {
+            state.swipe_begins.push(fingers);
+        }
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => state.text_input_entered = true,
+            zwp_text_input_v3::Event::Leave { .. } => state.text_input_entered = false,
+            zwp_text_input_v3::Event::CommitString { text: Some(t) } => {
+                state.committed_text.push(t);
+            }
+            zwp_text_input_v3::Event::Done { .. } => state.text_input_done += 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodV2, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_input_method_v2::Event::Activate => state.im_active = true,
+            zwp_input_method_v2::Event::Deactivate => state.im_active = false,
+            zwp_input_method_v2::Event::ContentType { purpose, .. } => {
+                state.im_content_purpose = Some(u32::from(purpose));
+            }
+            zwp_input_method_v2::Event::Done => state.im_done += 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Active => {
+                state.inhibitor_active = Some(true);
+            }
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Inactive => {
+                state.inhibitor_active = Some(false);
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(InputClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(InputClientState: ignore wl_surface::WlSurface);
+delegate_noop!(InputClientState: ignore wl_shm::WlShm);
+delegate_noop!(InputClientState: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(InputClientState: ignore wl_buffer::WlBuffer);
+delegate_noop!(InputClientState: ignore ZwpRelativePointerManagerV1);
+delegate_noop!(InputClientState: ignore ZwpPointerConstraintsV1);
+delegate_noop!(InputClientState: ignore ZwpTextInputManagerV3);
+delegate_noop!(InputClientState: ignore ZwpInputMethodManagerV2);
+delegate_noop!(InputClientState: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(InputClientState: ignore ZwpPointerGesturesV1);
+delegate_noop!(InputClientState: ignore ZwlrVirtualPointerManagerV1);
+delegate_noop!(InputClientState: ignore ZwlrVirtualPointerV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HeadlessCompositor;
+    use poise_config::PoiseConfig;
+    use poise_input::{GestureBinding, InputAction, parse_gesture_spec};
+    use poise_wm::WmCommand;
+
+    const T: Duration = Duration::from_secs(2);
+
+    fn inspect(comp: &HeadlessCompositor) -> serde_json::Value {
+        serde_json::from_str(&comp.run_command("poise_inspect_input")).expect("inspect json")
+    }
+
+    fn test_config() -> PoiseConfig {
+        let mut config = PoiseConfig::default();
+        config.layout.inner_gap = 0.0;
+        config.layout.outer_gap = 0.0;
+        config.appearance.border_width = 0.0;
+        config.appearance.animate_layout = false;
+        config.focus_follows_mouse = false;
+        config
+    }
+
+    #[test]
+    fn relative_pointer_and_pointer_lock_follow_focus() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut game = InputTestClient::connect(&comp.wayland_socket);
+        game.open_toplevel("game");
+        game.bind_pointer();
+        game.bind_keyboard();
+        game.bind_relative_pointer();
+        assert!(game.wait_until(T, |s| s.keyboard_focused));
+
+        // Unconstrained: relative motion moves the cursor and is reported raw.
+        let _ = comp.run_command("poise_motion_abs 640 360");
+        assert!(game.wait_until(T, |s| s.pointer_inside));
+        let _ = comp.run_command("poise_motion_rel 15 -5");
+        assert!(game.wait_until(T, |s| s.relative_motions.contains(&(15.0, -5.0))));
+        let v = inspect(&comp);
+        assert_eq!(v["pointer"]["x"].as_f64(), Some(655.0));
+        assert!(v["constraint"].is_null());
+
+        // Lock: activated immediately (pointer + keyboard focus), cursor frozen.
+        game.lock_pointer();
+        assert!(game.wait_until(T, |s| s.constraint_events == ["locked"]));
+        let before = inspect(&comp)["pointer"].clone();
+        let _ = comp.run_command("poise_motion_rel 400 300");
+        assert!(game.wait_until(T, |s| s.relative_motions.contains(&(400.0, 300.0))));
+        let v = inspect(&comp);
+        assert_eq!(v["pointer"], before, "locked pointer must not move");
+        assert_eq!(v["constraint"]["kind"], "locked");
+
+        // Focus moves to another window: the lock is released.
+        let mut other = InputTestClient::connect(&comp.wayland_socket);
+        other.open_toplevel("terminal");
+        other.bind_keyboard();
+        assert!(other.wait_until(T, |s| s.keyboard_focused));
+        assert!(game.wait_until(T, |s| s.constraint_events == ["locked", "unlocked"]));
+        assert!(inspect(&comp)["constraint"].is_null());
+
+        // Focus returns (click on the game's tile): persistent lock is re-activated.
+        let _ = comp.run_command("poise_click 100 360");
+        assert!(game.wait_until(T, |s| s.keyboard_focused));
+        assert!(game.wait_until(T, |s| {
+            s.constraint_events == ["locked", "unlocked", "locked"]
+        }));
+    }
+
+    #[test]
+    fn confined_pointer_is_clamped_to_surface() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut left = InputTestClient::connect(&comp.wayland_socket);
+        left.open_toplevel("left");
+        let mut right = InputTestClient::connect(&comp.wayland_socket);
+        right.open_toplevel("vm-viewer");
+        right.bind_pointer();
+        right.bind_keyboard();
+        assert!(right.wait_until(T, |s| s.keyboard_focused));
+        let _ = comp.run_command("poise_motion_abs 900 360");
+        assert!(right.wait_until(T, |s| s.pointer_inside));
+        right.confine_pointer();
+        assert!(right.wait_until(T, |s| s.constraint_events == ["confined"]));
+
+        // Try to leave towards the left tile: clamped to the right tile's left edge (x = 640).
+        let _ = comp.run_command("poise_motion_rel -800 0");
+        let v = inspect(&comp);
+        assert_eq!(v["constraint"]["kind"], "confined");
+        assert_eq!(v["pointer"]["x"].as_f64(), Some(640.0));
+        assert!(right.wait_until(T, |s| s.pointer_inside));
+    }
+
+    #[test]
+    fn text_input_and_input_method_round_trip() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut ime = InputTestClient::connect(&comp.wayland_socket);
+        ime.create_input_method();
+
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("gtk-entry");
+        app.bind_keyboard();
+        assert!(app.wait_until(T, |s| s.keyboard_focused));
+        app.create_text_input();
+        assert!(app.wait_until(T, |s| s.text_input_entered));
+
+        app.enable_text_input();
+        assert!(ime.wait_until(T, |s| s.im_active && s.im_done > 0));
+        assert_eq!(
+            ime.state.im_content_purpose,
+            Some(u32::from(zwp_text_input_v3::ContentPurpose::Email))
+        );
+
+        ime.ime_commit_string("héllo 世界");
+        assert!(app.wait_until(T, |s| s.committed_text == ["héllo 世界"]));
+        assert!(app.state.text_input_done > 0);
+    }
+
+    #[test]
+    fn shortcuts_inhibitor_passes_bindings_and_escape_toggles() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut vm = InputTestClient::connect(&comp.wayland_socket);
+        vm.open_toplevel("vm");
+        vm.bind_keyboard();
+        assert!(vm.wait_until(T, |s| s.keyboard_focused));
+        vm.inhibit_shortcuts();
+        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(true)));
+
+        // Super+Return would spawn a terminal; inhibited, the client receives the Return key.
+        const KEY_LEFTMETA: u32 = 125;
+        const KEY_ENTER: u32 = 28;
+        const KEY_ESC: u32 = 1;
+        let press = |k: u32, down: bool| {
+            let _ = comp.run_command(&format!("poise_key {k} {}", u8::from(down)));
+        };
+        press(KEY_LEFTMETA, true);
+        press(KEY_ENTER, true);
+        press(KEY_ENTER, false);
+        assert!(vm.wait_until(T, |s| s.keys.contains(&(KEY_ENTER, true))));
+
+        // Super+Escape is never inhibited: it suspends the inhibitor, Escape is swallowed.
+        press(KEY_ESC, true);
+        press(KEY_ESC, false);
+        press(KEY_LEFTMETA, false);
+        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(false)));
+        assert!(!vm.state.keys.iter().any(|&(k, _)| k == KEY_ESC));
+        assert_eq!(inspect(&comp)["shortcuts_inhibitor"]["active"], false);
+
+        // Toggle back on.
+        press(KEY_LEFTMETA, true);
+        press(KEY_ESC, true);
+        press(KEY_ESC, false);
+        press(KEY_LEFTMETA, false);
+        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(true)));
+    }
+
+    #[test]
+    fn shortcuts_inhibitor_disabled_by_seat_policy() {
+        let mut config = test_config();
+        config.input.shortcuts_inhibitor = poise_input::ShortcutsInhibitorPolicy::Disable;
+        let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+        let mut vm = InputTestClient::connect(&comp.wayland_socket);
+        vm.open_toplevel("vm");
+        vm.bind_keyboard();
+        assert!(vm.wait_until(T, |s| s.keyboard_focused));
+        vm.inhibit_shortcuts();
+        vm.wait_until(Duration::from_millis(200), |s| s.inhibitor_active.is_some());
+        assert_ne!(vm.state.inhibitor_active, Some(true));
+        assert_eq!(inspect(&comp)["shortcuts_inhibitor"]["present"], false);
+    }
+
+    #[test]
+    fn bound_gestures_reach_compositor_unbound_reach_clients() {
+        let mut config = test_config();
+        let (kind, fingers, directions) = parse_gesture_spec("swipe:3:left").unwrap();
+        config.gesture_bindings.push(GestureBinding {
+            kind,
+            fingers,
+            directions,
+            exact: false,
+            raw_command: "workspace 2".into(),
+            action: InputAction::Wm(WmCommand::FocusWorkspace("2".into())),
+        });
+        let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("browser");
+        app.bind_pointer();
+        app.bind_swipe_gestures();
+        let _ = comp.run_command("poise_motion_abs 640 360");
+        assert!(app.wait_until(T, |s| s.pointer_inside));
+
+        // 2-finger swipe is not bound: the client gets it.
+        let _ = comp.run_command("poise_gesture swipe 2 -100 0");
+        assert!(app.wait_until(T, |s| s.swipe_begins == [2]));
+
+        // 3-finger left swipe is bound: compositor switches workspace, client sees nothing.
+        let _ = comp.run_command("poise_gesture swipe 3 -100 0");
+        let focused = comp
+            .get_workspaces()
+            .into_iter()
+            .find(|w| w.focused)
+            .expect("focused workspace");
+        assert_eq!(focused.name, "2");
+        app.wait_until(Duration::from_millis(100), |_| false);
+        assert_eq!(app.state.swipe_begins, [2]);
+    }
+
+    #[test]
+    fn virtual_pointer_moves_seat_pointer() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("target");
+        app.bind_pointer();
+        app.bind_relative_pointer();
+        let mut vnc = InputTestClient::connect(&comp.wayland_socket);
+        vnc.create_virtual_pointer();
+        vnc.virtual_pointer_motion_absolute(320, 180, 1280, 720);
+        assert!(app.wait_until(T, |s| s.pointer_inside));
+        assert_eq!(inspect(&comp)["pointer"]["x"].as_f64(), Some(320.0));
+        vnc.virtual_pointer_motion(10.0, 20.0);
+        assert!(app.wait_until(T, |s| s.relative_motions.contains(&(10.0, 20.0))));
+        let v = inspect(&comp);
+        assert_eq!(v["pointer"]["x"].as_f64(), Some(330.0));
+        assert_eq!(v["pointer"]["y"].as_f64(), Some(200.0));
+    }
+}

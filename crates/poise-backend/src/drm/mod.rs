@@ -29,6 +29,7 @@ use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType}
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
+    GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
     InputEvent as SmithayInputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
@@ -124,6 +125,9 @@ struct DrmBackendState {
     /// GPUs whose connectors are ignored because they are not the primary (render) GPU.
     ignored_secondary_gpus: HashSet<libc::dev_t>,
     last_health_log: Instant,
+    /// Live libinput devices, re-configured when the input config generation changes.
+    input_devices: Vec<libinput_rs::Device>,
+    applied_input_generation: u64,
 }
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
@@ -199,6 +203,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         drm_errors: 0,
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
+        input_devices: Vec::new(),
+        applied_input_generation: 0,
     };
 
     // 1. Register Wayland client listener.
@@ -894,12 +900,59 @@ impl DrmBackendState {
                 }
             }
             SmithayInputEvent::PointerMotion { event } => {
-                self.poise.forward_pointer_motion_relative(
+                let before = self.poise.pointer_pos;
+                self.poise.forward_relative_pointer_motion(
+                    event.delta_x(),
+                    event.delta_y(),
+                    event.delta_x_unaccel(),
+                    event.delta_y_unaccel(),
+                    event.time(),
+                );
+                // A locked pointer does not move: leave the cursor plane alone so games polling
+                // at 1 kHz do not force a redraw per mouse event.
+                if self.poise.pointer_pos != before {
+                    self.mark_all_outputs_dirty();
+                }
+            }
+            SmithayInputEvent::GestureSwipeBegin { event } => {
+                self.poise
+                    .gesture_swipe_begin(event.fingers(), event.time_msec());
+            }
+            SmithayInputEvent::GestureSwipeUpdate { event } => {
+                self.poise.gesture_swipe_update(
                     event.delta_x(),
                     event.delta_y(),
                     event.time_msec(),
                 );
-                self.mark_all_outputs_dirty();
+            }
+            SmithayInputEvent::GestureSwipeEnd { event } => {
+                self.poise
+                    .gesture_swipe_end(event.cancelled(), event.time_msec());
+            }
+            SmithayInputEvent::GesturePinchBegin { event } => {
+                self.poise
+                    .gesture_pinch_begin(event.fingers(), event.time_msec());
+            }
+            SmithayInputEvent::GesturePinchUpdate { event } => {
+                self.poise.gesture_pinch_update(
+                    event.delta_x(),
+                    event.delta_y(),
+                    event.scale(),
+                    event.rotation(),
+                    event.time_msec(),
+                );
+            }
+            SmithayInputEvent::GesturePinchEnd { event } => {
+                self.poise
+                    .gesture_pinch_end(event.cancelled(), event.time_msec());
+            }
+            SmithayInputEvent::GestureHoldBegin { event } => {
+                self.poise
+                    .gesture_hold_begin(event.fingers(), event.time_msec());
+            }
+            SmithayInputEvent::GestureHoldEnd { event } => {
+                self.poise
+                    .gesture_hold_end(event.cancelled(), event.time_msec());
             }
             SmithayInputEvent::PointerMotionAbsolute { event } => {
                 let bounds = self
@@ -954,9 +1007,11 @@ impl DrmBackendState {
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
                 configure_libinput_device(&mut device, &self.poise.config.input);
+                self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
+                self.input_devices.retain(|d| *d != device);
             }
             _ => {}
         }
@@ -1001,6 +1056,19 @@ impl DrmBackendState {
                     }
                 }
             }
+        }
+
+        // Re-apply libinput settings (tap, natural scroll, accel...) after a config reload.
+        let generation = self.poise.input_protocols.input_config_generation;
+        if generation != self.applied_input_generation {
+            self.applied_input_generation = generation;
+            for device in &mut self.input_devices {
+                configure_libinput_device(device, &self.poise.config.input);
+            }
+            info!(
+                devices = self.input_devices.len(),
+                "libinput devices re-configured"
+            );
         }
 
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);

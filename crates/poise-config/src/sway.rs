@@ -3,11 +3,15 @@
 //! Lets users dogfood Poise directly with their existing Sway/SwayFX config:
 //! `bindsym`, `bindswitch`, `mode { ... }`, `input { ... }`, `output { bg ... }`,
 //! `gaps`, `corner_radius`, `for_window`, `workspace ... output ...`, `layer_effects { ... }`,
-//! `exec` / `exec_always`, and `client.focused` colors.
+//! `exec` / `exec_always`, `client.focused` colors, `bindgesture`, and
+//! `seat * shortcuts_inhibitor enable|disable`.
 
 use std::path::PathBuf;
 
-use poise_input::{InputAction, Keybinding, Modifiers, SwitchBinding};
+use poise_input::{
+    GestureBinding, InputAction, Keybinding, Modifiers, ShortcutsInhibitorPolicy, SwitchBinding,
+    parse_gesture_spec,
+};
 use poise_math::Srgba;
 use poise_wm::{LayerEffects, WindowRule, parse_sway_commands};
 
@@ -17,6 +21,7 @@ enum BlockKind {
     Mode(String),
     Input(String),
     Output(String),
+    Seat,
     LayerEffects(String),
     Ignored,
 }
@@ -26,6 +31,7 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
     let mut cfg = PoiseConfig::default();
     let mut custom_bindings: Vec<Keybinding> = Vec::new();
     let mut switch_bindings: Vec<SwitchBinding> = Vec::new();
+    let mut gesture_bindings: Vec<GestureBinding> = Vec::new();
     let mut block: Option<BlockKind> = None;
     let mut layer_fx_buf = String::new();
 
@@ -61,6 +67,9 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                 BlockKind::Output(_selector) => {
                     apply_output_directive(&mut cfg, line);
                 }
+                BlockKind::Seat => {
+                    apply_seat_directive(&mut cfg, &split_tokens(line));
+                }
                 BlockKind::LayerEffects(_) => {
                     layer_fx_buf.push_str(line);
                     if !line.ends_with(';') {
@@ -89,6 +98,9 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                     let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
                     block = Some(BlockKind::Output(sel));
                 }
+                Some("seat") => {
+                    block = Some(BlockKind::Seat);
+                }
                 Some("layer_effects") => {
                     let ns = tokens.get(1).cloned().unwrap_or_default();
                     layer_fx_buf.clear();
@@ -108,6 +120,10 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
         }
         if let Some(sb) = parse_bindswitch(line) {
             switch_bindings.push(sb);
+            continue;
+        }
+        if let Some(gb) = parse_bindgesture(line) {
+            gesture_bindings.push(gb);
             continue;
         }
 
@@ -184,6 +200,9 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                     let _ = entry.apply_directives(&directives);
                 }
             }
+            "seat" if tokens.len() >= 3 => {
+                apply_seat_directive(&mut cfg, &tokens[2..]);
+            }
             "exec" => {
                 let arg = strip_exec_prefix(line, "exec");
                 if !arg.is_empty() {
@@ -204,6 +223,7 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
         cfg.custom_keybindings = custom_bindings;
     }
     cfg.switch_bindings = switch_bindings;
+    cfg.gesture_bindings = gesture_bindings;
     cfg
 }
 
@@ -226,6 +246,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
     let mut on_release = false;
     let mut no_repeat = false;
     let mut locked = false;
+    let mut inhibited = false;
 
     let mut cursor = rest;
     loop {
@@ -237,6 +258,9 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
             cursor = r.trim_start();
         } else if let Some(r) = cursor.strip_prefix("--locked") {
             locked = true;
+            cursor = r.trim_start();
+        } else if let Some(r) = cursor.strip_prefix("--inhibited") {
+            inhibited = true;
             cursor = r.trim_start();
         } else if let Some(r) = cursor.strip_prefix("--to-code") {
             cursor = r.trim_start();
@@ -252,24 +276,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
     }
 
     let (modifiers, key) = parse_key_combo(combo)?;
-    let action = match parse_sway_commands(cmd_str) {
-        Ok(mut cmds) if cmds.len() == 1 => {
-            let single = cmds.remove(0);
-            match single {
-                poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
-                poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
-                poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
-                poise_wm::WmCommand::ToggleTimelineScrub => InputAction::ToggleTimelineScrub,
-                poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
-                other => InputAction::Wm(other),
-            }
-        }
-        Ok(cmds) => InputAction::WmSequence {
-            commands: cmds,
-            raw_command: cmd_str.to_string(),
-        },
-        Err(_) => return None,
-    };
+    let action = command_to_action(cmd_str)?;
 
     Some(Keybinding {
         mode: mode.to_string(),
@@ -278,9 +285,67 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         on_release,
         no_repeat,
         locked,
+        inhibited,
         raw_command: cmd_str.to_string(),
         action,
     })
+}
+
+/// Turn a Sway command string into the `InputAction` a binding runs.
+fn command_to_action(cmd_str: &str) -> Option<InputAction> {
+    Some(match parse_sway_commands(cmd_str) {
+        Ok(mut cmds) if cmds.len() == 1 => match cmds.remove(0) {
+            poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
+            poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
+            poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
+            poise_wm::WmCommand::ToggleTimelineScrub => InputAction::ToggleTimelineScrub,
+            poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
+            other => InputAction::Wm(other),
+        },
+        Ok(cmds) => InputAction::WmSequence {
+            commands: cmds,
+            raw_command: cmd_str.to_string(),
+        },
+        Err(_) => return None,
+    })
+}
+
+/// `bindgesture [--exact] [--no-warp] [--input-device=<id>] <type>[:<fingers>][:<dirs>] <cmd>`.
+fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
+    let rest = line.strip_prefix("bindgesture")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut cursor = rest.trim();
+    let mut exact = false;
+    while let Some(r) = cursor.strip_prefix("--") {
+        let (flag, tail) = r.split_once(char::is_whitespace)?;
+        if flag == "exact" {
+            exact = true;
+        }
+        cursor = tail.trim_start();
+    }
+    let (spec, cmd_str) = cursor.split_once(char::is_whitespace)?;
+    let cmd_str = cmd_str.trim();
+    let (kind, fingers, directions) = parse_gesture_spec(spec)?;
+    Some(GestureBinding {
+        kind,
+        fingers,
+        directions,
+        exact,
+        raw_command: cmd_str.to_string(),
+        action: command_to_action(cmd_str)?,
+    })
+}
+
+/// `seat <name> <directive...>` (only `shortcuts_inhibitor` affects Poise today).
+fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) {
+    if let [key, val, ..] = tokens
+        && key == "shortcuts_inhibitor"
+        && let Some(policy) = ShortcutsInhibitorPolicy::parse(val)
+    {
+        cfg.input.shortcuts_inhibitor = policy;
+    }
 }
 
 fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
@@ -604,6 +669,55 @@ layer_effects "swaypplet-bar" {
             keymap
                 .lookup_full("default", Modifiers::SUPER_SHIFT, "o", true, false, true)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn parses_bindgesture_seat_inhibitor_and_inhibited_bindsym() {
+        let sample = r#"
+bindgesture swipe:3:right workspace prev
+bindgesture --exact swipe:4:left+up exec notify-send diag
+bindgesture pinch:inward exec overview
+bindgesture hold:3 nop
+bindgesture swipe:3:sideways workspace next
+bindsym --inhibited Mod4+Shift+l exec swaylock
+bindsym Mod4+q kill
+seat * shortcuts_inhibitor disable
+"#;
+        let cfg = parse_sway_config(sample);
+        assert_eq!(cfg.gesture_bindings.len(), 4, "invalid spec is skipped");
+        let g = &cfg.gesture_bindings[0];
+        assert_eq!(g.kind, poise_input::GestureKind::Swipe);
+        assert_eq!(g.fingers, Some(3));
+        assert_eq!(g.directions, vec![poise_input::GestureDirection::Right]);
+        assert!(!g.exact);
+        assert!(cfg.gesture_bindings[1].exact);
+        assert_eq!(cfg.gesture_bindings[2].fingers, None);
+        assert!(matches!(
+            cfg.gesture_bindings[2].action,
+            InputAction::Spawn(ref s) if s == "overview"
+        ));
+        assert_eq!(
+            cfg.input.shortcuts_inhibitor,
+            ShortcutsInhibitorPolicy::Disable
+        );
+        let lock = cfg
+            .custom_keybindings
+            .iter()
+            .find(|b| b.key == "l")
+            .unwrap();
+        assert!(lock.inhibited);
+        let kill = cfg
+            .custom_keybindings
+            .iter()
+            .find(|b| b.key == "q")
+            .unwrap();
+        assert!(!kill.inhibited);
+
+        let block = parse_sway_config("seat seat0 {\n  shortcuts_inhibitor enable\n}\n");
+        assert_eq!(
+            block.input.shortcuts_inhibitor,
+            ShortcutsInhibitorPolicy::Enable
         );
     }
 }

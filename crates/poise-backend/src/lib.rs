@@ -4,6 +4,7 @@
 pub mod ai_ipc;
 pub mod drm;
 pub mod headless;
+pub mod input_protocols;
 pub mod ipc;
 pub mod nested;
 pub mod protocols;

@@ -12,8 +12,9 @@ use poise_ai::{
 };
 use poise_config::PoiseConfig;
 use poise_input::{
-    AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
-    ModeOutcome, Modifiers, PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
+    AgentPeekStyle, CompositionModeStack, InhibitRoute, InputAction, InputEvent, Keymap,
+    LayoutPreviewMode, ModeOutcome, Modifiers, PointerButton, TimelineScrubKeyframe,
+    TimelineScrubMode,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -112,6 +113,7 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 
+use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::{AlphaModifierGlobalState, commit_surface_alpha};
 use crate::protocols::effect_shape::{EffectShapeGlobalState, commit_surface_effect_shape};
 use crate::protocols::layer_shell::{
@@ -293,6 +295,7 @@ pub struct PoiseState {
     pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
+    pub input_protocols: InputProtocolState,
     pub seat: Seat<Self>,
 
     // Multi-output registry
@@ -443,6 +446,7 @@ impl PoiseState {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
+        let input_protocols = InputProtocolState::new(&display_handle, &config.input);
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let xkb = XkbConfig {
@@ -522,6 +526,7 @@ impl PoiseState {
             output_manager_state,
             effect_shape_state,
             alpha_modifier_state,
+            input_protocols,
             seat,
             outputs: HashMap::new(),
             primary_output_id: None,
@@ -1532,6 +1537,7 @@ impl PoiseState {
                 self.config_raw = next.to_toml_string();
                 let exec_always = next.startup_exec_always.clone();
                 self.config = next;
+                self.apply_input_config();
                 let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
                 self.process_wm_events(events);
                 for cmd in &exec_always {
@@ -2065,6 +2071,9 @@ impl PoiseState {
     /// `poise_inspect_layers`, `poise_inspect_glass`, `poise_inspect_v2`, `poise_set_scale`).
     pub fn handle_custom_ipc_command(&mut self, cmd_str: &str) -> Option<(String, Vec<WmEvent>)> {
         let trimmed = cmd_str.trim();
+        if let Some(reply) = self.handle_input_ipc_command(trimmed) {
+            return Some((reply, Vec::new()));
+        }
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
             let nums: Vec<f32> = rest
                 .split_whitespace()
@@ -2659,7 +2668,8 @@ impl PoiseState {
             .set_subsurfaces(root_sid, active_child_sids);
     }
 
-    pub fn forward_pointer_motion(&mut self, pos: Point, time_msec: u32) {
+    /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
+    pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         if let Some(oid) = self.wm.output_at(self.pointer_pos) {
@@ -2755,15 +2765,6 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
-    }
-
-    /// Apply a relative pointer delta (used by bare-metal `libinput` mice and touchpads).
-    pub fn forward_pointer_motion_relative(&mut self, dx: f64, dy: f64, time_msec: u32) {
-        let next = Point::new(
-            self.pointer_pos.x + dx as f32,
-            self.pointer_pos.y + dy as f32,
-        );
-        self.forward_pointer_motion(next, time_msec);
     }
 
     fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
@@ -2973,6 +2974,15 @@ impl PoiseState {
                         return FilterResult::Intercept(());
                     }
                     return FilterResult::Forward;
+                }
+
+                // Keyboard-shortcuts inhibitor (VMs, remote desktops, games).
+                match poise.route_key_through_inhibitor(poise_mods, &normalized, pressed) {
+                    InhibitRoute::Normal => {}
+                    InhibitRoute::ForwardToClient => return FilterResult::Forward,
+                    InhibitRoute::ToggleInhibitor | InhibitRoute::Swallow => {
+                        return FilterResult::Intercept(());
+                    }
                 }
 
                 let prev_preview = poise
@@ -3658,7 +3668,9 @@ impl SeatHandler for PoiseState {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.on_keyboard_focus_changed(focused);
+    }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
