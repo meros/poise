@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler};
-use poise_wm::{GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmState};
+use poise_scene::{
+    AgentStatus, SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler,
+};
+use poise_wm::{
+    GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmState, WorkspaceKind,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::hit_test::{HitResult, hit_test};
@@ -81,6 +85,8 @@ pub enum ModeOutcome {
     Consumed,
     /// Pop this mode and optionally commit one atomic WM command.
     Pop { commit: Option<WmCommand> },
+    /// Pop this mode and dispatch a non-WM or composite [`InputAction`] (e.g. `PeekWorkspace`).
+    PopAction(InputAction),
     /// Pop this mode and commit an atomic labeled multi-command transaction with undo checkpoint.
     PopTransaction {
         label: String,
@@ -96,6 +102,10 @@ pub trait CompositionMode {
     fn name(&self) -> &'static str;
 
     fn as_layout_preview(&self) -> Option<&LayoutPreviewMode> {
+        None
+    }
+
+    fn as_agent_hud(&self) -> Option<&AgentHudMode> {
         None
     }
 
@@ -869,6 +879,710 @@ impl CompositionMode for LayoutPreviewMode {
     }
 }
 
+/// Discriminates whether an Agent Command Deck card represents a whole offscreen
+/// `WorkspaceKind::Agent` sandbox or an agent-annotated window on a user workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentHudCardKind {
+    AgentWorkspace {
+        workspace: String,
+        owner: String,
+    },
+    AnnotatedWindow {
+        workspace: String,
+        window: WindowId,
+        owner: Option<String>,
+    },
+}
+
+impl AgentHudCardKind {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::AgentWorkspace { .. } => "agent_workspace",
+            Self::AnnotatedWindow { .. } => "annotated_window",
+        }
+    }
+}
+
+/// Live entry displayed as a frosted Liquid Glass thumbnail card inside [`AgentHudMode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentHudCard {
+    pub workspace: String,
+    pub owner: Option<String>,
+    pub kind: AgentHudCardKind,
+    pub status: AgentStatus,
+    pub windows: Vec<WindowId>,
+}
+
+fn status_priority(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::Error => 4,
+        AgentStatus::NeedsApproval => 3,
+        AgentStatus::Working => 2,
+        AgentStatus::Done => 1,
+        AgentStatus::Observing => 0,
+    }
+}
+
+/// Non-destructive native Liquid Glass Agent Command Deck HUD.
+///
+/// Renders a floating, centered linear `F16` Liquid Glass command deck displaying live zero-copy
+/// `CloneNode` thumbnail cards for every active `WorkspaceKind::Agent` (and agent-annotated
+/// windows) with their live Oklch status halos (`working`, `needs_approval`, `done`, `error`).
+///
+/// Interactive controls:
+/// - `Left` / `Right` / `Tab` (`h` / `l`): cycle selected agent card
+/// - `Enter`: peek selected agent workspace (or focus selected annotated window)
+/// - `u`: trigger `poise_undo` of the last AI action
+/// - `Escape` (or `Mod+Shift+A`): dismiss cleanly with zero WM mutation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentHudMode {
+    pub selected_index: usize,
+    pub phase_ms: u64,
+}
+
+impl Default for AgentHudMode {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AgentHudMode {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            selected_index: 0,
+            phase_ms: 600,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_phase_ms(mut self, phase_ms: u64) -> Self {
+        self.phase_ms = phase_ms;
+        self
+    }
+
+    /// Collect deterministic live cards for every `WorkspaceKind::Agent` and every
+    /// agent-annotated window living on a user workspace.
+    #[must_use]
+    pub fn collect_cards(wm: &WmState) -> Vec<AgentHudCard> {
+        let mut cards = Vec::new();
+
+        // 1. All active offscreen Agent Workspaces sorted by name.
+        let mut agent_ws: Vec<_> = wm
+            .workspaces
+            .values()
+            .filter_map(|ws| match &ws.kind {
+                WorkspaceKind::Agent { owner, .. } => Some((ws.id, ws.name.clone(), owner.clone())),
+                WorkspaceKind::User => None,
+            })
+            .collect();
+        agent_ws.sort_by(|a, b| a.1.cmp(&b.1));
+
+        for (ws_id, ws_name, owner) in agent_ws {
+            let mut ws_windows: Vec<(WindowId, Option<AgentStatus>)> = wm
+                .window_to_node
+                .iter()
+                .filter_map(|(&win, &nid)| {
+                    let c = wm.containers.get(&nid)?;
+                    if c.workspace != ws_id || wm.scratchpad.contains(&nid) {
+                        return None;
+                    }
+                    let status = c
+                        .as_leaf()
+                        .and_then(|m| AgentStatus::from_annotation(&m.annotation));
+                    Some((win, status))
+                })
+                .collect();
+            ws_windows.sort_by_key(|(w, _)| w.raw());
+
+            let status = ws_windows
+                .iter()
+                .filter_map(|(_, st)| *st)
+                .max_by_key(|st| status_priority(*st))
+                .unwrap_or(AgentStatus::Working);
+            let windows: Vec<WindowId> = ws_windows.into_iter().map(|(w, _)| w).collect();
+
+            cards.push(AgentHudCard {
+                workspace: ws_name.clone(),
+                owner: Some(owner.clone()),
+                kind: AgentHudCardKind::AgentWorkspace {
+                    workspace: ws_name,
+                    owner,
+                },
+                status,
+                windows,
+            });
+        }
+
+        // 2. Agent-annotated windows on regular User workspaces.
+        let mut annotated: Vec<(WindowId, String, Option<String>, AgentStatus)> = wm
+            .window_to_node
+            .iter()
+            .filter_map(|(&win, &nid)| {
+                let c = wm.containers.get(&nid)?;
+                if wm.scratchpad.contains(&nid) {
+                    return None;
+                }
+                let ws = wm.workspaces.get(&c.workspace)?;
+                if ws.kind.is_agent() {
+                    return None;
+                }
+                let meta = c.as_leaf()?;
+                let status = AgentStatus::from_annotation(&meta.annotation)?;
+                Some((win, ws.name.clone(), meta.annotation.owner.clone(), status))
+            })
+            .collect();
+        annotated.sort_by_key(|(w, _, _, _)| w.raw());
+
+        for (win, ws_name, owner, status) in annotated {
+            cards.push(AgentHudCard {
+                workspace: ws_name.clone(),
+                owner: owner.clone(),
+                kind: AgentHudCardKind::AnnotatedWindow {
+                    workspace: ws_name,
+                    window: win,
+                    owner,
+                },
+                status,
+                windows: vec![win],
+            });
+        }
+
+        cards
+    }
+
+    fn activate_card(card: &AgentHudCard) -> ModeOutcome {
+        match &card.kind {
+            AgentHudCardKind::AgentWorkspace { workspace, .. } => {
+                ModeOutcome::PopAction(InputAction::PeekWorkspace {
+                    workspace: Some(workspace.clone()),
+                    style: AgentPeekStyle::Pip,
+                })
+            }
+            AgentHudCardKind::AnnotatedWindow { window, .. } => ModeOutcome::Pop {
+                commit: Some(WmCommand::FocusWindow(*window)),
+            },
+        }
+    }
+}
+
+impl CompositionMode for AgentHudMode {
+    fn name(&self) -> &'static str {
+        "agent_hud"
+    }
+
+    fn as_agent_hud(&self) -> Option<&AgentHudMode> {
+        Some(self)
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        wm: &WmState,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        let cards = Self::collect_cards(wm);
+        if !cards.is_empty() && self.selected_index >= cards.len() {
+            self.selected_index = cards.len() - 1;
+        }
+        match event {
+            InputEvent::PointerMotion { pos } => {
+                if let Some(hit) = hit_test(scene, *pos)
+                    && let Some(win) = hit.window_id
+                    && let Some(idx) = cards.iter().position(|c| c.windows.contains(&win))
+                {
+                    self.selected_index = idx;
+                }
+                ModeOutcome::Consumed
+            }
+            InputEvent::PointerButton {
+                pos,
+                button: PointerButton::Left,
+                pressed: true,
+            } => {
+                if let Some(hit) = hit_test(scene, *pos)
+                    && let Some(win) = hit.window_id
+                    && let Some(card) = cards.iter().find(|c| c.windows.contains(&win))
+                {
+                    return Self::activate_card(card);
+                }
+                ModeOutcome::Pop { commit: None }
+            }
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => {
+                if matches!(
+                    keymap.lookup(*modifiers, key),
+                    Some(InputAction::ToggleAgentHud)
+                ) || key.eq_ignore_ascii_case("escape")
+                {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                if key.eq_ignore_ascii_case("u") {
+                    return ModeOutcome::Pop {
+                        commit: Some(WmCommand::Undo),
+                    };
+                }
+                if key.eq_ignore_ascii_case("return") || key.eq_ignore_ascii_case("kp_enter") {
+                    return match cards.get(self.selected_index) {
+                        Some(card) => Self::activate_card(card),
+                        None => ModeOutcome::Pop { commit: None },
+                    };
+                }
+                if !cards.is_empty() {
+                    let lower = key.to_ascii_lowercase();
+                    if lower == "left"
+                        || lower == "h"
+                        || lower == "iso_left_tab"
+                        || (lower == "tab" && modifiers.shift)
+                    {
+                        self.selected_index = if self.selected_index == 0 {
+                            cards.len() - 1
+                        } else {
+                            self.selected_index - 1
+                        };
+                    } else if lower == "right" || lower == "l" || lower == "tab" {
+                        self.selected_index = (self.selected_index + 1) % cards.len();
+                    }
+                }
+                ModeOutcome::Consumed
+            }
+            _ => ModeOutcome::Consumed,
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        let mut overrides = Vec::new();
+
+        // 1. Subtle desktop dim scrim keeping the multi-window desktop visible underneath.
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_000),
+            kind: SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.006, 0.009, 0.017, 0.54),
+            },
+            local_rect: output_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: None,
+            z_index: 680,
+        });
+
+        // 2. Centered floating linear-F16 Liquid Glass Command Deck shell.
+        let deck_w = (output_rect.w * 0.88).clamp(280.0, 1080.0);
+        let deck_h = (output_rect.h * 0.74).clamp(180.0, 560.0);
+        let deck_rect = Rect::new(
+            output_rect.x + (output_rect.w - deck_w) * 0.5,
+            output_rect.y + (output_rect.h - deck_h) * 0.5,
+            deck_w,
+            deck_h,
+        );
+        let deck_radius = 18.0_f32;
+        let deck_material = LayerEffects {
+            blur: true,
+            liquid_glass: true,
+            surface: GlassSurfaceKind::ConvexSquircle,
+            refraction: 1.50,
+            dispersion: 0.020,
+            reflection: 0.40,
+            lensing: 1.08,
+            frost_radius: 14.0,
+            frost: 0.56,
+            absorb: 0.16,
+            photochromic: 0.12,
+            specular: 0.58,
+            shine: 0.76,
+            bezel: 11.0,
+            thickness: 10.0,
+            fill_color: "#0b1624".to_string(),
+            fill_alpha: 0.50,
+            ..LayerEffects::default()
+        };
+
+        // Soft ambient Oklch aura behind the floating Command Deck.
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_001),
+            kind: SceneNodeKind::SolidRect {
+                color: Oklch::new(0.62, 0.09, 212.0, 0.18).to_linear_rgba(),
+            },
+            local_rect: deck_rect.expand(4.0),
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: Some(Squircle::smooth(deck_radius + 4.0)),
+            z_index: 699,
+        });
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_002),
+            kind: SceneNodeKind::LiquidGlassRect {
+                material: Box::new(deck_material),
+                radii: [deck_radius; 4],
+                feather: 1.2,
+            },
+            local_rect: deck_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 0.98,
+            clip: None,
+            z_index: 700,
+        });
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_003),
+            kind: SceneNodeKind::HaloOutline {
+                color: Oklch::new(0.80, 0.12, 212.0, 0.90).to_linear_rgba(),
+                thickness: 1.8,
+                rim_highlight: 0.34,
+            },
+            local_rect: deck_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 0.96,
+            clip: Some(Squircle::smooth(deck_radius)),
+            z_index: 701,
+        });
+
+        let cards = Self::collect_cards(wm);
+        let selected_idx = if cards.is_empty() {
+            0
+        } else {
+            self.selected_index.min(cards.len() - 1)
+        };
+
+        // 3. Command Deck Header Strip (beacon + title capsule + live status constellation).
+        let pad = 14.0_f32;
+        let header_h = 24.0_f32;
+        let footer_h = 22.0_f32;
+        let header_y = deck_rect.y + pad;
+
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_010),
+            kind: SceneNodeKind::SolidRect {
+                color: Oklch::new(0.84, 0.17, 195.0, 1.0).to_linear_rgba(),
+            },
+            local_rect: Rect::new(deck_rect.x + pad + 2.0, header_y + 5.0, 8.0, 8.0),
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: Some(Squircle::new(4.0, 2.0)),
+            z_index: 704,
+        });
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_011),
+            kind: SceneNodeKind::SolidRect {
+                color: Oklch::new(0.92, 0.03, 210.0, 0.90).to_linear_rgba(),
+            },
+            local_rect: Rect::new(
+                deck_rect.x + pad + 18.0,
+                header_y + 6.5,
+                (deck_w * 0.22).clamp(64.0, 140.0),
+                5.0,
+            ),
+            transform: Mat4::IDENTITY,
+            opacity: 0.92,
+            clip: Some(Squircle::new(2.5, 2.0)),
+            z_index: 704,
+        });
+
+        // Header right-side live status constellation dots (one per card).
+        for (i, card) in cards.iter().enumerate() {
+            let rev = (cards.len() - 1 - i) as f32;
+            let dot_x = deck_rect.right() - pad - 10.0 - rev * 13.0;
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 50_020 - i as u64),
+                kind: SceneNodeKind::SolidRect {
+                    color: card.status.dot_oklch(self.phase_ms).to_linear_rgba(),
+                },
+                local_rect: Rect::new(dot_x, header_y + 5.0, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: if i == selected_idx { 1.0 } else { 0.72 },
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 704,
+            });
+        }
+
+        // Subtle luminous header divider.
+        overrides.push(SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 50_012),
+            kind: SceneNodeKind::SolidRect {
+                color: Oklch::new(0.75, 0.05, 215.0, 0.22).to_linear_rgba(),
+            },
+            local_rect: Rect::new(
+                deck_rect.x + pad,
+                header_y + header_h - 3.0,
+                deck_w - pad * 2.0,
+                1.2,
+            ),
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: None,
+            z_index: 704,
+        });
+
+        // 4. Live Zero-Copy CloneNode Agent Cards Grid.
+        let cards_area = Rect::new(
+            deck_rect.x + pad,
+            header_y + header_h + 6.0,
+            (deck_w - pad * 2.0).max(40.0),
+            (deck_h - pad * 2.0 - header_h - footer_h - 14.0).max(48.0),
+        );
+
+        if !cards.is_empty() {
+            let count = cards.len();
+            let cols = count.min(4);
+            let rows = count.div_ceil(cols).max(1);
+            let card_gap = 12.0_f32;
+            let cell_w = ((cards_area.w - card_gap * (cols.saturating_sub(1) as f32))
+                / (cols as f32))
+                .max(48.0);
+            let cell_h = ((cards_area.h - card_gap * (rows.saturating_sub(1) as f32))
+                / (rows as f32))
+                .max(48.0);
+
+            for (i, card) in cards.iter().enumerate() {
+                let col = i % cols;
+                let row = i / cols;
+                let card_rect = Rect::new(
+                    cards_area.x + (col as f32) * (cell_w + card_gap),
+                    cards_area.y + (row as f32) * (cell_h + card_gap),
+                    cell_w,
+                    cell_h,
+                );
+                let is_selected = i == selected_idx;
+                let base_id = u64::MAX - 51_000 - (i as u64) * 32;
+                let status_oklch = card.status.border_oklch(self.phase_ms);
+                let mut ring_oklch = status_oklch;
+                if is_selected {
+                    ring_oklch.l = (ring_oklch.l + 0.08).min(0.95);
+                    ring_oklch.c = (ring_oklch.c + 0.03).min(0.24);
+                }
+                let ring_rgba = ring_oklch.to_linear_rgba();
+                let aura_rgba = Oklch::new(
+                    ring_oklch.l,
+                    ring_oklch.c,
+                    ring_oklch.h,
+                    if is_selected { 0.34 } else { 0.14 },
+                )
+                .to_linear_rgba();
+
+                // Outer Oklch status aura.
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id),
+                    kind: SceneNodeKind::SolidRect { color: aura_rgba },
+                    local_rect: card_rect.expand(if is_selected { 4.0 } else { 2.0 }),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::smooth(if is_selected { 15.0 } else { 13.0 })),
+                    z_index: 710,
+                });
+
+                // Status-tinted frosted Liquid Glass card body.
+                let mut card_mat = card.status.badge_glass_material();
+                card_mat.frost_radius = 10.0;
+                card_mat.frost = 0.48;
+                card_mat.fill_alpha = if is_selected { 0.48 } else { 0.38 };
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 1),
+                    kind: SceneNodeKind::LiquidGlassRect {
+                        material: Box::new(card_mat),
+                        radii: [12.0; 4],
+                        feather: 1.0,
+                    },
+                    local_rect: card_rect,
+                    transform: Mat4::IDENTITY,
+                    opacity: 0.96,
+                    clip: None,
+                    z_index: 712,
+                });
+
+                // Live thumbnail preview viewport inside the card.
+                let card_footer_h = 24.0_f32.min(card_rect.h * 0.28);
+                let thumb_rect = Rect::new(
+                    card_rect.x + 7.0,
+                    card_rect.y + 7.0,
+                    (card_rect.w - 14.0).max(16.0),
+                    (card_rect.h - card_footer_h - 11.0).max(16.0),
+                );
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 2),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.11, 0.02, 235.0, 0.92).to_linear_rgba(),
+                    },
+                    local_rect: thumb_rect,
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::smooth(8.0)),
+                    z_index: 713,
+                });
+
+                // Project live zero-copy CloneNode tiles inside `thumb_rect`.
+                let inner_thumb = thumb_rect.inset(3.0);
+                let ws_area = wm
+                    .find_workspace_by_name(&card.workspace)
+                    .map(|ws_id| wm.workspace_area(ws_id));
+                let win_count = card.windows.len();
+                for (wi, &win) in card.windows.iter().take(6).enumerate() {
+                    let Some(surface) = reconciler.surface_for_window(win) else {
+                        continue;
+                    };
+                    let tile_rect = if win_count == 1 {
+                        inner_thumb
+                    } else if let Some(src_area) = ws_area
+                        && let Some(wr) = wm.window_rect(win)
+                        && !wr.is_empty()
+                        && !src_area.is_empty()
+                    {
+                        let sx = inner_thumb.w / src_area.w.max(1.0);
+                        let sy = inner_thumb.h / src_area.h.max(1.0);
+                        Rect::new(
+                            inner_thumb.x + (wr.x - src_area.x) * sx,
+                            inner_thumb.y + (wr.y - src_area.y) * sy,
+                            (wr.w * sx).max(12.0),
+                            (wr.h * sy).max(12.0),
+                        )
+                        .inset(1.5)
+                    } else {
+                        let cw = inner_thumb.w / (win_count.min(6) as f32);
+                        Rect::new(
+                            inner_thumb.x + (wi as f32) * cw,
+                            inner_thumb.y,
+                            cw,
+                            inner_thumb.h,
+                        )
+                        .inset(1.5)
+                    };
+                    if !tile_rect.is_empty() {
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(base_id + 10 + wi as u64),
+                            kind: SceneNodeKind::CloneNode {
+                                source: surface,
+                                window: Some(win),
+                                prefer_mipmapped: true,
+                            },
+                            local_rect: tile_rect,
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: Some(Squircle::smooth(6.0)),
+                            z_index: 715,
+                        });
+                    }
+                }
+
+                // Crisp hollow Oklch status halo ring around the card.
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 3),
+                    kind: SceneNodeKind::HaloOutline {
+                        color: ring_rgba,
+                        thickness: if is_selected { 3.0 } else { 2.0 },
+                        rim_highlight: if is_selected { 0.42 } else { 0.24 },
+                    },
+                    local_rect: card_rect,
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::smooth(12.0)),
+                    z_index: 718,
+                });
+
+                // Card footer: luminous Oklch status dot + label capsule + selected underline.
+                let foot_y = thumb_rect.bottom() + (card_footer_h - 8.0) * 0.5 + 1.0;
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 4),
+                    kind: SceneNodeKind::SolidRect {
+                        color: card.status.dot_oklch(self.phase_ms).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(card_rect.x + 10.0, foot_y, 8.0, 8.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(4.0, 2.0)),
+                    z_index: 719,
+                });
+                let bar_w = (card_rect.w - 34.0).clamp(24.0, 120.0);
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 5),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.92, 0.03, status_oklch.h, 0.88).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(card_rect.x + 23.0, foot_y + 1.5, bar_w, 5.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: if is_selected { 0.96 } else { 0.72 },
+                    clip: Some(Squircle::new(2.5, 2.0)),
+                    z_index: 719,
+                });
+                if is_selected {
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id + 6),
+                        kind: SceneNodeKind::SolidRect { color: ring_rgba },
+                        local_rect: Rect::new(
+                            card_rect.x + card_rect.w * 0.22,
+                            card_rect.bottom() - 3.5,
+                            card_rect.w * 0.56,
+                            2.5,
+                        ),
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.96,
+                        clip: Some(Squircle::new(1.25, 2.0)),
+                        z_index: 720,
+                    });
+                }
+            }
+        }
+
+        // 5. Bottom Control Cue Strip (Nav / Enter peek / u undo / Esc dismiss).
+        let cues = [
+            Oklch::new(0.80, 0.15, 200.0, 1.0).to_linear_rgba(),
+            Oklch::new(0.80, 0.16, 152.0, 1.0).to_linear_rgba(),
+            Oklch::new(0.82, 0.17, 74.0, 1.0).to_linear_rgba(),
+            Oklch::new(0.72, 0.19, 25.0, 1.0).to_linear_rgba(),
+        ];
+        let cue_w = 42.0_f32;
+        let cue_gap = 12.0_f32;
+        let total_cues_w = cues.len() as f32 * cue_w + (cues.len() - 1) as f32 * cue_gap;
+        let cue_start_x = deck_rect.x + (deck_w - total_cues_w) * 0.5;
+        let cue_y = deck_rect.bottom() - pad - 12.0;
+
+        for (i, dot_color) in cues.into_iter().enumerate() {
+            let cx = cue_start_x + (i as f32) * (cue_w + cue_gap);
+            let cid = u64::MAX - 50_050 - (i as u64) * 3;
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(cid),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.22, 0.02, 230.0, 0.65).to_linear_rgba(),
+                },
+                local_rect: Rect::new(cx, cue_y, cue_w, 13.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.92,
+                clip: Some(Squircle::new(6.5, 2.0)),
+                z_index: 722,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(cid + 1),
+                kind: SceneNodeKind::SolidRect { color: dot_color },
+                local_rect: Rect::new(cx + 4.0, cue_y + 3.5, 6.0, 6.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(3.0, 2.0)),
+                z_index: 723,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(cid + 2),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.86, 0.02, 220.0, 0.78).to_linear_rgba(),
+                },
+                local_rect: Rect::new(cx + 13.5, cue_y + 4.5, cue_w - 18.0, 4.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.90,
+                clip: Some(Squircle::new(2.0, 2.0)),
+                z_index: 723,
+            });
+        }
+
+        overrides
+    }
+}
+
 /// Non-destructive Composition Mode Stack (`NormalMode` permanently at bottom).
 pub struct CompositionModeStack {
     base: NormalMode,
@@ -905,6 +1619,32 @@ impl CompositionModeStack {
     #[must_use]
     pub fn is_layout_preview_active(&self) -> bool {
         self.active_mode_name() == "layout_preview"
+    }
+
+    #[must_use]
+    pub fn is_agent_hud_active(&self) -> bool {
+        self.active_mode_name() == "agent_hud"
+    }
+
+    #[must_use]
+    pub fn active_agent_hud(&self) -> Option<&AgentHudMode> {
+        self.overlays.last().and_then(|m| m.as_agent_hud())
+    }
+
+    pub fn toggle_agent_hud(&mut self) {
+        if self.is_agent_hud_active() {
+            self.overlays.pop();
+        } else {
+            self.overlays.push(Box::new(AgentHudMode::new()));
+        }
+    }
+
+    pub fn set_agent_hud(&mut self, enabled: bool) {
+        if enabled && !self.is_agent_hud_active() {
+            self.overlays.push(Box::new(AgentHudMode::new()));
+        } else if !enabled && self.is_agent_hud_active() {
+            self.overlays.pop();
+        }
     }
 
     #[must_use]
@@ -1014,6 +1754,10 @@ impl CompositionModeStack {
                     return ModeOutcome::Action(InputAction::Wm(cmd));
                 }
                 ModeOutcome::Consumed
+            }
+            ModeOutcome::PopAction(action) => {
+                self.overlays.pop();
+                ModeOutcome::Action(action)
             }
             ModeOutcome::PopTransaction { label, commands } => {
                 self.overlays.pop();
@@ -1271,5 +2015,151 @@ mod tests {
                 commands: proposed_cmds,
             })
         );
+    }
+
+    #[test]
+    fn agent_hud_mode_renders_live_clones_and_supports_keyboard_navigation_peek_undo_and_escape() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (human_w, _) = wm.open_window("notes", "helix");
+        wm.annotate_window(
+            human_w,
+            poise_wm::AgentAnnotation {
+                badge: Some("REVIEW".into()),
+                status: Some("needs_approval".into()),
+                owner: Some("reviewer".into()),
+                ..poise_wm::AgentAnnotation::default()
+            },
+        );
+
+        let (ws_alpha, _) = wm
+            .create_agent_workspace("agent:alpha", "alpha", poise_math::Size::new(960.0, 600.0))
+            .expect("agent:alpha");
+        let (a1, _) = wm
+            .open_window_on_workspace(ws_alpha, "alpha-code", "helix")
+            .expect("a1");
+        wm.annotate_window(
+            a1,
+            poise_wm::AgentAnnotation {
+                badge: Some("BUILD".into()),
+                status: Some("working".into()),
+                owner: Some("alpha".into()),
+                ..poise_wm::AgentAnnotation::default()
+            },
+        );
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let mut stack = CompositionModeStack::new();
+        let keymap = Keymap::default_sway_like("foot");
+        // Mod+Shift+A keybinding maps to ToggleAgentHud.
+        assert_eq!(
+            keymap.lookup(Modifiers::SUPER_SHIFT, "a"),
+            Some(&InputAction::ToggleAgentHud)
+        );
+
+        stack.toggle_agent_hud();
+        assert!(stack.is_agent_hud_active());
+        assert_eq!(stack.active_mode_name(), "agent_hud");
+
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+        let paint = scene.collect_paint_order();
+        let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
+        let glass: Vec<_> = paint.iter().filter(|n| n.glass.is_some()).collect();
+        assert_eq!(
+            clones.len(),
+            2,
+            "expected 2 live CloneNode cards (agent:alpha + annotated human window)"
+        );
+        assert!(
+            glass.len() >= 3,
+            "expected deck LiquidGlassRect + 2 card LiquidGlassRects"
+        );
+
+        // Tab selects card 1 (annotated human window), Left returns to card 0 (agent:alpha).
+        let nav_right = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Tab".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(nav_right, ModeOutcome::Consumed);
+        assert_eq!(stack.active_agent_hud().unwrap().selected_index, 1);
+
+        let nav_left = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Left".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(nav_left, ModeOutcome::Consumed);
+        assert_eq!(stack.active_agent_hud().unwrap().selected_index, 0);
+
+        // Enter on card 0 (agent:alpha) pops HUD and peeks agent:alpha!
+        let enter_outcome = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Return".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_agent_hud_active());
+        assert_eq!(
+            enter_outcome,
+            ModeOutcome::Action(InputAction::PeekWorkspace {
+                workspace: Some("agent:alpha".to_string()),
+                style: AgentPeekStyle::Pip,
+            })
+        );
+
+        // Re-open HUD, press `u` -> pops HUD and emits WmCommand::Undo!
+        stack.set_agent_hud(true);
+        let undo_outcome = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "u".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_agent_hud_active());
+        assert_eq!(
+            undo_outcome,
+            ModeOutcome::Action(InputAction::Wm(WmCommand::Undo))
+        );
+
+        // Re-open HUD, press Escape -> pops cleanly with zero WM mutation!
+        stack.set_agent_hud(true);
+        let esc_outcome = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Escape".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_agent_hud_active());
+        assert_eq!(esc_outcome, ModeOutcome::Consumed);
     }
 }

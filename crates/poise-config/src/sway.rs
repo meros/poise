@@ -258,6 +258,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
             match single {
                 poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
                 poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
+                poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
                 poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
                 other => InputAction::Wm(other),
             }

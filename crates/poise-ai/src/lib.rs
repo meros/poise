@@ -13,6 +13,7 @@ pub mod recipe;
 pub mod session;
 pub mod snapshot;
 pub mod virtual_input;
+pub mod workflow;
 
 pub use audit::{
     AuditEntry, AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams,
@@ -26,23 +27,25 @@ pub use events::{
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,
-    RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions,
-    run_mcp_stdio,
+    RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge,
+    mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
 };
 pub use poise_wm::{
-    PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane, WindowId,
-    solve_spatial_constraints,
+    DesktopProfile, PaneConstraint, PaneRole, PinnedEdge, ProfileError, ProfilePlan, ProfileStore,
+    SolvedLayout, SolvedNode, SolvedPane, WindowId, WindowProfileSlot, solve_spatial_constraints,
 };
 pub use protocol::{
-    AgentWorkspaceResult, AiBackendError, AiClient, AiClientError, AiControlBackend,
-    AnnotateResult, DestroyWorkspaceResult, ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL,
-    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, ERR_PARSE,
-    ERR_PERMISSION_DENIED, HelloResult, HistoryStepResult, JSONRPC_VERSION, JsonRpcError,
-    JsonRpcRequest, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
-    PreviewCancelResult, PreviewCommitResult, RecipeApplyResult, SessionRpcOutcome,
-    SolveLayoutParams, SolveLayoutResult, TransactionResult, WindowCaptureResult, dispatch_rpc,
-    dispatch_rpc_line, dispatch_session_rpc, dispatch_session_rpc_line,
-    dispatch_session_rpc_with_identity, dispatch_session_rpc_with_identity_line,
+    AgentHudCardSummary, AgentHudResult, AgentWorkspaceResult, AiBackendError, AiClient,
+    AiClientError, AiControlBackend, AnnotateResult, DestroyWorkspaceResult,
+    ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
+    ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, ERR_PARSE, ERR_PERMISSION_DENIED, HelloResult,
+    HistoryStepResult, JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult, PreviewCancelResult,
+    PreviewCommitResult, ProfileApplyResult, ProfileDeleteResult, ProfileListResult,
+    ProfileSaveResult, RecipeApplyResult, SessionRpcOutcome, SolveLayoutParams, SolveLayoutResult,
+    TransactionResult, WindowCaptureResult, dispatch_rpc, dispatch_rpc_line, dispatch_session_rpc,
+    dispatch_session_rpc_line, dispatch_session_rpc_with_identity,
+    dispatch_session_rpc_with_identity_line,
 };
 pub use recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, RecipePlan, WorkspaceRecipe,
@@ -62,4 +65,8 @@ pub use virtual_input::{
     ScrollWindowParams, SendKeyParams, TypeTextParams, VirtualInputCommand, VirtualInputResult,
     VirtualModifiers, VirtualPointerButton, XKB_MOD_ALT, XKB_MOD_CTRL, XKB_MOD_SHIFT,
     XKB_MOD_SUPER, char_to_keystroke, encode_text_to_keystrokes, parse_key_name,
+};
+pub use workflow::{
+    WorkflowCaptureRef, WorkflowPlan, WorkflowPreflightError, WorkflowRunReport, WorkflowStep,
+    WorkflowStepReport, WorkflowStepStatus, execute_workflow, validate_workflow_preflight,
 };

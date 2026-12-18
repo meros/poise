@@ -7,10 +7,12 @@ use crate::command::{
 };
 use crate::glass::LayerEffects;
 use crate::history::{
-    HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory, WmSnapshot,
+    HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory, WmRollbackToken,
+    WmSnapshot,
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{LayoutEngineKind, arrange_workspace};
+use crate::profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore};
 use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
@@ -65,6 +67,7 @@ pub enum WmEvent {
     },
     SpawnRequested(String),
     OverviewToggled,
+    AgentHudToggled,
     ReloadRequested,
     LayerEffectsUpdated {
         namespace: String,
@@ -129,6 +132,8 @@ pub struct WmState {
     pub workspace_outputs: BTreeMap<String, String>,
     /// Bounded transactional undo/redo checkpoint stack.
     pub history: WmHistory,
+    /// Named semantic desktop context profiles (built-in + user-saved).
+    pub profiles: ProfileStore,
     clock_ms: u64,
 }
 
@@ -162,6 +167,7 @@ impl WmState {
             window_rules: Vec::new(),
             workspace_outputs: BTreeMap::new(),
             history: WmHistory::default(),
+            profiles: ProfileStore::with_builtins(),
             clock_ms: 0,
         }
     }
@@ -1161,6 +1167,55 @@ impl WmState {
         })
     }
 
+    /// Capture an opaque rollback checkpoint (including current `WmHistory`) before running a
+    /// multi-step workflow so any mid-workflow error can roll back cleanly.
+    #[must_use]
+    pub fn capture_rollback_token(&self) -> WmRollbackToken {
+        WmRollbackToken {
+            snapshot: WmSnapshot::capture(self),
+            history: self.history.clone(),
+        }
+    }
+
+    /// Restore `self` to a previously captured [`WmRollbackToken`] and return downstream events.
+    pub fn restore_rollback_token(&mut self, token: WmRollbackToken, label: &str) -> Vec<WmEvent> {
+        let current = WmSnapshot::capture(self);
+        self.history = token.history;
+        self.restore_snapshot(token.snapshot, &current, label, false)
+    }
+
+    /// Capture the current workspace layout, gaps, roles, marks, and annotations into a named
+    /// [`DesktopProfile`] stored in `self.profiles`.
+    pub fn save_profile(
+        &mut self,
+        name: impl Into<String>,
+        description: Option<String>,
+        workspace: Option<&str>,
+    ) -> Result<DesktopProfile, ProfileError> {
+        let profile = ProfileStore::build_from_wm(self, name, description, workspace)?;
+        self.profiles.save(profile)
+    }
+
+    /// Return all built-in and saved [`DesktopProfile`]s in deterministic order.
+    #[must_use]
+    pub fn list_profiles(&self) -> Vec<DesktopProfile> {
+        self.profiles.list()
+    }
+
+    /// Delete a saved [`DesktopProfile`] by name (built-in profiles cannot be deleted).
+    pub fn delete_profile(&mut self, name: &str) -> Result<DesktopProfile, ProfileError> {
+        self.profiles.delete(name)
+    }
+
+    /// Compile applying named profile `name` against the current `WmState`.
+    pub fn compile_profile(
+        &self,
+        name: &str,
+        workspace_override: Option<&str>,
+    ) -> Result<ProfilePlan, ProfileError> {
+        self.profiles.compile_apply(self, name, workspace_override)
+    }
+
     fn clone_without_history(&self) -> Self {
         let mut cloned = self.clone();
         cloned.history = WmHistory::new(self.history.capacity());
@@ -1499,6 +1554,7 @@ impl WmState {
             }
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
+            WmCommand::ToggleAgentHud => events.push(WmEvent::AgentHudToggled),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::SetBindingMode(mode) => {
                 if self.active_binding_mode != mode {

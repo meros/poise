@@ -7,16 +7,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use poise_ai::{
-    AgentSessionRegistry, AiBackendError, AiControlBackend, AiEvent, AuditJournal, EventFilter,
-    EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, RuntimeDesktopInfo,
+    AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError, AiControlBackend,
+    AiEvent, AuditJournal, DesktopProfile, EventFilter, EventTopic, HistoryStepResult,
+    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
+    PreviewCancelResult, PreviewCommitResult, ProfileError, RuntimeDesktopInfo,
     SemanticDesktopSnapshot, SemanticLayerSurface, SessionIdentity, SessionRpcOutcome,
     TransactionResult, VirtualInputCommand, VirtualInputResult, WaitResult, WindowCaptureResult,
     base64, build_semantic_snapshot, dispatch_session_rpc_with_identity_line,
 };
-use poise_input::AgentPeekStyle;
+use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_scene::ProvenanceKind;
-use poise_wm::{LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmState};
+use poise_wm::{
+    LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
+};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
@@ -746,6 +749,77 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         command: VirtualInputCommand,
     ) -> Result<VirtualInputResult, AiBackendError> {
         crate::virtual_input::inject_virtual_input(self.state, window_id, command)
+    }
+
+    fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String) {
+        let events = self.state.wm.restore_rollback_token(token, &label);
+        self.state.process_wm_events(events);
+        self.state.sync_scene(0.0);
+    }
+
+    fn save_profile(
+        &mut self,
+        name: String,
+        description: Option<String>,
+        workspace: Option<String>,
+    ) -> Result<DesktopProfile, AiBackendError> {
+        self.state
+            .wm
+            .save_profile(name, description, workspace.as_deref())
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+    }
+
+    fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError> {
+        self.state.wm.delete_profile(&name).map_err(|e| match e {
+            ProfileError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
+            _ => AiBackendError::InvalidParams(e.to_string()),
+        })
+    }
+
+    fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult {
+        match enabled {
+            Some(on) => self.state.mode_stack.set_agent_hud(on),
+            None => self.state.mode_stack.toggle_agent_hud(),
+        }
+        self.state.sync_scene(0.0);
+        let active = self.state.mode_stack.is_agent_hud_active();
+        let raw_cards = AgentHudMode::collect_cards(&self.state.wm);
+        let selected_index = self
+            .state
+            .mode_stack
+            .active_agent_hud()
+            .map_or(0, |hud| hud.selected_index)
+            .min(raw_cards.len().saturating_sub(1));
+        let cards: Vec<AgentHudCardSummary> = raw_cards
+            .into_iter()
+            .enumerate()
+            .map(|(idx, c)| AgentHudCardSummary {
+                workspace: c.workspace,
+                owner: c.owner,
+                kind: c.kind.as_str().to_string(),
+                status: c.status.as_str().to_string(),
+                window_ids: c.windows.iter().map(|w| w.raw()).collect(),
+                selected: active && idx == selected_index,
+            })
+            .collect();
+        let res = AgentHudResult {
+            active,
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            card_count: cards.len(),
+            selected_index,
+            cards,
+        };
+        self.state.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "composition_mode": res.composition_mode,
+                "agent_hud_active": res.active,
+                "card_count": res.card_count,
+                "selected_index": res.selected_index,
+            }),
+        );
+        res
     }
 }
 

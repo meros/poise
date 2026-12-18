@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use poise_math::Size;
 use poise_wm::{
-    AgentAnnotation, HistoryEntrySummary, LayoutDiff, PaneConstraint, PaneRole, SolvedLayout,
-    WindowId, WmCommand, WmState, parse_sway_commands, solve_spatial_constraints,
+    AgentAnnotation, DesktopProfile, HistoryEntrySummary, LayoutDiff, PaneConstraint, PaneRole,
+    ProfileError, SolvedLayout, WindowId, WmCommand, WmRollbackToken, WmState, parse_sway_commands,
+    solve_spatial_constraints,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +38,7 @@ use crate::virtual_input::{
     TypeTextParams, VirtualInputCommand, VirtualInputResult, VirtualModifiers,
     VirtualPointerButton, encode_text_to_keystrokes, parse_key_name,
 };
+use crate::workflow::{WorkflowPlan, WorkflowPreflightError, WorkflowRunReport, execute_workflow};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
@@ -273,6 +275,67 @@ pub struct SolveLayoutResult {
     pub composition_mode: Option<String>,
 }
 
+/// Result of `ai.list_profiles` and `poise://desktop/profiles`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileListResult {
+    pub count: usize,
+    pub profiles: Vec<DesktopProfile>,
+}
+
+/// Result of `ai.save_profile`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileSaveResult {
+    pub profile: DesktopProfile,
+}
+
+/// Result of `ai.delete_profile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileDeleteResult {
+    pub name: String,
+    pub deleted: bool,
+}
+
+/// Result of `ai.apply_profile`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileApplyResult {
+    pub profile: String,
+    pub workspace: String,
+    pub summary: String,
+    pub dry_run: bool,
+    pub preview: bool,
+    pub applied_commands: usize,
+    pub matched_windows: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peek_workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_mode: Option<String>,
+    pub diff: LayoutDiff,
+}
+
+/// Summary of one live agent card displayed inside the Liquid Glass Agent Command Deck HUD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHudCardSummary {
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub window_ids: Vec<u64>,
+    pub selected: bool,
+}
+
+/// Result of `ai.toggle_agent_hud`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHudResult {
+    pub active: bool,
+    pub composition_mode: String,
+    pub card_count: usize,
+    pub selected_index: usize,
+    pub cards: Vec<AgentHudCardSummary>,
+}
+
 /// Session-aware dispatch outcome returned by [`dispatch_session_rpc_line`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionRpcOutcome {
@@ -386,6 +449,23 @@ pub trait AiControlBackend {
         window_id: WindowId,
         command: VirtualInputCommand,
     ) -> Result<VirtualInputResult, AiBackendError>;
+
+    fn capture_rollback_token(&self) -> WmRollbackToken {
+        self.wm().capture_rollback_token()
+    }
+
+    fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String);
+
+    fn save_profile(
+        &mut self,
+        name: String,
+        description: Option<String>,
+        workspace: Option<String>,
+    ) -> Result<DesktopProfile, AiBackendError>;
+
+    fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError>;
+
+    fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult;
 }
 
 #[derive(Debug, Deserialize)]
@@ -548,6 +628,37 @@ struct AuthenticateParams {
 #[derive(Debug, Deserialize)]
 struct RevokeTokenParams {
     token_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveProfileParams {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApplyProfileParams {
+    name: String,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    preview: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteProfileParams {
+    name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ToggleAgentHudParams {
+    #[serde(default)]
+    enabled: Option<bool>,
 }
 
 fn require_cap(
@@ -738,6 +849,16 @@ fn extract_audit_context(
         for item in arr {
             if let Some(w) = item.get("window_id").and_then(Value::as_u64) {
                 windows.push(w);
+            }
+        }
+    }
+    if let Some(steps) = params.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            if let Some(w) = step.get("window_id").and_then(Value::as_u64) {
+                windows.push(w);
+            }
+            if let Some(tw) = step.get("target_window").and_then(Value::as_u64) {
+                windows.push(tw);
             }
         }
     }
@@ -1039,7 +1160,25 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             }
             Some(err) => (AuditOutcome::Failed, Some(err.message.clone())),
             None if is_dry_run => (AuditOutcome::DryRun, None),
-            None => (AuditOutcome::Allowed, None),
+            None => {
+                if matches!(
+                    req.method.as_str(),
+                    "ai.run_workflow" | "poise.run_workflow"
+                ) && resp
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("succeeded"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    (
+                        AuditOutcome::Failed,
+                        Some("workflow failed during execution".to_string()),
+                    )
+                } else {
+                    (AuditOutcome::Allowed, None)
+                }
+            }
         },
         SessionRpcOutcome::Subscribed { .. }
         | SessionRpcOutcome::Unsubscribed { .. }
@@ -2186,6 +2325,167 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 })?;
             Ok(json!(res))
         }
+        "ai.run_workflow" | "poise.run_workflow" => {
+            let plan: WorkflowPlan = parse_params(id, &req.params)?;
+            let report = execute_workflow(&plan, caps, backend).map_err(|err| {
+                let code = match err {
+                    WorkflowPreflightError::PermissionDenied { .. } => ERR_PERMISSION_DENIED,
+                    WorkflowPreflightError::InvalidParams { .. } => ERR_INVALID_PARAMS,
+                };
+                Box::new(JsonRpcResponse::err(id.clone(), code, err.to_string()))
+            })?;
+            Ok(json!(report))
+        }
+        "ai.list_profiles" | "poise.list_profiles" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let profiles = backend.wm().list_profiles();
+            Ok(json!(ProfileListResult {
+                count: profiles.len(),
+                profiles,
+            }))
+        }
+        "ai.save_profile" | "poise.save_profile" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: SaveProfileParams = parse_params(id, &req.params)?;
+            if let Some(ws) = params.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            } else if caps.allowed_workspaces.is_some()
+                && let Some(active) = backend
+                    .wm()
+                    .active_workspace_id()
+                    .and_then(|wid| backend.wm().workspaces.get(&wid))
+            {
+                require_workspace_scope(id, caps, &active.name)?;
+            }
+            let profile = backend
+                .save_profile(params.name, params.description, params.workspace)
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(ProfileSaveResult { profile }))
+        }
+        "ai.delete_profile" | "poise.delete_profile" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: DeleteProfileParams = parse_params(id, &req.params)?;
+            let deleted = backend.delete_profile(params.name).map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(ProfileDeleteResult {
+                name: deleted.name,
+                deleted: true,
+            }))
+        }
+        "ai.apply_profile" | "poise.apply_profile" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: ApplyProfileParams = parse_params(id, &req.params)?;
+            if let Some(ws) = params.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+            let plan = backend
+                .wm()
+                .compile_profile(&params.name, params.workspace.as_deref())
+                .map_err(|e| {
+                    let code = match e {
+                        ProfileError::NotFound(_) | ProfileError::NoCandidateWindows(_) => {
+                            ERR_NOT_FOUND
+                        }
+                        ProfileError::InvalidName(_) | ProfileError::CannotDeleteBuiltin(_) => {
+                            ERR_INVALID_PARAMS
+                        }
+                    };
+                    Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
+                })?;
+            let commands: Vec<WmCommand> = if caps.annotate {
+                plan.commands
+            } else {
+                plan.commands
+                    .into_iter()
+                    .filter(|c| !matches!(c, WmCommand::AnnotateWindow { .. }))
+                    .collect()
+            };
+            check_commands_workspace_scope(id, caps, backend.wm(), &commands)?;
+            let matched_windows: Vec<u64> = plan.matched_windows.iter().map(|w| w.raw()).collect();
+
+            if params.preview {
+                let diff = backend.wm().dry_run_transaction(&commands);
+                let prev = backend
+                    .preview_layout(plan.label, commands, diff.clone())
+                    .map_err(|e| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            e.rpc_code(),
+                            e.to_string(),
+                        ))
+                    })?;
+                Ok(json!(ProfileApplyResult {
+                    profile: plan.profile_name,
+                    workspace: plan.workspace,
+                    summary: plan.summary,
+                    dry_run: false,
+                    preview: true,
+                    applied_commands: prev.command_count,
+                    matched_windows,
+                    checkpoint_id: None,
+                    peek_workspace: plan.peek_workspace,
+                    composition_mode: Some(prev.composition_mode),
+                    diff,
+                }))
+            } else if params.dry_run {
+                let diff = backend.wm().dry_run_transaction(&commands);
+                Ok(json!(ProfileApplyResult {
+                    profile: plan.profile_name,
+                    workspace: plan.workspace,
+                    summary: plan.summary,
+                    dry_run: true,
+                    preview: false,
+                    applied_commands: commands.len(),
+                    matched_windows,
+                    checkpoint_id: None,
+                    peek_workspace: plan.peek_workspace,
+                    composition_mode: None,
+                    diff,
+                }))
+            } else {
+                let tx = backend
+                    .apply_transaction(plan.label, commands)
+                    .map_err(|e| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            e.rpc_code(),
+                            e.to_string(),
+                        ))
+                    })?;
+                if let Some(ref peek_ws) = plan.peek_workspace {
+                    let _ = backend.peek_workspace(Some(peek_ws.clone()), Some("pip".to_string()));
+                }
+                Ok(json!(ProfileApplyResult {
+                    profile: plan.profile_name,
+                    workspace: plan.workspace,
+                    summary: plan.summary,
+                    dry_run: false,
+                    preview: false,
+                    applied_commands: tx.applied_commands,
+                    matched_windows,
+                    checkpoint_id: tx.checkpoint_id,
+                    peek_workspace: plan.peek_workspace,
+                    composition_mode: None,
+                    diff: tx.diff,
+                }))
+            }
+        }
+        "ai.toggle_agent_hud" | "poise.toggle_agent_hud" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: ToggleAgentHudParams = parse_params(id, &req.params)?;
+            Ok(json!(backend.toggle_agent_hud(params.enabled)))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -2723,6 +3023,68 @@ impl AiClient {
         )?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn run_workflow(
+        &mut self,
+        plan: &WorkflowPlan,
+    ) -> Result<WorkflowRunReport, AiClientError> {
+        let val = self.call_raw("ai.run_workflow", serde_json::to_value(plan)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn list_profiles(&mut self) -> Result<ProfileListResult, AiClientError> {
+        let val = self.call_raw("ai.list_profiles", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn save_profile(
+        &mut self,
+        name: &str,
+        description: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<ProfileSaveResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.save_profile",
+            json!({
+                "name": name,
+                "description": description,
+                "workspace": workspace,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn apply_profile(
+        &mut self,
+        name: &str,
+        workspace: Option<&str>,
+        dry_run: bool,
+        preview: bool,
+    ) -> Result<ProfileApplyResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.apply_profile",
+            json!({
+                "name": name,
+                "workspace": workspace,
+                "dry_run": dry_run,
+                "preview": preview,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn delete_profile(&mut self, name: &str) -> Result<ProfileDeleteResult, AiClientError> {
+        let val = self.call_raw("ai.delete_profile", json!({ "name": name }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn toggle_agent_hud(
+        &mut self,
+        enabled: Option<bool>,
+    ) -> Result<AgentHudResult, AiClientError> {
+        let val = self.call_raw("ai.toggle_agent_hud", json!({ "enabled": enabled }))?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -2738,6 +3100,7 @@ mod tests {
         sessions: AgentSessionRegistry,
         audit: AuditJournal,
         overview: bool,
+        agent_hud: bool,
         pip: Option<WindowId>,
         peek_workspace: Option<String>,
         peek_style: Option<String>,
@@ -2757,6 +3120,7 @@ mod tests {
                 sessions: AgentSessionRegistry::new(),
                 audit: AuditJournal::default(),
                 overview: false,
+                agent_hud: false,
                 pip: None,
                 peek_workspace: None,
                 peek_style: None,
@@ -3047,6 +3411,43 @@ mod tests {
                 target_resources: 1,
                 focus_stolen: false,
             })
+        }
+
+        fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String) {
+            let _ = self.wm.restore_rollback_token(token, &label);
+        }
+
+        fn save_profile(
+            &mut self,
+            name: String,
+            description: Option<String>,
+            workspace: Option<String>,
+        ) -> Result<DesktopProfile, AiBackendError> {
+            self.wm
+                .save_profile(name, description, workspace.as_deref())
+                .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+        }
+
+        fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError> {
+            self.wm.delete_profile(&name).map_err(|e| match e {
+                ProfileError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
+                _ => AiBackendError::InvalidParams(e.to_string()),
+            })
+        }
+
+        fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult {
+            self.agent_hud = enabled.unwrap_or(!self.agent_hud);
+            AgentHudResult {
+                active: self.agent_hud,
+                composition_mode: if self.agent_hud {
+                    "agent_hud".to_string()
+                } else {
+                    "normal".to_string()
+                },
+                card_count: 0,
+                selected_index: 0,
+                cards: Vec::new(),
+            }
         }
     }
 
@@ -3656,5 +4057,267 @@ mod tests {
                 && e.workspace.as_deref() == Some("1")
                 && e.windows == vec![1]
         }));
+    }
+
+    #[test]
+    fn workflow_preflight_atomic_denial_and_runtime_rollback() {
+        use crate::workflow::{WorkflowStep, WorkflowStepStatus};
+
+        let mut backend = MockBackend::new();
+        let (w_agent, _) = backend.wm.open_window("agent-runner", "foot");
+        let ws_id = backend
+            .wm
+            .create_agent_workspace("agent:wf", "wf-bot", Size::new(1000.0, 700.0))
+            .unwrap()
+            .0;
+        let _ = backend
+            .wm
+            .open_window_on_workspace(ws_id, "existing-agent", "foot");
+
+        // 1. Scoped session WITHOUT inject_input attempts an atomic workflow containing click_window:
+        //    MUST reject in pre-flight with ZERO partial side effects (workspace agent:new NOT created)
+        //    and record AuditOutcome::Denied in AuditJournal!
+        let mut s_no_input = SessionIdentity {
+            session_id: 42,
+            agent_id: "limited-bot".to_string(),
+            token_id: None,
+            is_admin: false,
+            capabilities: AgentCapabilities::scoped_default()
+                .with_allowed_workspaces(vec!["agent:wf".into(), "agent:new".into()]),
+            connected_at_ms: 1000,
+        };
+        let bad_plan = WorkflowPlan {
+            name: Some("unauthorized-wf".into()),
+            atomic: true,
+            rollback_on_error: true,
+            steps: vec![
+                WorkflowStep::CreateAgentWorkspace {
+                    name: "agent:new".into(),
+                    owner: Some("limited-bot".into()),
+                    width: Some(800.0),
+                    height: Some(600.0),
+                },
+                WorkflowStep::ClickWindow {
+                    window_id: 4,
+                    x: 10.0,
+                    y: 10.0,
+                    button: VirtualPointerButton::Left,
+                    action: PointerAction::Click,
+                },
+            ],
+        };
+        let req_bad = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id: Some(json!(1)),
+            method: "ai.run_workflow".to_string(),
+            params: serde_json::to_value(&bad_plan).unwrap(),
+        };
+        let resp_bad =
+            match dispatch_session_rpc_with_identity(&req_bad, &mut s_no_input, &mut backend) {
+                SessionRpcOutcome::Reply(r) => r,
+                other => panic!("expected reply, got {other:?}"),
+            };
+        assert_eq!(resp_bad.error.unwrap().code, ERR_PERMISSION_DENIED);
+        assert!(
+            backend.wm.find_workspace_by_name("agent:new").is_none(),
+            "atomic pre-flight rejection must leave ZERO side effects"
+        );
+        let denied = backend.audit.query(
+            &AuditQueryParams {
+                agent_id: Some("limited-bot".into()),
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQueryParams::default()
+            },
+            None,
+        );
+        assert_eq!(denied.entries.len(), 1);
+        assert_eq!(denied.entries[0].method, "ai.run_workflow");
+
+        // 2. Runtime failure mid-workflow with rollback_on_error=true restores prior WmState cleanly!
+        let mut admin = SessionIdentity::local_admin(1, 1000);
+        let failing_plan = WorkflowPlan {
+            name: Some("rollback-wf".into()),
+            atomic: true,
+            rollback_on_error: true,
+            steps: vec![
+                WorkflowStep::CreateAgentWorkspace {
+                    name: "agent:temp-rollback".into(),
+                    owner: Some("admin".into()),
+                    width: Some(900.0),
+                    height: Some(600.0),
+                },
+                WorkflowStep::AnnotateWindow {
+                    window_id: w_agent.raw(),
+                    badge: Some("TEMP".into()),
+                    status: Some("working".into()),
+                    owner: Some("admin".into()),
+                    tags: None,
+                    clear: false,
+                },
+                WorkflowStep::CaptureWindow {
+                    window_id: 999_999,
+                    max_width: None,
+                    include_png: true,
+                },
+                WorkflowStep::PeekWorkspace {
+                    workspace: Some("agent:temp-rollback".into()),
+                    style: Some("pip".into()),
+                },
+            ],
+        };
+        let req_fail = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id: Some(json!(2)),
+            method: "ai.run_workflow".to_string(),
+            params: serde_json::to_value(&failing_plan).unwrap(),
+        };
+        let resp_fail =
+            match dispatch_session_rpc_with_identity(&req_fail, &mut admin, &mut backend) {
+                SessionRpcOutcome::Reply(r) => r,
+                other => panic!("expected reply, got {other:?}"),
+            };
+        assert!(resp_fail.error.is_none());
+        let report: WorkflowRunReport = serde_json::from_value(resp_fail.result.unwrap()).unwrap();
+        assert!(!report.succeeded);
+        assert!(report.rolled_back);
+        assert_eq!(report.steps[0].status, WorkflowStepStatus::Ok);
+        assert_eq!(report.steps[1].status, WorkflowStepStatus::Ok);
+        assert_eq!(report.steps[2].status, WorkflowStepStatus::Failed);
+        assert_eq!(report.steps[3].status, WorkflowStepStatus::Skipped);
+        // Verify rollback completely removed agent:temp-rollback and restored annotation!
+        assert!(
+            backend
+                .wm
+                .find_workspace_by_name("agent:temp-rollback")
+                .is_none()
+        );
+        assert!(backend.wm.window_annotation(w_agent).unwrap().is_empty());
+
+        // 3. Full happy-path workflow executes atomically and returns captures!
+        let ok_plan = WorkflowPlan {
+            name: Some("e2e-happy".into()),
+            atomic: true,
+            rollback_on_error: true,
+            steps: vec![
+                WorkflowStep::CreateAgentWorkspace {
+                    name: "agent:run".into(),
+                    owner: Some("claude".into()),
+                    width: Some(1200.0),
+                    height: Some(720.0),
+                },
+                WorkflowStep::AssignWindow {
+                    window_id: w_agent.raw(),
+                    workspace: "agent:run".into(),
+                },
+                WorkflowStep::SolveLayout {
+                    workspace: Some("agent:run".into()),
+                    constraints: vec![PaneConstraint::new(w_agent, PaneRole::Primary)],
+                    gap: Some(6.0),
+                    label: None,
+                },
+                WorkflowStep::AnnotateWindow {
+                    window_id: w_agent.raw(),
+                    badge: Some("BOT".into()),
+                    status: Some("working".into()),
+                    owner: Some("claude".into()),
+                    tags: None,
+                    clear: false,
+                },
+                WorkflowStep::ClickWindow {
+                    window_id: w_agent.raw(),
+                    x: 24.0,
+                    y: 36.0,
+                    button: VirtualPointerButton::Left,
+                    action: PointerAction::Click,
+                },
+                WorkflowStep::TypeText {
+                    window_id: w_agent.raw(),
+                    text: "hi".into(),
+                },
+                WorkflowStep::CaptureWindow {
+                    window_id: w_agent.raw(),
+                    max_width: None,
+                    include_png: true,
+                },
+            ],
+        };
+        let req_ok = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id: Some(json!(3)),
+            method: "ai.run_workflow".to_string(),
+            params: serde_json::to_value(&ok_plan).unwrap(),
+        };
+        let resp_ok = match dispatch_session_rpc_with_identity(&req_ok, &mut admin, &mut backend) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert!(resp_ok.error.is_none());
+        let ok_report: WorkflowRunReport = serde_json::from_value(resp_ok.result.unwrap()).unwrap();
+        assert!(ok_report.succeeded);
+        assert!(!ok_report.rolled_back);
+        assert_eq!(ok_report.completed_steps, 7);
+        assert_eq!(ok_report.captures.len(), 1);
+        assert!(ok_report.captures[0].png_base64.is_some());
+    }
+
+    #[test]
+    fn desktop_profiles_and_agent_hud_over_rpc() {
+        let mut backend = MockBackend::new();
+        let mut caps = AgentCapabilities::full();
+
+        let list_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.list_profiles","params":{}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let list: ProfileListResult = serde_json::from_value(list_r.result.unwrap()).unwrap();
+        assert_eq!(list.count, 3);
+
+        let save_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ai.save_profile","params":{"name":"custom-focus"}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let saved: ProfileSaveResult = serde_json::from_value(save_r.result.unwrap()).unwrap();
+        assert_eq!(saved.profile.name, "custom-focus");
+
+        let preview_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ai.apply_profile","params":{"name":"deep-code","preview":true}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let prev: ProfileApplyResult = serde_json::from_value(preview_r.result.unwrap()).unwrap();
+        assert!(prev.preview);
+        assert_eq!(prev.composition_mode.as_deref(), Some("layout_preview"));
+
+        let del_builtin = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ai.delete_profile","params":{"name":"deep-code"}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert!(del_builtin.error.is_some());
+
+        let del_custom = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"ai.delete_profile","params":{"name":"custom-focus"}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let del: ProfileDeleteResult = serde_json::from_value(del_custom.result.unwrap()).unwrap();
+        assert!(del.deleted);
+
+        let hud_r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":6,"method":"ai.toggle_agent_hud","params":{"enabled":true}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let hud: AgentHudResult = serde_json::from_value(hud_r.result.unwrap()).unwrap();
+        assert!(hud.active);
+        assert_eq!(hud.composition_mode, "agent_hud");
     }
 }

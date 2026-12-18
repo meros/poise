@@ -23,6 +23,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const RESOURCE_DESKTOP_SNAPSHOT: &str = "poise://desktop/snapshot";
 pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
 pub const RESOURCE_DESKTOP_AUDIT: &str = "poise://desktop/audit";
+pub const RESOURCE_DESKTOP_PROFILES: &str = "poise://desktop/profiles";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -295,6 +296,12 @@ impl<B: McpBridge> McpServer<B> {
             "poise_type_text" => "ai.type_text",
             "poise_click_window" => "ai.click_window",
             "poise_scroll_window" => "ai.scroll_window",
+            "poise_run_workflow" => "ai.run_workflow",
+            "poise_save_profile" => "ai.save_profile",
+            "poise_apply_profile" => "ai.apply_profile",
+            "poise_list_profiles" => "ai.list_profiles",
+            "poise_delete_profile" => "ai.delete_profile",
+            "poise_toggle_agent_hud" => "ai.toggle_agent_hud",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -368,6 +375,7 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_SNAPSHOT => "poise.get_desktop",
             RESOURCE_DESKTOP_HISTORY => "poise.get_history",
             RESOURCE_DESKTOP_AUDIT => "ai.audit_log",
+            RESOURCE_DESKTOP_PROFILES => "ai.list_profiles",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -406,7 +414,10 @@ impl<B: McpBridge> McpServer<B> {
         };
         if !matches!(
             uri,
-            RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY | RESOURCE_DESKTOP_AUDIT
+            RESOURCE_DESKTOP_SNAPSHOT
+                | RESOURCE_DESKTOP_HISTORY
+                | RESOURCE_DESKTOP_AUDIT
+                | RESOURCE_DESKTOP_PROFILES
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -431,7 +442,10 @@ impl<B: McpBridge> McpServer<B> {
         };
         if !matches!(
             uri,
-            RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY | RESOURCE_DESKTOP_AUDIT
+            RESOURCE_DESKTOP_SNAPSHOT
+                | RESOURCE_DESKTOP_HISTORY
+                | RESOURCE_DESKTOP_AUDIT
+                | RESOURCE_DESKTOP_PROFILES
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -879,6 +893,102 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_run_workflow",
+            "description": "Execute a declarative multi-step AI workflow with up-front capability/sandbox pre-flight validation (atomic: true rejects unauthorized workflows with zero side effects) and automatic rollback checkpointing on error.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "name": { "type": "string", "description": "Optional human-readable workflow name" },
+                    "atomic": { "type": "boolean", "description": "Validate all step capabilities and workspace scopes up-front before running step 0 (default true)" },
+                    "rollback_on_error": { "type": "boolean", "description": "Automatically capture and restore a WmState rollback checkpoint if any step fails (default true)" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of typed workflow steps (each tagged with `type`: create_agent_workspace, assign_window, solve_layout, apply_recipe, annotate_window, click_window, scroll_window, send_key, type_text, capture_window, peek_workspace, preview_layout)",
+                        "items": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "create_agent_workspace",
+                                        "assign_window",
+                                        "solve_layout",
+                                        "apply_recipe",
+                                        "annotate_window",
+                                        "click_window",
+                                        "scroll_window",
+                                        "send_key",
+                                        "type_text",
+                                        "capture_window",
+                                        "peek_workspace",
+                                        "preview_layout"
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_save_profile",
+            "description": "Capture the current workspace layout, gaps, window roles, marks, floating states, and annotations into a named desktop context profile.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Unique name for the saved desktop context profile" },
+                    "description": { "type": "string", "description": "Optional human-readable profile description" },
+                    "workspace": { "type": "string", "description": "Optional workspace name to capture (defaults to active workspace)" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_apply_profile",
+            "description": "Apply a built-in (deep-code, pr-review, ai-swarm-watch) or saved desktop context profile atomically with undo checkpoint, dry_run diff, or Ghost Layout Preview Mode.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Profile name (e.g. 'deep-code', 'pr-review', 'ai-swarm-watch', or custom saved profile)" },
+                    "workspace": { "type": "string", "description": "Optional target workspace override" },
+                    "dry_run": { "type": "boolean", "description": "Compute LayoutDiff without mutating live WM state" },
+                    "preview": { "type": "boolean", "description": "Enter non-destructive Ghost Layout Preview Mode before committing" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_list_profiles",
+            "description": "List all built-in and dynamically saved named desktop context profiles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "poise_delete_profile",
+            "description": "Delete a user-saved named desktop context profile (built-in profiles cannot be deleted).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Name of the custom saved profile to delete" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_toggle_agent_hud",
+            "description": "Toggle or explicitly set Poise's non-destructive native Liquid Glass Agent Command Deck HUD showing live zero-copy CloneNode cards for active agent workspaces and annotated windows.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "Optional explicit on/off state (omit to toggle)" }
+                }
+            }
+        }),
     ]
 }
 
@@ -904,6 +1014,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "description": "Bounded structured audit journal recording every POISE_AI_SOCK control-plane RPC and authorization outcome.",
             "mimeType": "application/json",
         }),
+        json!({
+            "uri": RESOURCE_DESKTOP_PROFILES,
+            "name": "Poise Desktop Context Profiles",
+            "description": "Built-in and dynamically saved named desktop context profiles (layout, gaps, window roles, marks, and constraints).",
+            "mimeType": "application/json",
+        }),
     ]
 }
 
@@ -924,6 +1040,7 @@ mod tests {
                 "ai.audit_log" => {
                     Ok(json!({ "total_recorded": 0, "capacity": 1024, "entries": [] }))
                 }
+                "ai.list_profiles" => Ok(json!({ "count": 3, "profiles": [] })),
                 "poise.capture_window" => Ok(json!(WindowCaptureResult {
                     window_id: params["window_id"].as_u64().unwrap_or(1),
                     width: 64,
@@ -983,14 +1100,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            28
+            34
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1080,6 +1197,12 @@ mod tests {
             "poise_type_text",
             "poise_click_window",
             "poise_scroll_window",
+            "poise_run_workflow",
+            "poise_save_profile",
+            "poise_apply_profile",
+            "poise_list_profiles",
+            "poise_delete_profile",
+            "poise_toggle_agent_hud",
         ] {
             assert!(
                 tool_names.contains(&required),

@@ -86,8 +86,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ## Active Cycle: `v0.4` — Virtual Input Injection, Daily-Driver Dogfood Integration & Vulkan/HDR
 
-### `v0.4` M1 — Capability-Scoped Direct Virtual Input Injection & Zero-Focus-Steal Agent Automation (`feat/v0.4-ai-virtual-input`)
-- **Status:** Completed (`feat/v0.4-ai-virtual-input`)
+### `v0.4` M1 — Capability-Scoped Direct Virtual Input Injection & Zero-Focus-Steal Agent Automation (`main` `64ec863`)
+- **Status:** Shipped
 - **Scope:**
   - Explicit opt-in `AgentCapabilities::inject_input` capability gate (defaulting to `false` on minted scoped tokens via `AgentCapabilities::scoped_default()`, opt-in via `ai.mint_token` / `poisectl ai token mint --inject-input`, while preserving local-admin opt-in semantics).
   - Pure-Rust typed virtual input definitions, Linux evdev keycode mapping, US-layout ASCII/printable text keystroke encoding, and pointer button/action parsing in `poise-ai/src/virtual_input.rs` (`ai.send_key`, `ai.type_text`, `ai.click_window`, `ai.scroll_window`).
@@ -96,7 +96,15 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - 4 new MCP tools (`poise_send_key`, `poise_type_text`, `poise_click_window`, `poise_scroll_window` — 28 tools total) + `poisectl ai {key, type, click, scroll}` CLI subcommands.
   - Tier 3 E2E isolation & delivery verification (`tier3_v04_m1_scoped_virtual_input_without_stealing_human_focus`) driving real `wl_seat` / `wl_pointer` / `wl_keyboard` Wayland clients to assert exact event delivery on offscreen Agent workspaces, zero synthetic events or focus theft on the Human workspace, capability & cross-sandbox denials in `ai.audit_log`, and end-to-end MCP tool round-trips.
 
-### `v0.4` M2 — Daily-Driver Dogfood Consolidation
+### `v0.4` M2 — Declarative AI Workflow Runner, Named Desktop Context Profiles & Native Liquid Glass Agent Command Deck HUD (`feat/v0.4-ai-workflows-and-hud`)
+- **Status:** Completed (`feat/v0.4-ai-workflows-and-hud`)
+- **Scope:**
+  - Declarative multi-step AI Workflow Runner (`poise-ai/src/workflow.rs`, `ai.run_workflow`, `poisectl ai workflow run <plan.json>`, MCP tool `poise_run_workflow`) with up-front atomic capability & workspace-sandbox pre-flight validation, automatic `WmRollbackToken` / `WmHistory` rollback on runtime error, and structured `WorkflowRunReport` (per-step `Ok | Failed | Skipped` + captured PNG references).
+  - Named Desktop Context Profiles (`poise-wm/src/profile.rs`): built-in `"deep-code"`, `"pr-review"`, `"ai-swarm-watch"`, plus dynamic `save_profile`, `apply_profile` (with `dry_run`, Ghost Layout Preview Mode `preview`, and undo checkpoints), `list_profiles`, and `delete_profile` exposed via `POISE_AI_SOCK`, `poisectl ai profile {list, save, apply, delete}`, MCP tools (`poise_save_profile`, `poise_apply_profile`, `poise_list_profiles`, `poise_delete_profile`), and MCP resource `poise://desktop/profiles` (4 resources total).
+  - Native linear `F16` Liquid Glass Agent Command Deck HUD (`AgentHudMode` in `poise-input/src/mode.rs`, toggled via `Mod+Shift+A`, `ai.toggle_agent_hud`, `poisectl ai hud`, MCP tool `poise_toggle_agent_hud` — 34 tools total): centered frosted `LiquidGlassRect` deck displaying live zero-copy `CloneNode` thumbnail cards for every active `WorkspaceKind::Agent` and agent-annotated window with live Oklch status halos (`working`, `needs_approval`, `done`, `error`) and interactive keyboard/pointer controls (`Left`/`Right`/`Tab`, `Enter` peek/focus, `u` undo, `Escape` dismiss).
+  - Hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/agent_hud_command_deck.png`) + Tier 3 E2E integration test (`tier3_v04_m2_workflows_profiles_and_agent_hud`).
+
+### `v0.4` M3 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -107,7 +115,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.4` M3 — Vulkan / HDR Linear Compositor Backend
+### `v0.4` M4 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -123,5 +131,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 | `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `main` (`3634ce7`) | Shipped |
 | `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `main` (`d00b956`) | Shipped |
 | `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `main` (`8f98541`) | Shipped |
-| `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `feat/v0.4-ai-virtual-input` | Completed (landing into `main`) |
-| `v0.4` M2 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `main` (`64ec863`) | Shipped |
+| `v0.4` M2 AI Workflow Runner, Desktop Profiles & Liquid Glass Agent HUD | `feat/v0.4-ai-workflows-and-hud` | Completed (landing into `main`) |
+| `v0.4` M3 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

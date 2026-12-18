@@ -10,6 +10,7 @@ pub mod mode;
 pub use hit_test::{HitResult, hit_test};
 pub use keymap::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
 pub use mode::{
-    AgentPeekState, AgentPeekStyle, CompositionMode, CompositionModeStack, InputEvent,
-    LayoutPreviewMode, ModeOutcome, NormalMode, OverviewMode, PointerButton,
+    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, AgentPeekStyle, CompositionMode,
+    CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode, OverviewMode,
+    PointerButton,
 };

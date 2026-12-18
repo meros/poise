@@ -1,10 +1,10 @@
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use poise_ai::{
     AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, KeyAction, PaneConstraint,
     PaneRole, PinnedEdge, PointerAction, SocketMcpBridge, SolveLayoutParams, VirtualPointerButton,
-    WaitForWindowParams, WindowId, base64, run_mcp_stdio,
+    WaitForWindowParams, WindowId, WorkflowPlan, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 
@@ -35,6 +35,12 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai type <window_id> <text...>\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai click <window_id> <x> <y> [--button <left|right|middle>] [--action <click|double_click|press|release|move>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai scroll <window_id> <x> <y> <dy> [--dx <dx>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai workflow run <plan.json|->\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai profile list\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai profile save <name> [--workspace <ws>] [--description <desc>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai profile apply <name> [--workspace <ws>] [--dry-run] [--preview]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai profile delete <name>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai hud [on|off|toggle]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
@@ -1123,6 +1129,185 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     eprintln!("poisectl ai scroll: {e}");
                     std::process::exit(1);
                 });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "workflow" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai workflow run <plan.json|->");
+                std::process::exit(2);
+            };
+            match action {
+                "run" => {
+                    let Some(path) = rest.get(1) else {
+                        eprintln!("usage: poisectl ai workflow run <plan.json|->");
+                        std::process::exit(2);
+                    };
+                    let raw = if path == "-" {
+                        let mut s = String::new();
+                        io::stdin().read_to_string(&mut s).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai workflow run: stdin read failed: {e}");
+                            std::process::exit(1);
+                        });
+                        s
+                    } else {
+                        std::fs::read_to_string(path).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai workflow run: failed to read {path}: {e}");
+                            std::process::exit(1);
+                        })
+                    };
+                    let plan: WorkflowPlan = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai workflow run: invalid workflow plan JSON: {e}");
+                        std::process::exit(2);
+                    });
+                    let report = client.run_workflow(&plan).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai workflow run: {e}");
+                        std::process::exit(1);
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                    if !report.succeeded {
+                        std::process::exit(1);
+                    }
+                }
+                other => {
+                    eprintln!("unknown workflow subcommand: {other} (expected `run`)");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "profile" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai profile <list|save|apply|delete> ...");
+                std::process::exit(2);
+            };
+            match action {
+                "list" => {
+                    let res = client.list_profiles().unwrap_or_else(|e| {
+                        eprintln!("poisectl ai profile list: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "save" => {
+                    let Some(name) = rest.get(1) else {
+                        eprintln!(
+                            "usage: poisectl ai profile save <name> [--workspace <ws>] [--description <desc>]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let mut workspace: Option<String> = None;
+                    let mut description: Option<String> = None;
+                    let mut idx = 2;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--workspace" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --workspace");
+                                    std::process::exit(2);
+                                };
+                                workspace = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--description" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --description");
+                                    std::process::exit(2);
+                                };
+                                description = Some(v.clone());
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for profile save: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .save_profile(name, description.as_deref(), workspace.as_deref())
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai profile save: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "apply" => {
+                    let Some(name) = rest.get(1) else {
+                        eprintln!(
+                            "usage: poisectl ai profile apply <name> [--workspace <ws>] [--dry-run] [--preview]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let mut workspace: Option<String> = None;
+                    let mut dry_run = false;
+                    let mut preview = false;
+                    let mut idx = 2;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--workspace" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --workspace");
+                                    std::process::exit(2);
+                                };
+                                workspace = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--dry-run" => {
+                                dry_run = true;
+                                idx += 1;
+                            }
+                            "--preview" => {
+                                preview = true;
+                                idx += 1;
+                            }
+                            other => {
+                                eprintln!("unknown argument for profile apply: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .apply_profile(name, workspace.as_deref(), dry_run, preview)
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai profile apply: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "delete" => {
+                    let Some(name) = rest.get(1) else {
+                        eprintln!("usage: poisectl ai profile delete <name>");
+                        std::process::exit(2);
+                    };
+                    let res = client.delete_profile(name).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai profile delete: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!(
+                        "unknown profile subcommand: {other} (expected list, save, apply, or delete)"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+        "hud" => {
+            let enabled = match rest.first().map(String::as_str) {
+                None | Some("toggle") => None,
+                Some("on" | "show" | "enable" | "true") => Some(true),
+                Some("off" | "hide" | "disable" | "false") => Some(false),
+                Some(other) => {
+                    eprintln!("unknown argument for hud: {other} (expected on, off, or toggle)");
+                    std::process::exit(2);
+                }
+            };
+            let res = client.toggle_agent_hud(enabled).unwrap_or_else(|e| {
+                eprintln!("poisectl ai hud: {e}");
+                std::process::exit(1);
+            });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         other => {

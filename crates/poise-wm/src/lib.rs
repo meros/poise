@@ -8,6 +8,7 @@ pub mod history;
 pub mod id;
 pub mod layer;
 pub mod layout;
+pub mod profile;
 pub mod solver;
 pub mod state;
 pub mod transaction;
@@ -20,7 +21,7 @@ pub use command::{
 pub use glass::{GlassSurfaceKind, LayerEffects};
 pub use history::{
     DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
-    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WorkspaceChange,
+    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WorkspaceChange,
 };
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
 pub use layer::{
@@ -28,6 +29,7 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
+pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
 pub use solver::{
     PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
     solve_spatial_constraints,

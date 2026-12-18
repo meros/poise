@@ -262,6 +262,14 @@ impl WmSnapshot {
     }
 }
 
+/// Opaque rollback checkpoint token captured before a multi-step workflow so any mid-workflow
+/// failure can deterministically restore the prior `WmState` (and `WmHistory` depth).
+#[derive(Debug, Clone)]
+pub struct WmRollbackToken {
+    pub(crate) snapshot: WmSnapshot,
+    pub(crate) history: WmHistory,
+}
+
 /// One checkpoint entry stored in `WmHistory`.
 #[derive(Debug, Clone)]
 pub struct WmCheckpoint {

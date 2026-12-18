@@ -1379,6 +1379,9 @@ impl PoiseState {
                 WmEvent::OverviewToggled => {
                     self.mode_stack.toggle_overview();
                 }
+                WmEvent::AgentHudToggled => {
+                    self.mode_stack.toggle_agent_hud();
+                }
                 WmEvent::WorkspaceDestroyed { name, .. } => {
                     if self.mode_stack.peek_workspace() == Some(name.as_str()) {
                         self.mode_stack.clear_agent_peek();
@@ -1661,6 +1664,7 @@ impl PoiseState {
             }
             ModeOutcome::ForwardToClient { .. }
             | ModeOutcome::Pop { .. }
+            | ModeOutcome::PopAction(_)
             | ModeOutcome::PopTransaction { .. } => {}
         }
         if let Some(label) = prev_preview
@@ -1716,8 +1720,44 @@ impl PoiseState {
                     json!({
                         "composition_mode": self.mode_stack.active_mode_name(),
                         "overview_active": self.mode_stack.is_overview_active(),
+                        "agent_hud_active": self.mode_stack.is_agent_hud_active(),
                         "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
                         "peek_workspace": self.mode_stack.peek_workspace(),
+                    }),
+                );
+            }
+            InputAction::ToggleAgentHud => {
+                self.mode_stack.toggle_agent_hud();
+                self.sync_scene(0.0);
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "overview_active": self.mode_stack.is_overview_active(),
+                        "agent_hud_active": self.mode_stack.is_agent_hud_active(),
+                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
+                        "peek_workspace": self.mode_stack.peek_workspace(),
+                    }),
+                );
+            }
+            InputAction::PeekWorkspace { workspace, style } => {
+                if let Some(ws) = workspace {
+                    if self.wm.find_workspace_by_name(&ws).is_some() {
+                        self.mode_stack.set_agent_peek(Some(ws), style);
+                    }
+                } else {
+                    self.mode_stack.clear_agent_peek();
+                }
+                self.sync_scene(0.0);
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "peek_workspace": self.mode_stack.peek_workspace(),
+                        "peek_style": self.mode_stack.peek_style().map(|s| s.as_str()),
+                        "peek_active": self.mode_stack.peek_workspace().is_some(),
                     }),
                 );
             }
@@ -2705,6 +2745,10 @@ impl PoiseState {
                         if let Some(cmd) = commit {
                             pending_action = Some(InputAction::Wm(cmd));
                         }
+                        FilterResult::Intercept(())
+                    }
+                    ModeOutcome::PopAction(act) => {
+                        pending_action = Some(act);
                         FilterResult::Intercept(())
                     }
                     ModeOutcome::PopTransaction { label, commands } => {

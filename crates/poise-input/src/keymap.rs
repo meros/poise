@@ -1,6 +1,8 @@
 use poise_wm::{Direction, LayoutMode, SplitOrientation, WmCommand};
 use serde::{Deserialize, Serialize};
 
+use crate::mode::AgentPeekStyle;
+
 /// Keyboard modifier bitflags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Modifiers {
@@ -53,7 +55,12 @@ pub enum InputAction {
     },
     Spawn(String),
     ToggleOverview,
+    ToggleAgentHud,
     ToggleClonePreview,
+    PeekWorkspace {
+        workspace: Option<String>,
+        style: AgentPeekStyle,
+    },
     SwitchVt(i32),
     Quit,
     ReloadConfig,
@@ -196,6 +203,7 @@ impl Keymap {
                 InputAction::Wm(WmCommand::ToggleFloating),
             ),
             Keybinding::simple(Modifiers::SUPER, "tab", InputAction::ToggleOverview),
+            Keybinding::simple(Modifiers::SUPER_SHIFT, "a", InputAction::ToggleAgentHud),
             Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

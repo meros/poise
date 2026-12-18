@@ -10,8 +10,8 @@
 
 use std::path::PathBuf;
 
-use poise_input::{CompositionModeStack, LayoutPreviewMode};
-use poise_math::{Oklch, Rect, Srgba};
+use poise_input::{AgentHudMode, CompositionModeStack, LayoutPreviewMode};
+use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame};
 use poise_scene::{
@@ -1182,4 +1182,234 @@ fn golden_ghost_layout_preview_mode() {
             MAX_DIFF_RATIO,
         )
         .expect("ghost layout preview mode golden match");
+}
+
+#[test]
+fn golden_agent_hud_command_deck() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // 1. Live human desktop underneath: editor on left, terminal + colorful telemetry dashboard on right.
+    let (h1, _) = wm.open_window("main.rs - Helix", "helix");
+    let (h2, _) = wm.open_window("cargo test", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (h3, _) = wm.open_window("telemetry", "btop");
+
+    // 2. Four active offscreen Agent Workspaces showcasing all 4 canonical Oklch status halos:
+    //    working (cyan, 2-pane mini-layout), needs_approval (amber), done (emerald), error (coral).
+    let (ws_alpha, _) = wm
+        .create_agent_workspace("agent:alpha", "claude", Size::new(640.0, 360.0))
+        .expect("agent:alpha");
+    let (a1, _) = wm
+        .open_window_on_workspace(ws_alpha, "alpha-code", "helix")
+        .expect("a1");
+    let (a2, _) = wm
+        .open_window_on_workspace(ws_alpha, "alpha-term", "foot")
+        .expect("a2");
+    wm.annotate_window(
+        a1,
+        AgentAnnotation {
+            badge: Some("WORKING".into()),
+            status: Some("working".into()),
+            owner: Some("claude".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let (ws_beta, _) = wm
+        .create_agent_workspace("agent:beta", "codex", Size::new(640.0, 360.0))
+        .expect("agent:beta");
+    let (b1, _) = wm
+        .open_window_on_workspace(ws_beta, "beta-pr-review", "foot")
+        .expect("b1");
+    wm.annotate_window(
+        b1,
+        AgentAnnotation {
+            badge: Some("APPROVE".into()),
+            status: Some("needs_approval".into()),
+            owner: Some("codex".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let (ws_gamma, _) = wm
+        .create_agent_workspace("agent:gamma", "verifier", Size::new(640.0, 360.0))
+        .expect("agent:gamma");
+    let (g1, _) = wm
+        .open_window_on_workspace(ws_gamma, "gamma-benchmarks", "btop")
+        .expect("g1");
+    wm.annotate_window(
+        g1,
+        AgentAnnotation {
+            badge: Some("DONE".into()),
+            status: Some("done".into()),
+            owner: Some("verifier".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let (ws_delta, _) = wm
+        .create_agent_workspace("agent:delta", "ci-bot", Size::new(640.0, 360.0))
+        .expect("agent:delta");
+    let (d1, _) = wm
+        .open_window_on_workspace(ws_delta, "delta-build-err", "foot")
+        .expect("d1");
+    wm.annotate_window(
+        d1,
+        AgentAnnotation {
+            badge: Some("ERROR".into()),
+            status: Some("error".into()),
+            owner: Some("ci-bot".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let orig_h1 = wm.window_rect(h1).unwrap();
+    let orig_h2 = wm.window_rect(h2).unwrap();
+    let orig_h3 = wm.window_rect(h3).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 600);
+
+    // Upload buffers for both human desktop windows and offscreen agent workspace windows.
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h1,
+        70,
+        orig_h1.w.round() as u32,
+        orig_h1.h.round() as u32,
+        &make_editor_buffer(orig_h1.w.round() as u32, orig_h1.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h2,
+        71,
+        orig_h2.w.round() as u32,
+        orig_h2.h.round() as u32,
+        &make_terminal_buffer(
+            orig_h2.w.round() as u32,
+            orig_h2.h.round() as u32,
+            [118, 206, 255],
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        h3,
+        72,
+        orig_h3.w.round() as u32,
+        orig_h3.h.round() as u32,
+        &make_dashboard_buffer(orig_h3.w.round() as u32, orig_h3.h.round() as u32, 215.0),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        a1,
+        73,
+        320,
+        360,
+        &make_editor_buffer(320, 360),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        a2,
+        74,
+        320,
+        360,
+        &make_terminal_buffer(320, 360, [110, 224, 232]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        b1,
+        75,
+        360,
+        240,
+        &make_terminal_buffer(360, 240, [246, 193, 119]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        g1,
+        76,
+        360,
+        240,
+        &make_dashboard_buffer(360, 240, 148.0),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        d1,
+        77,
+        360,
+        240,
+        &make_terminal_buffer(360, 240, [238, 102, 119]),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render live desktop before HUD");
+
+    // 3. Activate non-destructive Liquid Glass Agent Command Deck HUD.
+    let mut stack = CompositionModeStack::new();
+    stack.push(Box::new(AgentHudMode::new().with_phase_ms(600)));
+    assert!(stack.is_agent_hud_active());
+    assert_eq!(stack.active_mode_name(), "agent_hud");
+
+    // Live WmState remains 100% untouched while HUD is active!
+    assert_eq!(wm.window_rect(h1).unwrap(), orig_h1);
+    assert_eq!(wm.window_rect(h2).unwrap(), orig_h2);
+    assert_eq!(wm.window_rect(h3).unwrap(), orig_h3);
+
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_hud, stats) = gpu
+        .render_graph(&graph)
+        .expect("render Liquid Glass Agent Command Deck HUD");
+    assert_eq!(
+        stats.mipmap_passes, 5,
+        "all 5 offscreen agent workspace windows must render as zero-copy CloneNodes"
+    );
+    assert!(
+        stats.liquid_glass_passes >= 5,
+        "expected Liquid Glass Command Deck + 4 agent cards, got {}",
+        stats.liquid_glass_passes
+    );
+
+    let (diff_vs_live, _) = frame_hud.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.50,
+        "Agent Command Deck HUD should clearly compose over the dimmed desktop ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_hud
+        .assert_matches_golden(
+            golden_path("agent_hud_command_deck"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("agent HUD command deck golden match");
 }
