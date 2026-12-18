@@ -78,7 +78,7 @@ greetd straight back to the greeter, so the failure mode is safe, but it is anno
 
 Run it from `dev/run-tty.sh` on VT3. Note the time and what you did whenever something goes wrong.
 
-1. **Boot:** `dev/run-tty.sh --exec foot`. Expect both eDP-1 and DP-3 lit, a cursor, and a terminal.
+1. **Boot:** `dev/run-tty.sh --exec alacritty` (foot is not installed on this host). Expect both eDP-1 and DP-3 lit, a cursor, and a terminal.
 2. **Input:** type in the terminal; move the pointer across both outputs; scroll on the touchpad;
    tap to click.
 3. **Apps:** open a browser (`firefox` or `chromium --ozone-platform=wayland`) and play a video.

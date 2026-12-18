@@ -79,6 +79,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
     let mut run_config_exec = false;
+    let mut no_startup = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -87,6 +88,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--offscreen" | "--offscreen-gles" => mode = BackendMode::OffscreenGles,
             "--headless" => mode = BackendMode::Headless,
             "--run-startup" => run_config_exec = true,
+            "--no-startup" => no_startup = true,
             "--width" => {
                 if let Some(v) = args.next() {
                     width = v.parse()?;
@@ -112,6 +114,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --offscreen, --offscreen-gles Run with offscreen EGL/GLES3 Liquid Glass pipeline\n  \
                        --headless                    Run headlessly (isolated Wayland + SWAYSOCK)\n  \
                        --run-startup                 Also execute config exec/exec_always in nested/offscreen mode\n  \
+                       --no-startup                  Skip config exec/exec_always on --drm (test runs beside another session)\n  \
                        --width <px>                  Output width (default: 1280)\n  \
                        --height <px>                 Output height (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
@@ -169,6 +172,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 config,
                 config_path: loaded_config_path,
                 exec_on_start,
+                run_startup: !no_startup,
             };
             run_drm(cfg)
         }

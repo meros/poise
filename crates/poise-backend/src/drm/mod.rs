@@ -73,6 +73,10 @@ pub struct DrmConfig {
     pub config: PoiseConfig,
     pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
+    /// Run the config's `exec`/`exec_always` lines. Off for a test run on a spare VT next to
+    /// another session: a sway config's startup lines typically re-point the systemd user
+    /// environment and start `sway-session.target`, which would hijack the running session.
+    pub run_startup: bool,
 }
 
 impl Default for DrmConfig {
@@ -88,6 +92,7 @@ impl Default for DrmConfig {
             config: PoiseConfig::default(),
             config_path: None,
             exec_on_start: None,
+            run_startup: true,
         }
     }
 }
@@ -291,7 +296,11 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     backend.poise.start_systemd_session();
-    backend.poise.run_startup_commands();
+    if cfg.run_startup {
+        backend.poise.run_startup_commands();
+    } else {
+        info!("skipping config exec/exec_always (--no-startup)");
+    }
     if let Some(cmd) = &cfg.exec_on_start {
         backend.poise.spawn_command(cmd);
     }
@@ -627,6 +636,8 @@ impl DrmBackendState {
         let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
         let import_node = gpu.render_node.or(Some(gpu.node));
         let mut added_outputs = Vec::new();
+        // CRTCs claimed earlier in this same scan, see below.
+        let mut claimed_crtcs: HashSet<crtc::Handle> = HashSet::new();
 
         for (conn_handle, info) in to_add {
             let name = connector_name(&info);
@@ -654,7 +665,14 @@ impl DrmBackendState {
             );
 
             // Find an unused CRTC compatible with one of this connector's encoders.
-            let used_crtcs: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
+            // Include CRTCs claimed earlier in this same scan: connectors hotplugged together
+            // (eDP + external at startup) must not both take the first free CRTC.
+            let used_crtcs: HashSet<crtc::Handle> = gpu
+                .outputs
+                .keys()
+                .copied()
+                .chain(claimed_crtcs.iter().copied())
+                .collect();
             let chosen_crtc = info.encoders().iter().find_map(|&enc_handle| {
                 let enc = gpu.drm.get_encoder(enc_handle).ok()?;
                 res_handles
@@ -666,6 +684,7 @@ impl DrmBackendState {
                 warn!(output = %name, "no free compatible CRTC available for connector");
                 continue;
             };
+            claimed_crtcs.insert(crtc_handle);
 
             let drm_surface = match gpu
                 .drm
@@ -1099,8 +1118,21 @@ impl DrmBackendState {
         {
             self.poise.cursor_dirty = false;
             self.mark_all_outputs_dirty();
+        }
+        // Input (pointer motion, button state) marks outputs dirty without scene damage. Nothing
+        // else renders an idle output: VBlank only arrives after a flip, so without this the
+        // screen froze after the first frame. `render_and_present` defers while a flip is pending.
+        if self.any_output_needs_redraw() {
             self.render_all_outputs();
         }
+    }
+
+    fn any_output_needs_redraw(&self) -> bool {
+        self.gpus.values().any(|gpu| {
+            gpu.outputs
+                .values()
+                .any(|presenter| presenter.needs_redraw && presenter.powered)
+        })
     }
 
     fn render_all_outputs(&mut self) {

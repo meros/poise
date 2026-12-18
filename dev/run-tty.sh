@@ -11,6 +11,9 @@
 #   WATCHDOG_INTERVAL=5    seconds between IPC pings
 #   WATCHDOG_FAILURES=3    consecutive failed pings before Poise is killed
 #   RUN_TTY_FORCE=1        skip the "am I on a VT?" check
+#   RUN_TTY_SESSION=1      run as the real session: config exec lines + systemd session target
+#                          (default: --no-startup and POISE_SYSTEMD_SESSION=0, safe beside sway)
+#   POISE_LIBGLVND=<path>  libglvnd store path (default: from the flake's nixpkgs)
 #
 # Escape hatches while Poise runs:
 #   Ctrl+Alt+Shift+Escape  emergency exit (hard-wired, not while the session is locked)
@@ -84,6 +87,25 @@ export XDG_SESSION_TYPE=wayland
 # session env consistent with that.
 export XDG_CURRENT_DESKTOP=poise:sway:wlroots
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
+
+# GL stack on NixOS. A cargo-built binary dlopens libEGL.so.1, which a TTY login (no dev shell)
+# cannot find, and the dev shell's Mesa must not mix with the system's dri_gbm backend (that
+# segfaults in GBM/EGL init). Use the system driver like sway does: libglvnd for libEGL.so.1, the
+# Mesa EGL vendor, GBM backend and DRI drivers under /run/opengl-driver.
+if [[ -d /run/opengl-driver/lib ]]; then
+    GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
+    if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
+        export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    else
+        echo "run-tty: warning: libglvnd not found (set POISE_LIBGLVND); libEGL may fail to load" >&2
+        export LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    vendor=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
+    [[ -e "$vendor" ]] && export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
+    [[ -d /run/opengl-driver/lib/gbm ]] && export GBM_BACKENDS_PATH=/run/opengl-driver/lib/gbm
+    [[ -d /run/opengl-driver/lib/dri ]] && export LIBGL_DRIVERS_PATH=/run/opengl-driver/lib/dri
+    unset GLVND vendor
+fi
 unset WAYLAND_DISPLAY DISPLAY
 
 {
@@ -92,9 +114,21 @@ unset WAYLAND_DISPLAY DISPLAY
     uname -a
 } >>"$LOG" 2>&1
 
+# A test run sits beside the real session (sway on VT1): leave the systemd user environment and
+# session targets alone, and skip the config's exec lines (a sway config's startup line imports
+# WAYLAND_DISPLAY/SWAYSOCK into systemd and starts sway-session.target, which re-points the idle
+# daemon and locker at Poise and stops them again on exit). RUN_TTY_SESSION=1 runs it as the
+# session instead.
+STARTUP_ARGS=(--no-startup)
+if [[ "${RUN_TTY_SESSION:-0}" == 1 ]]; then
+    STARTUP_ARGS=()
+else
+    export POISE_SYSTEMD_SESSION=0
+fi
+
 echo "run-tty: starting Poise on $TTY_NAME (log: $LOG)"
 echo "run-tty: emergency exit = Ctrl+Alt+Shift+Escape"
-"$BIN" --drm --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
+"$BIN" --drm "${STARTUP_ARGS[@]}" --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
 POISE_PID=$!
 
 watchdog() {
