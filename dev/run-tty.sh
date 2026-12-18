@@ -93,6 +93,8 @@ export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
 # segfaults in GBM/EGL init). Use the system driver like sway does: libglvnd for libEGL.so.1, the
 # Mesa EGL vendor, GBM backend and DRI drivers under /run/opengl-driver.
 if [[ -d /run/opengl-driver/lib ]]; then
+    # Apps Poise launches get the values from before this block.
+    source "$ROOT/dev/mark-gl-env.sh"
     GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
     if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
         export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

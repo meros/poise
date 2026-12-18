@@ -197,10 +197,10 @@ impl PoiseState {
         if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
             return;
         }
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(SYSTEMD_SESSION_STOP)
-            .status();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(SYSTEMD_SESSION_STOP);
+        crate::child_env::sanitize_child_env(&mut cmd);
+        let status = cmd.status();
         if let Err(err) = status {
             warn!("failed to stop poise-session.target: {err}");
         }

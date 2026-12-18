@@ -33,6 +33,13 @@ risking a black-screen lockup, and how to get logs back out when something break
   `last_flip_latency_ms`).
 - **Bundle everything:** `dev/collect-logs.sh` writes `~/.local/state/poise/poise-logs-<stamp>.tar.gz`.
 
+## Library environment of launched apps
+
+The Nix wrapper and the `nix develop` shell give Poise its own Mesa through `LD_LIBRARY_PATH` (the shell also sets `__EGL_VENDOR_LIBRARY_FILENAMES`). `dev/run-tty.sh` sets both to the system drivers, along with `GBM_BACKENDS_PATH` and `LIBGL_DRIVERS_PATH`. Poise does not pass these on: all three record the earlier value in `POISE_ORIG_<VAR>`, and Poise restores or removes the variable for every app it launches. Two limits:
+
+- The dev shell cannot see what you had set before entering it, so there the variables are removed, not restored.
+- A shell entered before this change has no markers. Leave and re-enter `nix develop` (or `direnv reload`) before `dev/run-tty.sh`. Check from a terminal inside Poise with `env | grep LD_LIBRARY_PATH`.
+
 ## Recipe: run on a spare TTY
 
 1. Keep the normal session (sway on VT1) running as the fallback.

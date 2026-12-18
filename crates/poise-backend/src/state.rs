@@ -789,7 +789,8 @@ impl PoiseState {
         }
     }
 
-    /// Spawn a shell command with `WAYLAND_DISPLAY`, `SWAYSOCK`, `I3SOCK`, and Sway desktop env.
+    /// Spawn a shell command with `WAYLAND_DISPLAY`, `SWAYSOCK`, `I3SOCK`, and Sway desktop env,
+    /// minus Poise's own library environment ([`crate::child_env`]).
     pub fn spawn_command(&self, cmd_str: &str) {
         info!(command = %cmd_str, "spawning command");
         let mut child = Command::new("sh");
@@ -805,6 +806,7 @@ impl PoiseState {
                 crate::session_env::XDG_CURRENT_DESKTOP,
             )
             .env("XDG_SESSION_TYPE", "wayland");
+        crate::child_env::sanitize_child_env(&mut child);
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");
         }

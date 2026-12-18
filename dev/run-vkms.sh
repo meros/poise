@@ -107,6 +107,8 @@ unset WAYLAND_DISPLAY DISPLAY SWAYSOCK I3SOCK POISE_AI_SOCK
 # GL: the system Mesa like run-tty.sh. vkms has no render node: Mesa's GBM falls back to
 # kms_swrast (llvmpipe) on the card node.
 if [[ -d /run/opengl-driver/lib ]]; then
+    # Apps Poise launches get the values from before this block.
+    source "$ROOT/dev/mark-gl-env.sh"
     GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
     if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
         export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

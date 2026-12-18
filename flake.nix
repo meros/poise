@@ -101,8 +101,12 @@ EOF
                 install -Dm644 ${./dev/session/poise-portals.conf} \
                   $out/share/xdg-desktop-portal/poise-portals.conf
               '';
+              # Record the pre-wrap LD_LIBRARY_PATH (empty = unset, "=v" = set to v) so apps that
+              # Poise launches get it back (crates/poise-backend/src/child_env.rs). A marker the
+              # dev shell already set wins.
               postFixup = ''
                 wrapProgram $out/bin/poise \
+                  --run 'export POISE_ORIG_LD_LIBRARY_PATH="''${POISE_ORIG_LD_LIBRARY_PATH-''${LD_LIBRARY_PATH+=$LD_LIBRARY_PATH}}"' \
                   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}"
               '';
               passthru.providedSessions = [ "poise" ];
@@ -141,6 +145,10 @@ EOF
 
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeDeps;
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+            # Both are for Poise itself; empty markers make it drop them for apps it launches
+            # (crates/poise-backend/src/child_env.rs).
+            POISE_ORIG_LD_LIBRARY_PATH = "";
+            POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
           };
         }
       );
@@ -243,8 +251,27 @@ EOF
                 swaymsg -t get_inputs \
                   | jq -e '[.[] | select(.type == "keyboard")][0].xkb_layout_names[0] == "English (US)"' > /dev/null
                 swaymsg -t get_tree | jq -e '.nodes[0].nodes[0].num == 1' > /dev/null
+                # The wrapper's LD_LIBRARY_PATH must not reach launched apps: gone when it was unset,
+                # back to the caller's value when it was set.
+                dump_child_env() {
+                  swaymsg "exec env > $1.tmp && mv $1.tmp $1" > /dev/null
+                  for _ in $(seq 200); do [ -e "$1" ] && return; sleep 0.05; done
+                  echo "exec'd env never ran"; cat poise.log; exit 1
+                }
+                dump_child_env "$PWD/env-unset"
+                if grep -E '^(LD_LIBRARY_PATH|POISE_ORIG_)' env-unset; then exit 1; fi
                 swaymsg workspace 2 > /dev/null
                 swaymsg -t get_workspaces | jq -e 'map(select(.focused))[0].name == "2"' > /dev/null
+
+                kill $poise_pid; wait $poise_pid || true
+                rm -f "$SWAYSOCK" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"*
+                LD_LIBRARY_PATH=/caller/lib poise --headless --socket "$WAYLAND_DISPLAY" \
+                  --ipc-socket "$SWAYSOCK" > poise.log 2>&1 &
+                poise_pid=$!
+                for _ in $(seq 200); do [ -S "$SWAYSOCK" ] && break; sleep 0.05; done
+                dump_child_env "$PWD/env-set"
+                grep -qx 'LD_LIBRARY_PATH=/caller/lib' env-set || { cat env-set; exit 1; }
+                if grep '^POISE_ORIG_' env-set; then exit 1; fi
 
                 touch $out
               '';
