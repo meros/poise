@@ -70,6 +70,7 @@ pub enum WmEvent {
     OverviewToggled,
     AgentHudToggled,
     TimelineScrubToggled,
+    CommandPaletteToggled,
     AgentPeekRequested {
         workspace: String,
     },
@@ -1773,6 +1774,7 @@ impl WmState {
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
             WmCommand::ToggleAgentHud => events.push(WmEvent::AgentHudToggled),
             WmCommand::ToggleTimelineScrub => events.push(WmEvent::TimelineScrubToggled),
+            WmCommand::ToggleCommandPalette => events.push(WmEvent::CommandPaletteToggled),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::SetBindingMode(mode) => {
                 if self.active_binding_mode != mode {

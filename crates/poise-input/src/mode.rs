@@ -118,6 +118,14 @@ pub trait CompositionMode {
         None
     }
 
+    fn as_command_palette(&self) -> Option<&CommandPaletteMode> {
+        None
+    }
+
+    fn as_command_palette_mut(&mut self) -> Option<&mut CommandPaletteMode> {
+        None
+    }
+
     fn handle_event(
         &mut self,
         event: &InputEvent,
@@ -2154,6 +2162,1032 @@ impl CompositionMode for TimelineScrubMode {
     }
 }
 
+/// Quick suggestion chip displayed inside [`CommandPaletteMode`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteSuggestion {
+    pub label: String,
+    pub intent: String,
+    /// Category tag used for Oklch color coding (`"profile"`, `"recipe"`, `"spatial"`, `"agent"`, `"timeline"`, `"mode"`).
+    pub category: String,
+}
+
+impl PaletteSuggestion {
+    #[must_use]
+    pub fn new(
+        label: impl Into<String>,
+        intent: impl Into<String>,
+        category: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            intent: intent.into(),
+            category: category.into(),
+        }
+    }
+}
+
+/// Non-destructive native linear `F16` Liquid Glass Command Palette Mode (`Mod+P`).
+///
+/// Renders a floating, centered Liquid Glass Command Palette with an Oklch active border
+/// and suggestion/profile/recipe chips over a subtly dimmed desktop — and when a spatial
+/// preview (`LayoutDiff`) is attached, simultaneously projects translucent zero-copy
+/// `CloneNode` target ghost tiles underneath with Oklch target outlines.
+#[derive(Debug, Clone)]
+pub struct CommandPaletteMode {
+    pub query: String,
+    pub suggestions: Vec<PaletteSuggestion>,
+    pub selected_index: usize,
+    pub using_suggestion: bool,
+    pub preview_diff: Option<LayoutDiff>,
+    pub preview_summary: Option<String>,
+    pub preview_confidence: Option<f32>,
+    pub phase_ms: u64,
+}
+
+impl Default for CommandPaletteMode {
+    fn default() -> Self {
+        Self::new(Self::default_suggestions())
+    }
+}
+
+impl CommandPaletteMode {
+    #[must_use]
+    pub fn default_suggestions() -> Vec<PaletteSuggestion> {
+        vec![
+            PaletteSuggestion::new("deep-code", "apply profile deep-code", "profile"),
+            PaletteSuggestion::new("pr-review", "apply profile pr-review", "profile"),
+            PaletteSuggestion::new("side-by-side", "recipe side-by-side", "recipe"),
+            PaletteSuggestion::new("ai-swarm-watch", "apply profile ai-swarm-watch", "agent"),
+            PaletteSuggestion::new("scrub timeline", "scrub timeline", "timeline"),
+            PaletteSuggestion::new("agent hud", "hud", "mode"),
+        ]
+    }
+
+    #[must_use]
+    pub fn new(suggestions: Vec<PaletteSuggestion>) -> Self {
+        let suggestions = if suggestions.is_empty() {
+            Self::default_suggestions()
+        } else {
+            suggestions
+        };
+        Self {
+            query: String::new(),
+            suggestions,
+            selected_index: 0,
+            using_suggestion: false,
+            preview_diff: None,
+            preview_summary: None,
+            preview_confidence: None,
+            phase_ms: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn with_query(mut self, query: impl Into<String>) -> Self {
+        self.query = query.into();
+        self.using_suggestion = false;
+        self.sync_suggestion_highlight();
+        self
+    }
+
+    #[must_use]
+    pub fn with_spatial_preview(
+        mut self,
+        diff: LayoutDiff,
+        summary: impl Into<String>,
+        confidence: f32,
+    ) -> Self {
+        self.preview_diff = Some(diff);
+        self.preview_summary = Some(summary.into());
+        self.preview_confidence = Some(confidence.clamp(0.0, 1.0));
+        self
+    }
+
+    #[must_use]
+    pub const fn with_phase_ms(mut self, phase_ms: u64) -> Self {
+        self.phase_ms = phase_ms;
+        self
+    }
+
+    pub fn set_spatial_preview(
+        &mut self,
+        diff: Option<LayoutDiff>,
+        summary: Option<String>,
+        confidence: Option<f32>,
+    ) {
+        self.preview_diff = diff;
+        self.preview_summary = summary;
+        self.preview_confidence = confidence.map(|c| c.clamp(0.0, 1.0));
+    }
+
+    #[must_use]
+    pub fn selected_suggestion(&self) -> Option<&PaletteSuggestion> {
+        self.suggestions.get(self.selected_index)
+    }
+
+    /// Resolve the effective intent string dispatched when `Enter` is pressed.
+    #[must_use]
+    pub fn effective_intent(&self) -> Option<String> {
+        let trimmed = self.query.trim();
+        if !self.using_suggestion && !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+        if let Some(sel) = self.selected_suggestion() {
+            return Some(sel.intent.clone());
+        }
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+        None
+    }
+
+    fn sync_suggestion_highlight(&mut self) {
+        let q = self.query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return;
+        }
+        if let Some(idx) = self.suggestions.iter().position(|s| {
+            s.label.to_ascii_lowercase().contains(&q) || s.intent.to_ascii_lowercase().contains(&q)
+        }) {
+            self.selected_index = idx;
+        }
+    }
+
+    fn cycle_next(&mut self) {
+        if !self.suggestions.is_empty() {
+            self.selected_index = (self.selected_index + 1) % self.suggestions.len();
+            self.using_suggestion = true;
+        }
+    }
+
+    fn cycle_prev(&mut self) {
+        if !self.suggestions.is_empty() {
+            self.selected_index = if self.selected_index == 0 {
+                self.suggestions.len() - 1
+            } else {
+                self.selected_index - 1
+            };
+            self.using_suggestion = true;
+        }
+    }
+
+    /// Compute the centered floating Liquid Glass Command Palette card bounds.
+    #[must_use]
+    pub fn palette_card_rect(output_rect: Rect) -> Rect {
+        let max_w = (output_rect.w - 36.0).max(240.0);
+        let card_w = (output_rect.w * 0.70).clamp(320.0, 680.0).min(max_w);
+        let max_h = (output_rect.h - 48.0).max(144.0);
+        let card_h = (output_rect.h * 0.45).clamp(160.0, 204.0).min(max_h);
+        let x = output_rect.x + (output_rect.w - card_w) * 0.5;
+        let y = output_rect.y + ((output_rect.h - card_h) * 0.42).max(20.0);
+        Rect::new(x, y, card_w, card_h)
+    }
+
+    /// Compute chip rectangles inside the lower section of the Command Palette card (up to 6 chips).
+    #[must_use]
+    pub fn chip_rects(card_rect: Rect, count: usize) -> Vec<Rect> {
+        let visible = count.min(6);
+        if visible == 0 {
+            return Vec::new();
+        }
+        let cols = if card_rect.w >= 380.0 {
+            3usize.min(visible)
+        } else {
+            2usize.min(visible)
+        };
+        let rows = visible.div_ceil(cols);
+        let pad_x = 16.0_f32;
+        let top_y = card_rect.y + 66.0;
+        let bottom_reserve = 24.0_f32;
+        let gap_x = 9.0_f32;
+        let gap_y = 8.0_f32;
+        let avail_w =
+            (card_rect.w - pad_x * 2.0 - gap_x * (cols.saturating_sub(1) as f32)).max(60.0);
+        let avail_h =
+            (card_rect.bottom() - bottom_reserve - top_y - gap_y * (rows.saturating_sub(1) as f32))
+                .max(20.0);
+        let chip_w = avail_w / (cols as f32);
+        let chip_h = (avail_h / (rows as f32)).clamp(18.0, 34.0);
+
+        let mut rects = Vec::with_capacity(visible);
+        for i in 0..visible {
+            let r = i / cols;
+            let c = i % cols;
+            rects.push(Rect::new(
+                card_rect.x + pad_x + (c as f32) * (chip_w + gap_x),
+                top_y + (r as f32) * (chip_h + gap_y),
+                chip_w,
+                chip_h,
+            ));
+        }
+        rects
+    }
+
+    fn category_color(category: &str) -> LinearRgba {
+        match category {
+            "profile" => Oklch::new(0.82, 0.17, 155.0, 1.0).to_linear_rgba(),
+            "recipe" => Oklch::new(0.82, 0.16, 198.0, 1.0).to_linear_rgba(),
+            "spatial" => Oklch::new(0.78, 0.18, 268.0, 1.0).to_linear_rgba(),
+            "agent" => Oklch::new(0.84, 0.17, 78.0, 1.0).to_linear_rgba(),
+            "timeline" => Oklch::new(0.80, 0.17, 40.0, 1.0).to_linear_rgba(),
+            _ => Oklch::new(0.78, 0.14, 232.0, 1.0).to_linear_rgba(),
+        }
+    }
+}
+
+fn keysym_to_palette_char(key: &str, modifiers: Modifiers) -> Option<char> {
+    if modifiers.ctrl || modifiers.alt || modifiers.super_key {
+        return None;
+    }
+    let lower = key.to_ascii_lowercase();
+    let ch = match lower.as_str() {
+        "space" => ' ',
+        "minus" => {
+            if modifiers.shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        "underscore" => '_',
+        "colon" => ':',
+        "semicolon" => {
+            if modifiers.shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        "percent" => '%',
+        "asterisk" => '*',
+        "period" => '.',
+        "slash" => '/',
+        "comma" => ',',
+        "plus" => '+',
+        "equal" => {
+            if modifiers.shift {
+                '+'
+            } else {
+                '='
+            }
+        }
+        "numbersign" => '#',
+        _ => {
+            let mut chars = key.chars();
+            let first = chars.next()?;
+            if chars.next().is_some() || !first.is_ascii_graphic() {
+                return None;
+            }
+            if modifiers.shift {
+                match first {
+                    '5' => '%',
+                    '8' => '*',
+                    '3' => '#',
+                    '-' => '_',
+                    ';' => ':',
+                    '=' => '+',
+                    c => c.to_ascii_uppercase(),
+                }
+            } else {
+                first
+            }
+        }
+    };
+    Some(ch)
+}
+
+impl CompositionMode for CommandPaletteMode {
+    fn name(&self) -> &'static str {
+        "command_palette"
+    }
+
+    fn as_command_palette(&self) -> Option<&CommandPaletteMode> {
+        Some(self)
+    }
+
+    fn as_command_palette_mut(&mut self) -> Option<&mut CommandPaletteMode> {
+        Some(self)
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        wm: &WmState,
+        _scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        match event {
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => {
+                let lower = key.to_ascii_lowercase();
+                if lower == "escape" {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                if matches!(
+                    keymap.lookup(*modifiers, key),
+                    Some(InputAction::ToggleCommandPalette)
+                ) {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                match lower.as_str() {
+                    "return" | "kp_enter" => {
+                        if let Some(query) = self.effective_intent() {
+                            return ModeOutcome::PopAction(InputAction::SubmitPaletteIntent {
+                                query,
+                            });
+                        }
+                        ModeOutcome::Pop { commit: None }
+                    }
+                    "tab" => {
+                        if modifiers.shift {
+                            self.cycle_prev();
+                        } else {
+                            self.cycle_next();
+                        }
+                        ModeOutcome::Consumed
+                    }
+                    "iso_left_tab" | "up" => {
+                        self.cycle_prev();
+                        ModeOutcome::Consumed
+                    }
+                    "down" => {
+                        self.cycle_next();
+                        ModeOutcome::Consumed
+                    }
+                    "backspace" => {
+                        self.query.pop();
+                        self.using_suggestion = false;
+                        self.sync_suggestion_highlight();
+                        ModeOutcome::Consumed
+                    }
+                    _ => {
+                        if let Some(ch) = keysym_to_palette_char(key, *modifiers) {
+                            if self.query.len() < 256 {
+                                self.query.push(ch);
+                            }
+                            self.using_suggestion = false;
+                            self.sync_suggestion_highlight();
+                        }
+                        ModeOutcome::Consumed
+                    }
+                }
+            }
+            InputEvent::Key { pressed: false, .. } => ModeOutcome::Consumed,
+            InputEvent::PointerMotion { pos } => {
+                let output_rect = wm
+                    .focused_output
+                    .and_then(|oid| wm.outputs.get(&oid))
+                    .map_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
+                let card = Self::palette_card_rect(output_rect);
+                let chips = Self::chip_rects(card, self.suggestions.len());
+                for (i, rect) in chips.iter().enumerate() {
+                    if rect.contains(*pos) {
+                        self.selected_index = i;
+                        break;
+                    }
+                }
+                ModeOutcome::Consumed
+            }
+            InputEvent::PointerButton {
+                pos,
+                button: PointerButton::Left,
+                pressed: true,
+            } => {
+                let output_rect = wm
+                    .focused_output
+                    .and_then(|oid| wm.outputs.get(&oid))
+                    .map_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
+                let card = Self::palette_card_rect(output_rect);
+                let chips = Self::chip_rects(card, self.suggestions.len());
+                for (i, rect) in chips.iter().enumerate() {
+                    if rect.contains(*pos)
+                        && let Some(sug) = self.suggestions.get(i)
+                    {
+                        return ModeOutcome::PopAction(InputAction::SubmitPaletteIntent {
+                            query: sug.intent.clone(),
+                        });
+                    }
+                }
+                if !card.contains(*pos) {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                ModeOutcome::Consumed
+            }
+            InputEvent::PointerButton { .. } => ModeOutcome::Consumed,
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        // 1. Subtle linear dark veil over the live desktop so the Liquid Glass palette
+        //    and any projected spatial ghost tiles read with effortless visual contrast.
+        let mut overrides = vec![SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 70_000),
+            kind: SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.005, 0.009, 0.018, 0.56),
+            },
+            local_rect: output_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: None,
+            z_index: 640,
+        }];
+
+        // 2. When a spatial intent preview (`LayoutDiff`) is attached, simultaneously project
+        //    translucent zero-copy `CloneNode` target ghost tiles with Oklch target outlines!
+        let primary_outline = Oklch::new(0.84, 0.17, 174.0, 0.98).to_linear_rgba();
+        let secondary_outline = Oklch::new(0.78, 0.18, 258.0, 0.96).to_linear_rgba();
+        let steady_outline = Oklch::new(0.64, 0.07, 232.0, 0.72).to_linear_rgba();
+        let primary_glow = Oklch::new(0.76, 0.15, 174.0, 0.24).to_linear_rgba();
+        let secondary_glow = Oklch::new(0.72, 0.16, 258.0, 0.20).to_linear_rgba();
+        let steady_glow = Oklch::new(0.55, 0.05, 232.0, 0.10).to_linear_rgba();
+
+        if let Some(diff) = &self.preview_diff {
+            let target_ws = diff
+                .window_changes
+                .iter()
+                .find_map(|wc| wc.after_workspace)
+                .or_else(|| wm.active_workspace_id());
+
+            let mut tile_map: BTreeMap<WindowId, (Rect, bool)> = BTreeMap::new();
+            for wc in &diff.window_changes {
+                if wc.after.is_empty() {
+                    continue;
+                }
+                if target_ws.is_some() && wc.after_workspace != target_ws {
+                    continue;
+                }
+                tile_map.insert(wc.window, (wc.after, true));
+            }
+            if let Some(ws_id) = target_ws {
+                for (&win, &nid) in &wm.window_to_node {
+                    if tile_map.contains_key(&win) || diff.closed_windows.contains(&win) {
+                        continue;
+                    }
+                    if diff.window_changes.iter().any(|wc| wc.window == win) {
+                        continue;
+                    }
+                    let Some(c) = wm.containers.get(&nid) else {
+                        continue;
+                    };
+                    if c.workspace == ws_id && !wm.scratchpad.contains(&nid) && !c.rect.is_empty() {
+                        tile_map.insert(win, (c.rect, false));
+                    }
+                }
+            }
+
+            let mut tiles: Vec<(WindowId, Rect, bool, bool)> = tile_map
+                .into_iter()
+                .map(|(win, (target_rect, changed))| {
+                    let is_primary =
+                        diff.focus_after == Some(win) || target_rect.w >= output_rect.w * 0.50;
+                    (win, target_rect, changed, is_primary)
+                })
+                .collect();
+            tiles.sort_by_key(|(win, _, changed, is_primary)| (*is_primary, *changed, win.raw()));
+
+            for (i, (win, target_rect, changed, is_primary)) in tiles.into_iter().enumerate() {
+                let base_id = u64::MAX - 70_200 - (i as u64) * 6;
+                let z_off = (i as i32) * 4;
+                let outline_color = if is_primary && changed {
+                    primary_outline
+                } else if changed {
+                    secondary_outline
+                } else {
+                    steady_outline
+                };
+                let glow_color = if is_primary && changed {
+                    primary_glow
+                } else if changed {
+                    secondary_glow
+                } else {
+                    steady_glow
+                };
+
+                // Outer Oklch target aura
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id),
+                    kind: SceneNodeKind::SolidRect { color: glow_color },
+                    local_rect: target_rect.expand(2.5),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::smooth(13.0)),
+                    z_index: 650 + z_off,
+                });
+
+                // Translucent zero-copy CloneNode at the target layout rectangle
+                if let Some(surface) = reconciler.surface_for_window(win) {
+                    let ghost_rect = target_rect.inset(3.0);
+                    if !ghost_rect.is_empty() {
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(base_id + 1),
+                            kind: SceneNodeKind::CloneNode {
+                                source: surface,
+                                window: Some(win),
+                                prefer_mipmapped: true,
+                            },
+                            local_rect: ghost_rect,
+                            transform: Mat4::IDENTITY,
+                            opacity: if changed { 0.80 } else { 0.62 },
+                            clip: Some(Squircle::smooth(9.0)),
+                            z_index: 651 + z_off,
+                        });
+                    }
+                }
+
+                // Crisp hollow Oklch C^2 squircle target ring
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 2),
+                    kind: SceneNodeKind::HaloOutline {
+                        color: outline_color,
+                        thickness: if changed { 3.0 } else { 1.8 },
+                        rim_highlight: if is_primary {
+                            0.38
+                        } else if changed {
+                            0.28
+                        } else {
+                            0.14
+                        },
+                    },
+                    local_rect: target_rect,
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::smooth(11.0)),
+                    z_index: 652 + z_off,
+                });
+
+                // Top-left spatial target beacon dot + proportional width ratio pill
+                if changed && target_rect.w >= 88.0 && target_rect.h >= 48.0 {
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id + 3),
+                        kind: SceneNodeKind::SolidRect {
+                            color: outline_color,
+                        },
+                        local_rect: Rect::new(target_rect.x + 12.0, target_rect.y + 12.0, 8.0, 8.0),
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.96,
+                        clip: Some(Squircle::new(4.0, 2.0)),
+                        z_index: 653 + z_off,
+                    });
+                    let ratio_w =
+                        ((target_rect.w / output_rect.w.max(1.0)) * 72.0).clamp(16.0, 72.0);
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id + 4),
+                        kind: SceneNodeKind::SolidRect {
+                            color: outline_color,
+                        },
+                        local_rect: Rect::new(
+                            target_rect.x + 26.0,
+                            target_rect.y + 13.5,
+                            ratio_w,
+                            5.0,
+                        ),
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.88,
+                        clip: Some(Squircle::new(2.5, 2.0)),
+                        z_index: 653 + z_off,
+                    });
+                }
+            }
+        }
+
+        // 3. Floating centered linear F16 Liquid Glass Command Palette card!
+        if output_rect.w >= 260.0 && output_rect.h >= 180.0 {
+            let card_rect = Self::palette_card_rect(output_rect);
+            let card_radius = 20.0_f32;
+            let phase_rad = (self.phase_ms as f32) * 0.004;
+            let rim_pulse = 0.38 + 0.06 * phase_rad.sin();
+
+            let card_material = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.52,
+                dispersion: 0.024,
+                reflection: 0.46,
+                lensing: 1.15,
+                frost_radius: 16.0,
+                frost: 0.54,
+                absorb: 0.16,
+                photochromic: 0.12,
+                specular: 0.62,
+                shine: 0.82,
+                bezel: 11.0,
+                thickness: 11.0,
+                fill_color: "#0b1526".to_string(),
+                fill_alpha: 0.50,
+                ..LayerEffects::default()
+            };
+
+            let focus_rim = if self.preview_diff.is_some() {
+                Oklch::new(0.84, 0.17, 178.0, 0.96).to_linear_rgba()
+            } else {
+                Oklch::new(0.82, 0.16, 214.0, 0.95).to_linear_rgba()
+            };
+
+            // Outer ambient Oklch glow behind the floating palette card
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_010),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.70, 0.16, 206.0, 0.24).to_linear_rgba(),
+                },
+                local_rect: card_rect.expand(4.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(card_radius + 4.0)),
+                z_index: 739,
+            });
+
+            // Main frosted linear F16 Liquid Glass palette surface
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_011),
+                kind: SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(card_material),
+                    radii: [card_radius; 4],
+                    feather: 1.2,
+                },
+                local_rect: card_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: None,
+                z_index: 740,
+            });
+
+            // Active Oklch C^2 squircle focus border around palette card
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_012),
+                kind: SceneNodeKind::HaloOutline {
+                    color: focus_rim,
+                    thickness: 2.0,
+                    rim_highlight: rim_pulse,
+                },
+                local_rect: card_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: Some(Squircle::smooth(card_radius)),
+                z_index: 741,
+            });
+
+            // Inset frosted search/intent input well
+            let input_rect = Rect::new(
+                card_rect.x + 16.0,
+                card_rect.y + 14.0,
+                (card_rect.w - 32.0).max(120.0),
+                36.0,
+            );
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_013),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.16, 0.028, 232.0, 0.72).to_linear_rgba(),
+                },
+                local_rect: input_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(10.0)),
+                z_index: 742,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_014),
+                kind: SceneNodeKind::HaloOutline {
+                    color: Oklch::new(0.78, 0.14, 198.0, 0.78).to_linear_rgba(),
+                    thickness: 1.4,
+                    rim_highlight: 0.30,
+                },
+                local_rect: input_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(10.0)),
+                z_index: 743,
+            });
+
+            // Left glowing AI intent prompt orb inside input well
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_015),
+                kind: SceneNodeKind::SolidRect { color: focus_rim },
+                local_rect: Rect::new(input_rect.x + 12.0, input_rect.y + 12.0, 12.0, 12.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(6.0, 2.0)),
+                z_index: 744,
+            });
+
+            // Right confidence / preview status pill inside input well
+            let badge_w = if self.preview_diff.is_some() {
+                64.0
+            } else {
+                42.0
+            };
+            let badge_rect = Rect::new(
+                input_rect.right() - badge_w - 8.0,
+                input_rect.y + 8.0,
+                badge_w,
+                20.0,
+            );
+            let badge_color = if self.preview_diff.is_some() {
+                Oklch::new(0.80, 0.17, 158.0, 0.28).to_linear_rgba()
+            } else {
+                Oklch::new(0.68, 0.10, 224.0, 0.22).to_linear_rgba()
+            };
+            let badge_rim = if self.preview_diff.is_some() {
+                Oklch::new(0.84, 0.17, 158.0, 0.94).to_linear_rgba()
+            } else {
+                Oklch::new(0.76, 0.10, 224.0, 0.72).to_linear_rgba()
+            };
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_016),
+                kind: SceneNodeKind::SolidRect { color: badge_color },
+                local_rect: badge_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(6.0)),
+                z_index: 744,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_017),
+                kind: SceneNodeKind::HaloOutline {
+                    color: badge_rim,
+                    thickness: 1.2,
+                    rim_highlight: 0.28,
+                },
+                local_rect: badge_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(6.0)),
+                z_index: 745,
+            });
+            let conf_fill = self.preview_confidence.unwrap_or(0.65).clamp(0.25, 1.0);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_018),
+                kind: SceneNodeKind::SolidRect { color: badge_rim },
+                local_rect: Rect::new(
+                    badge_rect.x + 7.0,
+                    badge_rect.y + 7.5,
+                    (badge_rect.w - 14.0) * conf_fill,
+                    5.0,
+                ),
+                transform: Mat4::IDENTITY,
+                opacity: 0.94,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 745,
+            });
+
+            // Tokenized query visual capsules + bright vertical typing caret
+            let max_token_right = badge_rect.x - 12.0;
+            let mut cursor_x = input_rect.x + 32.0;
+            let token_y = input_rect.y + 14.5;
+            if self.query.trim().is_empty() {
+                // Subtle placeholder bar when query is empty
+                let ph_w = (max_token_right - cursor_x).clamp(24.0, 140.0);
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(u64::MAX - 70_020),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.64, 0.04, 224.0, 0.42).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(cursor_x, token_y, ph_w, 7.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(3.5, 2.0)),
+                    z_index: 744,
+                });
+            } else {
+                for (tok_i, word) in self.query.split_whitespace().take(12).enumerate() {
+                    let w = ((word.len() as f32) * 6.0 + 8.0).clamp(14.0, 64.0);
+                    if cursor_x + w > max_token_right {
+                        break;
+                    }
+                    let is_highlight = word.ends_with('%')
+                        || matches!(
+                            word.to_ascii_lowercase().as_str(),
+                            "left" | "right" | "top" | "bottom" | "put" | "tile" | "pin"
+                        );
+                    let tok_color = if is_highlight {
+                        Oklch::new(0.86, 0.16, 184.0, 0.94).to_linear_rgba()
+                    } else {
+                        Oklch::new(0.94, 0.03, 215.0, 0.90).to_linear_rgba()
+                    };
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(u64::MAX - 70_020 - (tok_i as u64)),
+                        kind: SceneNodeKind::SolidRect { color: tok_color },
+                        local_rect: Rect::new(cursor_x, token_y, w, 7.0),
+                        transform: Mat4::IDENTITY,
+                        opacity: 1.0,
+                        clip: Some(Squircle::new(3.5, 2.0)),
+                        z_index: 744,
+                    });
+                    cursor_x += w + 5.0;
+                }
+            }
+
+            // Luminous vertical typing caret inside input well
+            let caret_x = cursor_x.min(max_token_right);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_035),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.95, 0.08, 182.0, 0.98).to_linear_rgba(),
+                },
+                local_rect: Rect::new(caret_x, input_rect.y + 9.0, 2.5, 18.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(1.2, 2.0)),
+                z_index: 745,
+            });
+
+            // Thin horizontal luminous divider hairline between input well and suggestion chips
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 70_036),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.72, 0.06, 224.0, 0.24).to_linear_rgba(),
+                },
+                local_rect: Rect::new(
+                    card_rect.x + 16.0,
+                    card_rect.y + 57.0,
+                    (card_rect.w - 32.0).max(40.0),
+                    1.5,
+                ),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: None,
+                z_index: 744,
+            });
+
+            // Suggestion / profile / recipe / mode chips grid
+            let chip_rects = Self::chip_rects(card_rect, self.suggestions.len());
+            let chip_glass_material = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.44,
+                dispersion: 0.015,
+                reflection: 0.34,
+                lensing: 0.90,
+                frost_radius: 10.0,
+                frost: 0.44,
+                absorb: 0.12,
+                photochromic: 0.08,
+                specular: 0.48,
+                shine: 0.68,
+                bezel: 6.0,
+                thickness: 6.0,
+                fill_color: "#122138".to_string(),
+                fill_alpha: 0.46,
+                ..LayerEffects::default()
+            };
+
+            for (i, chip_rect) in chip_rects.into_iter().enumerate() {
+                let Some(sug) = self.suggestions.get(i) else {
+                    continue;
+                };
+                let is_selected = i == self.selected_index;
+                let cat_color = Self::category_color(&sug.category);
+                let chip_base = u64::MAX - 70_050 - (i as u64) * 5;
+
+                // Selected chip gets frosted LiquidGlassRect elevation + luminous Oklch HaloOutline;
+                // unselected chips get sleek translucent dark-glass pills with category dot + label bar.
+                if is_selected {
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(chip_base),
+                        kind: SceneNodeKind::LiquidGlassRect {
+                            material: Box::new(chip_glass_material.clone()),
+                            radii: [10.0; 4],
+                            feather: 1.0,
+                        },
+                        local_rect: chip_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.98,
+                        clip: None,
+                        z_index: 745,
+                    });
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(chip_base + 1),
+                        kind: SceneNodeKind::HaloOutline {
+                            color: cat_color,
+                            thickness: 2.0,
+                            rim_highlight: 0.40,
+                        },
+                        local_rect: chip_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.98,
+                        clip: Some(Squircle::smooth(10.0)),
+                        z_index: 746,
+                    });
+                } else {
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(chip_base),
+                        kind: SceneNodeKind::SolidRect {
+                            color: Oklch::new(0.20, 0.03, 232.0, 0.62).to_linear_rgba(),
+                        },
+                        local_rect: chip_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: 1.0,
+                        clip: Some(Squircle::smooth(10.0)),
+                        z_index: 745,
+                    });
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(chip_base + 1),
+                        kind: SceneNodeKind::HaloOutline {
+                            color: Oklch::new(0.58, 0.05, 228.0, 0.44).to_linear_rgba(),
+                            thickness: 1.0,
+                            rim_highlight: 0.16,
+                        },
+                        local_rect: chip_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: 0.90,
+                        clip: Some(Squircle::smooth(10.0)),
+                        z_index: 746,
+                    });
+                }
+
+                // Category-colored Oklch dot on left side of chip
+                let dot_y = chip_rect.y + (chip_rect.h - 8.0) * 0.5;
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(chip_base + 2),
+                    kind: SceneNodeKind::SolidRect { color: cat_color },
+                    local_rect: Rect::new(chip_rect.x + 10.0, dot_y, 8.0, 8.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(4.0, 2.0)),
+                    z_index: 747,
+                });
+
+                // Proportional suggestion label capsule bar
+                let bar_max = (chip_rect.w - 34.0).max(18.0);
+                let bar_w = ((sug.label.len() as f32) * 5.8).clamp(24.0, bar_max);
+                let bar_y = chip_rect.y + (chip_rect.h - 5.0) * 0.5;
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(chip_base + 3),
+                    kind: SceneNodeKind::SolidRect {
+                        color: if is_selected {
+                            Oklch::new(0.95, 0.03, 210.0, 0.96).to_linear_rgba()
+                        } else {
+                            Oklch::new(0.78, 0.03, 224.0, 0.72).to_linear_rgba()
+                        },
+                    },
+                    local_rect: Rect::new(chip_rect.x + 24.0, bar_y, bar_w, 5.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(2.5, 2.0)),
+                    z_index: 747,
+                });
+            }
+
+            // Bottom subtle action legend dots (emerald Enter, cyan Tab, coral Esc)
+            let legend_y = card_rect.bottom() - 15.0;
+            let legend_specs = [
+                (
+                    card_rect.x + 22.0,
+                    Oklch::new(0.82, 0.17, 152.0, 1.0).to_linear_rgba(),
+                    34.0_f32,
+                ),
+                (
+                    card_rect.x + 76.0,
+                    Oklch::new(0.80, 0.15, 206.0, 1.0).to_linear_rgba(),
+                    30.0_f32,
+                ),
+                (
+                    card_rect.right() - 62.0,
+                    Oklch::new(0.72, 0.19, 28.0, 1.0).to_linear_rgba(),
+                    28.0_f32,
+                ),
+            ];
+            for (i, (lx, color, lw)) in legend_specs.into_iter().enumerate() {
+                let lid = u64::MAX - 70_090 - (i as u64) * 2;
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(lid),
+                    kind: SceneNodeKind::SolidRect { color },
+                    local_rect: Rect::new(lx, legend_y, 7.0, 7.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 0.96,
+                    clip: Some(Squircle::new(3.5, 2.0)),
+                    z_index: 748,
+                });
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(lid + 1),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.74, 0.03, 224.0, 0.56).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(lx + 11.0, legend_y + 1.5, lw, 4.0),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(2.0, 2.0)),
+                    z_index: 748,
+                });
+            }
+        }
+
+        // Keep `wm` referenced cleanly (used in future workspace badges / live indicators).
+        let _ = wm;
+
+        overrides
+    }
+}
+
 /// Non-destructive Composition Mode Stack (`NormalMode` permanently at bottom).
 pub struct CompositionModeStack {
     base: NormalMode,
@@ -2200,6 +3234,45 @@ impl CompositionModeStack {
     #[must_use]
     pub fn is_timeline_scrub_active(&self) -> bool {
         self.active_mode_name() == "timeline_scrub"
+    }
+
+    #[must_use]
+    pub fn is_command_palette_active(&self) -> bool {
+        self.active_mode_name() == "command_palette"
+    }
+
+    #[must_use]
+    pub fn active_command_palette(&self) -> Option<&CommandPaletteMode> {
+        self.overlays.last().and_then(|m| m.as_command_palette())
+    }
+
+    pub fn active_command_palette_mut(&mut self) -> Option<&mut CommandPaletteMode> {
+        self.overlays
+            .last_mut()
+            .and_then(|m| m.as_command_palette_mut())
+    }
+
+    /// Push or replace the active non-destructive [`CommandPaletteMode`] on top of the stack.
+    pub fn enter_command_palette(&mut self, mode: CommandPaletteMode) {
+        if self.is_command_palette_active() {
+            self.overlays.pop();
+        }
+        self.overlays.push(Box::new(mode));
+    }
+
+    /// Exit [`CommandPaletteMode`] cleanly without mutating `poise-wm`.
+    pub fn exit_command_palette(&mut self) -> Option<CommandPaletteMode> {
+        let mode = self.active_command_palette()?.clone();
+        self.overlays.pop();
+        Some(mode)
+    }
+
+    pub fn toggle_command_palette(&mut self) {
+        if self.is_command_palette_active() {
+            self.overlays.pop();
+        } else {
+            self.overlays.push(Box::new(CommandPaletteMode::default()));
+        }
     }
 
     #[must_use]
@@ -2879,5 +3952,151 @@ mod tests {
         assert!(!stack.is_timeline_scrub_active());
         assert_eq!(esc, ModeOutcome::Consumed);
         assert_eq!(wm.window_rect(w2).unwrap().h, r1_splitv.h);
+    }
+
+    #[test]
+    fn command_palette_mode_typing_suggestions_preview_commit_and_escape() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("terminal", "foot");
+        let (w2, _) = wm.open_window("browser", "firefox");
+        let orig_r1 = wm.window_rect(w1).unwrap();
+        let orig_r2 = wm.window_rect(w2).unwrap();
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let keymap = Keymap::default_sway_like("foot");
+        assert_eq!(
+            keymap.lookup(Modifiers::SUPER, "p"),
+            Some(&InputAction::ToggleCommandPalette)
+        );
+
+        let mut stack = CompositionModeStack::new();
+        let ws_id = wm.active_workspace_id().unwrap();
+        let solved = poise_wm::solve_spatial_constraints(
+            wm.workspace_area(ws_id),
+            wm.inner_gap,
+            &[
+                poise_wm::PaneConstraint {
+                    window_id: w1,
+                    role: poise_wm::PaneRole::Primary,
+                    weight: 60.0,
+                    min_width: None,
+                    min_height: None,
+                    preferred_aspect: None,
+                    pinned_edge: Some(poise_wm::PinnedEdge::Left),
+                },
+                poise_wm::PaneConstraint {
+                    window_id: w2,
+                    role: poise_wm::PaneRole::Secondary,
+                    weight: 40.0,
+                    min_width: None,
+                    min_height: None,
+                    preferred_aspect: None,
+                    pinned_edge: Some(poise_wm::PinnedEdge::Right),
+                },
+            ],
+        );
+        let diff = wm.dry_run_solved_layout("1", &solved);
+        stack.enter_command_palette(
+            CommandPaletteMode::default()
+                .with_query("put")
+                .with_spatial_preview(diff, "Arrange terminal left 60% + browser right 40%", 0.96),
+        );
+        assert!(stack.is_command_palette_active());
+        assert_eq!(stack.active_mode_name(), "command_palette");
+
+        // Scene overrides emit both translucent ghost CloneNodes AND Liquid Glass palette card!
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+        let paint = scene.collect_paint_order();
+        assert_eq!(paint.iter().filter(|n| n.is_clone()).count(), 2);
+        assert!(paint.iter().filter(|n| n.glass.is_some()).count() >= 2);
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
+
+        // Typing characters + Backspace updates query cleanly.
+        for key in ["space", "h", "u", "d", "x", "BackSpace"] {
+            let out = stack.handle_event(
+                &InputEvent::Key {
+                    modifiers: Modifiers::NONE,
+                    key: key.to_string(),
+                    pressed: true,
+                },
+                &wm,
+                &scene,
+                &keymap,
+            );
+            assert_eq!(out, ModeOutcome::Consumed);
+        }
+        assert_eq!(stack.active_command_palette().unwrap().query, "put hud");
+
+        // Enter submits typed query and pops palette cleanly.
+        let enter = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Return".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_command_palette_active());
+        assert_eq!(
+            enter,
+            ModeOutcome::Action(InputAction::SubmitPaletteIntent {
+                query: "put hud".to_string(),
+            })
+        );
+
+        // Re-open, cycle suggestions with Tab / Down, and Enter dispatches selected suggestion.
+        stack.toggle_command_palette();
+        let tab = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Tab".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(tab, ModeOutcome::Consumed);
+        assert_eq!(stack.active_command_palette().unwrap().selected_index, 1);
+        let enter_sug = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Return".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(
+            enter_sug,
+            ModeOutcome::Action(InputAction::SubmitPaletteIntent {
+                query: "apply profile pr-review".to_string(),
+            })
+        );
+
+        // Re-open and press Escape -> dismisses with zero WM mutation.
+        stack.toggle_command_palette();
+        let esc = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Escape".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(esc, ModeOutcome::Consumed);
+        assert!(!stack.is_command_palette_active());
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
+        assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
     }
 }

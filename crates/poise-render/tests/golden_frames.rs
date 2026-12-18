@@ -11,7 +11,8 @@
 use std::path::PathBuf;
 
 use poise_input::{
-    AgentHudMode, CompositionModeStack, LayoutPreviewMode, TimelineScrubKeyframe, TimelineScrubMode,
+    AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode,
+    TimelineScrubKeyframe, TimelineScrubMode,
 };
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
@@ -21,7 +22,8 @@ use poise_scene::{
     SceneReconciler, SurfaceEffectShapeState,
 };
 use poise_wm::{
-    AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WmCommand, WmSnapshot, WmState,
+    AgentAnnotation, LayerEffects, LayoutMode, PaneConstraint, PaneRole, PinnedEdge,
+    SplitOrientation, WmCommand, WmSnapshot, WmState, solve_spatial_constraints,
 };
 
 const W: u32 = 640;
@@ -1577,4 +1579,150 @@ fn golden_timeline_scrub_overlay() {
             MAX_DIFF_RATIO,
         )
         .expect("timeline scrub overlay golden match");
+}
+
+#[test]
+fn golden_command_palette_intent_preview() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // 1. Live desktop with 3 evenly tiled windows underneath (editor | terminal / browser).
+    let (w_editor, _) = wm.open_window("main.rs - Helix", "helix");
+    let (w_term, _) = wm.open_window("cargo nextest", "foot");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w_browser, _) = wm.open_window("Poise Docs - Browser", "firefox");
+
+    let live_editor = wm.window_rect(w_editor).unwrap();
+    let live_term = wm.window_rect(w_term).unwrap();
+    let live_browser = wm.window_rect(w_browser).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_editor,
+        90,
+        320,
+        340,
+        &make_editor_buffer(320, 340),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_term,
+        91,
+        320,
+        200,
+        &make_terminal_buffer(320, 200, [110, 224, 232]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_browser,
+        92,
+        320,
+        200,
+        &make_dashboard_buffer(320, 200, 248.0),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render live desktop before palette");
+
+    // 2. Compute non-destructive spatial layout preview for:
+    //    "put terminal left 60% and browser right" (with editor docked cleanly in the remaining pane).
+    let ws_id = wm.active_workspace_id().unwrap();
+    let bounds = wm.workspace_area(ws_id);
+    let solved = solve_spatial_constraints(
+        bounds,
+        wm.inner_gap,
+        &[
+            PaneConstraint {
+                window_id: w_term,
+                role: PaneRole::Primary,
+                weight: 60.0,
+                min_width: None,
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: Some(PinnedEdge::Left),
+            },
+            PaneConstraint {
+                window_id: w_browser,
+                role: PaneRole::Secondary,
+                weight: 40.0,
+                min_width: None,
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: Some(PinnedEdge::Right),
+            },
+            PaneConstraint::new(w_editor, PaneRole::Utility),
+        ],
+    );
+    let preview_diff = wm.dry_run_solved_layout("1", &solved);
+
+    // 3. Enter non-destructive CommandPaletteMode with live query + attached ghost spatial preview!
+    let mut stack = CompositionModeStack::new();
+    let mut palette = CommandPaletteMode::default()
+        .with_query("put terminal left 60% and browser right")
+        .with_spatial_preview(
+            preview_diff,
+            "Arrange `terminal` left 60% + `browser` right 40%",
+            0.96,
+        )
+        .with_phase_ms(400);
+    palette.selected_index = 2; // highlight `side-by-side` recipe chip with Oklch halo
+    stack.enter_command_palette(palette);
+    assert!(stack.is_command_palette_active());
+    assert_eq!(stack.active_mode_name(), "command_palette");
+
+    // Live WmState MUST remain 100% untouched while CommandPaletteMode is active!
+    assert_eq!(wm.window_rect(w_editor).unwrap(), live_editor);
+    assert_eq!(wm.window_rect(w_term).unwrap(), live_term);
+    assert_eq!(wm.window_rect(w_browser).unwrap(), live_browser);
+
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_palette, stats) = gpu
+        .render_graph(&graph)
+        .expect("render Liquid Glass Command Palette intent preview");
+    assert_eq!(
+        stats.mipmap_passes, 3,
+        "all 3 spatial ghost preview tiles must render as zero-copy CloneNodes"
+    );
+    assert!(
+        stats.liquid_glass_passes >= 2,
+        "expected Liquid Glass Command Palette card + highlighted suggestion chip, got {}",
+        stats.liquid_glass_passes
+    );
+
+    let (diff_vs_live, _) = frame_palette.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.40,
+        "Command Palette + ghost preview should clearly compose over dimmed desktop ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_palette
+        .assert_matches_golden(
+            golden_path("command_palette_intent_preview"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("command palette intent preview golden match");
 }

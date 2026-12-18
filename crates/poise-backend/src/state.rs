@@ -6,15 +6,16 @@ use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_ai::{
-    AgentSessionRegistry, AiBackendError, AiEvent, AuditJournal, EventTopic, RgbaBuffer,
-    TelemetryCollector, TimelineError, TimelineKeyframe, TimelineRecorder, TimelineScrubResult,
-    translate_wm_event,
+    AgentSessionRegistry, AiBackendError, AiEvent, AuditJournal, CommandPaletteResult, EventTopic,
+    IntentAction, RgbaBuffer, RuntimeDesktopInfo, TelemetryCollector, TimelineError,
+    TimelineKeyframe, TimelineRecorder, TimelineScrubResult, WorkspaceRecipe,
+    build_semantic_snapshot, compile_intent_with_profiles, compile_recipe, translate_wm_event,
 };
 use poise_config::PoiseConfig;
 use poise_input::{
-    AgentPeekStyle, CompositionModeStack, InhibitRoute, InputAction, InputEvent, Keymap,
-    LayoutPreviewMode, ModeOutcome, Modifiers, PointerButton, TimelineScrubKeyframe,
-    TimelineScrubMode,
+    AgentPeekStyle, CommandPaletteMode, CompositionModeStack, InhibitRoute, InputAction,
+    InputEvent, Keymap, LayoutPreviewMode, ModeOutcome, Modifiers, PaletteSuggestion,
+    PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -1419,6 +1420,9 @@ impl PoiseState {
                 WmEvent::TimelineScrubToggled => {
                     let _ = self.toggle_timeline_scrub(None, None);
                 }
+                WmEvent::CommandPaletteToggled => {
+                    let _ = self.toggle_command_palette(None, None);
+                }
                 WmEvent::AgentPeekRequested { workspace } => {
                     self.mode_stack
                         .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
@@ -1831,6 +1835,217 @@ impl PoiseState {
         Ok(res)
     }
 
+    /// Build context-aware quick suggestion chips for [`CommandPaletteMode`] from live profiles,
+    /// recipes, active offscreen agent workspaces, and built-in compositor modes.
+    #[must_use]
+    pub fn build_palette_suggestions(&self) -> Vec<PaletteSuggestion> {
+        let mut list = Vec::new();
+        for profile in self.wm.profiles.list() {
+            if list.len() >= 3 {
+                break;
+            }
+            list.push(PaletteSuggestion::new(
+                profile.name.clone(),
+                format!("apply profile {}", profile.name),
+                "profile",
+            ));
+        }
+        list.push(PaletteSuggestion::new(
+            "side-by-side",
+            "recipe side-by-side",
+            "recipe",
+        ));
+        if let Some(agent_ws) = self.wm.workspaces.values().find(|ws| ws.kind.is_agent()) {
+            list.push(PaletteSuggestion::new(
+                format!("peek {}", agent_ws.name),
+                format!("peek {}", agent_ws.name),
+                "agent",
+            ));
+        } else {
+            list.push(PaletteSuggestion::new("agent hud", "hud", "mode"));
+        }
+        list.push(PaletteSuggestion::new(
+            "scrub timeline",
+            "scrub timeline",
+            "timeline",
+        ));
+        list
+    }
+
+    /// Purely compile `query` against the live desktop and compute a side-effect-free spatial
+    /// [`LayoutDiff`] preview when `query` resolves to a spatial layout, profile, or recipe.
+    #[must_use]
+    pub fn compute_palette_spatial_preview(
+        &self,
+        query: &str,
+    ) -> Option<(LayoutDiff, String, f32)> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let snap = build_semantic_snapshot(&self.wm, &RuntimeDesktopInfo::default());
+        let profiles: Vec<String> = self
+            .wm
+            .profiles
+            .list()
+            .into_iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let compiled = compile_intent_with_profiles(trimmed, &snap, &profiles).ok()?;
+        match compiled.plan {
+            IntentAction::SolveLayout(spec) => {
+                let ws_name = spec.workspace.or_else(|| {
+                    self.wm
+                        .active_workspace_id()
+                        .and_then(|id| self.wm.workspaces.get(&id))
+                        .map(|w| w.name.clone())
+                })?;
+                let ws_id = self.wm.find_workspace_by_name(&ws_name)?;
+                let mut constraints = spec.constraints;
+                let explicit: BTreeSet<WindowId> =
+                    constraints.iter().map(|c| c.window_id).collect();
+                let mut extras: Vec<WindowId> = self
+                    .wm
+                    .window_to_node
+                    .iter()
+                    .filter_map(|(&win, &nid)| {
+                        let c = self.wm.containers.get(&nid)?;
+                        if c.workspace != ws_id
+                            || self.wm.scratchpad.contains(&nid)
+                            || c.as_leaf().is_some_and(|m| m.floating)
+                        {
+                            return None;
+                        }
+                        (!explicit.contains(&win)).then_some(win)
+                    })
+                    .collect();
+                extras.sort_by_key(|w| w.raw());
+                for win in extras {
+                    constraints.push(poise_wm::PaneConstraint::new(
+                        win,
+                        poise_wm::PaneRole::Utility,
+                    ));
+                }
+                if constraints.is_empty() {
+                    return None;
+                }
+                let bounds = self.wm.workspace_area(ws_id);
+                let solved =
+                    poise_wm::solve_spatial_constraints(bounds, self.wm.inner_gap, &constraints);
+                let diff = self.wm.dry_run_solved_layout(&ws_name, &solved);
+                Some((diff, compiled.summary, compiled.confidence))
+            }
+            IntentAction::ApplyProfile { name, workspace } => {
+                let plan = self
+                    .wm
+                    .profiles
+                    .compile_apply(&self.wm, &name, workspace.as_deref())
+                    .ok()?;
+                let diff = self.wm.dry_run_transaction(&plan.commands);
+                Some((diff, compiled.summary, compiled.confidence))
+            }
+            IntentAction::ApplyRecipe {
+                recipe,
+                workspace,
+                target_window,
+            } => {
+                let parsed = WorkspaceRecipe::parse(&recipe).ok()?;
+                let plan = compile_recipe(
+                    &self.wm,
+                    parsed,
+                    workspace.as_deref(),
+                    target_window.map(WindowId),
+                )
+                .ok()?;
+                let diff = self.wm.dry_run_transaction(&plan.commands);
+                Some((diff, compiled.summary, compiled.confidence))
+            }
+            _ => None,
+        }
+    }
+
+    /// Refresh the live spatial ghost layout preview attached to an active [`CommandPaletteMode`].
+    pub fn refresh_command_palette_preview(&mut self) {
+        let Some(query) = self
+            .mode_stack
+            .active_command_palette()
+            .map(|p| p.query.clone())
+        else {
+            return;
+        };
+        let preview = self.compute_palette_spatial_preview(&query);
+        if let Some(palette) = self.mode_stack.active_command_palette_mut() {
+            match preview {
+                Some((diff, summary, conf)) => {
+                    palette.set_spatial_preview(Some(diff), Some(summary), Some(conf));
+                }
+                None => {
+                    palette.set_spatial_preview(None, None, None);
+                }
+            }
+        }
+    }
+
+    /// Toggle or enter/exit non-destructive native linear `F16` Liquid Glass Command Palette Mode.
+    pub fn toggle_command_palette(
+        &mut self,
+        enabled: Option<bool>,
+        initial_query: Option<String>,
+    ) -> CommandPaletteResult {
+        let want_active = match enabled {
+            Some(on) => on,
+            None => initial_query.is_some() || !self.mode_stack.is_command_palette_active(),
+        };
+
+        if want_active {
+            let suggestions = self.build_palette_suggestions();
+            let mut mode = CommandPaletteMode::new(suggestions);
+            if let Some(q) = initial_query {
+                mode = mode.with_query(q);
+            }
+            self.mode_stack.enter_command_palette(mode);
+            self.refresh_command_palette_preview();
+        } else {
+            self.mode_stack.exit_command_palette();
+        }
+        self.sync_scene(0.0);
+
+        let active = self.mode_stack.is_command_palette_active();
+        let (query, suggestion_count, selected_index, has_spatial_preview, preview_summary) =
+            if let Some(pal) = self.mode_stack.active_command_palette() {
+                (
+                    pal.query.clone(),
+                    pal.suggestions.len(),
+                    pal.selected_index,
+                    pal.preview_diff.is_some(),
+                    pal.preview_summary.clone(),
+                )
+            } else {
+                (String::new(), 0, 0, false, None)
+            };
+
+        let res = CommandPaletteResult {
+            active,
+            composition_mode: self.mode_stack.active_mode_name().to_string(),
+            query,
+            suggestion_count,
+            selected_index,
+            has_spatial_preview,
+            preview_summary,
+        };
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "composition_mode": res.composition_mode,
+                "command_palette_active": res.active,
+                "query": res.query,
+                "has_spatial_preview": res.has_spatial_preview,
+            }),
+        );
+        res
+    }
+
     /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
     /// checkpoint) and emit a `mode.changed` notification.
     pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
@@ -1894,6 +2109,7 @@ impl PoiseState {
         match &outcome {
             ModeOutcome::Action(action) => self.execute_input_action(action.clone()),
             ModeOutcome::Consumed => {
+                self.refresh_command_palette_preview();
                 self.sync_scene(0.0);
             }
             ModeOutcome::ForwardToClient { .. }
@@ -1968,6 +2184,23 @@ impl PoiseState {
             }
             InputAction::ToggleTimelineScrub => {
                 let _ = self.toggle_timeline_scrub(None, None);
+            }
+            InputAction::ToggleCommandPalette => {
+                let _ = self.toggle_command_palette(None, None);
+            }
+            InputAction::SubmitPaletteIntent { query } => {
+                crate::ai_ipc::dispatch_local_palette_intent(self, &query);
+                self.sync_scene(0.0);
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "action": "palette_submit",
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "command_palette_active": self.mode_stack.is_command_palette_active(),
+                        "query": query,
+                    }),
+                );
             }
             InputAction::Spawn(cmd) => self.spawn_command(&cmd),
             InputAction::ToggleOverview => {
@@ -3052,6 +3285,7 @@ impl PoiseState {
         if let Some(action) = pending_action {
             self.execute_input_action(action);
         } else {
+            self.refresh_command_palette_preview();
             self.sync_scene(0.0);
         }
     }

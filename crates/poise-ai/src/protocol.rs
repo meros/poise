@@ -23,6 +23,10 @@ use crate::events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
 };
+use crate::intent::{
+    CommandPaletteResult, CompileIntentParams, CompileIntentResult, IntentAction,
+    IntentCompileError, compile_intent_with_profiles,
+};
 use crate::recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, WorkspaceRecipe, compile_arrange_workspace,
     compile_recipe,
@@ -649,6 +653,13 @@ pub trait AiControlBackend {
         enabled: Option<bool>,
         seq: Option<u64>,
     ) -> Result<TimelineScrubResult, AiBackendError>;
+
+    /// Toggle or enter/exit non-destructive Liquid Glass Command Palette Mode (`CommandPaletteMode`).
+    fn toggle_command_palette(
+        &mut self,
+        enabled: Option<bool>,
+        initial_query: Option<String>,
+    ) -> CommandPaletteResult;
 }
 
 #[derive(Debug, Deserialize)]
@@ -957,6 +968,14 @@ struct ToggleAgentHudParams {
     enabled: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ToggleCommandPaletteParams {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    initial_query: Option<String>,
+}
+
 fn require_cap(
     id: &Value,
     caps: &AgentCapabilities,
@@ -1208,7 +1227,13 @@ fn extract_audit_context(
     let dry_run = params
         .get("dry_run")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || (matches!(method, "ai.compile_intent" | "poise.compile_intent")
+            && params.get("execute").and_then(Value::as_bool) == Some(false)
+            && !params
+                .get("preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false));
 
     (workspace, windows, dry_run)
 }
@@ -1265,7 +1290,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
     }
 
     let now_ms = backend.now_ms();
-    let (workspace, windows, is_dry_run) =
+    let (workspace, mut windows, is_dry_run) =
         extract_audit_context(&req.method, &req.params, backend.wm());
 
     // Live token revocation / expiry check on every RPC for authenticated sessions.
@@ -1602,6 +1627,23 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         | SessionRpcOutcome::ArmVisualWait { .. } => (AuditOutcome::Allowed, None),
         SessionRpcOutcome::NoReply => return outcome,
     };
+
+    // Enrich audit window list with windows resolved by `ai.compile_intent`.
+    if windows.is_empty()
+        && let SessionRpcOutcome::Reply(resp) = &outcome
+        && let Some(arr) = resp
+            .result
+            .as_ref()
+            .and_then(|v| v.get("compiled"))
+            .and_then(|c| c.get("matched_windows"))
+            .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(w) = item.as_u64() {
+                windows.push(w);
+            }
+        }
+    }
 
     backend.audit_journal_mut().record(
         now_ms,
@@ -3246,12 +3288,454 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 .snapshot(now, backend.wm(), active_scoped);
             Ok(json!(snap))
         }
+        "ai.toggle_command_palette" | "poise.toggle_command_palette" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: ToggleCommandPaletteParams = parse_params(id, &req.params)?;
+            Ok(json!(backend.toggle_command_palette(
+                params.enabled,
+                params.initial_query
+            )))
+        }
+        "ai.compile_intent" | "poise.compile_intent" => {
+            dispatch_compile_intent(id, req, session, backend)
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
             format!("method not found: `{other}`"),
         ))),
     }
+}
+
+fn dispatch_compile_intent<B: AiControlBackend>(
+    id: &Value,
+    req: &JsonRpcRequest,
+    session: &mut SessionIdentity,
+    backend: &mut B,
+) -> Result<Value, Box<JsonRpcResponse>> {
+    require_cap(id, &session.capabilities, Capability::ReadTree)?;
+    let params: CompileIntentParams = parse_params(id, &req.params)?;
+
+    // Build a workspace-scoped snapshot so scoped agents can only compile intents against
+    // windows and workspaces inside their authorized sandbox.
+    let mut snap = backend.snapshot();
+    if session.capabilities.allowed_workspaces.is_some() {
+        snap.workspaces
+            .retain(|ws| session.capabilities.allows_workspace(&ws.name));
+        snap.windows
+            .retain(|w| session.capabilities.allows_workspace(&w.workspace));
+        if let Some(fw) = snap.focused_window
+            && !snap.windows.iter().any(|w| w.id == fw)
+        {
+            snap.focused_window = snap.windows.first().map(|w| w.id);
+        }
+        if let Some(active) = snap.active_workspace.as_deref()
+            && !session.capabilities.allows_workspace(active)
+        {
+            snap.active_workspace = snap.workspaces.first().map(|ws| ws.name.clone());
+        }
+    }
+
+    let known_profiles: Vec<String> = backend
+        .wm()
+        .profiles
+        .list()
+        .into_iter()
+        .map(|p| p.name.clone())
+        .collect();
+
+    let compiled =
+        compile_intent_with_profiles(&params.text, &snap, &known_profiles).map_err(|err| {
+            let code = match err {
+                IntentCompileError::WindowNotFound(_) => ERR_NOT_FOUND,
+                IntentCompileError::EmptyInput
+                | IntentCompileError::UnrecognizedIntent(_)
+                | IntentCompileError::MissingArgument(_)
+                | IntentCompileError::InvalidParameter(_) => ERR_INVALID_PARAMS,
+            };
+            Box::new(JsonRpcResponse::err(id.clone(), code, err.to_string()))
+        })?;
+
+    // Determine effective mode: dry_run > preview > execute (default true when neither dry_run nor preview).
+    let effective_dry_run = params.dry_run || (!params.preview && params.execute == Some(false));
+    let effective_preview = !effective_dry_run && params.preview;
+    let effective_execute =
+        !effective_dry_run && !effective_preview && params.execute.unwrap_or(true);
+
+    // Enforce exact capability & workspace scope for the compiled action even during dry_run/preview.
+    enforce_intent_action_policy(id, &session.capabilities, backend.wm(), &compiled.plan)?;
+
+    let invoke_inner =
+        |method: &str, inner_params: Value, session: &mut SessionIdentity, backend: &mut B| {
+            let inner_req = JsonRpcRequest {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                id: Some(id.clone()),
+                method: method.to_string(),
+                params: inner_params,
+            };
+            dispatch_rpc_inner(id, &inner_req, session, backend)
+        };
+
+    let (diff, composition_mode, checkpoint_id, inner_result) = match &compiled.plan {
+        IntentAction::SolveLayout(spec) => {
+            let val = invoke_inner(
+                "ai.solve_layout",
+                json!({
+                    "workspace": spec.workspace,
+                    "constraints": spec.constraints,
+                    "label": spec.label.clone().unwrap_or_else(|| format!("intent:{}", compiled.summary)),
+                    "dry_run": effective_dry_run,
+                    "preview": effective_preview,
+                }),
+                session,
+                backend,
+            )?;
+            let diff = val
+                .get("diff")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<LayoutDiff>(v).ok());
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let cp = val.get("checkpoint_id").and_then(Value::as_u64);
+            (diff, mode, cp, Some(val))
+        }
+        IntentAction::ApplyProfile { name, workspace } => {
+            let val = invoke_inner(
+                "ai.apply_profile",
+                json!({
+                    "name": name,
+                    "workspace": workspace,
+                    "dry_run": effective_dry_run,
+                    "preview": effective_preview,
+                }),
+                session,
+                backend,
+            )?;
+            let diff = val
+                .get("diff")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<LayoutDiff>(v).ok());
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let cp = val.get("checkpoint_id").and_then(Value::as_u64);
+            (diff, mode, cp, Some(val))
+        }
+        IntentAction::ApplyRecipe {
+            recipe,
+            workspace,
+            target_window,
+        } => {
+            if effective_preview {
+                let val = invoke_inner(
+                    "ai.preview_layout",
+                    json!({
+                        "recipe": recipe,
+                        "workspace": workspace,
+                        "target_window": target_window,
+                        "label": format!("intent:recipe:{recipe}"),
+                    }),
+                    session,
+                    backend,
+                )?;
+                let diff = val
+                    .get("diff")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<LayoutDiff>(v).ok());
+                let mode = val
+                    .get("composition_mode")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                (diff, mode, None, Some(val))
+            } else {
+                let val = invoke_inner(
+                    "ai.apply_recipe",
+                    json!({
+                        "recipe": recipe,
+                        "workspace": workspace,
+                        "target_window": target_window,
+                        "dry_run": effective_dry_run,
+                    }),
+                    session,
+                    backend,
+                )?;
+                let diff = val
+                    .get("diff")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<LayoutDiff>(v).ok());
+                let cp = val.get("checkpoint_id").and_then(Value::as_u64);
+                (diff, None, cp, Some(val))
+            }
+        }
+        _ if !effective_execute => (None, None, None, None),
+        IntentAction::PeekWorkspace { workspace, style } => {
+            let val = invoke_inner(
+                "ai.peek_workspace",
+                json!({
+                    "workspace": workspace,
+                    "style": style,
+                }),
+                session,
+                backend,
+            )?;
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            (None, mode, None, Some(val))
+        }
+        IntentAction::AddRule { rule } => {
+            let val = invoke_inner(
+                "ai.add_rule",
+                json!({
+                    "id": rule.id,
+                    "description": rule.description,
+                    "matcher": rule.matcher,
+                    "action": rule.action,
+                    "priority": rule.priority,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::Undo { steps } => {
+            let mut last_val = None;
+            let mut applied_steps = 0u32;
+            for _ in 0..(*steps).max(1) {
+                let val = invoke_inner("poise.undo", json!({}), session, backend)?;
+                let applied = val.get("applied").and_then(Value::as_bool).unwrap_or(false);
+                last_val = Some(val);
+                if applied {
+                    applied_steps += 1;
+                } else {
+                    break;
+                }
+            }
+            let summary_val = json!({
+                "requested_steps": steps,
+                "applied_steps": applied_steps,
+                "last": last_val,
+            });
+            (None, None, None, Some(summary_val))
+        }
+        IntentAction::Redo { steps } => {
+            let mut last_val = None;
+            let mut applied_steps = 0u32;
+            for _ in 0..(*steps).max(1) {
+                let val = invoke_inner("poise.redo", json!({}), session, backend)?;
+                let applied = val.get("applied").and_then(Value::as_bool).unwrap_or(false);
+                last_val = Some(val);
+                if applied {
+                    applied_steps += 1;
+                } else {
+                    break;
+                }
+            }
+            let summary_val = json!({
+                "requested_steps": steps,
+                "applied_steps": applied_steps,
+                "last": last_val,
+            });
+            (None, None, None, Some(summary_val))
+        }
+        IntentAction::ScrubTimeline { enabled, seq } => {
+            let val = invoke_inner(
+                "ai.scrub_timeline",
+                json!({
+                    "enabled": enabled,
+                    "seq": seq,
+                }),
+                session,
+                backend,
+            )?;
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            (None, mode, None, Some(val))
+        }
+        IntentAction::TimelineMark { label } => {
+            let val = invoke_inner(
+                "ai.timeline_mark",
+                json!({ "label": label }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::AnnotateWindow {
+            window_id,
+            badge,
+            status,
+            owner,
+            clear,
+        } => {
+            let val = invoke_inner(
+                "poise.annotate_window",
+                json!({
+                    "window_id": window_id,
+                    "badge": badge,
+                    "status": status,
+                    "owner": owner,
+                    "clear": clear,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::ToggleOverview { enabled } => {
+            let val = invoke_inner(
+                "poise.toggle_overview",
+                json!({ "enabled": enabled }),
+                session,
+                backend,
+            )?;
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            (None, mode, None, Some(val))
+        }
+        IntentAction::ToggleAgentHud { enabled } => {
+            let val = invoke_inner(
+                "ai.toggle_agent_hud",
+                json!({ "enabled": enabled }),
+                session,
+                backend,
+            )?;
+            let mode = val
+                .get("composition_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            (None, mode, None, Some(val))
+        }
+        IntentAction::CaptureWindow {
+            window_id,
+            max_width,
+        } => {
+            let val = invoke_inner(
+                "poise.capture_window",
+                json!({
+                    "window_id": window_id,
+                    "max_width": max_width,
+                }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+        IntentAction::FocusWindow { window_id } => {
+            let val = invoke_inner(
+                "poise.focus_window",
+                json!({ "window_id": window_id }),
+                session,
+                backend,
+            )?;
+            (None, None, None, Some(val))
+        }
+    };
+
+    let executed = effective_execute && inner_result.is_some();
+    backend.telemetry_mut().record_intent(executed);
+
+    Ok(json!(CompileIntentResult {
+        text: params.text,
+        compiled,
+        dry_run: effective_dry_run,
+        preview: effective_preview,
+        executed,
+        diff,
+        composition_mode,
+        checkpoint_id,
+        result: inner_result,
+    }))
+}
+
+fn enforce_intent_action_policy(
+    id: &Value,
+    caps: &AgentCapabilities,
+    wm: &WmState,
+    action: &IntentAction,
+) -> Result<(), Box<JsonRpcResponse>> {
+    match action {
+        IntentAction::SolveLayout(spec) => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if let Some(ws) = spec.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+            for c in &spec.constraints {
+                require_window_in_scope(id, caps, wm, c.window_id)?;
+            }
+        }
+        IntentAction::ApplyProfile { workspace, .. } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if let Some(ws) = workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+        }
+        IntentAction::ApplyRecipe {
+            workspace,
+            target_window,
+            ..
+        } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if let Some(ws) = workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+            if let Some(tw) = target_window {
+                require_window_in_scope(id, caps, wm, WindowId(*tw))?;
+            }
+        }
+        IntentAction::PeekWorkspace { workspace, .. } => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            if let Some(ws) = workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+        }
+        IntentAction::AddRule { rule } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if let Some(ws) = rule.action.assign_workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+        }
+        IntentAction::Undo { .. } | IntentAction::Redo { .. } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if caps.allowed_workspaces.is_some() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "workspace-scoped sessions cannot execute global undo/redo intents",
+                )));
+            }
+        }
+        IntentAction::ScrubTimeline { .. } => {
+            require_cap(id, caps, Capability::ReadTree)?;
+        }
+        IntentAction::TimelineMark { .. } => {
+            require_cap(id, caps, Capability::Annotate)?;
+        }
+        IntentAction::AnnotateWindow { window_id, .. } => {
+            require_cap(id, caps, Capability::Annotate)?;
+            require_window_in_scope(id, caps, wm, WindowId(*window_id))?;
+        }
+        IntentAction::ToggleOverview { .. } | IntentAction::ToggleAgentHud { .. } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+        }
+        IntentAction::CaptureWindow { window_id, .. } => {
+            require_cap(id, caps, Capability::CaptureWindow)?;
+            require_window_in_scope(id, caps, wm, WindowId(*window_id))?;
+        }
+        IntentAction::FocusWindow { window_id } => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            require_window_in_scope(id, caps, wm, WindowId(*window_id))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -4024,6 +4508,29 @@ impl AiClient {
         let val = self.call_raw("ai.get_telemetry", json!({}))?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn compile_intent(
+        &mut self,
+        params: &CompileIntentParams,
+    ) -> Result<CompileIntentResult, AiClientError> {
+        let val = self.call_raw("ai.compile_intent", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn toggle_command_palette(
+        &mut self,
+        enabled: Option<bool>,
+        initial_query: Option<&str>,
+    ) -> Result<CommandPaletteResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.toggle_command_palette",
+            json!({
+                "enabled": enabled,
+                "initial_query": initial_query,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -4045,6 +4552,8 @@ mod tests {
         agent_hud: bool,
         timeline_scrub: bool,
         timeline_scrub_index: usize,
+        command_palette: bool,
+        command_palette_query: String,
         pip: Option<WindowId>,
         peek_workspace: Option<String>,
         peek_style: Option<String>,
@@ -4072,6 +4581,8 @@ mod tests {
                 agent_hud: false,
                 timeline_scrub: false,
                 timeline_scrub_index: 0,
+                command_palette: false,
+                command_palette_query: String::new(),
                 pip: None,
                 peek_workspace: None,
                 peek_style: None,
@@ -4556,6 +5067,36 @@ mod tests {
                 selected_keyframe,
                 keyframes,
             })
+        }
+
+        fn toggle_command_palette(
+            &mut self,
+            enabled: Option<bool>,
+            initial_query: Option<String>,
+        ) -> CommandPaletteResult {
+            let active = match enabled {
+                Some(on) => on,
+                None => initial_query.is_some() || !self.command_palette,
+            };
+            self.command_palette = active;
+            if let Some(q) = initial_query {
+                self.command_palette_query = q;
+            } else if !active {
+                self.command_palette_query.clear();
+            }
+            CommandPaletteResult {
+                active,
+                composition_mode: if active {
+                    "command_palette".to_string()
+                } else {
+                    "normal".to_string()
+                },
+                query: self.command_palette_query.clone(),
+                suggestion_count: 6,
+                selected_index: 0,
+                has_spatial_preview: false,
+                preview_summary: None,
+            }
         }
     }
 
@@ -5739,5 +6280,113 @@ mod tests {
         assert_eq!(tel.ai.capture_window_cache_hits, 1);
         assert!(tel.ai.total_rpc_calls >= 11);
         assert_eq!(tel.ai.dry_run_calls, 1);
+    }
+
+    #[test]
+    fn compile_intent_enforces_capabilities_preview_execute_audit_and_telemetry() {
+        let mut backend = MockBackend::new();
+        let mut admin_caps = AgentCapabilities::full();
+
+        let orig_editor = backend.wm.window_rect(WindowId(1)).unwrap();
+        let orig_term = backend.wm.window_rect(WindowId(2)).unwrap();
+
+        // 1. Dry-run spatial intent -> compiles + returns LayoutDiff, zero mutation, logged as DryRun.
+        let dry_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","dry_run":true}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let dry: CompileIntentResult = serde_json::from_value(dry_resp.result.unwrap()).unwrap();
+        assert!(dry.dry_run);
+        assert!(!dry.executed);
+        assert!(dry.diff.is_some());
+        assert_eq!(dry.compiled.matched_windows, vec![2, 1]);
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_editor);
+        assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
+
+        // 2. Preview spatial intent -> activates LayoutPreviewMode with zero mutation.
+        let prev_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","preview":true}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let prev: CompileIntentResult = serde_json::from_value(prev_resp.result.unwrap()).unwrap();
+        assert!(prev.preview);
+        assert!(!prev.executed);
+        assert_eq!(prev.composition_mode.as_deref(), Some("layout_preview"));
+        assert!(backend.preview.is_some());
+        assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
+
+        // 3. Execute live -> mutates geometry to 60%/40% with undo checkpoint!
+        let exec_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","execute":true}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let exec: CompileIntentResult = serde_json::from_value(exec_resp.result.unwrap()).unwrap();
+        assert!(exec.executed);
+        assert!(exec.checkpoint_id.is_some());
+        let new_term = backend.wm.window_rect(WindowId(2)).unwrap();
+        let new_editor = backend.wm.window_rect(WindowId(1)).unwrap();
+        assert!(new_term.x < new_editor.x);
+        assert!(
+            new_term.w > new_editor.w * 1.35,
+            "expected ~60/40 split, got term={new_term:?}, editor={new_editor:?}"
+        );
+
+        // 4. Undo intent restores original geometry!
+        let undo_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ai.compile_intent","params":{"text":"undo"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let undo: CompileIntentResult = serde_json::from_value(undo_resp.result.unwrap()).unwrap();
+        assert!(undo.executed);
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_editor);
+        assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
+
+        // 5. Read-only capability session MUST be denied mutating intents!
+        let mut ro_caps = AgentCapabilities::read_only();
+        let denied = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"ai.compile_intent","params":{"text":"tag terminal working"}}"#,
+            &mut ro_caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(denied.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // 6. Toggle command palette RPC works cleanly.
+        let pal_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":6,"method":"ai.toggle_command_palette","params":{"enabled":true,"initial_query":"apply profile deep-code"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let pal: CommandPaletteResult = serde_json::from_value(pal_resp.result.unwrap()).unwrap();
+        assert!(pal.active);
+        assert_eq!(pal.composition_mode, "command_palette");
+        assert_eq!(pal.query, "apply profile deep-code");
+
+        // 7. Verify AuditJournal & Telemetry counters recorded all calls accurately.
+        let tel = backend.telemetry.snapshot(2_000, &backend.wm, 0);
+        assert_eq!(tel.ai.intents_compiled, 4);
+        assert_eq!(tel.ai.intents_executed, 2);
+        let audit_all = backend.audit.query(&AuditQueryParams::default(), None);
+        assert!(
+            audit_all
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::DryRun)
+        );
+        assert!(
+            audit_all
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::Denied)
+        );
     }
 }

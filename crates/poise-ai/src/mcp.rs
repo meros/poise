@@ -316,6 +316,8 @@ impl<B: McpBridge> McpServer<B> {
             "poise_timeline_restore" => "ai.timeline_restore",
             "poise_scrub_timeline" => "ai.scrub_timeline",
             "poise_get_telemetry" => "ai.get_telemetry",
+            "poise_run_intent" => "ai.compile_intent",
+            "poise_toggle_command_palette" => "ai.toggle_command_palette",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -1201,6 +1203,31 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "poise_run_intent",
+            "description": "Deterministically compile and optionally preview or execute a plain-English spatial desktop intent against the live semantic desktop snapshot (spatial weighted layouts, profiles, recipes, agent peek/routing, time-travel undo/checkpoints, annotations, modes, capture).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string", "description": "Natural-language desktop intent (e.g. 'put terminal left 60% and browser right', 'apply profile deep-code', 'tag browser needs_approval', 'undo')" },
+                    "dry_run": { "type": "boolean", "description": "When true, compile and compute LayoutDiff with zero desktop mutation" },
+                    "preview": { "type": "boolean", "description": "When true, activate non-destructive Ghost Layout Preview Mode for spatial plans" },
+                    "execute": { "type": "boolean", "description": "When true (default unless dry_run or preview), execute atomically with undo checkpoint" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_toggle_command_palette",
+            "description": "Toggle or enter/exit Poise's native linear F16 Liquid Glass Command Palette Mode (non-destructive overlay with quick profile/recipe/mode suggestions and live spatial ghost preview tiles).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "Explicitly open or close CommandPaletteMode (omit to toggle or open when initial_query is set)" },
+                    "initial_query": { "type": "string", "description": "Optional pre-filled intent query string (attaches live spatial ghost preview when compilable)" }
+                }
+            }
+        }),
     ]
 }
 
@@ -1341,7 +1368,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
@@ -1455,6 +1482,8 @@ mod tests {
             "poise_timeline_restore",
             "poise_scrub_timeline",
             "poise_get_telemetry",
+            "poise_run_intent",
+            "poise_toggle_command_palette",
         ] {
             assert!(
                 tool_names.contains(&required),

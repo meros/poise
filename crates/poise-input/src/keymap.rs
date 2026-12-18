@@ -62,6 +62,11 @@ pub enum InputAction {
     ToggleOverview,
     ToggleAgentHud,
     ToggleTimelineScrub,
+    ToggleCommandPalette,
+    /// Commit a natural-language intent typed or selected inside [`crate::mode::CommandPaletteMode`].
+    SubmitPaletteIntent {
+        query: String,
+    },
     ToggleClonePreview,
     PeekWorkspace {
         workspace: Option<String>,
@@ -220,6 +225,7 @@ impl Keymap {
                 "t",
                 InputAction::ToggleTimelineScrub,
             ),
+            Keybinding::simple(Modifiers::SUPER, "p", InputAction::ToggleCommandPalette),
             Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

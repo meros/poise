@@ -1976,13 +1976,13 @@ mod tests {
         assert_eq!(responses.len(), 9);
         assert!(responses.iter().all(|r| r.error.is_none()));
 
-        // Verify MCP tools/list has all 45 tools & resources/list has 7 resources.
+        // Verify MCP tools/list has all 47 tools & resources/list has 7 resources.
         assert_eq!(
             responses[2].result.as_ref().unwrap()["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
@@ -2590,7 +2590,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
 
         // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -3060,7 +3060,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -3519,7 +3519,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(mcp_responses[2].result.as_ref().unwrap()["isError"], false);
         assert_eq!(mcp_responses[3].result.as_ref().unwrap()["isError"], false);
@@ -3890,7 +3890,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -4252,7 +4252,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -4642,7 +4642,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            45
+            47
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -4674,5 +4674,328 @@ mod tests {
         }
 
         drop(scoped_client);
+    }
+
+    /// Tier 3 E2E test for Poise v0.5 Milestone 1:
+    /// - Pure-Rust Natural-Language Spatial Intent Compiler (`ai.compile_intent`)
+    /// - Non-destructive Ghost Layout Preview -> atomic commit with exact weighted geometry
+    /// - Natural-language window annotation (`tag browser needs_approval`) & undo (`undo`)
+    /// - Non-destructive native linear `F16` Liquid Glass Command Palette (`ai.toggle_command_palette`)
+    /// - End-to-end MCP (`poise_run_intent`, `poise_toggle_command_palette`) + `AuditJournal` & `Telemetry`!
+    #[test]
+    fn tier3_v05_m1_intent_compiler_and_command_palette() {
+        use std::io::Cursor;
+
+        use poise_ai::{
+            AuditOutcome, AuditQueryParams, CommandPaletteResult, CompileIntentParams,
+            CompileIntentResult, JsonRpcResponse, McpServer, SocketMcpBridge,
+        };
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let solid_buf = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for _ in 0..(w * h) {
+                out.extend_from_slice(&rgba);
+            }
+            out
+        };
+
+        // 1. Open three real Wayland clients (`terminal`, `browser`, `editor`).
+        let mut c_term = WaylandTestClient::connect(&comp.wayland_socket);
+        c_term.open_toplevel("terminal — zsh", "terminal");
+        c_term.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [42, 198, 212, 255]));
+        assert_eq!(
+            c_term.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut c_browser = WaylandTestClient::connect(&comp.wayland_socket);
+        c_browser.open_toplevel("Poise Docs", "browser");
+        c_browser.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [88, 126, 232, 255]));
+        assert_eq!(
+            c_browser.wait_for_size((640, 720), Duration::from_secs(2)),
+            (640, 720)
+        );
+
+        // Place `editor` on workspace 2 so workspace 1 has an exact 2-pane `terminal` + `browser`
+        // testbed for exact 60%/40% geometry assertions while keeping all 3 live Wayland clients active!
+        let mut admin = comp.ai();
+        let _ = admin
+            .run_commands("workspace 2", Some("switch-ws-2"), false)
+            .expect("switch to workspace 2");
+        let mut c_editor = WaylandTestClient::connect(&comp.wayland_socket);
+        c_editor.open_toplevel("main.rs", "editor");
+        c_editor.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [132, 214, 146, 255]));
+        assert_eq!(
+            c_editor.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+        let _ = admin
+            .run_commands("workspace 1", Some("return-ws-1"), false)
+            .expect("return to workspace 1");
+
+        let snap_before = admin.get_desktop().expect("initial snapshot");
+        let term_win = snap_before
+            .windows
+            .iter()
+            .find(|w| w.app_id == "terminal")
+            .expect("terminal window");
+        let browser_win = snap_before
+            .windows
+            .iter()
+            .find(|w| w.app_id == "browser")
+            .expect("browser window");
+        let term_id = term_win.id;
+        let browser_id = browser_win.id;
+        let orig_term_rect = term_win.rect;
+        let orig_browser_rect = browser_win.rect;
+
+        // 2. Compile & preview "put terminal left 60% and browser right" (preview: true)
+        //    -> activates LayoutPreviewMode with ZERO mutation to live geometry!
+        let prev = admin
+            .compile_intent(&CompileIntentParams {
+                text: "put terminal left 60% and browser right".to_string(),
+                dry_run: false,
+                preview: true,
+                execute: None,
+            })
+            .expect("compile_intent preview");
+        assert!(prev.preview);
+        assert!(!prev.executed);
+        assert_eq!(prev.composition_mode.as_deref(), Some("layout_preview"));
+        assert_eq!(prev.compiled.matched_windows, vec![term_id, browser_id]);
+        assert!(prev.diff.as_ref().is_some_and(|d| d.changed));
+
+        let snap_during_preview = admin.get_desktop().expect("snapshot during preview");
+        assert_eq!(snap_during_preview.composition_mode, "layout_preview");
+        assert_eq!(
+            snap_during_preview
+                .windows
+                .iter()
+                .find(|w| w.id == term_id)
+                .unwrap()
+                .rect,
+            orig_term_rect
+        );
+        assert_eq!(
+            snap_during_preview
+                .windows
+                .iter()
+                .find(|w| w.id == browser_id)
+                .unwrap()
+                .rect,
+            orig_browser_rect
+        );
+
+        // 3. Commit the preview atomically -> assert exact 60% left / 40% right geometry!
+        let commit = admin.commit_preview().expect("commit intent preview");
+        assert!(commit.committed);
+        assert!(commit.checkpoint_id.is_some());
+        assert_eq!(commit.composition_mode, "normal");
+
+        let snap_after = admin.get_desktop().expect("snapshot after commit");
+        let after_term = snap_after
+            .windows
+            .iter()
+            .find(|w| w.id == term_id)
+            .unwrap()
+            .rect;
+        let after_browser = snap_after
+            .windows
+            .iter()
+            .find(|w| w.id == browser_id)
+            .unwrap()
+            .rect;
+        assert!(
+            after_term.x < after_browser.x,
+            "terminal must be left of browser: term={after_term:?}, browser={after_browser:?}"
+        );
+        let expected_term_w = 1280.0 * 0.60;
+        let expected_browser_w = 1280.0 * 0.40;
+        assert!(
+            (after_term.w - expected_term_w).abs() <= 4.0
+                && (after_browser.w - expected_browser_w).abs() <= 4.0,
+            "expected 60%/40% split (~{expected_term_w} / ~{expected_browser_w}), got term={after_term:?}, browser={after_browser:?}"
+        );
+
+        // 4. Run "tag browser needs_approval" -> assert live annotation updated!
+        let tag_res = admin
+            .compile_intent(&CompileIntentParams {
+                text: "tag browser needs_approval".to_string(),
+                dry_run: false,
+                preview: false,
+                execute: Some(true),
+            })
+            .expect("compile_intent tag browser");
+        assert!(tag_res.executed);
+        assert_eq!(tag_res.compiled.matched_windows, vec![browser_id]);
+        let snap_tagged = admin.get_desktop().expect("snapshot after tag");
+        let tagged_browser = snap_tagged
+            .windows
+            .iter()
+            .find(|w| w.id == browser_id)
+            .unwrap();
+        assert_eq!(
+            tagged_browser.annotations.status.as_deref(),
+            Some("needs_approval")
+        );
+
+        // 5. Run "undo" -> undo the annotation, then "undo" again -> exact prior layout restored!
+        let undo_ann = admin
+            .compile_intent(&CompileIntentParams {
+                text: "undo".to_string(),
+                dry_run: false,
+                preview: false,
+                execute: Some(true),
+            })
+            .expect("undo annotation");
+        assert!(undo_ann.executed);
+        let undo_layout = admin
+            .compile_intent(&CompileIntentParams {
+                text: "undo".to_string(),
+                dry_run: false,
+                preview: false,
+                execute: Some(true),
+            })
+            .expect("undo layout");
+        assert!(undo_layout.executed);
+
+        let snap_undone = admin.get_desktop().expect("snapshot after undo");
+        assert_eq!(
+            snap_undone
+                .windows
+                .iter()
+                .find(|w| w.id == term_id)
+                .unwrap()
+                .rect,
+            orig_term_rect
+        );
+        assert_eq!(
+            snap_undone
+                .windows
+                .iter()
+                .find(|w| w.id == browser_id)
+                .unwrap()
+                .rect,
+            orig_browser_rect
+        );
+
+        // 6. Toggle non-destructive CommandPaletteMode via ai.toggle_command_palette
+        //    with a spatial initial_query -> verify mode == "command_palette" & live spatial preview!
+        let pal_on = admin
+            .toggle_command_palette(Some(true), Some("put terminal left 60% and browser right"))
+            .expect("open command palette");
+        assert!(pal_on.active);
+        assert_eq!(pal_on.composition_mode, "command_palette");
+        assert!(pal_on.has_spatial_preview);
+        assert!(pal_on.suggestion_count >= 4);
+
+        let snap_pal = admin.get_desktop().expect("snapshot while palette open");
+        assert_eq!(snap_pal.composition_mode, "command_palette");
+        assert_eq!(
+            snap_pal
+                .windows
+                .iter()
+                .find(|w| w.id == term_id)
+                .unwrap()
+                .rect,
+            orig_term_rect
+        );
+
+        let pal_off = admin
+            .toggle_command_palette(Some(false), None)
+            .expect("close command palette");
+        assert!(!pal_off.active);
+        assert_eq!(pal_off.composition_mode, "normal");
+
+        // 7. Verify MCP `poise_run_intent`, `poise_toggle_command_palette`, and `AuditJournal`!
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"poise_run_intent","arguments":{"text":"put terminal left 60% and browser right","dry_run":true}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"poise_run_intent","arguments":{"text":"tag browser needs_approval","execute":true}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"poise_toggle_command_palette","arguments":{"enabled":true,"initial_query":"apply profile deep-code"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"poise_toggle_command_palette","arguments":{"enabled":false}}}"#,
+            "\n",
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 6);
+        assert!(mcp_responses.iter().all(|r| r.error.is_none()));
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            47
+        );
+
+        let dry_intent_text = mcp_responses[2].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let dry_intent: CompileIntentResult = serde_json::from_str(dry_intent_text).unwrap();
+        assert!(dry_intent.dry_run);
+        assert!(!dry_intent.executed);
+        assert!(dry_intent.diff.as_ref().is_some_and(|d| d.changed));
+
+        let mcp_pal_text = mcp_responses[4].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let mcp_pal: CommandPaletteResult = serde_json::from_str(mcp_pal_text).unwrap();
+        assert!(mcp_pal.active);
+        assert_eq!(mcp_pal.composition_mode, "command_palette");
+        assert!(mcp_pal.has_spatial_preview);
+
+        // Verify AuditJournal & Telemetry recorded intent compilations, executions, and dry-runs.
+        let audit = admin
+            .audit_log(&AuditQueryParams {
+                limit: Some(50),
+                ..AuditQueryParams::default()
+            })
+            .expect("audit_log");
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::DryRun),
+            "expected ai.compile_intent DryRun entry in audit journal"
+        );
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::Allowed),
+            "expected ai.compile_intent Allowed entry in audit journal"
+        );
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.toggle_command_palette"),
+            "expected ai.toggle_command_palette entry in audit journal"
+        );
+
+        let tel = admin.get_telemetry().expect("get_telemetry");
+        assert!(tel.ai.intents_compiled >= 6);
+        assert!(tel.ai.intents_executed >= 4);
+
+        drop(c_editor);
+        drop(c_browser);
+        drop(c_term);
     }
 }

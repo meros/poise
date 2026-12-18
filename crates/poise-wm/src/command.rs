@@ -102,6 +102,8 @@ pub enum WmCommand {
     ToggleAgentHud,
     /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
     ToggleTimelineScrub,
+    /// Toggle the native Liquid Glass Command Palette Mode (`poise_command_palette`).
+    ToggleCommandPalette,
     ReloadConfig,
     /// SwayFX / swaypplet per-namespace glass and blur material update:
     /// `layer_effects "<namespace>" "<semicolon-separated directives>"`.
@@ -442,6 +444,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
         "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
         "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
+        "poise_command_palette" | "command_palette" => Ok(WmCommand::ToggleCommandPalette),
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

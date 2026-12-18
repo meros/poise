@@ -48,6 +48,10 @@ pub struct AiControlPlaneTelemetry {
     pub workflow_runs: u64,
     pub workflow_rollbacks: u64,
     pub visual_diff_trigger_wakeups: u64,
+    #[serde(default)]
+    pub intents_compiled: u64,
+    #[serde(default)]
+    pub intents_executed: u64,
 }
 
 /// Complete real-time telemetry payload returned by `ai.get_telemetry` and
@@ -80,6 +84,8 @@ pub struct TelemetryCollector {
     workflow_runs: u64,
     workflow_rollbacks: u64,
     visual_diff_trigger_wakeups: u64,
+    intents_compiled: u64,
+    intents_executed: u64,
 }
 
 impl Default for TelemetryCollector {
@@ -109,6 +115,8 @@ impl TelemetryCollector {
             workflow_runs: 0,
             workflow_rollbacks: 0,
             visual_diff_trigger_wakeups: 0,
+            intents_compiled: 0,
+            intents_executed: 0,
         }
     }
 
@@ -185,6 +193,14 @@ impl TelemetryCollector {
         self.visual_diff_trigger_wakeups = self.visual_diff_trigger_wakeups.saturating_add(1);
     }
 
+    /// Record one compiled natural-language spatial intent (and whether it executed live).
+    pub fn record_intent(&mut self, executed: bool) {
+        self.intents_compiled = self.intents_compiled.saturating_add(1);
+        if executed {
+            self.intents_executed = self.intents_executed.saturating_add(1);
+        }
+    }
+
     #[must_use]
     pub fn avg_frame_time_us(&self) -> f64 {
         if self.frame_times_us.is_empty() {
@@ -249,6 +265,8 @@ impl TelemetryCollector {
                 workflow_runs: self.workflow_runs,
                 workflow_rollbacks: self.workflow_rollbacks,
                 visual_diff_trigger_wakeups: self.visual_diff_trigger_wakeups,
+                intents_compiled: self.intents_compiled,
+                intents_executed: self.intents_executed,
             },
         }
     }

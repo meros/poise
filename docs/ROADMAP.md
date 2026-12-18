@@ -113,8 +113,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Persistent `AiStateBundle { profiles, rules }` JSON/TOML export & import (`ai.export_config`, `ai.import_config`, `poisectl ai config {export, import}`), `poisectl ai rule {add, remove, list}`, `poisectl ai watch-visual`, 5 new MCP tools (`poise_add_rule`, `poise_remove_rule`, `poise_list_rules`, `poise_capture_window_diff`, `poise_wait_for_visual_change` — 39 tools total), and 5th MCP resource (`poise://desktop/rules`).
   - Tier 3 E2E integration test (`tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip`) verifying zero-focus-steal auto-routing on real Wayland clients, conditional `dhash64` short-circuiting, zero-polling visual-change wakeups with accurate `dirty_regions`, TOML/JSON config round-trips, and MCP tools/resources.
 
-### `v0.4` M4 — Deterministic Time-Travel Session Timeline, Interactive Timeline Scrubbing Mode & Real-Time Compositor/AI Telemetry (`feat/v0.4-ai-timeline-and-telemetry`)
-- **Status:** Completed (completes the full `v0.4` AI-Native Autonomous Desktop cycle)
+### `v0.4` M4 — Deterministic Time-Travel Session Timeline, Interactive Timeline Scrubbing Mode & Real-Time Compositor/AI Telemetry (`main` `d4be89b`)
+- **Status:** Shipped (completes the full `v0.4` AI-Native Autonomous Desktop cycle)
 - **Scope:**
   - Bounded ring-buffer `TimelineRecorder` (`poise-ai/src/timeline.rs`) capturing lightweight `TimelineKeyframe` metadata paired with restorable `WmSnapshot` checkpoints across desktop & AI transitions (window open/close, transactions, recipes, profiles, workflows, undo/redo, and explicit `ai.timeline_mark`), plus pure-Rust `timeline_diff(from, to) -> LayoutDiff` and atomic undoable `WmState::restore_snapshot_with_undo` (supporting `dry_run: true`, Ghost Layout Preview Mode `preview: true`, and live restore + `ai.undo`).
   - Pure-Rust bounded-memory `TelemetryCollector` & `DesktopTelemetrySnapshot` (`poise-ai/src/telemetry.rs`) tracking real-time compositor render metrics (total frames, last/avg/p95 frame time µs, direct-scanout vs GPU-composite counters, active outputs/windows/agent workspaces) and AI control-plane stats (total & per-method RPC counts, allowed/denied/dry-run/failed counts, `capture_window` `dhash64` cache hits, active scoped sessions, workflow runs/rollbacks, visual-diff trigger wakeups).
@@ -124,9 +124,17 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
-## Next Cycle: `v0.5` — Daily-Driver Dogfood Consolidation & Vulkan/HDR
+## Active Cycle: `v0.5` — Spatial Intent Intelligence, Daily-Driver Dogfood Consolidation & Vulkan/HDR
 
-### `v0.5` M1 — Daily-Driver Dogfood Consolidation
+### `v0.5` M1 — Deterministic Natural-Language Spatial Intent Compiler & Native Liquid Glass Command Palette (`feat/v0.5-ai-intent-compiler-and-palette`)
+- **Status:** Completed
+- **Scope:**
+  - Pure-Rust deterministic Natural-Language Spatial Intent Compiler (`poise-ai/src/intent.rs`, zero regex/network/Wayland/GPU deps, `proptest`-fuzzed panic-free) compiling plain-English intents against the live `SemanticDesktopSnapshot` into typed `CompiledIntent { summary, confidence, matched_windows, plan: IntentAction }`: weighted edge-pinned & tiled spatial layouts (`"put terminal left 60% and browser right"`, `"tile editor 70% logs 30%"`, `"pin notes right 25%"`), named profiles & recipes, agent workspace peek & semantic auto-routing rules, time-travel undo/redo/scrub/checkpoints, window annotations, modes, and captures.
+  - Wired `ai.compile_intent { text, dry_run?, preview?, execute? }` and `ai.toggle_command_palette { enabled?, initial_query? }` on `POISE_AI_SOCK` enforcing full `AgentCapabilities`, `allowed_workspaces` sandboxing, `AuditJournal` logging, and `TelemetryCollector` intent counters, plus `poisectl ai do "<intent>" [--preview|--dry-run]`, `poisectl ai palette [query]`, and 2 new MCP tools (`poise_run_intent`, `poise_toggle_command_palette` — 47 tools total).
+  - Native non-destructive linear `F16` Liquid Glass Command Palette Mode (`CommandPaletteMode` in `poise-input/src/mode.rs`, toggled via `Mod+P` or `ai.toggle_command_palette`) rendering a floating centered `LiquidGlassRect` palette with Oklch focus rim, tokenized query bar, quick suggestion chips, and simultaneous translucent zero-copy `CloneNode` ghost target layout tiles underneath when a spatial preview is attached.
+  - 10th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/command_palette_intent_preview.png`) + Tier 3 E2E integration test (`tier3_v05_m1_intent_compiler_and_command_palette`).
+
+### `v0.5` M2 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -137,7 +145,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.5` M2 — Vulkan / HDR Linear Compositor Backend
+### `v0.5` M3 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -165,5 +173,6 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 | `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `main` (`64ec863`) | Shipped |
 | `v0.4` M2 AI Workflow Runner, Desktop Profiles & Liquid Glass Agent HUD | `main` (`18ee3f8`) | Shipped |
 | `v0.4` M3 Semantic Auto-Routing Rules, Visual-Diff Triggers & Config Export/Import | `main` (`1d3ceee`) | Shipped |
-| `v0.4` M4 Deterministic Time-Travel Session Timeline, Scrubbing Mode & Live Telemetry | `feat/v0.4-ai-timeline-and-telemetry` | Completed (landing into `main`) |
-| `v0.5` M1 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.4` M4 Deterministic Time-Travel Session Timeline, Scrubbing Mode & Live Telemetry | `main` (`d4be89b`) | Shipped |
+| `v0.5` M1 Natural-Language Spatial Intent Compiler & Liquid Glass Command Palette | `feat/v0.5-ai-intent-compiler-and-palette` | Completed |
+| `v0.5` M2 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

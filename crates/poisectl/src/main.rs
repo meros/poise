@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use poise_ai::{
-    AgentAnnotation, AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, ConfigFormat,
-    FocusPolicy, KeyAction, PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction,
-    RuleMatcher, SemanticRule, SocketMcpBridge, SolveLayoutParams, TimelineListParams,
-    VirtualPointerButton, WaitForWindowParams, WindowId, WorkflowPlan, base64, run_mcp_stdio,
+    AgentAnnotation, AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams,
+    CompileIntentParams, ConfigFormat, FocusPolicy, KeyAction, PaneConstraint, PaneRole,
+    PinnedEdge, PointerAction, RuleAction, RuleMatcher, SemanticRule, SocketMcpBridge,
+    SolveLayoutParams, TimelineListParams, VirtualPointerButton, WaitForWindowParams, WindowId,
+    WorkflowPlan, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 
@@ -58,6 +59,8 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai timeline restore <seq> [--dry-run] [--preview]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai timeline scrub [on|off|toggle] [--seq <n>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai telemetry\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai do \"<intent>\" [--preview|--dry-run]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai palette [query] [--on|--off]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
@@ -1915,6 +1918,58 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                 eprintln!("poisectl ai telemetry: {e}");
                 std::process::exit(1);
             });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "do" | "intent" => {
+            let mut dry_run = false;
+            let mut preview = false;
+            let mut words: Vec<String> = Vec::new();
+            for arg in rest {
+                match arg.as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--preview" => preview = true,
+                    _ => words.push(arg.clone()),
+                }
+            }
+            if words.is_empty() {
+                eprintln!("usage: poisectl ai do \"<intent>\" [--preview|--dry-run]");
+                std::process::exit(2);
+            }
+            let text = words.join(" ");
+            let params = CompileIntentParams {
+                text,
+                dry_run,
+                preview,
+                execute: Some(!dry_run && !preview),
+            };
+            let res = client.compile_intent(&params).unwrap_or_else(|e| {
+                eprintln!("poisectl ai do: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "palette" => {
+            let mut enabled: Option<bool> = None;
+            let mut query_parts: Vec<String> = Vec::new();
+            for arg in rest {
+                match arg.as_str() {
+                    "--on" | "on" | "enable" => enabled = Some(true),
+                    "--off" | "off" | "disable" => enabled = Some(false),
+                    "--toggle" | "toggle" => enabled = None,
+                    _ => query_parts.push(arg.clone()),
+                }
+            }
+            let initial_query = if query_parts.is_empty() {
+                None
+            } else {
+                Some(query_parts.join(" "))
+            };
+            let res = client
+                .toggle_command_palette(enabled, initial_query.as_deref())
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai palette: {e}");
+                    std::process::exit(1);
+                });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         other => {

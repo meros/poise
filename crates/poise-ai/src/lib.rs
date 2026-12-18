@@ -8,6 +8,7 @@ pub mod base64;
 pub mod capabilities;
 pub mod config_bundle;
 pub mod events;
+pub mod intent;
 pub mod mcp;
 pub mod protocol;
 pub mod recipe;
@@ -29,6 +30,11 @@ pub use events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
     translate_wm_event,
+};
+pub use intent::{
+    CommandPaletteResult, CompileIntentParams, CompileIntentResult, CompiledIntent,
+    ConstraintLayoutSpec, IntentAction, IntentCompileError, compile_intent,
+    compile_intent_with_profiles,
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,

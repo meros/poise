@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use poise_ai::{
     AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError, AiControlBackend,
-    AiEvent, AiStateBundle, AuditJournal, ConfigImportResult, DesktopProfile, EventFilter,
-    EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer,
-    RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
-    SessionIdentity, SessionRpcOutcome, TelemetryCollector, TimelineError, TimelineRecorder,
-    TimelineRestoreResult, TimelineScrubResult, TransactionResult, VirtualInputCommand,
-    VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult, WindowCaptureDiffResult,
-    WindowCaptureResult, base64, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance,
-    diff_rgba_frames, dispatch_session_rpc_with_identity_line, format_dhash64,
+    AiEvent, AiStateBundle, AuditJournal, CommandPaletteResult, ConfigImportResult, DesktopProfile,
+    EventFilter, EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult,
+    ModeToggleResult, PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError,
+    RgbaBuffer, RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
+    SemanticRule, SessionIdentity, SessionRpcOutcome, TelemetryCollector, TimelineError,
+    TimelineRecorder, TimelineRestoreResult, TimelineScrubResult, TransactionResult,
+    VirtualInputCommand, VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult,
+    WindowCaptureDiffResult, WindowCaptureResult, base64, build_semantic_snapshot, compute_dhash64,
+    dhash_hamming_distance, diff_rgba_frames, dispatch_session_rpc_with_identity,
+    dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_math::Rect;
@@ -1284,6 +1285,42 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         seq: Option<u64>,
     ) -> Result<TimelineScrubResult, AiBackendError> {
         self.state.toggle_timeline_scrub(enabled, seq)
+    }
+
+    fn toggle_command_palette(
+        &mut self,
+        enabled: Option<bool>,
+        initial_query: Option<String>,
+    ) -> CommandPaletteResult {
+        self.state.toggle_command_palette(enabled, initial_query)
+    }
+}
+
+/// Dispatch an interactive [`poise_input::CommandPaletteMode`] intent locally through the full
+/// `ai.compile_intent` pipeline so it inherits audit logging, undo checkpoints, timeline keyframes,
+/// provenance pulses, and telemetry counters.
+pub(crate) fn dispatch_local_palette_intent(state: &mut PoiseState, query: &str) {
+    let req = poise_ai::JsonRpcRequest {
+        jsonrpc: poise_ai::JSONRPC_VERSION.to_string(),
+        id: Some(json!(0)),
+        method: "ai.compile_intent".to_string(),
+        params: json!({
+            "text": query,
+            "execute": true,
+        }),
+    };
+    let mut session = SessionIdentity::local_admin(0, state.now_ms());
+    let mut adapter = PoiseAiAdapter { state };
+    let outcome = dispatch_session_rpc_with_identity(&req, &mut session, &mut adapter);
+    if let SessionRpcOutcome::Reply(resp) = outcome
+        && let Some(err) = resp.error
+    {
+        warn!(
+            query,
+            code = err.code,
+            "command palette intent failed: {}",
+            err.message
+        );
     }
 }
 
