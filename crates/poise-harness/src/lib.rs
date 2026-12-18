@@ -1792,13 +1792,13 @@ mod tests {
         assert_eq!(responses.len(), 9);
         assert!(responses.iter().all(|r| r.error.is_none()));
 
-        // Verify MCP tools/list has all 12 tools & resources/list has 2 resources.
+        // Verify MCP tools/list has all 16 tools & resources/list has 2 resources.
         assert_eq!(
             responses[2].result.as_ref().unwrap()["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            12
+            16
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
@@ -1830,5 +1830,277 @@ mod tests {
             .find(|w| w.id == win_a.id)
             .unwrap();
         assert!(win_a_final.annotations.is_empty());
+    }
+
+    #[test]
+    fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
+        use std::io::Cursor;
+        use std::thread;
+
+        use poise_ai::{
+            AgentCapabilities, AiClientError, ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer,
+            RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge, WaitForWindowParams, base64,
+        };
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // 1. Connect persistent POISE_AI_SOCK subscriber (zero polling).
+        let mut sub = comp.ai();
+        let sub_res = sub
+            .subscribe(&["window", "workspace", "focus", "annotation", "mode"])
+            .expect("ai.subscribe");
+        assert_eq!(sub_res.topics.len(), 5);
+        sub.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set_read_timeout");
+
+        // Open user's primary Wayland client on workspace "1".
+        let mut user_client = WaylandTestClient::connect(&comp.wayland_socket);
+        user_client.open_toplevel("src/main.rs - Neovim", "nvim");
+        assert_eq!(
+            user_client.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        // Drain live notifications from subscriber and assert window.opened + focus.changed arrived!
+        let mut seen_kinds: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            if seen_kinds.iter().any(|k| k == "window.opened")
+                && seen_kinds.iter().any(|k| k == "focus.changed")
+            {
+                break;
+            }
+            let ev = sub.next_event().expect("expected live AiEvent");
+            seen_kinds.push(ev.kind);
+        }
+        assert!(
+            seen_kinds.iter().any(|k| k == "window.opened"),
+            "expected window.opened in {seen_kinds:?}"
+        );
+        assert!(
+            seen_kinds.iter().any(|k| k == "focus.changed"),
+            "expected focus.changed in {seen_kinds:?}"
+        );
+
+        let mut ai = comp.ai();
+        let initial_snap = ai.get_desktop().expect("initial snapshot");
+        let user_win_id = initial_snap
+            .windows
+            .iter()
+            .find(|w| w.app_id == "nvim")
+            .expect("user nvim window")
+            .id;
+        assert_eq!(initial_snap.active_workspace.as_deref(), Some("1"));
+        assert_eq!(initial_snap.focused_window, Some(user_win_id));
+
+        // 2. Arm ai.wait_for_window on a background thread BEFORE the matching Wayland client maps.
+        let ai_sock_for_wait = comp.ai_socket.clone();
+        let waiter_handle = thread::spawn(move || {
+            let mut waiter =
+                poise_ai::AiClient::connect(&ai_sock_for_wait).expect("waiter connect");
+            waiter
+                .wait_for_window(&WaitForWindowParams {
+                    app_id: Some("agent-browser".to_string()),
+                    title_contains: Some("Dashboard".to_string()),
+                    timeout_ms: Some(4_000),
+                    ..WaitForWindowParams::default()
+                })
+                .expect("wait_for_window")
+        });
+
+        // Give the waiter a brief moment to register on POISE_AI_SOCK, then map the matching client.
+        thread::sleep(Duration::from_millis(60));
+        let mut agent_client = WaylandTestClient::connect(&comp.wayland_socket);
+        agent_client.open_toplevel("Agent Dashboard", "agent-browser");
+        let crimson = [215u8, 42u8, 86u8, 255u8];
+        let mut pixels = Vec::with_capacity(120 * 80 * 4);
+        for _ in 0..(120 * 80) {
+            pixels.extend_from_slice(&crimson);
+        }
+        agent_client.commit_rgba_shm_buffer(120, 80, &pixels);
+
+        let wait_res = waiter_handle.join().expect("waiter thread joined");
+        assert!(
+            wait_res.matched && !wait_res.timed_out && !wait_res.from_existing,
+            "expected immediate wait match: {wait_res:?}"
+        );
+        let agent_win = wait_res.window.expect("matched semantic window");
+        assert_eq!(agent_win.app_id, "agent-browser");
+        assert!(agent_win.title.contains("Dashboard"));
+
+        // Verify wait_for_window bounded timeout resolves cleanly when nothing matches.
+        let timeout_res = ai
+            .wait_for_window(&WaitForWindowParams {
+                app_id: Some("nonexistent-app-xyz".to_string()),
+                timeout_ms: Some(80),
+                ..WaitForWindowParams::default()
+            })
+            .expect("wait timeout");
+        assert!(!timeout_res.matched && timeout_res.timed_out);
+
+        // 3. Create sandboxed offscreen Agent Workspace (800x600), route agent_client onto it,
+        //    and verify user's active workspace & focus stay 100% untouched!
+        let ws_res = ai
+            .create_agent_workspace("agent-sandbox", "claude-m2", 800.0, 600.0)
+            .expect("create_agent_workspace");
+        assert_eq!(ws_res.name, "agent-sandbox");
+        assert_eq!(ws_res.kind, "agent");
+        assert_eq!(ws_res.owner, "claude-m2");
+
+        let _ = ai
+            .move_window_to_workspace(agent_win.id, "agent-sandbox")
+            .expect("move agent window to sandbox");
+
+        // Agent Wayland client receives 800x600 configure from the offscreen Agent Workspace
+        // (independent of the 1280x720 physical output!).
+        assert_eq!(
+            agent_client.wait_for_size((800, 600), Duration::from_secs(2)),
+            (800, 600)
+        );
+
+        let after_move = ai.get_desktop().expect("desktop after move");
+        assert_eq!(after_move.active_workspace.as_deref(), Some("1"));
+        assert_eq!(after_move.focused_window, Some(user_win_id));
+        let agent_ws_snap = after_move
+            .workspaces
+            .iter()
+            .find(|w| w.name == "agent-sandbox")
+            .expect("agent-sandbox workspace");
+        assert_eq!(agent_ws_snap.kind, "agent");
+        assert_eq!(agent_ws_snap.owner.as_deref(), Some("claude-m2"));
+        assert!(agent_ws_snap.output.is_none());
+
+        let agent_win_snap = after_move
+            .windows
+            .iter()
+            .find(|w| w.id == agent_win.id)
+            .expect("agent window in snapshot");
+        assert_eq!(agent_win_snap.workspace, "agent-sandbox");
+        assert!(!agent_win_snap.visible, "agent window must be offscreen");
+
+        // 4. Capture offscreen Agent Workspace window's exact RGBA pixels without switching focus!
+        let cap = ai
+            .capture_window(agent_win.id, None)
+            .expect("capture offscreen agent window");
+        let decoded = RgbaFrame::decode_png(&base64::decode(&cap.png_base64).expect("decode b64"))
+            .expect("decode png");
+        assert_eq!(decoded.width, 120);
+        assert_eq!(decoded.height, 80);
+        assert_eq!(decoded.pixel(60, 40), crimson);
+
+        // 5. Workspace-scoped capability enforcement: allow inside agent-sandbox, deny outside!
+        let mut scoped_ai = comp.ai();
+        let hello = scoped_ai
+            .hello(Some(
+                AgentCapabilities::full()
+                    .with_allowed_workspaces(vec!["agent-sandbox".to_string()]),
+            ))
+            .expect("scoped hello");
+        assert_eq!(
+            hello.capabilities.allowed_workspaces.as_deref(),
+            Some(&["agent-sandbox".to_string()][..])
+        );
+
+        // Allowed: annotate agent_win inside agent-sandbox.
+        let ann = scoped_ai
+            .annotate_window(
+                agent_win.id,
+                Some("SANDBOX"),
+                Some("running"),
+                Some("claude-m2"),
+                None,
+                false,
+            )
+            .expect("annotate inside sandbox");
+        assert_eq!(ann.annotations.status.as_deref(), Some("running"));
+
+        // Verify persistent subscriber receives the live `annotation.updated` notification!
+        let mut saw_annotation = false;
+        for _ in 0..32 {
+            let ev = sub.next_event().expect("subscriber event");
+            if ev.kind == "annotation.updated" && ev.window_id == Some(agent_win.id) {
+                assert_eq!(ev.annotation_status.as_deref(), Some("running"));
+                saw_annotation = true;
+                break;
+            }
+        }
+        assert!(
+            saw_annotation,
+            "subscriber must receive live annotation.updated notification"
+        );
+
+        // Denied: mutating user_win on workspace "1" returns ERR_PERMISSION_DENIED!
+        match scoped_ai.annotate_window(user_win_id, Some("NOPE"), None, None, None, false) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => {
+                panic!("expected permission denied on cross-workspace annotate, got {other:?}")
+            }
+        }
+        match scoped_ai.focus_window(user_win_id) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected permission denied on cross-workspace focus, got {other:?}"),
+        }
+
+        // 6. Activate zero-copy Agent Peek overlay (both split & pip) and confirm user focus
+        //    and active workspace remain 100% untouched throughout!
+        let peek_split = ai
+            .peek_workspace(Some("agent-sandbox"), Some("split"))
+            .expect("peek split");
+        assert!(peek_split.active);
+        assert_eq!(peek_split.workspace.as_deref(), Some("agent-sandbox"));
+        assert_eq!(peek_split.style.as_deref(), Some("split"));
+
+        let during_peek = ai.get_desktop().expect("snapshot during peek");
+        assert_eq!(during_peek.peek_workspace.as_deref(), Some("agent-sandbox"));
+        assert_eq!(during_peek.peek_style.as_deref(), Some("split"));
+        assert_eq!(during_peek.active_workspace.as_deref(), Some("1"));
+        assert_eq!(during_peek.focused_window, Some(user_win_id));
+
+        let peek_off = ai.peek_workspace(None, None).expect("peek off");
+        assert!(!peek_off.active);
+        assert!(peek_off.workspace.is_none());
+
+        // 7. End-to-end MCP server round-trip for M2 resources/subscribe & new tools.
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{{"uri":"{snap_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"poise_wait_for_window","arguments":{{"app_id":"agent-browser","workspace":"agent-sandbox","include_existing":true}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_peek_workspace","arguments":{{"workspace":"agent-sandbox","style":"pip"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_destroy_agent_workspace","arguments":{{"name":"agent-sandbox"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"resources/unsubscribe","params":{{"uri":"{snap_uri}"}}}}"#,
+                "\n"
+            ),
+            snap_uri = RESOURCE_DESKTOP_SNAPSHOT,
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 6);
+        assert!(mcp_responses.iter().all(|r| r.error.is_none()));
+
+        // Final check: user's workspace "1" and nvim focus were NEVER disturbed across the entire test!
+        let final_snap = ai.get_desktop().expect("final snapshot");
+        assert_eq!(final_snap.active_workspace.as_deref(), Some("1"));
+        assert_eq!(final_snap.focused_window, Some(user_win_id));
+        assert!(final_snap.peek_workspace.is_none());
+        assert!(
+            final_snap
+                .workspaces
+                .iter()
+                .all(|w| w.name != "agent-sandbox")
+        );
     }
 }

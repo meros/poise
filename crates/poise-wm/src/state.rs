@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::Rect;
+use poise_math::{Rect, Size};
 
 use crate::command::{
     Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand, parse_workspace_num,
@@ -14,7 +14,7 @@ use crate::layout::{LayoutEngineKind, arrange_workspace};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
-    Workspace,
+    Workspace, WorkspaceKind,
 };
 
 /// Events emitted by `WmState` mutations for downstream planes (Scene, IPC, Backend).
@@ -70,6 +70,24 @@ pub enum WmEvent {
     },
     WindowAnnotated {
         window: WindowId,
+    },
+    WindowMetadataChanged {
+        window: WindowId,
+    },
+    WindowMoved {
+        window: WindowId,
+        from_workspace: WorkspaceId,
+        to_workspace: WorkspaceId,
+    },
+    WorkspaceCreated {
+        workspace: WorkspaceId,
+        name: String,
+        is_agent: bool,
+        owner: Option<String>,
+    },
+    WorkspaceDestroyed {
+        workspace: WorkspaceId,
+        name: String,
     },
     TransactionCommitted {
         label: String,
@@ -428,6 +446,7 @@ impl WmState {
                 name,
                 num,
                 output: resolved_output,
+                kind: WorkspaceKind::User,
                 root: root_id,
                 floating: Vec::new(),
                 focus_history: Vec::new(),
@@ -435,6 +454,351 @@ impl WmState {
             },
         );
         ws_id
+    }
+
+    /// Look up a workspace id by exact name.
+    #[must_use]
+    pub fn find_workspace_by_name(&self, name: &str) -> Option<WorkspaceId> {
+        self.workspaces
+            .values()
+            .find(|w| w.name == name)
+            .map(|w| w.id)
+    }
+
+    /// Create (or update) a sandboxed offscreen Agent Workspace decoupled from physical outputs.
+    ///
+    /// Never switches the user's active workspace or steals human focus.
+    pub fn create_agent_workspace(
+        &mut self,
+        name: impl Into<String>,
+        owner: impl Into<String>,
+        logical_size: Size,
+    ) -> Result<(WorkspaceId, Vec<WmEvent>), String> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err("agent workspace name must not be empty".to_string());
+        }
+        let owner = owner.into();
+        let clamped_size = Size::new(logical_size.w.max(64.0), logical_size.h.max(64.0));
+        let mut events = Vec::new();
+
+        if let Some(existing_id) = self.find_workspace_by_name(&name) {
+            let is_agent = self
+                .workspaces
+                .get(&existing_id)
+                .is_some_and(|w| w.kind.is_agent());
+            if !is_agent {
+                return Err(format!(
+                    "workspace `{name}` already exists as a user workspace"
+                ));
+            }
+            if let Some(ws) = self.workspaces.get_mut(&existing_id) {
+                ws.output = None;
+                ws.kind = WorkspaceKind::Agent {
+                    owner,
+                    logical_size: clamped_size,
+                };
+            }
+            self.relayout_workspace(existing_id, &mut events);
+            return Ok((existing_id, events));
+        }
+
+        let ws_id = self.alloc_workspace_id();
+        let root_id = self.alloc_node_id();
+        let num = parse_workspace_num(&name);
+        self.containers.insert(
+            root_id,
+            Container {
+                id: root_id,
+                parent: None,
+                workspace: ws_id,
+                kind: ContainerKind::Branch {
+                    layout: self.default_layout,
+                    children: Vec::new(),
+                    active_child: None,
+                },
+                weight: 1.0,
+                rect: Rect::new(0.0, 0.0, clamped_size.w, clamped_size.h),
+                marks: Vec::new(),
+            },
+        );
+        self.workspaces.insert(
+            ws_id,
+            Workspace {
+                id: ws_id,
+                name: name.clone(),
+                num,
+                output: None,
+                kind: WorkspaceKind::Agent {
+                    owner: owner.clone(),
+                    logical_size: clamped_size,
+                },
+                root: root_id,
+                floating: Vec::new(),
+                focus_history: Vec::new(),
+                layout_engine: LayoutEngineKind::ManualTree,
+            },
+        );
+        events.push(WmEvent::WorkspaceCreated {
+            workspace: ws_id,
+            name,
+            is_agent: true,
+            owner: Some(owner),
+        });
+        self.relayout_workspace(ws_id, &mut events);
+        Ok((ws_id, events))
+    }
+
+    /// Destroy an offscreen Agent Workspace without disturbing the user's active workspace.
+    ///
+    /// Any remaining windows on the destroyed agent workspace are parked safely in the hidden
+    /// scratchpad so WM invariants remain intact and user focus is untouched.
+    pub fn destroy_agent_workspace(&mut self, name: &str) -> Result<Vec<WmEvent>, String> {
+        let Some(ws_id) = self.find_workspace_by_name(name) else {
+            return Err(format!("agent workspace `{name}` not found"));
+        };
+        let is_agent = self
+            .workspaces
+            .get(&ws_id)
+            .is_some_and(|w| w.kind.is_agent());
+        if !is_agent {
+            return Err(format!(
+                "workspace `{name}` is a user workspace and cannot be destroyed as an agent workspace"
+            ));
+        }
+
+        let mut events = Vec::new();
+        let ws = self.workspaces.remove(&ws_id).expect("checked above");
+
+        // Collect all nodes belonging to this workspace.
+        let mut leaf_nodes = Vec::new();
+        let mut branch_nodes = Vec::new();
+        for (&nid, container) in &self.containers {
+            if container.workspace == ws_id {
+                if container.is_leaf() {
+                    leaf_nodes.push(nid);
+                } else {
+                    branch_nodes.push(nid);
+                }
+            }
+        }
+
+        // Remove all branch containers (including root).
+        for bid in branch_nodes {
+            if self.focused_node == Some(bid) {
+                self.focused_node = None;
+            }
+            self.containers.remove(&bid);
+        }
+
+        // Park any remaining leaf windows in the hidden scratchpad (never stealing user focus).
+        let fallback_ws = self
+            .active_workspace_id()
+            .or_else(|| self.workspaces.keys().next().copied())
+            .unwrap_or(ws_id);
+        for lid in leaf_nodes {
+            if self.focused_node == Some(lid) {
+                self.focused_node = None;
+            }
+            if let Some(node) = self.containers.get_mut(&lid) {
+                node.parent = None;
+                node.workspace = fallback_ws;
+                if let Some(meta) = node.as_leaf_mut() {
+                    meta.floating = true;
+                }
+            }
+            if !self.scratchpad.contains(&lid) {
+                self.scratchpad.push(lid);
+            }
+        }
+
+        if self.focused_node.is_none() {
+            self.sync_focus_to_active_workspace(&mut events);
+        }
+
+        events.push(WmEvent::WorkspaceDestroyed {
+            workspace: ws_id,
+            name: ws.name,
+        });
+        Ok(events)
+    }
+
+    /// Open a new window directly on a specific workspace (including offscreen Agent Workspaces).
+    ///
+    /// When `ws_id` is an Agent Workspace, the window is tiled and tracked inside that workspace's
+    /// focus history WITHOUT switching the user's active workspace or stealing human focus.
+    pub fn open_window_on_workspace(
+        &mut self,
+        ws_id: WorkspaceId,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+    ) -> Result<(WindowId, Vec<WmEvent>), String> {
+        let Some(is_agent) = self.workspaces.get(&ws_id).map(|w| w.kind.is_agent()) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let mut events = Vec::new();
+        let title = title.into();
+        let app_id = app_id.into();
+        let window_id = self.alloc_window_id();
+        let node_id = self.alloc_node_id();
+        let area = self.workspace_area(ws_id);
+        let default_float = Rect::new(
+            area.x + area.w * 0.15,
+            area.y + area.h * 0.15,
+            (area.w * 0.7).max(200.0),
+            (area.h * 0.7).max(150.0),
+        );
+
+        let (parent_id, insert_idx) = if is_agent {
+            let root_id = self.workspaces[&ws_id].root;
+            let len = self.containers[&root_id].children().len();
+            (root_id, len)
+        } else {
+            self.insertion_target(ws_id)
+        };
+
+        self.containers.insert(
+            node_id,
+            Container {
+                id: node_id,
+                parent: Some(parent_id),
+                workspace: ws_id,
+                kind: ContainerKind::Leaf(WindowMeta {
+                    window: window_id,
+                    title,
+                    app_id,
+                    pid: None,
+                    foreign_toplevel_id: format!("poise-win-{}", window_id.raw()),
+                    floating: false,
+                    fullscreen: false,
+                    sticky: false,
+                    border_none: false,
+                    title_format: None,
+                    floating_rect: default_float,
+                    annotation: AgentAnnotation::default(),
+                }),
+                weight: 1.0,
+                rect: Rect::ZERO,
+                marks: Vec::new(),
+            },
+        );
+        self.window_to_node.insert(window_id, node_id);
+
+        if let Some(Container {
+            kind:
+                ContainerKind::Branch {
+                    children,
+                    active_child,
+                    ..
+                },
+            ..
+        }) = self.containers.get_mut(&parent_id)
+        {
+            let idx = insert_idx.min(children.len());
+            children.insert(idx, node_id);
+            *active_child = Some(node_id);
+        }
+
+        if is_agent {
+            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                ws.focus_history.retain(|&id| id != node_id);
+                ws.focus_history.push(node_id);
+            }
+        } else {
+            self.set_focus_node(Some(node_id), &mut events);
+        }
+
+        events.push(WmEvent::WindowOpened {
+            window: window_id,
+            workspace: ws_id,
+        });
+        self.apply_rules_for_window(window_id, &mut events);
+        self.relayout_workspace(ws_id, &mut events);
+        Ok((window_id, events))
+    }
+
+    /// Move `window` to `workspace_name` without switching the user's active workspace or
+    /// stealing human focus.
+    pub fn assign_window_to_workspace(
+        &mut self,
+        window: WindowId,
+        workspace_name: &str,
+        match_by_number: bool,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let Some((src_ws, parent_id, is_floating)) = self
+            .containers
+            .get(&node_id)
+            .and_then(|c| c.as_leaf().map(|m| (c.workspace, c.parent, m.floating)))
+        else {
+            return events;
+        };
+        let dst_ws = self.find_or_create_workspace(workspace_name, match_by_number);
+        let was_scratchpad = self.scratchpad.contains(&node_id);
+        if src_ws == dst_ws && !was_scratchpad {
+            return events;
+        }
+
+        self.scratchpad.retain(|&id| id != node_id);
+        if let Some(ws) = self.workspaces.get_mut(&src_ws) {
+            ws.floating.retain(|&id| id != node_id);
+            ws.focus_history.retain(|&id| id != node_id);
+        }
+        if let Some(pid) = parent_id {
+            self.detach_from_parent(pid, node_id);
+            self.collapse_empty_branches(pid);
+        }
+
+        let dst_root = self.workspaces[&dst_ws].root;
+        if let Some(node) = self.containers.get_mut(&node_id) {
+            node.workspace = dst_ws;
+            node.parent = if is_floating { None } else { Some(dst_root) };
+        }
+        if is_floating {
+            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
+                ws.floating.push(node_id);
+                ws.focus_history.retain(|&id| id != node_id);
+                ws.focus_history.push(node_id);
+            }
+        } else {
+            if let Some(Container {
+                kind:
+                    ContainerKind::Branch {
+                        children,
+                        active_child,
+                        ..
+                    },
+                ..
+            }) = self.containers.get_mut(&dst_root)
+            {
+                children.push(node_id);
+                *active_child = Some(node_id);
+            }
+            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
+                ws.focus_history.retain(|&id| id != node_id);
+                ws.focus_history.push(node_id);
+            }
+        }
+
+        // Only restore focus on the user's active workspace if the moved window WAS focused.
+        if self.focused_node == Some(node_id) {
+            self.focused_node = None;
+            self.sync_focus_to_active_workspace(&mut events);
+        }
+
+        events.push(WmEvent::WindowMoved {
+            window,
+            from_workspace: src_ws,
+            to_workspace: dst_ws,
+        });
+        if src_ws != dst_ws {
+            self.relayout_workspace(src_ws, &mut events);
+        }
+        self.relayout_workspace(dst_ws, &mut events);
+        events
     }
 
     #[must_use]
@@ -957,6 +1321,7 @@ impl WmState {
         }
         let mut events = Vec::new();
         if changed {
+            events.push(WmEvent::WindowMetadataChanged { window });
             self.apply_rules_for_window(window, &mut events);
         }
         events
@@ -1127,27 +1492,44 @@ impl WmState {
                     let prev_focus = self.focused_node;
                     let is_focus_only = matches!(inner.as_ref(), WmCommand::Nop(None));
                     if let Some(ws_id) = self.containers.get(&target_node).map(|c| c.workspace) {
+                        let is_agent = self
+                            .workspaces
+                            .get(&ws_id)
+                            .is_some_and(|w| w.kind.is_agent());
                         if is_focus_only {
-                            self.activate_workspace_by_id(ws_id, &mut events);
-                            self.set_focus_node(Some(target_node), &mut events);
+                            if is_agent {
+                                self.focus_node_in_agent_workspace(ws_id, target_node, &mut events);
+                            } else {
+                                self.activate_workspace_by_id(ws_id, &mut events);
+                                self.set_focus_node(Some(target_node), &mut events);
+                            }
                         } else {
                             self.focused_node = Some(target_node);
                             events.extend(self.apply(*inner));
-                            if self.focused_node == Some(target_node)
+                            if is_agent
                                 && prev_focus.is_some_and(|p| self.containers.contains_key(&p))
                             {
-                                // Keep target focused if inner command explicitly targeted focus.
+                                self.focused_node = prev_focus;
                             }
                         }
                     }
                 }
             }
             WmCommand::FocusWindow(win) => {
-                if let Some(&node_id) = self.window_to_node.get(&win) {
-                    if let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace) {
+                if let Some(&node_id) = self.window_to_node.get(&win)
+                    && !self.scratchpad.contains(&node_id)
+                    && let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace)
+                {
+                    if self
+                        .workspaces
+                        .get(&ws_id)
+                        .is_some_and(|w| w.kind.is_agent())
+                    {
+                        self.focus_node_in_agent_workspace(ws_id, node_id, &mut events);
+                    } else {
                         self.activate_workspace_by_id(ws_id, &mut events);
+                        self.set_focus_node(Some(node_id), &mut events);
                     }
-                    self.set_focus_node(Some(node_id), &mut events);
                 }
             }
             WmCommand::FocusDirection(dir) => self.focus_direction(dir, &mut events),
@@ -1344,6 +1726,26 @@ impl WmState {
             }
             WmCommand::AnnotateWindow { window, annotation } => {
                 events.extend(self.annotate_window(window, annotation));
+            }
+            WmCommand::CreateAgentWorkspace {
+                name,
+                owner,
+                width,
+                height,
+            } => {
+                if let Ok((_, evs)) =
+                    self.create_agent_workspace(name, owner, Size::new(width, height))
+                {
+                    events.extend(evs);
+                }
+            }
+            WmCommand::DestroyAgentWorkspace { name } => {
+                if let Ok(evs) = self.destroy_agent_workspace(&name) {
+                    events.extend(evs);
+                }
+            }
+            WmCommand::AssignWindowToWorkspace { window, workspace } => {
+                events.extend(self.assign_window_to_workspace(window, &workspace, false));
             }
         }
         events
@@ -1847,10 +2249,43 @@ impl WmState {
         self.activate_workspace_by_id(target_ws_id, events);
     }
 
+    fn focus_node_in_agent_workspace(
+        &mut self,
+        ws_id: WorkspaceId,
+        node_id: NodeId,
+        events: &mut Vec<WmEvent>,
+    ) {
+        let mut child = node_id;
+        while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
+            if let Some(Container {
+                kind: ContainerKind::Branch { active_child, .. },
+                ..
+            }) = self.containers.get_mut(&parent_id)
+            {
+                *active_child = Some(child);
+            }
+            child = parent_id;
+        }
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.focus_history.retain(|&id| id != node_id);
+            ws.focus_history.push(node_id);
+        }
+        self.relayout_workspace(ws_id, events);
+    }
+
     fn activate_workspace_by_id(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
-        let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone()) else {
+        let Some((ws_name, is_agent)) = self
+            .workspaces
+            .get(&ws_id)
+            .map(|w| (w.name.clone(), w.kind.is_agent()))
+        else {
             return;
         };
+        // Offscreen Agent Workspaces are strictly decoupled from physical outputs and never
+        // hijack the user's active output workspace or human keyboard focus.
+        if is_agent {
+            return;
+        }
         let output_id = self
             .workspaces
             .get(&ws_id)
@@ -1881,63 +2316,10 @@ impl WmState {
         match_by_number: bool,
         events: &mut Vec<WmEvent>,
     ) {
-        let Some(node_id) = self.focused_node else {
+        let Some(window) = self.focused_window() else {
             return;
         };
-        let Some((src_ws, parent_id, is_floating)) = self
-            .containers
-            .get(&node_id)
-            .and_then(|c| c.as_leaf().map(|m| (c.workspace, c.parent, m.floating)))
-        else {
-            return;
-        };
-        let dst_ws = self.find_or_create_workspace(name, match_by_number);
-        if src_ws == dst_ws {
-            return;
-        }
-
-        if let Some(ws) = self.workspaces.get_mut(&src_ws) {
-            ws.floating.retain(|&id| id != node_id);
-            ws.focus_history.retain(|&id| id != node_id);
-        }
-        if let Some(pid) = parent_id {
-            self.detach_from_parent(pid, node_id);
-            self.collapse_empty_branches(pid);
-        }
-
-        let dst_root = self.workspaces[&dst_ws].root;
-        if let Some(node) = self.containers.get_mut(&node_id) {
-            node.workspace = dst_ws;
-            node.parent = if is_floating { None } else { Some(dst_root) };
-        }
-        if is_floating {
-            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
-                ws.floating.push(node_id);
-                ws.focus_history.push(node_id);
-            }
-        } else {
-            if let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        children,
-                        active_child,
-                        ..
-                    },
-                ..
-            }) = self.containers.get_mut(&dst_root)
-            {
-                children.push(node_id);
-                *active_child = Some(node_id);
-            }
-            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
-                ws.focus_history.push(node_id);
-            }
-        }
-
-        self.focused_node = None;
-        self.sync_focus_to_active_workspace(events);
-        self.relayout_workspace(src_ws, events);
-        self.relayout_workspace(dst_ws, events);
+        events.extend(self.assign_window_to_workspace(window, name, match_by_number));
     }
 
     fn move_focused_to_scratchpad(&mut self, events: &mut Vec<WmEvent>) {
@@ -2023,12 +2405,17 @@ impl WmState {
 
     #[must_use]
     pub fn workspace_area(&self, ws_id: WorkspaceId) -> Rect {
-        let raw = self
-            .workspaces
-            .get(&ws_id)
-            .and_then(|ws| ws.output)
-            .and_then(|oid| self.outputs.get(&oid))
-            .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area);
+        let raw = match self.workspaces.get(&ws_id) {
+            Some(Workspace {
+                kind: WorkspaceKind::Agent { logical_size, .. },
+                ..
+            }) => Rect::new(0.0, 0.0, logical_size.w.max(64.0), logical_size.h.max(64.0)),
+            Some(ws) => ws
+                .output
+                .and_then(|oid| self.outputs.get(&oid))
+                .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area),
+            None => Rect::new(0.0, 0.0, 1280.0, 720.0),
+        };
         if self.outer_gap > 0.0 {
             raw.inset(self.outer_gap)
         } else {
@@ -2041,10 +2428,15 @@ impl WmState {
             return;
         };
         let area = self.workspace_area(ws_id);
-        let full_output_rect = ws
-            .output
-            .and_then(|oid| self.outputs.get(&oid))
-            .map_or(area, |o| o.rect);
+        let full_output_rect = match &ws.kind {
+            WorkspaceKind::Agent { logical_size, .. } => {
+                Rect::new(0.0, 0.0, logical_size.w.max(64.0), logical_size.h.max(64.0))
+            }
+            WorkspaceKind::User => ws
+                .output
+                .and_then(|oid| self.outputs.get(&oid))
+                .map_or(area, |o| o.rect),
+        };
 
         let before: BTreeMap<WindowId, Rect> = self
             .containers
@@ -2093,6 +2485,12 @@ impl WmState {
         let mut reachable = BTreeSet::new();
 
         for (ws_id, ws) in &self.workspaces {
+            if ws.kind.is_agent() && ws.output.is_some() {
+                return Err(format!(
+                    "agent workspace {ws_id} (`{}`) must not be bound to a physical output",
+                    ws.name
+                ));
+            }
             let Some(root) = self.containers.get(&ws.root) else {
                 return Err(format!("workspace {ws_id} missing root {}", ws.root));
             };
@@ -2668,6 +3066,160 @@ mod tests {
                 if let Err(err) = wm.check_invariants() {
                     prop_assert!(false, "invariant broken at step {i}: {err}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_workspace_lifecycle_layout_and_non_disruptive_assignment() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let (user_win, _) = wm.open_window("Editor", "nvim");
+        let user_ws = wm.active_workspace_id().unwrap();
+        assert_eq!(wm.focused_window(), Some(user_win));
+
+        // Create a sandboxed offscreen agent workspace with its own 800x600 logical geometry.
+        let (agent_ws, evs) = wm
+            .create_agent_workspace("agent-1", "claude", Size::new(800.0, 600.0))
+            .expect("create agent workspace");
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, WmEvent::WorkspaceCreated { is_agent: true, .. }))
+        );
+        assert!(wm.workspaces[&agent_ws].output.is_none());
+        assert_eq!(wm.workspaces[&agent_ws].kind.owner(), Some("claude"));
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+
+        // Cannot overwrite an existing user workspace with an agent workspace.
+        assert!(
+            wm.create_agent_workspace("1", "claude", Size::new(800.0, 600.0))
+                .is_err()
+        );
+
+        // Open two windows directly on the agent workspace -> tiled at 400x600 each, independent
+        // of the 1920x1080 physical output, and NEVER stealing human focus or active workspace!
+        let (a1, _) = wm
+            .open_window_on_workspace(agent_ws, "agent-term", "foot")
+            .expect("open a1");
+        let (a2, _) = wm
+            .open_window_on_workspace(agent_ws, "agent-browser", "firefox")
+            .expect("open a2");
+        assert!(wm.check_invariants().is_ok());
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+        assert!(!wm.is_window_visible(a1));
+        assert!(!wm.is_window_visible(a2));
+        assert!(wm.is_window_visible(user_win));
+
+        assert!(
+            wm.window_rect(a1)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 0.0, 400.0, 600.0), 0.5)
+        );
+        assert!(
+            wm.window_rect(a2)
+                .unwrap()
+                .approx_eq(Rect::new(400.0, 0.0, 400.0, 600.0), 0.5)
+        );
+
+        // Focusing a window inside the agent workspace updates agent ws focus_history without
+        // disturbing user focus or active workspace.
+        let _ = wm.apply(WmCommand::FocusWindow(a1));
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+        let agent_focus_node = *wm.workspaces[&agent_ws].focus_history.last().unwrap();
+        assert_eq!(
+            wm.containers[&agent_focus_node].as_leaf().unwrap().window,
+            a1
+        );
+
+        // Assign a newly opened window non-disruptively to the agent workspace.
+        let (extra, _) = wm.open_window("extra", "term");
+        assert_eq!(wm.focused_window(), Some(extra));
+        let move_evs = wm.assign_window_to_workspace(extra, "agent-1", false);
+        assert!(
+            move_evs
+                .iter()
+                .any(|e| matches!(e, WmEvent::WindowMoved { window, .. } if *window == extra))
+        );
+        assert_eq!(wm.window_workspace(extra), Some(agent_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert!(wm.check_invariants().is_ok());
+
+        // Destroying the agent workspace parks remaining windows safely in scratchpad, preserves
+        // all invariants, and never disturbs user focus.
+        let destroy_evs = wm
+            .destroy_agent_workspace("agent-1")
+            .expect("destroy agent workspace");
+        assert!(
+            destroy_evs.iter().any(
+                |e| matches!(e, WmEvent::WorkspaceDestroyed { name, .. } if name == "agent-1")
+            )
+        );
+        assert!(wm.find_workspace_by_name("agent-1").is_none());
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+        assert!(wm.check_invariants().is_ok());
+    }
+
+    proptest! {
+        #[test]
+        fn agent_workspace_operations_preserve_invariants_and_user_focus(
+            ops in prop::collection::vec(0u8..6, 1..40)
+        ) {
+            let mut wm = WmState::new();
+            wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+            let (user_win, _) = wm.open_window("user-main", "nvim");
+            let user_ws = wm.active_workspace_id().unwrap();
+            let mut agent_wins: Vec<WindowId> = Vec::new();
+
+            for (i, op) in ops.into_iter().enumerate() {
+                match op {
+                    0 => {
+                        let name = format!("agent-{}", i % 3);
+                        let _ = wm.create_agent_workspace(
+                            name,
+                            "bot",
+                            Size::new(640.0 + ((i % 4) as f32) * 160.0, 480.0),
+                        );
+                    }
+                    1 => {
+                        let name = format!("agent-{}", i % 3);
+                        if let Some(ws_id) = wm.find_workspace_by_name(&name)
+                            && let Ok((w, _)) = wm.open_window_on_workspace(ws_id, format!("a-{i}"), "agent")
+                        {
+                            agent_wins.push(w);
+                        }
+                    }
+                    2 => {
+                        if let Some(&w) = agent_wins.get(i % agent_wins.len().max(1)) {
+                            let target = format!("agent-{}", (i + 1) % 3);
+                            if wm.find_workspace_by_name(&target).is_some() {
+                                let _ = wm.assign_window_to_workspace(w, &target, false);
+                            }
+                        }
+                    }
+                    3 => {
+                        if let Some(&w) = agent_wins.get(i % agent_wins.len().max(1)) {
+                            let _ = wm.apply(WmCommand::FocusWindow(w));
+                        }
+                    }
+                    4 => {
+                        let name = format!("agent-{}", i % 3);
+                        let _ = wm.destroy_agent_workspace(&name);
+                    }
+                    _ => {
+                        if let Some(w) = agent_wins.pop() {
+                            let _ = wm.close_window(w);
+                        }
+                    }
+                }
+                prop_assert!(wm.check_invariants().is_ok());
+                // User's active workspace and focused window must NEVER be hijacked by agent ops.
+                prop_assert_eq!(wm.active_workspace_id(), Some(user_ws));
+                prop_assert_eq!(wm.focused_window(), Some(user_win));
             }
         }
     }

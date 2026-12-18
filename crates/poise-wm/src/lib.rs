@@ -31,5 +31,5 @@ pub use state::{WmEvent, WmState};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
-    Workspace,
+    Workspace, WorkspaceKind,
 };

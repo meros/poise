@@ -38,8 +38,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ## Active Cycle: `v0.3` — AI-Native Wayland Compositor
 
-### `v0.3` M1 — AI-Native Control Plane, MCP Server, Transactional Undo & Per-Window Capture
-- **Status:** Completed (`feat/v0.3-ai-native-m1`)
+### `v0.3` M1 — AI-Native Control Plane, MCP Server, Transactional Undo & Per-Window Capture (`main` `9f5e4fa`)
+- **Status:** Shipped
 - **Scope:**
   - Bounded transactional `WmHistory` undo/redo checkpoint journal (`apply_transaction`, `undo`, `redo`) and side-effect-free `dry_run_transaction` returning structured `LayoutDiff` in `poise-wm`.
   - Typed per-window `AgentAnnotation` metadata (`badge`, `status`, `owner`, custom `tags`) on `WindowMeta` plus `poise_undo` / `poise_redo` commands.
@@ -53,15 +53,19 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - `poisectl ai {snapshot, capture, undo, redo, recipe}` and `poisectl mcp` CLI subcommands.
   - End-to-end Tier 3 integration tests verifying off-workspace capture, dry-run diff accuracy, atomic undo/redo restoration, and MCP stdio protocol round-trips.
 
-### `v0.3` M2 — Reactive Event Stream, Watch Triggers & Live Agent Subscriptions
-- **Status:** Queued (Next)
+### `v0.3` M2 — Reactive Event Stream, Watch Triggers, Sandboxed Agent Workspaces & Zero-Copy Agent Peek
+- **Status:** Completed (`feat/v0.3-ai-native-m2`)
 - **Scope:**
-  - Streaming JSON-RPC event subscriptions over `POISE_AI_SOCK` (window open/close/title/focus, workspace switches, layout diffs, annotation updates, layer surface changes).
-  - Declarative wait/trigger predicates (`wait_for_window`, `wait_for_focus`, `wait_for_idle`) so agents avoid polling loops.
-  - MCP resource subscriptions and live change notifications.
+  - Persistent streaming JSON-RPC 2.0 event subscriptions (`ai.subscribe` / `ai.unsubscribe`) pushing `method: "poise.event"` notifications over `POISE_AI_SOCK` across `window`, `workspace`, `focus`, `layout`, `annotation`, `layer`, and `mode` topics with zero polling.
+  - Declarative server-side wait/trigger RPCs (`ai.wait_for_event`, `ai.wait_for_window`) with filter predicates (`app_id`, `title_contains`, `workspace`, `annotation_status`, `event_kind`), `include_existing`, and bounded `timeout_ms`.
+  - First-class `WorkspaceKind::User` vs `WorkspaceKind::Agent { owner, logical_size }` offscreen workspaces in `poise-wm`, decoupled from physical outputs with independent layout geometry and non-disruptive window assignment/focus.
+  - `AgentCapabilities::allowed_workspaces` workspace sandbox scoping enforced across all mutating RPCs.
+  - Non-destructive zero-copy `AgentPeek` scene overrides (`pip` card & `split` right-edge mirror) rendering `CloneNode` tiles of offscreen Agent Workspace windows onto the user's active output with Oklch framing & squircle clips without mutating `poise-wm` or stealing focus.
+  - MCP `resources/subscribe`, `resources/unsubscribe`, resource update notifications, and 4 new tools (`poise_wait_for_window`, `poise_create_agent_workspace`, `poise_destroy_agent_workspace`, `poise_peek_workspace` — 16 tools total).
+  - `poisectl ai {watch, wait-window, workspace create/destroy, peek}` CLI subcommands + Tier 3 E2E integration tests.
 
 ### `v0.3` M3 — Visual Agent Feedback, Oklch Halos & Non-Destructive Ghost Previews
-- **Status:** Planned
+- **Status:** Queued (Next)
 - **Scope:**
   - Render `WindowMeta::annotations` as subtle Oklch focus/status halos and Liquid Glass badges in `poise-scene` + `poise-render`.
   - Non-destructive `DryRunPreviewMode` in `CompositionModeStack` projecting a `LayoutDiff` ghost overlay before an agent commits a rearrangement.
@@ -81,5 +85,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 | Milestone | Branch | Status |
 | --- | --- | --- |
 | `v0.2` Unified Daily Driver | `main` (`37db949`) | Shipped |
-| `v0.3` M1 AI-Native Control Plane | `feat/v0.3-ai-native-m1` | Completed (landing into `main`) |
-| `v0.3` M2 Reactive Event Stream | *(queued)* | Next up once M1 lands |
+| `v0.3` M1 AI-Native Control Plane | `main` (`9f5e4fa`) | Shipped |
+| `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `feat/v0.3-ai-native-m2` | Completed (landing into `main`) |
+| `v0.3` M3 Visual Agent Halos & Ghost Previews | *(queued)* | Next up once M2 lands |

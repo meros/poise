@@ -1,17 +1,20 @@
 //! Non-blocking `POISE_AI_SOCK` newline-delimited JSON-RPC 2.0 server and live `PoiseState` adapter.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use poise_ai::{
-    AgentCapabilities, AiBackendError, AiControlBackend, HistoryStepResult, ModeToggleResult,
-    RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, TransactionResult,
-    WindowCaptureResult, base64, build_semantic_snapshot, dispatch_rpc_line,
+    AgentCapabilities, AiBackendError, AiControlBackend, AiEvent, EventFilter, EventTopic,
+    HistoryStepResult, JsonRpcResponse, ModeToggleResult, PeekWorkspaceResult, RuntimeDesktopInfo,
+    SemanticDesktopSnapshot, SemanticLayerSurface, SessionRpcOutcome, TransactionResult,
+    WaitResult, WindowCaptureResult, base64, build_semantic_snapshot, dispatch_session_rpc_line,
 };
+use poise_input::AgentPeekStyle;
 use poise_wm::{LayerAnchor, LayerExclusiveZone, WindowId, WmCommand, WmState};
+use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use crate::state::PoiseState;
@@ -28,11 +31,22 @@ pub fn default_ai_socket_for_ipc(ipc_socket: &Path) -> PathBuf {
     parent.join(format!("{stem}.ai.sock"))
 }
 
-/// Persistent connected `POISE_AI_SOCK` peer with its own capability mask and line read buffer.
+/// Pending server-side wait trigger armed by `ai.wait_for_event` or `ai.wait_for_window`.
+pub struct PendingWait {
+    pub id: Value,
+    pub is_window_wait: bool,
+    pub filter: EventFilter,
+    pub deadline: Instant,
+}
+
+/// Persistent connected `POISE_AI_SOCK` peer with its own capability mask, subscriptions,
+/// pending wait triggers, and line read buffer.
 pub struct AiIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
     pub capabilities: AgentCapabilities,
+    pub subscriptions: BTreeSet<EventTopic>,
+    pub pending_waits: Vec<PendingWait>,
 }
 
 impl AiIpcClient {
@@ -42,6 +56,8 @@ impl AiIpcClient {
             stream,
             buf: Vec::new(),
             capabilities: AgentCapabilities::full(),
+            subscriptions: BTreeSet::new(),
+            pending_waits: Vec::new(),
         }
     }
 
@@ -149,6 +165,125 @@ impl AiIpcServer {
     pub fn return_client(&mut self, client: AiIpcClient) {
         self.clients.push(client);
     }
+
+    /// Push live `AiEvent`s to all subscribed clients and unblock matching wait triggers.
+    pub fn broadcast_events(&mut self, events: &[AiEvent], state: &mut PoiseState) {
+        if events.is_empty() || self.clients.is_empty() {
+            return;
+        }
+        let mut cached_snapshot: Option<SemanticDesktopSnapshot> = None;
+        let mut alive_clients = Vec::with_capacity(self.clients.len());
+
+        for mut client in std::mem::take(&mut self.clients) {
+            let mut keep_alive = true;
+
+            for ev in events {
+                // 1. Push structured JSON-RPC 2.0 notification to subscribed topics.
+                if client.subscriptions.contains(&ev.topic) {
+                    let notif = ev.to_notification();
+                    if let Ok(encoded) = serde_json::to_string(&notif)
+                        && let Err(err) = client.write_line(&encoded)
+                    {
+                        debug!("ai ipc notification write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                }
+
+                // 2. Evaluate any armed server-side wait triggers.
+                if !client.pending_waits.is_empty() {
+                    let mut remaining = Vec::with_capacity(client.pending_waits.len());
+                    for wait in std::mem::take(&mut client.pending_waits) {
+                        let matched = if wait.is_window_wait {
+                            wait.filter.matches_window_wait_event(ev)
+                        } else {
+                            wait.filter.matches_event(ev)
+                        };
+                        if matched {
+                            let window = ev.window_id.and_then(|wid| {
+                                let snap = cached_snapshot.get_or_insert_with(|| {
+                                    let mut adapter = PoiseAiAdapter::new(state);
+                                    adapter.snapshot()
+                                });
+                                snap.windows.iter().find(|w| w.id == wid).cloned()
+                            });
+                            let resp = JsonRpcResponse::ok(
+                                wait.id,
+                                json!(WaitResult {
+                                    matched: true,
+                                    timed_out: false,
+                                    from_existing: false,
+                                    event: Some(ev.clone()),
+                                    window,
+                                }),
+                            );
+                            if let Ok(encoded) = serde_json::to_string(&resp)
+                                && let Err(err) = client.write_line(&encoded)
+                            {
+                                debug!("ai ipc wait resolution write failed: {err}");
+                                keep_alive = false;
+                                break;
+                            }
+                        } else {
+                            remaining.push(wait);
+                        }
+                    }
+                    client.pending_waits = remaining;
+                    if !keep_alive {
+                        break;
+                    }
+                }
+            }
+
+            if keep_alive {
+                alive_clients.push(client);
+            }
+        }
+        self.clients = alive_clients;
+    }
+
+    /// Resolve any server-side wait triggers whose deadline has expired.
+    pub fn expire_waits(&mut self) {
+        if self.clients.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut alive_clients = Vec::with_capacity(self.clients.len());
+        for mut client in std::mem::take(&mut self.clients) {
+            let mut keep_alive = true;
+            if !client.pending_waits.is_empty() {
+                let mut remaining = Vec::with_capacity(client.pending_waits.len());
+                for wait in std::mem::take(&mut client.pending_waits) {
+                    if now >= wait.deadline {
+                        let resp = JsonRpcResponse::ok(
+                            wait.id,
+                            json!(WaitResult {
+                                matched: false,
+                                timed_out: true,
+                                from_existing: false,
+                                event: None,
+                                window: None,
+                            }),
+                        );
+                        if let Ok(encoded) = serde_json::to_string(&resp)
+                            && let Err(err) = client.write_line(&encoded)
+                        {
+                            debug!("ai ipc wait timeout write failed: {err}");
+                            keep_alive = false;
+                            break;
+                        }
+                    } else {
+                        remaining.push(wait);
+                    }
+                }
+                client.pending_waits = remaining;
+            }
+            if keep_alive {
+                alive_clients.push(client);
+            }
+        }
+        self.clients = alive_clients;
+    }
 }
 
 impl Drop for AiIpcServer {
@@ -241,6 +376,16 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             layer_surfaces,
             composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             pip_window: self.state.mode_stack.clone_preview_window(),
+            peek_workspace: self
+                .state
+                .mode_stack
+                .peek_workspace()
+                .map(ToOwned::to_owned),
+            peek_style: self
+                .state
+                .mode_stack
+                .peek_style()
+                .map(|s| s.as_str().to_string()),
             session_locked: self.state.is_session_locked(),
         };
         build_semantic_snapshot(&self.state.wm, &runtime)
@@ -350,7 +495,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             None => self.state.mode_stack.toggle_overview(),
         }
         self.state.sync_scene(0.0);
-        ModeToggleResult {
+        let res = ModeToggleResult {
             composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             overview_active: self.state.mode_stack.is_overview_active(),
             pip_window: self
@@ -358,7 +503,18 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 .mode_stack
                 .clone_preview_window()
                 .map(WindowId::raw),
-        }
+        };
+        self.state.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "composition_mode": res.composition_mode,
+                "overview_active": res.overview_active,
+                "pip_window": res.pip_window,
+                "peek_workspace": self.state.mode_stack.peek_workspace(),
+            }),
+        );
+        res
     }
 
     fn toggle_pip(
@@ -382,7 +538,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             self.state.mode_stack.toggle_clone_preview(focused);
         }
         self.state.sync_scene(0.0);
-        Ok(ModeToggleResult {
+        let res = ModeToggleResult {
             composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             overview_active: self.state.mode_stack.is_overview_active(),
             pip_window: self
@@ -390,25 +546,157 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 .mode_stack
                 .clone_preview_window()
                 .map(WindowId::raw),
-        })
+        };
+        self.state.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "composition_mode": res.composition_mode,
+                "overview_active": res.overview_active,
+                "pip_window": res.pip_window,
+                "peek_workspace": self.state.mode_stack.peek_workspace(),
+            }),
+        );
+        Ok(res)
+    }
+
+    fn peek_workspace(
+        &mut self,
+        workspace: Option<String>,
+        style: Option<String>,
+    ) -> Result<PeekWorkspaceResult, AiBackendError> {
+        let parsed_style = match style.as_deref() {
+            None => AgentPeekStyle::Pip,
+            Some(raw) => AgentPeekStyle::parse(raw).ok_or_else(|| {
+                AiBackendError::InvalidParams(format!(
+                    "invalid peek style `{raw}` (expected `pip` or `split`)"
+                ))
+            })?,
+        };
+        match workspace {
+            Some(ws_name) => {
+                if self.state.wm.find_workspace_by_name(&ws_name).is_none() {
+                    return Err(AiBackendError::NotFound(format!(
+                        "workspace `{ws_name}` not found"
+                    )));
+                }
+                self.state
+                    .mode_stack
+                    .set_agent_peek(Some(ws_name.clone()), parsed_style);
+                self.state.sync_scene(0.0);
+                let res = PeekWorkspaceResult {
+                    workspace: Some(ws_name),
+                    style: Some(parsed_style.as_str().to_string()),
+                    active: true,
+                    composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+                };
+                self.state.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": res.composition_mode,
+                        "peek_workspace": res.workspace,
+                        "peek_style": res.style,
+                        "peek_active": true,
+                    }),
+                );
+                Ok(res)
+            }
+            None => {
+                self.state.mode_stack.clear_agent_peek();
+                self.state.sync_scene(0.0);
+                let res = PeekWorkspaceResult {
+                    workspace: None,
+                    style: None,
+                    active: false,
+                    composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+                };
+                self.state.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": res.composition_mode,
+                        "peek_workspace": Value::Null,
+                        "peek_active": false,
+                    }),
+                );
+                Ok(res)
+            }
+        }
     }
 }
 
-/// Drain and dispatch all ready JSON-RPC 2.0 requests on `POISE_AI_SOCK`.
+fn write_rpc_response(client: &mut AiIpcClient, resp: &JsonRpcResponse) -> bool {
+    let encoded = serde_json::to_string(resp).unwrap_or_else(|_| {
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"serialization error"}}"#
+            .to_string()
+    });
+    if let Err(err) = client.write_line(&encoded) {
+        debug!("ai ipc reply write failed: {err}");
+        return false;
+    }
+    true
+}
+
+/// Drain and dispatch all ready JSON-RPC 2.0 requests on `POISE_AI_SOCK`, broadcast live
+/// `AiEvent` notifications to subscribers, and resolve/expire server-side wait triggers.
 pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
+    // 1. Flush events generated prior to this poll (Wayland client commits, Sway IPC) to existing
+    //    subscribers and armed waiters before processing new subscriptions.
+    if !state.queued_ai_events.is_empty() {
+        let pre_events = std::mem::take(&mut state.queued_ai_events);
+        ai_server.broadcast_events(&pre_events, state);
+    }
+
+    // 2. Dispatch newly arrived JSON-RPC 2.0 requests.
     for (mut client, lines) in ai_server.drain_requests() {
         let mut keep_alive = true;
         for line in lines {
-            let mut adapter = PoiseAiAdapter::new(state);
-            if let Some(resp) = dispatch_rpc_line(&line, &mut client.capabilities, &mut adapter) {
-                let encoded = serde_json::to_string(&resp).unwrap_or_else(|_| {
-                    r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"serialization error"}}"#
-                        .to_string()
-                });
-                if let Err(err) = client.write_line(&encoded) {
-                    debug!("ai ipc reply write failed: {err}");
-                    keep_alive = false;
-                    break;
+            let outcome = {
+                let mut adapter = PoiseAiAdapter::new(state);
+                dispatch_session_rpc_line(&line, &mut client.capabilities, &mut adapter)
+            };
+            match outcome {
+                SessionRpcOutcome::NoReply => {}
+                SessionRpcOutcome::Reply(resp) => {
+                    if !write_rpc_response(&mut client, &resp) {
+                        keep_alive = false;
+                        break;
+                    }
+                }
+                SessionRpcOutcome::Subscribed { topics, reply } => {
+                    client.subscriptions = topics;
+                    if !write_rpc_response(&mut client, &reply) {
+                        keep_alive = false;
+                        break;
+                    }
+                }
+                SessionRpcOutcome::Unsubscribed { topics, reply } => {
+                    match topics {
+                        None => client.subscriptions.clear(),
+                        Some(remove) => {
+                            for t in remove {
+                                client.subscriptions.remove(&t);
+                            }
+                        }
+                    }
+                    if !write_rpc_response(&mut client, &reply) {
+                        keep_alive = false;
+                        break;
+                    }
+                }
+                SessionRpcOutcome::ArmWait {
+                    id,
+                    is_window_wait,
+                    filter,
+                    timeout_ms,
+                } => {
+                    client.pending_waits.push(PendingWait {
+                        id,
+                        is_window_wait,
+                        filter,
+                        deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                    });
                 }
             }
         }
@@ -416,4 +704,13 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
             ai_server.return_client(client);
         }
     }
+
+    // 3. Flush events generated by AI RPC mutations themselves (annotations, workspace ops, peek).
+    if !state.queued_ai_events.is_empty() {
+        let post_events = std::mem::take(&mut state.queued_ai_events);
+        ai_server.broadcast_events(&post_events, state);
+    }
+
+    // 4. Expire any server-side wait triggers that passed their timeout deadline.
+    ai_server.expire_waits();
 }

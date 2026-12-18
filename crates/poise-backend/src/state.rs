@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use calloop::LoopHandle;
+use poise_ai::{AiEvent, EventTopic, translate_wm_event};
 use poise_config::PoiseConfig;
 use poise_input::{
     CompositionModeStack, InputAction, InputEvent, Keymap, ModeOutcome, Modifiers, PointerButton,
@@ -333,6 +334,9 @@ pub struct PoiseState {
     /// per-window visual capture (`poise.capture_window`).
     pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
     pub queued_ipc_events: Vec<WmEvent>,
+    /// Live AI-plane event stream queued for `POISE_AI_SOCK` subscribers and wait triggers.
+    pub queued_ai_events: Vec<AiEvent>,
+    next_ai_event_seq: u64,
     pub pending_screenshot_path: Option<PathBuf>,
 }
 
@@ -526,6 +530,8 @@ impl PoiseState {
             gles_textures: HashMap::new(),
             cpu_buffer_snapshots: HashMap::new(),
             queued_ipc_events: Vec::new(),
+            queued_ai_events: Vec::new(),
+            next_ai_event_seq: 1,
             pending_screenshot_path: None,
         }
     }
@@ -1248,9 +1254,39 @@ impl PoiseState {
         }
     }
 
+    /// Emit a structured runtime [`AiEvent`] onto the live `POISE_AI_SOCK` notification queue.
+    pub fn push_ai_event(
+        &mut self,
+        topic: EventTopic,
+        kind: impl Into<String>,
+        payload: serde_json::Value,
+    ) {
+        let seq = self.next_ai_event_seq;
+        self.next_ai_event_seq += 1;
+        let timestamp_ms = self.now_ms();
+        self.queued_ai_events.push(AiEvent {
+            seq,
+            timestamp_ms,
+            topic,
+            kind: kind.into(),
+            window_id: None,
+            app_id: None,
+            title: None,
+            workspace: None,
+            annotation_status: None,
+            payload,
+        });
+    }
+
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
+        let now_ms = self.now_ms();
         for ev in &events {
+            if let Some(ai_ev) =
+                translate_wm_event(ev, &self.wm, &mut self.next_ai_event_seq, now_ms)
+            {
+                self.queued_ai_events.push(ai_ev);
+            }
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
                     if let Some(sid) = self.reconciler.surface_for_window(*window) {
@@ -1268,6 +1304,16 @@ impl PoiseState {
                         toplevel.send_close();
                     } else {
                         let closed = self.wm.close_window(*window);
+                        for c_ev in &closed {
+                            if let Some(ai_ev) = translate_wm_event(
+                                c_ev,
+                                &self.wm,
+                                &mut self.next_ai_event_seq,
+                                now_ms,
+                            ) {
+                                self.queued_ai_events.push(ai_ev);
+                            }
+                        }
                         self.queued_ipc_events.extend(closed);
                     }
                 }
@@ -1276,6 +1322,11 @@ impl PoiseState {
                 }
                 WmEvent::OverviewToggled => {
                     self.mode_stack.toggle_overview();
+                }
+                WmEvent::WorkspaceDestroyed { name, .. } => {
+                    if self.mode_stack.peek_workspace() == Some(name.as_str()) {
+                        self.mode_stack.clear_agent_peek();
+                    }
                 }
                 WmEvent::ReloadRequested => {
                     self.reload_config();
@@ -1469,11 +1520,31 @@ impl PoiseState {
             InputAction::ToggleOverview => {
                 self.mode_stack.toggle_overview();
                 self.sync_scene(0.0);
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "overview_active": self.mode_stack.is_overview_active(),
+                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
+                        "peek_workspace": self.mode_stack.peek_workspace(),
+                    }),
+                );
             }
             InputAction::ToggleClonePreview => {
                 let focused = self.wm.focused_window();
                 self.mode_stack.toggle_clone_preview(focused);
                 self.sync_scene(0.0);
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "overview_active": self.mode_stack.is_overview_active(),
+                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
+                        "peek_workspace": self.mode_stack.peek_workspace(),
+                    }),
+                );
             }
             InputAction::SwitchVt(vt) => {
                 info!(vt, "VT switch requested");
@@ -2905,6 +2976,7 @@ impl PoiseLayerShellHandler for PoiseState {
         let id = self.next_layer_id;
         self.next_layer_id += 1;
 
+        let layer_ns = namespace.clone();
         self.layer_surfaces.insert(
             wl_surface.id(),
             TrackedLayerSurface {
@@ -2920,6 +2992,15 @@ impl PoiseLayerShellHandler for PoiseState {
                 mapped: false,
             },
         );
+        self.push_ai_event(
+            EventTopic::Layer,
+            "layer.opened",
+            json!({
+                "id": id,
+                "namespace": layer_ns,
+                "layer": format!("{layer:?}").to_ascii_lowercase(),
+            }),
+        );
         self.sync_scene(0.0);
     }
 
@@ -2929,6 +3010,14 @@ impl PoiseLayerShellHandler for PoiseState {
             self.focused_layer_surface = None;
         }
         if let Some(entry) = self.layer_surfaces.remove(&key) {
+            self.push_ai_event(
+                EventTopic::Layer,
+                "layer.closed",
+                json!({
+                    "id": entry.id,
+                    "namespace": entry.namespace,
+                }),
+            );
             self.scene.remove_node(entry.scene_node);
             self.surface_id_to_wl.remove(&entry.surface_id);
             if let Some(buf_id) = self.surface_latest_buffer.remove(&entry.surface_id) {

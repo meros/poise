@@ -1,9 +1,47 @@
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler};
 use poise_wm::{WindowId, WmCommand, WmState};
+use serde::{Deserialize, Serialize};
 
 use crate::hit_test::{HitResult, hit_test};
 use crate::keymap::{InputAction, Keymap, Modifiers};
+
+/// Presentation layout for non-destructive zero-copy Agent Peek overlays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentPeekStyle {
+    /// Floating Picture-in-Picture mirror card in the upper-right corner.
+    #[default]
+    Pip,
+    /// Right-edge vertical split mirror panel.
+    Split,
+}
+
+impl AgentPeekStyle {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pip => "pip",
+            Self::Split => "split",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pip" | "card" | "floating" => Some(Self::Pip),
+            "split" | "side" | "right" => Some(Self::Split),
+            _ => None,
+        }
+    }
+}
+
+/// Active non-destructive Agent Peek override configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPeekState {
+    pub workspace: String,
+    pub style: AgentPeekStyle,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
@@ -66,10 +104,141 @@ pub trait CompositionMode {
     ) -> Vec<SceneOverride>;
 }
 
-/// Base mode: normal tiling/floating interaction.
+/// Base mode: normal tiling/floating interaction with optional zero-copy PiP and Agent Peek.
 #[derive(Debug, Default)]
 pub struct NormalMode {
     pub clone_preview_window: Option<WindowId>,
+    pub agent_peek: Option<AgentPeekState>,
+}
+
+impl NormalMode {
+    fn is_peek_window(&self, wm: &WmState, win: WindowId) -> bool {
+        let Some(peek) = &self.agent_peek else {
+            return false;
+        };
+        let Some(ws_id) = wm.window_workspace(win) else {
+            return false;
+        };
+        wm.workspaces
+            .get(&ws_id)
+            .is_some_and(|ws| ws.name == peek.workspace)
+    }
+
+    fn agent_peek_overrides(
+        peek: &AgentPeekState,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        let Some(ws_id) = wm.find_workspace_by_name(&peek.workspace) else {
+            return Vec::new();
+        };
+
+        let frame_rect = match peek.style {
+            AgentPeekStyle::Pip => {
+                let w = (output_rect.w * 0.34).clamp(240.0, 520.0);
+                let h = (output_rect.h * 0.34).clamp(150.0, 320.0);
+                Rect::new(output_rect.right() - w - 20.0, output_rect.y + 20.0, w, h)
+            }
+            AgentPeekStyle::Split => {
+                let w = (output_rect.w * 0.38).clamp(280.0, (output_rect.w * 0.5).max(280.0));
+                let h = (output_rect.h - 24.0).max(120.0);
+                Rect::new(output_rect.right() - w - 12.0, output_rect.y + 12.0, w, h)
+            }
+        };
+
+        let accent = Oklch::new(0.76, 0.16, 175.0, 1.0).to_linear_rgba();
+        let backdrop = Oklch::new(0.14, 0.02, 225.0, 0.94).to_linear_rgba();
+        let tile_frame = Oklch::new(0.62, 0.10, 175.0, 0.88).to_linear_rgba();
+
+        let mut overrides = vec![
+            SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 30_000),
+                kind: SceneNodeKind::SolidRect { color: accent },
+                local_rect: frame_rect.expand(2.5),
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::smooth(14.0)),
+                z_index: 860,
+            },
+            SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 30_001),
+                kind: SceneNodeKind::SolidRect { color: backdrop },
+                local_rect: frame_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.94,
+                clip: Some(Squircle::smooth(12.0)),
+                z_index: 861,
+            },
+        ];
+
+        let mut ws_windows: Vec<(WindowId, Rect)> = wm
+            .window_to_node
+            .iter()
+            .filter_map(|(&win, &nid)| {
+                let c = wm.containers.get(&nid)?;
+                if c.workspace != ws_id || wm.scratchpad.contains(&nid) {
+                    return None;
+                }
+                Some((win, c.rect))
+            })
+            .collect();
+        ws_windows.sort_by_key(|(w, _)| w.raw());
+
+        if ws_windows.is_empty() {
+            return overrides;
+        }
+
+        let inner = frame_rect.inset(8.0);
+        let src_area = wm.workspace_area(ws_id);
+        let src_w = src_area.w.max(1.0);
+        let src_h = src_area.h.max(1.0);
+        let scale_x = inner.w / src_w;
+        let scale_y = inner.h / src_h;
+        let count = ws_windows.len();
+
+        for (i, (win, win_rect)) in ws_windows.into_iter().enumerate() {
+            let Some(surface) = reconciler.surface_for_window(win) else {
+                continue;
+            };
+            let tile_rect = if !win_rect.is_empty() {
+                let rx = inner.x + (win_rect.x - src_area.x) * scale_x;
+                let ry = inner.y + (win_rect.y - src_area.y) * scale_y;
+                let rw = (win_rect.w * scale_x).max(24.0);
+                let rh = (win_rect.h * scale_y).max(24.0);
+                Rect::new(rx, ry, rw, rh).inset(2.0)
+            } else {
+                let cell_w = inner.w / (count as f32);
+                Rect::new(inner.x + (i as f32) * cell_w, inner.y, cell_w, inner.h).inset(2.0)
+            };
+
+            let base_id = u64::MAX - 30_100 - (i as u64) * 2;
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id),
+                kind: SceneNodeKind::SolidRect { color: tile_frame },
+                local_rect: tile_rect.expand(1.5),
+                transform: Mat4::IDENTITY,
+                opacity: 0.92,
+                clip: Some(Squircle::smooth(8.0)),
+                z_index: 862,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id + 1),
+                kind: SceneNodeKind::CloneNode {
+                    source: surface,
+                    window: Some(win),
+                    prefer_mipmapped: true,
+                },
+                local_rect: tile_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(6.0)),
+                z_index: 863,
+            });
+        }
+
+        overrides
+    }
 }
 
 impl CompositionMode for NormalMode {
@@ -111,6 +280,9 @@ impl CompositionMode for NormalMode {
                     && let Some(h) = hit
                     && let Some(win) = h.window_id
                 {
+                    if h.is_clone && self.is_peek_window(wm, win) {
+                        return ModeOutcome::Consumed;
+                    }
                     return ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(win)));
                 }
                 ModeOutcome::ForwardToClient { hit }
@@ -120,27 +292,35 @@ impl CompositionMode for NormalMode {
 
     fn scene_overrides(
         &self,
-        _wm: &WmState,
+        wm: &WmState,
         reconciler: &SceneReconciler,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
+        let mut overrides = Vec::new();
+
+        // Optional non-destructive Agent Peek overlay mirroring an offscreen Agent Workspace.
+        if let Some(peek) = &self.agent_peek {
+            overrides.extend(Self::agent_peek_overrides(
+                peek,
+                wm,
+                reconciler,
+                output_rect,
+            ));
+        }
+
         // Optional Picture-in-Picture zero-copy live clone preview in bottom-right corner.
-        let Some(win) = self.clone_preview_window else {
-            return Vec::new();
-        };
-        let Some(surface) = reconciler.surface_for_window(win) else {
-            return Vec::new();
-        };
-        let pip_w = (output_rect.w * 0.24).clamp(180.0, 360.0);
-        let pip_h = (output_rect.h * 0.24).clamp(110.0, 220.0);
-        let pip_rect = Rect::new(
-            output_rect.right() - pip_w - 20.0,
-            output_rect.bottom() - pip_h - 20.0,
-            pip_w,
-            pip_h,
-        );
-        vec![
-            SceneOverride::InjectNode {
+        if let Some(win) = self.clone_preview_window
+            && let Some(surface) = reconciler.surface_for_window(win)
+        {
+            let pip_w = (output_rect.w * 0.24).clamp(180.0, 360.0);
+            let pip_h = (output_rect.h * 0.24).clamp(110.0, 220.0);
+            let pip_rect = Rect::new(
+                output_rect.right() - pip_w - 20.0,
+                output_rect.bottom() - pip_h - 20.0,
+                pip_w,
+                pip_h,
+            );
+            overrides.push(SceneOverride::InjectNode {
                 id: SceneNodeId(u64::MAX - 200),
                 kind: SceneNodeKind::SolidRect {
                     color: Oklch::new(0.75, 0.14, 235.0, 1.0).to_linear_rgba(),
@@ -150,8 +330,8 @@ impl CompositionMode for NormalMode {
                 opacity: 0.95,
                 clip: Some(Squircle::smooth(10.0)),
                 z_index: 900,
-            },
-            SceneOverride::InjectNode {
+            });
+            overrides.push(SceneOverride::InjectNode {
                 id: SceneNodeId(u64::MAX - 199),
                 kind: SceneNodeKind::CloneNode {
                     source: surface,
@@ -163,8 +343,10 @@ impl CompositionMode for NormalMode {
                 opacity: 1.0,
                 clip: Some(Squircle::smooth(8.0)),
                 z_index: 901,
-            },
-        ]
+            });
+        }
+
+        overrides
     }
 }
 
@@ -411,6 +593,27 @@ impl CompositionModeStack {
         }
     }
 
+    #[must_use]
+    pub fn peek_workspace(&self) -> Option<&str> {
+        self.base.agent_peek.as_ref().map(|p| p.workspace.as_str())
+    }
+
+    #[must_use]
+    pub fn peek_style(&self) -> Option<AgentPeekStyle> {
+        self.base.agent_peek.as_ref().map(|p| p.style)
+    }
+
+    pub fn set_agent_peek(&mut self, workspace: Option<String>, style: AgentPeekStyle) {
+        self.base.agent_peek = workspace.map(|ws| AgentPeekState {
+            workspace: ws,
+            style,
+        });
+    }
+
+    pub fn clear_agent_peek(&mut self) {
+        self.base.agent_peek = None;
+    }
+
     pub fn handle_event(
         &mut self,
         event: &InputEvent,
@@ -492,6 +695,97 @@ mod tests {
         assert_eq!(
             outcome,
             ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(w1)))
+        );
+    }
+
+    #[test]
+    fn agent_peek_renders_zero_copy_clones_and_hit_tests_without_stealing_focus() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (user_win, _) = wm.open_window("user-code", "nvim");
+        let user_ws = wm.active_workspace_id().unwrap();
+
+        let (agent_ws, _) = wm
+            .create_agent_workspace("agent-1", "claude", poise_math::Size::new(800.0, 600.0))
+            .expect("agent ws");
+        let (a1, _) = wm
+            .open_window_on_workspace(agent_ws, "agent-browser", "chromium")
+            .expect("a1");
+        let (a2, _) = wm
+            .open_window_on_workspace(agent_ws, "agent-logs", "foot")
+            .expect("a2");
+        assert_eq!(wm.focused_window(), Some(user_win));
+        assert!(!wm.is_window_visible(a1));
+        assert!(!wm.is_window_visible(a2));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let mut stack = CompositionModeStack::new();
+        let keymap = Keymap::default_sway_like("foot");
+        stack.set_agent_peek(Some("agent-1".to_string()), AgentPeekStyle::Pip);
+        assert_eq!(stack.peek_workspace(), Some("agent-1"));
+        assert_eq!(stack.peek_style(), Some(AgentPeekStyle::Pip));
+
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+
+        let paint = scene.collect_paint_order();
+        let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
+        assert_eq!(
+            clones.len(),
+            2,
+            "expected 2 zero-copy CloneNode tiles for offscreen agent windows"
+        );
+        assert!(clones.iter().all(|c| c.clip.is_some()));
+
+        // Hit-test directly inside the first CloneNode tile!
+        let center_a1 = clones[0].local_rect.center();
+        let hit = hit_test(&scene, center_a1).expect("should hit AgentPeek CloneNode");
+        assert!(hit.is_clone);
+        assert!(hit.window_id == Some(a1) || hit.window_id == Some(a2));
+
+        // Clicking inside the AgentPeek clone is non-destructive (consumed, never steals focus!).
+        let outcome = stack.handle_event(
+            &InputEvent::PointerButton {
+                pos: center_a1,
+                button: PointerButton::Left,
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(outcome, ModeOutcome::Consumed);
+        assert_eq!(wm.active_workspace_id(), Some(user_ws));
+        assert_eq!(wm.focused_window(), Some(user_win));
+
+        // Switch style to Split mirror and confirm right-edge layout dimensions.
+        stack.set_agent_peek(Some("agent-1".to_string()), AgentPeekStyle::Split);
+        let split_overrides =
+            stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(split_overrides);
+        let split_paint = scene.collect_paint_order();
+        let split_clones: Vec<_> = split_paint.iter().filter(|n| n.is_clone()).collect();
+        assert_eq!(split_clones.len(), 2);
+        assert!(split_clones[0].local_rect.h > clones[0].local_rect.h);
+        assert!(split_clones[0].local_rect.x > 700.0);
+
+        // Clearing peek removes all injected clones cleanly.
+        stack.clear_agent_peek();
+        scene.set_overrides(stack.scene_overrides(
+            &wm,
+            &reconciler,
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        ));
+        assert_eq!(
+            scene
+                .collect_paint_order()
+                .iter()
+                .filter(|n| n.is_clone())
+                .count(),
+            0
         );
     }
 }

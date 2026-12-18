@@ -1,14 +1,17 @@
 //! Pure-Rust MCP (Model Context Protocol) JSON-RPC 2.0 stdio server (`poise_ai::mcp`).
 //!
 //! Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`,
-//! `resources/list`, and `resources/read`, forwarding tool/resource operations to a live Poise
-//! compositor over `POISE_AI_SOCK` (or an in-process mock in unit tests).
+//! `resources/list`, `resources/read`, `resources/subscribe`, and `resources/unsubscribe`,
+//! forwarding tool/resource operations to a live Poise compositor over `POISE_AI_SOCK`
+//! (or an in-process mock in unit tests).
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::events::{AiEvent, EventTopic, JsonRpcNotification};
 use crate::protocol::{
     AiClient, AiClientError, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
     ERR_METHOD_NOT_FOUND, ERR_PARSE, JSONRPC_VERSION, JsonRpcRequest, JsonRpcResponse,
@@ -23,29 +26,50 @@ pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
     fn call_poise(&mut self, method: &str, params: Value) -> Result<Value, String>;
+
+    /// Notify the bridge when an MCP client subscribes to a resource URI.
+    fn on_resource_subscribed(&mut self, _uri: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Notify the bridge when an MCP client unsubscribes from a resource URI.
+    fn on_resource_unsubscribed(&mut self, _uri: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Drain any buffered compositor events received on the underlying `POISE_AI_SOCK` stream.
+    fn poll_events(&mut self) -> Vec<AiEvent> {
+        Vec::new()
+    }
 }
 
 /// Live Unix-socket bridge backed by [`AiClient`].
 pub struct SocketMcpBridge {
     client: AiClient,
+    subscribed_stream: bool,
 }
 
 impl SocketMcpBridge {
     pub fn connect(path: impl AsRef<Path>) -> Result<Self, AiClientError> {
         Ok(Self {
             client: AiClient::connect(path)?,
+            subscribed_stream: false,
         })
     }
 
     pub fn connect_env() -> Result<Self, AiClientError> {
         Ok(Self {
             client: AiClient::connect_env()?,
+            subscribed_stream: false,
         })
     }
 
     #[must_use]
     pub fn from_client(client: AiClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            subscribed_stream: false,
+        }
     }
 }
 
@@ -55,12 +79,35 @@ impl McpBridge for SocketMcpBridge {
             .call_raw(method, params)
             .map_err(|e| e.to_string())
     }
+
+    fn on_resource_subscribed(&mut self, _uri: &str) -> Result<(), String> {
+        if !self.subscribed_stream {
+            self.client
+                .subscribe(&[
+                    "window",
+                    "workspace",
+                    "focus",
+                    "layout",
+                    "annotation",
+                    "layer",
+                    "mode",
+                ])
+                .map_err(|e| e.to_string())?;
+            self.subscribed_stream = true;
+        }
+        Ok(())
+    }
+
+    fn poll_events(&mut self) -> Vec<AiEvent> {
+        self.client.drain_buffered_events()
+    }
 }
 
 /// Pure-Rust MCP JSON-RPC 2.0 server handler.
 pub struct McpServer<B: McpBridge> {
     bridge: B,
     initialized: bool,
+    subscribed_resources: BTreeSet<String>,
 }
 
 impl<B: McpBridge> McpServer<B> {
@@ -69,12 +116,65 @@ impl<B: McpBridge> McpServer<B> {
         Self {
             bridge,
             initialized: false,
+            subscribed_resources: BTreeSet::new(),
         }
     }
 
     #[must_use]
     pub fn is_initialized(&self) -> bool {
         self.initialized
+    }
+
+    #[must_use]
+    pub fn subscribed_resources(&self) -> &BTreeSet<String> {
+        &self.subscribed_resources
+    }
+
+    /// Translate an [`AiEvent`] into MCP `notifications/resources/updated` notifications for any
+    /// currently subscribed resource URIs affected by that event.
+    #[must_use]
+    pub fn notifications_for_event(&self, event: &AiEvent) -> Vec<JsonRpcNotification> {
+        let mut out = Vec::new();
+        if self
+            .subscribed_resources
+            .contains(RESOURCE_DESKTOP_SNAPSHOT)
+        {
+            out.push(JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: "notifications/resources/updated".to_string(),
+                params: json!({
+                    "uri": RESOURCE_DESKTOP_SNAPSHOT,
+                    "event": event,
+                }),
+            });
+        }
+        let affects_history = event.topic == EventTopic::Layout
+            && matches!(
+                event.kind.as_str(),
+                "history.committed" | "history.undone" | "history.redone"
+            );
+        if affects_history && self.subscribed_resources.contains(RESOURCE_DESKTOP_HISTORY) {
+            out.push(JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: "notifications/resources/updated".to_string(),
+                params: json!({
+                    "uri": RESOURCE_DESKTOP_HISTORY,
+                    "event": event,
+                }),
+            });
+        }
+        out
+    }
+
+    /// Drain pending compositor events from the bridge and convert them into MCP resource
+    /// update notifications.
+    pub fn drain_resource_notifications(&mut self) -> Vec<JsonRpcNotification> {
+        let events = self.bridge.poll_events();
+        let mut notifications = Vec::new();
+        for ev in &events {
+            notifications.extend(self.notifications_for_event(ev));
+        }
+        notifications
     }
 
     /// Handle a single newline-delimited JSON-RPC 2.0 MCP message.
@@ -128,7 +228,7 @@ impl<B: McpBridge> McpServer<B> {
                         "protocolVersion": requested_ver,
                         "capabilities": {
                             "tools": { "listChanged": false },
-                            "resources": { "subscribe": false, "listChanged": false },
+                            "resources": { "subscribe": true, "listChanged": false },
                         },
                         "serverInfo": {
                             "name": "poise-mcp",
@@ -144,6 +244,8 @@ impl<B: McpBridge> McpServer<B> {
                 JsonRpcResponse::ok(id, json!({ "resources": mcp_resource_definitions() }))
             }
             "resources/read" => self.handle_resource_read(id, &req.params),
+            "resources/subscribe" => self.handle_resource_subscribe(id, &req.params),
+            "resources/unsubscribe" => self.handle_resource_unsubscribe(id, &req.params),
             other => JsonRpcResponse::err(
                 id,
                 ERR_METHOD_NOT_FOUND,
@@ -175,6 +277,10 @@ impl<B: McpBridge> McpServer<B> {
             "poise_annotate_window" => "poise.annotate_window",
             "poise_toggle_overview" => "poise.toggle_overview",
             "poise_toggle_pip" => "poise.toggle_pip",
+            "poise_wait_for_window" => "ai.wait_for_window",
+            "poise_create_agent_workspace" => "ai.create_agent_workspace",
+            "poise_destroy_agent_workspace" => "ai.destroy_agent_workspace",
+            "poise_peek_workspace" => "ai.peek_workspace",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -275,6 +381,50 @@ impl<B: McpBridge> McpServer<B> {
         }
     }
 
+    fn handle_resource_subscribe(&mut self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+            return JsonRpcResponse::err(
+                id,
+                ERR_INVALID_PARAMS,
+                "resources/subscribe requires `uri`",
+            );
+        };
+        if !matches!(uri, RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY) {
+            return JsonRpcResponse::err(
+                id,
+                ERR_INVALID_PARAMS,
+                format!("unknown resource URI: `{uri}`"),
+            );
+        }
+        if let Err(err_msg) = self.bridge.on_resource_subscribed(uri) {
+            return JsonRpcResponse::err(id, ERR_INTERNAL, err_msg);
+        }
+        self.subscribed_resources.insert(uri.to_string());
+        JsonRpcResponse::ok(id, json!({}))
+    }
+
+    fn handle_resource_unsubscribe(&mut self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+            return JsonRpcResponse::err(
+                id,
+                ERR_INVALID_PARAMS,
+                "resources/unsubscribe requires `uri`",
+            );
+        };
+        if !matches!(uri, RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY) {
+            return JsonRpcResponse::err(
+                id,
+                ERR_INVALID_PARAMS,
+                format!("unknown resource URI: `{uri}`"),
+            );
+        }
+        self.subscribed_resources.remove(uri);
+        if let Err(err_msg) = self.bridge.on_resource_unsubscribed(uri) {
+            return JsonRpcResponse::err(id, ERR_INTERNAL, err_msg);
+        }
+        JsonRpcResponse::ok(id, json!({}))
+    }
+
     /// Run a newline-delimited JSON-RPC 2.0 MCP loop reading from `reader` and writing to `writer`.
     pub fn serve_stdio<R: BufRead, W: Write>(
         &mut self,
@@ -293,6 +443,12 @@ impl<B: McpBridge> McpServer<B> {
             {
                 writeln!(writer, "{encoded}")?;
                 writer.flush()?;
+            }
+            for notif in self.drain_resource_notifications() {
+                if let Ok(encoded) = serde_json::to_string(&notif) {
+                    writeln!(writer, "{encoded}")?;
+                    writer.flush()?;
+                }
             }
         }
         Ok(())
@@ -454,6 +610,58 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_wait_for_window",
+            "description": "Block server-side until a window matching the filter opens, updates, or matches existing state (zero polling).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app_id": { "type": "string", "description": "Match exact or substring app_id" },
+                    "title_contains": { "type": "string", "description": "Match substring of window title" },
+                    "workspace": { "type": "string", "description": "Match exact workspace name" },
+                    "annotation_status": { "type": "string", "description": "Match window annotation status" },
+                    "event_kind": { "type": "string", "description": "Optional specific event kind filter" },
+                    "timeout_ms": { "type": "integer", "description": "Bounded wait timeout in milliseconds (default 5000)" },
+                    "include_existing": { "type": "boolean", "description": "When true, immediately match already-open windows" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_create_agent_workspace",
+            "description": "Create a sandboxed offscreen Agent Workspace decoupled from physical outputs with deterministic logical dimensions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Unique agent workspace name (e.g. 'agent-build')" },
+                    "owner": { "type": "string", "description": "Agent owner identifier (default 'agent')" },
+                    "width": { "type": "number", "description": "Logical layout width in pixels (default 1280)" },
+                    "height": { "type": "number", "description": "Logical layout height in pixels (default 720)" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_destroy_agent_workspace",
+            "description": "Destroy an offscreen Agent Workspace without disturbing the user's active workspace or focus.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Name of the agent workspace to destroy" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_peek_workspace",
+            "description": "Activate or disable non-destructive zero-copy Agent Peek overlay mirroring an offscreen Agent Workspace onto the user's active output without stealing focus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": ["string", "null"], "description": "Agent workspace name to peek, or null to disable peek" },
+                    "style": { "type": "string", "enum": ["pip", "split"], "description": "Floating PiP card ('pip') or right-edge split mirror ('split')" }
+                }
+            }
+        }),
     ]
 }
 
@@ -549,7 +757,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            12
+            16
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
@@ -573,5 +781,80 @@ mod tests {
         assert_eq!(cap_content[0]["type"], "image");
         assert_eq!(cap_content[0]["mimeType"], "image/png");
         assert_eq!(cap_content[0]["data"], base64::encode(b"png-bytes"));
+    }
+
+    #[test]
+    fn mcp_resource_subscribe_unsubscribe_and_m2_tools() {
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"poise://desktop/snapshot"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"resources/subscribe","params":{"uri":"poise://desktop/history"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/unsubscribe","params":{"uri":"poise://desktop/history"}}"#,
+            "\n",
+        );
+
+        let mut server = McpServer::new(FakeBridge);
+        let mut out = Vec::new();
+        server
+            .serve_stdio(Cursor::new(input.as_bytes()), &mut out)
+            .expect("serve_stdio");
+
+        let lines: Vec<JsonRpcResponse> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|r| r.error.is_none()));
+        assert_eq!(
+            lines[0].result.as_ref().unwrap()["capabilities"]["resources"]["subscribe"],
+            true
+        );
+        assert!(
+            server
+                .subscribed_resources()
+                .contains(RESOURCE_DESKTOP_SNAPSHOT)
+        );
+        assert!(
+            !server
+                .subscribed_resources()
+                .contains(RESOURCE_DESKTOP_HISTORY)
+        );
+
+        // Verify notifications_for_event emits MCP resource update notifications.
+        let ev = AiEvent {
+            seq: 1,
+            timestamp_ms: 42,
+            topic: EventTopic::Window,
+            kind: "window.opened".to_string(),
+            window_id: Some(7),
+            app_id: Some("foot".to_string()),
+            title: Some("shell".to_string()),
+            workspace: Some("1".to_string()),
+            annotation_status: None,
+            payload: json!({}),
+        };
+        let notifs = server.notifications_for_event(&ev);
+        assert_eq!(notifs.len(), 1);
+        assert_eq!(notifs[0].method, "notifications/resources/updated");
+        assert_eq!(notifs[0].params["uri"], RESOURCE_DESKTOP_SNAPSHOT);
+
+        // Verify all 4 new M2 MCP tools exist in catalog.
+        let defs = mcp_tool_definitions();
+        let tool_names: Vec<&str> = defs.iter().filter_map(|t| t["name"].as_str()).collect();
+        for required in [
+            "poise_wait_for_window",
+            "poise_create_agent_workspace",
+            "poise_destroy_agent_workspace",
+            "poise_peek_workspace",
+        ] {
+            assert!(
+                tool_names.contains(&required),
+                "missing MCP tool `{required}`"
+            );
+        }
     }
 }

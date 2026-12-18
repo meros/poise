@@ -1,7 +1,7 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
-use poise_ai::{AiClient, SocketMcpBridge, base64, run_mcp_stdio};
+use poise_ai::{AiClient, SocketMcpBridge, WaitForWindowParams, base64, run_mcp_stdio};
 use poise_ipc::{IpcClient, MessageType};
 
 fn print_help() {
@@ -14,6 +14,11 @@ fn print_help() {
            poisectl [--ai-socket PATH] ai undo\n  \
            poisectl [--ai-socket PATH] ai redo\n  \
            poisectl [--ai-socket PATH] ai recipe <name> [--workspace <ws>] [--target-window <id>] [--dry-run]\n  \
+           poisectl [--ai-socket PATH] ai watch [--topics <window,workspace,focus,layout,annotation,layer,mode>]\n  \
+           poisectl [--ai-socket PATH] ai wait-window [--app-id <id>] [--title-contains <str>] [--workspace <ws>] [--annotation-status <st>] [--timeout-ms <ms>] [--include-existing]\n  \
+           poisectl [--ai-socket PATH] ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]\n  \
+           poisectl [--ai-socket PATH] ai workspace destroy <name>\n  \
+           poisectl [--ai-socket PATH] ai peek <workspace|off> [--style <pip|split>]\n  \
            poisectl [--ai-socket PATH] mcp"
     );
 }
@@ -176,6 +181,245 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, args: &[String]) {
                 .apply_recipe(name, workspace.as_deref(), target_window, dry_run)
                 .unwrap_or_else(|e| {
                     eprintln!("poisectl ai recipe: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "watch" => {
+            let mut topics: Vec<String> = Vec::new();
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--topics" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --topics");
+                            std::process::exit(2);
+                        };
+                        for part in raw.split(',') {
+                            let t = part.trim();
+                            if !t.is_empty() {
+                                topics.push(t.to_string());
+                            }
+                        }
+                        idx += 2;
+                    }
+                    other => {
+                        for part in other.split(',') {
+                            let t = part.trim();
+                            if !t.is_empty() {
+                                topics.push(t.to_string());
+                            }
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            let topic_refs: Vec<&str> = topics.iter().map(String::as_str).collect();
+            let _ = client.subscribe(&topic_refs).unwrap_or_else(|e| {
+                eprintln!("poisectl ai watch: {e}");
+                std::process::exit(1);
+            });
+            let _ = client.set_read_timeout(None);
+            let mut stdout = io::stdout();
+            loop {
+                match client.next_event() {
+                    Ok(ev) => {
+                        if let Ok(line) = serde_json::to_string(&ev) {
+                            let _ = writeln!(stdout, "{line}");
+                            let _ = stdout.flush();
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("poisectl ai watch: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+        "wait-window" => {
+            let mut params = WaitForWindowParams::default();
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--app-id" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --app-id");
+                            std::process::exit(2);
+                        };
+                        params.app_id = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--title-contains" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --title-contains");
+                            std::process::exit(2);
+                        };
+                        params.title_contains = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--workspace" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --workspace");
+                            std::process::exit(2);
+                        };
+                        params.workspace = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--annotation-status" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --annotation-status");
+                            std::process::exit(2);
+                        };
+                        params.annotation_status = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--timeout-ms" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --timeout-ms");
+                            std::process::exit(2);
+                        };
+                        params.timeout_ms = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --timeout-ms: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    "--include-existing" => {
+                        params.include_existing = true;
+                        idx += 1;
+                    }
+                    other => {
+                        eprintln!("unknown argument for wait-window: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client.wait_for_window(&params).unwrap_or_else(|e| {
+                eprintln!("poisectl ai wait-window: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            if !res.matched {
+                std::process::exit(1);
+            }
+        }
+        "workspace" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!(
+                    "usage: poisectl ai workspace <create|destroy> <name> [--owner <owner>] [--width <px>] [--height <px>]"
+                );
+                std::process::exit(2);
+            };
+            match action {
+                "create" => {
+                    let Some(name) = rest.get(1) else {
+                        eprintln!(
+                            "usage: poisectl ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let mut owner = "agent".to_string();
+                    let mut width = 1280.0_f32;
+                    let mut height = 720.0_f32;
+                    let mut idx = 2;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--owner" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --owner");
+                                    std::process::exit(2);
+                                };
+                                owner = v.clone();
+                                idx += 2;
+                            }
+                            "--width" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --width");
+                                    std::process::exit(2);
+                                };
+                                width = raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --width: {raw}");
+                                    std::process::exit(2);
+                                });
+                                idx += 2;
+                            }
+                            "--height" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --height");
+                                    std::process::exit(2);
+                                };
+                                height = raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --height: {raw}");
+                                    std::process::exit(2);
+                                });
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for workspace create: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .create_agent_workspace(name, &owner, width, height)
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai workspace create: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "destroy" => {
+                    let Some(name) = rest.get(1) else {
+                        eprintln!("usage: poisectl ai workspace destroy <name>");
+                        std::process::exit(2);
+                    };
+                    let res = client.destroy_agent_workspace(name).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai workspace destroy: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!("unknown ai workspace action: {other} (expected create or destroy)");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "peek" => {
+            let Some(target) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai peek <workspace|off> [--style <pip|split>]");
+                std::process::exit(2);
+            };
+            let mut style: Option<String> = None;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--style" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --style");
+                            std::process::exit(2);
+                        };
+                        style = Some(v.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for peek: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let ws_arg = if target.eq_ignore_ascii_case("off")
+                || target.eq_ignore_ascii_case("none")
+                || target.eq_ignore_ascii_case("clear")
+            {
+                None
+            } else {
+                Some(target)
+            };
+            let res = client
+                .peek_workspace(ws_arg, style.as_deref())
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai peek: {e}");
                     std::process::exit(1);
                 });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());

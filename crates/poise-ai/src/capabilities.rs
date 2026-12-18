@@ -26,8 +26,8 @@ impl Capability {
     }
 }
 
-/// Explicit per-session capability grant mask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Explicit per-session capability grant mask with optional workspace sandbox scoping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentCapabilities {
     #[serde(default)]
     pub read_tree: bool,
@@ -39,6 +39,10 @@ pub struct AgentCapabilities {
     pub spawn: bool,
     #[serde(default)]
     pub annotate: bool,
+    /// Optional workspace sandbox restriction: when `Some(list)`, mutating RPCs may only target
+    /// workspaces listed here (and windows living inside them). `None` allows all workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_workspaces: Option<Vec<String>>,
 }
 
 impl Default for AgentCapabilities {
@@ -57,6 +61,7 @@ impl AgentCapabilities {
             arrange_windows: true,
             spawn: true,
             annotate: true,
+            allowed_workspaces: None,
         }
     }
 
@@ -69,6 +74,7 @@ impl AgentCapabilities {
             arrange_windows: false,
             spawn: false,
             annotate: false,
+            allowed_workspaces: None,
         }
     }
 
@@ -81,7 +87,15 @@ impl AgentCapabilities {
             arrange_windows: false,
             spawn: false,
             annotate: false,
+            allowed_workspaces: None,
         }
+    }
+
+    /// Restrict mutating operations to the given workspace names.
+    #[must_use]
+    pub fn with_allowed_workspaces(mut self, workspaces: Vec<String>) -> Self {
+        self.allowed_workspaces = Some(workspaces);
+        self
     }
 
     #[must_use]
@@ -95,16 +109,50 @@ impl AgentCapabilities {
         }
     }
 
-    /// Attenuate `self` by intersecting with `requested` (a session can narrow its permissions,
-    /// never escalate beyond its granted ceiling).
+    /// Check whether this session is permitted to mutate `workspace`.
     #[must_use]
-    pub const fn attenuate(&self, requested: Self) -> Self {
+    pub fn allows_workspace(&self, workspace: &str) -> bool {
+        match &self.allowed_workspaces {
+            None => true,
+            Some(allowed) => allowed.iter().any(|w| w == workspace),
+        }
+    }
+
+    /// Verify that `workspace` falls within `allowed_workspaces`, returning a human-readable
+    /// permission error otherwise.
+    pub fn require_workspace(&self, workspace: &str) -> Result<(), String> {
+        if self.allows_workspace(workspace) {
+            Ok(())
+        } else {
+            let allowed = self.allowed_workspaces.as_deref().unwrap_or(&[]);
+            Err(format!(
+                "session workspace scope denies mutation of workspace `{workspace}` (allowed: {allowed:?})"
+            ))
+        }
+    }
+
+    /// Attenuate `self` by intersecting with `requested` (a session can narrow its permissions
+    /// and workspace scope, never escalate beyond its granted ceiling).
+    #[must_use]
+    pub fn attenuate(&self, requested: Self) -> Self {
+        let allowed_workspaces = match (&self.allowed_workspaces, requested.allowed_workspaces) {
+            (None, None) => None,
+            (None, Some(req)) => Some(req),
+            (Some(cur), None) => Some(cur.clone()),
+            (Some(cur), Some(req)) => Some(
+                cur.iter()
+                    .filter(|w| req.iter().any(|r| r == *w))
+                    .cloned()
+                    .collect(),
+            ),
+        };
         Self {
             read_tree: self.read_tree && requested.read_tree,
             capture_window: self.capture_window && requested.capture_window,
             arrange_windows: self.arrange_windows && requested.arrange_windows,
             spawn: self.spawn && requested.spawn,
             annotate: self.annotate && requested.annotate,
+            allowed_workspaces,
         }
     }
 
@@ -135,5 +183,34 @@ mod tests {
         assert!(attempted.require(Capability::ArrangeWindows).is_err());
         assert!(attempted.require(Capability::Spawn).is_err());
         assert!(attempted.require(Capability::Annotate).is_err());
+    }
+
+    #[test]
+    fn workspace_scope_attenuation_only_narrows() {
+        let full = AgentCapabilities::full();
+        let scoped = full.attenuate(
+            AgentCapabilities::full()
+                .with_allowed_workspaces(vec!["agent-1".into(), "agent-2".into()]),
+        );
+        assert!(scoped.allows_workspace("agent-1"));
+        assert!(scoped.allows_workspace("agent-2"));
+        assert!(!scoped.allows_workspace("1"));
+
+        // Attempting to remove workspace restriction via attenuate(full) fails to escalate.
+        let escaped = scoped.attenuate(AgentCapabilities::full());
+        assert_eq!(
+            escaped.allowed_workspaces,
+            Some(vec!["agent-1".into(), "agent-2".into()])
+        );
+        assert!(escaped.require_workspace("1").is_err());
+
+        // Narrowing further intersects sets.
+        let narrower = scoped.attenuate(
+            AgentCapabilities::full().with_allowed_workspaces(vec!["agent-2".into(), "1".into()]),
+        );
+        assert_eq!(narrower.allowed_workspaces, Some(vec!["agent-2".into()]));
+        assert!(narrower.allows_workspace("agent-2"));
+        assert!(!narrower.allows_workspace("agent-1"));
+        assert!(!narrower.allows_workspace("1"));
     }
 }
