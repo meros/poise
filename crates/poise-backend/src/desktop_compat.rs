@@ -1,0 +1,395 @@
+//! Desktop-ecosystem protocols that Sway users expect from a daily-driver compositor:
+//!
+//! - `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, rofi/fuzzel window switchers)
+//! - `wp_presentation` (video players, games, frame pacing)
+//! - `wp_tearing_control_v1` and `wp_content_type_v1` (games, mpv)
+//! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
+//! - `xdg_toplevel_icon_v1`, `xdg_wm_dialog_v1`
+//! - `wp_security_context_v1` (Flatpak): sandboxed clients cannot see privileged globals.
+//!
+//! Kept out of `state.rs` so the main compositor state only carries one extra field.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use poise_wm::{WindowId, WmCommand};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::content_type::ContentTypeState;
+use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationState, Refresh};
+use smithay::wayland::security_context::{
+    SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
+};
+use smithay::wayland::selection::ext_data_control::{
+    DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState,
+};
+use smithay::wayland::selection::primary_selection::PrimarySelectionState;
+use smithay::wayland::selection::wlr_data_control::{
+    DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState,
+};
+use smithay::wayland::shell::xdg::ToplevelSurface;
+use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
+use smithay::wayland::xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager};
+use smithay::{
+    delegate_content_type, delegate_data_control, delegate_ext_data_control, delegate_presentation,
+    delegate_security_context, delegate_xdg_dialog, delegate_xdg_toplevel_icon,
+};
+use tracing::{debug, info, warn};
+
+use crate::protocols::foreign_toplevel_management::{
+    ToplevelInfo, WlrForeignToplevelHandler, WlrForeignToplevelState,
+};
+use crate::protocols::tearing_control::{TearingControlState, commit_surface_tearing};
+use crate::state::{PoiseClientState, PoiseState};
+use crate::{delegate_tearing_control, delegate_wlr_foreign_toplevel};
+
+/// `CLOCK_MONOTONIC`, the clock advertised by `wp_presentation`.
+const PRESENTATION_CLOCK: u32 = libc::CLOCK_MONOTONIC as u32;
+
+/// Shell run at bare-metal shutdown.
+const SYSTEMD_SESSION_STOP: &str = "command -v systemctl >/dev/null 2>&1 && \
+    systemctl --user stop poise-session.target; \
+    command -v systemctl >/dev/null 2>&1 && \
+    systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE";
+
+/// Shell run once at bare-metal startup (`DISPLAY` is included when XWayland has set it).
+pub const SYSTEMD_SESSION_START: &str = concat!(
+    "vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${DISPLAY:+ DISPLAY}\"; ",
+    "if command -v dbus-update-activation-environment >/dev/null 2>&1; then ",
+    "dbus-update-activation-environment --systemd $vars; ",
+    "elif command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment $vars; fi; ",
+    "command -v systemctl >/dev/null 2>&1 && systemctl --user start --no-block poise-session.target"
+);
+
+/// Globals for desktop-ecosystem compatibility (see module docs).
+pub struct DesktopCompatState {
+    pub presentation: PresentationState,
+    pub content_type: ContentTypeState,
+    pub tearing_control: TearingControlState,
+    pub wlr_data_control: WlrDataControlState,
+    pub ext_data_control: ExtDataControlState,
+    pub security_context: SecurityContextState,
+    pub xdg_dialog: XdgDialogState,
+    pub xdg_toplevel_icon: XdgToplevelIconManager,
+    pub wlr_foreign_toplevel: WlrForeignToplevelState,
+    presentation_seq: u64,
+}
+
+/// `true` for clients that did not connect through a `wp_security_context_v1` listener.
+/// Privileged globals (clipboard snooping, taskbar control, nested security contexts) are hidden
+/// from sandboxed (Flatpak) clients.
+#[must_use]
+pub fn is_unsandboxed(client: &Client) -> bool {
+    client
+        .get_data::<PoiseClientState>()
+        .is_none_or(|data| data.security_context.is_none())
+}
+
+impl DesktopCompatState {
+    #[must_use]
+    pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
+        let mut xdg_toplevel_icon = XdgToplevelIconManager::new::<PoiseState>(dh);
+        for size in [16, 24, 32, 48, 64] {
+            xdg_toplevel_icon.add_icon_size(size);
+        }
+        Self {
+            presentation: PresentationState::new::<PoiseState>(dh, PRESENTATION_CLOCK),
+            content_type: ContentTypeState::new::<PoiseState>(dh),
+            tearing_control: TearingControlState::new::<PoiseState>(dh),
+            wlr_data_control: WlrDataControlState::new::<PoiseState, _>(
+                dh,
+                Some(primary_selection),
+                is_unsandboxed,
+            ),
+            ext_data_control: ExtDataControlState::new::<PoiseState, _>(
+                dh,
+                Some(primary_selection),
+                is_unsandboxed,
+            ),
+            security_context: SecurityContextState::new::<PoiseState, _>(dh, is_unsandboxed),
+            xdg_dialog: XdgDialogState::new::<PoiseState>(dh),
+            xdg_toplevel_icon,
+            wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
+            presentation_seq: 0,
+        }
+    }
+}
+
+fn monotonic_now() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec and CLOCK_MONOTONIC is always available on Linux.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts);
+    }
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+impl PoiseState {
+    /// Apply per-commit double-buffered state of the compat protocols.
+    pub fn commit_desktop_compat(surface: &WlSurface) {
+        let _ = commit_surface_tearing(surface);
+    }
+
+    /// Mark committed `wp_presentation_feedback`s on every tracked surface as presented.
+    ///
+    /// Called right after a frame was submitted, alongside `wl_surface.frame` callbacks.
+    pub fn send_presentation_feedback(&mut self) {
+        let Some(output) = self
+            .primary_output_id
+            .and_then(|id| self.outputs.get(&id))
+            .map(|o| (o.smithay_output.clone(), o.refresh_mhz))
+        else {
+            return;
+        };
+        let (output, refresh_mhz) = output;
+        let refresh = if refresh_mhz > 0 {
+            Refresh::fixed(Duration::from_secs_f64(1_000.0 / f64::from(refresh_mhz)))
+        } else {
+            Refresh::Unknown
+        };
+        let now = monotonic_now();
+        self.desktop_compat.presentation_seq += 1;
+        let seq = self.desktop_compat.presentation_seq;
+        for wl_surf in self.surface_id_to_wl.values() {
+            if !wl_surf.is_alive() {
+                continue;
+            }
+            let feedbacks = with_states(wl_surf, |states| {
+                std::mem::take(
+                    &mut states
+                        .cached_state
+                        .get::<PresentationFeedbackCachedState>()
+                        .current()
+                        .callbacks,
+                )
+            });
+            for fb in feedbacks {
+                fb.presented(
+                    &output,
+                    now,
+                    refresh,
+                    seq,
+                    wp_presentation_feedback::Kind::Vsync,
+                );
+            }
+        }
+    }
+
+    /// Export the session environment to systemd/D-Bus activation and start
+    /// `poise-session.target` (which binds `graphical-session.target`), so user services such as
+    /// waybar, mako and kanshi start. Bare-metal sessions only; `POISE_SYSTEMD_SESSION=0` opts out.
+    pub fn start_systemd_session(&self) {
+        if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
+            return;
+        }
+        self.spawn_command(SYSTEMD_SESSION_START);
+    }
+
+    /// Stop `poise-session.target` and drop the session variables from the systemd user manager,
+    /// waiting briefly so the stop is queued before the compositor exits.
+    pub fn stop_systemd_session(&self) {
+        if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
+            return;
+        }
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(SYSTEMD_SESSION_STOP)
+            .status();
+        if let Err(err) = status {
+            warn!("failed to stop poise-session.target: {err}");
+        }
+    }
+
+    /// XKB layout descriptions of the seat keyboard (e.g. `["Swedish"]`) and the active index,
+    /// for Sway `GET_INPUTS` (`xkb_layout_names`, read by waybar `sway/language`).
+    pub fn xkb_layout_names(&mut self) -> (Vec<String>, usize) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return (Vec::new(), 0);
+        };
+        keyboard.with_xkb_state(self, |ctx| {
+            let xkb = ctx.xkb().lock().expect("xkb lock");
+            let names = xkb
+                .layouts()
+                .map(|l| xkb.layout_name(l).to_string())
+                .collect();
+            (names, xkb.active_layout().0 as usize)
+        })
+    }
+
+    fn compat_window(key: u64) -> WindowId {
+        WindowId(key)
+    }
+
+    /// Mirror Plane 1 window state into `zwlr_foreign_toplevel_management_v1` handles.
+    ///
+    /// Like Sway, a toplevel is advertised once it is mapped (has a buffer) and withdrawn when it
+    /// unmaps, so taskbars never show a half-initialised "Untitled" window.
+    pub fn sync_wlr_foreign_toplevels(&mut self) {
+        let focused = self.wm.focused_window();
+        let mut snapshot = Vec::with_capacity(self.window_toplevels.len());
+        let mut unmapped = Vec::new();
+        for &window in self.window_toplevels.keys() {
+            let mapped = self
+                .reconciler
+                .surface_for_window(window)
+                .and_then(|sid| self.scene.surfaces.get(sid))
+                .is_some_and(|s| s.live_buffer.is_some());
+            if !mapped {
+                unmapped.push(window);
+                continue;
+            }
+            let Some(meta) = self
+                .wm
+                .window_to_node
+                .get(&window)
+                .and_then(|n| self.wm.containers.get(n))
+                .and_then(|c| c.as_leaf())
+            else {
+                continue;
+            };
+            let output = self
+                .wm
+                .window_workspace(window)
+                .and_then(|ws| self.wm.workspaces.get(&ws))
+                .and_then(|ws| ws.output)
+                .and_then(|oid| self.outputs.get(&oid))
+                .map(|o| o.smithay_output.clone());
+            let info = ToplevelInfo {
+                title: meta.title.clone(),
+                app_id: meta.app_id.clone(),
+                activated: focused == Some(window),
+                maximized: false,
+                minimized: false,
+                fullscreen: meta.fullscreen,
+            };
+            snapshot.push((window, info, output));
+        }
+        let dh = self.display_handle.clone();
+        let ftm = &mut self.desktop_compat.wlr_foreign_toplevel;
+        for window in unmapped {
+            if ftm.info(window.raw()).is_some() {
+                ftm.remove(window.raw());
+            }
+        }
+        for (window, info, output) in snapshot {
+            if ftm.info(window.raw()).is_some() {
+                ftm.update(window.raw(), info, output);
+            } else {
+                ftm.add::<Self>(&dh, window.raw(), info, output);
+            }
+        }
+    }
+
+    /// Withdraw a closed window from foreign-toplevel-management clients.
+    pub fn remove_wlr_foreign_toplevel(&mut self, window: WindowId) {
+        self.desktop_compat
+            .wlr_foreign_toplevel
+            .remove(window.raw());
+    }
+
+    fn apply_compat_command(&mut self, cmd: WmCommand) {
+        let events = self.wm.apply(cmd);
+        self.process_wm_events(events);
+    }
+}
+
+impl WlrForeignToplevelHandler for PoiseState {
+    fn wlr_foreign_toplevel_state(&mut self) -> &mut WlrForeignToplevelState {
+        &mut self.desktop_compat.wlr_foreign_toplevel
+    }
+
+    fn foreign_activate(&mut self, key: u64) {
+        let window = Self::compat_window(key);
+        if self.window_toplevels.contains_key(&window) {
+            self.apply_compat_command(WmCommand::FocusWindow(window));
+        }
+    }
+
+    fn foreign_close(&mut self, key: u64) {
+        if let Some(toplevel) = self.window_toplevels.get(&Self::compat_window(key)) {
+            toplevel.send_close();
+        }
+    }
+
+    fn foreign_set_fullscreen(&mut self, key: u64, fullscreen: bool) {
+        let window = Self::compat_window(key);
+        let current = self
+            .wm
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.wm.containers.get(n))
+            .and_then(|c| c.as_leaf())
+            .map(|m| m.fullscreen);
+        if current.is_some_and(|c| c != fullscreen) {
+            self.apply_compat_command(WmCommand::FocusWindow(window));
+            self.apply_compat_command(WmCommand::ToggleFullscreen);
+        }
+    }
+}
+
+impl WlrDataControlHandler for PoiseState {
+    fn data_control_state(&self) -> &WlrDataControlState {
+        &self.desktop_compat.wlr_data_control
+    }
+}
+
+impl ExtDataControlHandler for PoiseState {
+    fn data_control_state(&self) -> &ExtDataControlState {
+        &self.desktop_compat.ext_data_control
+    }
+}
+
+impl SecurityContextHandler for PoiseState {
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
+        info!(
+            sandbox = ?context.sandbox_engine,
+            app_id = ?context.app_id,
+            "wp_security_context_v1 listener created"
+        );
+        let result =
+            self.loop_handle
+                .insert_source(source, move |stream, (), state: &mut PoiseState| {
+                    let data = PoiseClientState {
+                        security_context: Some(context.clone()),
+                        ..PoiseClientState::default()
+                    };
+                    if let Err(err) = state.display_handle.insert_client(stream, Arc::new(data)) {
+                        warn!("failed to insert sandboxed client: {err}");
+                    }
+                });
+        if let Err(err) = result {
+            warn!("failed to register security context listener: {err}");
+        }
+    }
+}
+
+impl XdgDialogHandler for PoiseState {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+        let Some(&window) = self.surface_to_window.get(&toplevel.wl_surface().id()) else {
+            return;
+        };
+        debug!(%window, is_modal, "xdg_dialog modal changed");
+        // Sway floats dialogs; float a modal dialog if it is the focused window (never steal focus).
+        if is_modal && self.wm.focused_window() == Some(window) {
+            self.apply_compat_command(WmCommand::SetFloating(true));
+        }
+    }
+}
+
+impl XdgToplevelIconHandler for PoiseState {}
+
+delegate_presentation!(PoiseState);
+delegate_content_type!(PoiseState);
+delegate_tearing_control!(PoiseState);
+delegate_data_control!(PoiseState);
+delegate_ext_data_control!(PoiseState);
+delegate_security_context!(PoiseState);
+delegate_xdg_dialog!(PoiseState);
+delegate_xdg_toplevel_icon!(PoiseState);
+delegate_wlr_foreign_toplevel!(PoiseState);

@@ -289,6 +289,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ai_socket_path.display()
     );
 
+    backend.poise.start_systemd_session();
     backend.poise.run_startup_commands();
     if let Some(cmd) = &cfg.exec_on_start {
         backend.poise.spawn_command(cmd);
@@ -320,7 +321,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
         if !backend.poise.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut backend.poise.queued_ipc_events);
-            backend.ipc_server.broadcast(&queued);
+            backend.ipc_server.broadcast(&queued, &backend.poise.wm);
         }
         let _ = display.flush_clients();
     }
@@ -333,6 +334,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         info!("compositor exiting; releasing DRM master and libseat session");
     }
+    backend.poise.stop_systemd_session();
     // Explicit teardown order: KMS surfaces/GPUs first (while we still hold the session), then
     // the libseat session, which hands the VT back to logind/seatd.
     backend.gpus.clear();
@@ -847,6 +849,7 @@ impl DrmBackendState {
                     self.poise.confirm_session_lock_presented();
                 }
                 self.poise.send_frame_callbacks();
+                self.poise.send_presentation_feedback();
                 if should_render && self.session_active {
                     self.render_single_output(dev_id, crtc_handle);
                 }

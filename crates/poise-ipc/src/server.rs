@@ -4,8 +4,32 @@ use serde_json::json;
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
     CommandReply, IpcVersion, SubscribeReply, default_inputs, default_seats, serialize_outputs,
-    serialize_tree, serialize_workspaces,
+    serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
+
+/// Compositor session facts the router needs beyond `WmState`.
+#[derive(Debug, Clone, Copy)]
+pub struct IpcSessionInfo<'a> {
+    /// Active composition mode (`normal`, `overview`, ...).
+    pub mode_name: &'a str,
+    /// Raw config text for `GET_CONFIG`.
+    pub config_text: &'a str,
+    /// XKB layout descriptions (e.g. `"Swedish"`, `"English (US)"`), as waybar `sway/language`
+    /// expects them in `xkb_layout_names`.
+    pub xkb_layouts: &'a [String],
+    pub xkb_active_layout: usize,
+}
+
+impl Default for IpcSessionInfo<'_> {
+    fn default() -> Self {
+        Self {
+            mode_name: "normal",
+            config_text: "",
+            xkb_layouts: &[],
+            xkb_active_layout: 0,
+        }
+    }
+}
 
 /// Result of routing a single incoming IPC message.
 #[derive(Debug)]
@@ -22,9 +46,10 @@ impl IpcRouter {
     pub fn handle_message(
         msg: &IpcMessage,
         wm: &mut WmState,
-        active_mode_name: &str,
-        config_text: &str,
+        session: &IpcSessionInfo<'_>,
     ) -> Result<IpcCommandOutcome, IpcError> {
+        let active_mode_name = session.mode_name;
+        let config_text = session.config_text;
         let Some(kind) = MessageType::from_raw(msg.msg_type) else {
             let reply = serde_json::to_vec(&json!({
                 "success": false,
@@ -111,7 +136,12 @@ impl IpcRouter {
                 })
             }
             MessageType::GetBindingModes => {
-                let modes = vec!["default", active_mode_name, &wm.active_binding_mode];
+                let mut modes: Vec<&str> = Vec::new();
+                for m in ["default", active_mode_name, wm.active_binding_mode.as_str()] {
+                    if !m.is_empty() && !modes.contains(&m) {
+                        modes.push(m);
+                    }
+                }
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(
                         MessageType::GetBindingModes,
@@ -130,7 +160,10 @@ impl IpcRouter {
                 })
             }
             MessageType::GetInputs => {
-                let data = serde_json::to_vec(&default_inputs("Swedish"))?;
+                let data = serde_json::to_vec(&default_inputs(
+                    session.xkb_layouts,
+                    session.xkb_active_layout,
+                ))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetInputs, data),
                     wm_events: Vec::new(),
@@ -138,7 +171,11 @@ impl IpcRouter {
                 })
             }
             MessageType::GetSeats => {
-                let data = serde_json::to_vec(&default_seats(wm, "Swedish"))?;
+                let data = serde_json::to_vec(&default_seats(
+                    wm,
+                    session.xkb_layouts,
+                    session.xkb_active_layout,
+                ))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetSeats, data),
                     wm_events: Vec::new(),
@@ -199,6 +236,60 @@ impl IpcRouter {
         }
     }
 
+    /// Encode a `WmEvent` like Sway does, with full `container`/`current` nodes taken from `wm`
+    /// (i3ipc libraries, swayr and waybar read them). Falls back to the minimal encoding when the
+    /// node no longer exists (closed windows).
+    #[must_use]
+    pub fn encode_wm_event_with_state(
+        event: &WmEvent,
+        wm: &WmState,
+    ) -> Option<(EventType, IpcMessage)> {
+        let window_event = |change: &str, window: poise_wm::WindowId| {
+            let container = window_node(wm, window).map_or_else(
+                || json!({ "window_id": window.raw(), "type": "con" }),
+                |node| serde_json::to_value(node).unwrap_or_default(),
+            );
+            let payload = json!({ "change": change, "container": container })
+                .to_string()
+                .into_bytes();
+            Some((
+                EventType::Window,
+                IpcMessage::event(EventType::Window, payload),
+            ))
+        };
+        match event {
+            WmEvent::WorkspaceChanged { workspace, name } => {
+                let current = workspace_node(wm, *workspace).map_or_else(
+                    || json!({ "name": name, "type": "workspace" }),
+                    |node| serde_json::to_value(node).unwrap_or_default(),
+                );
+                let payload = json!({ "change": "focus", "current": current, "old": null })
+                    .to_string()
+                    .into_bytes();
+                Some((
+                    EventType::Workspace,
+                    IpcMessage::event(EventType::Workspace, payload),
+                ))
+            }
+            WmEvent::WindowOpened { window, .. } => window_event("new", *window),
+            WmEvent::WindowClosed { window } => window_event("close", *window),
+            WmEvent::WindowTitleChanged { window } => window_event("title", *window),
+            WmEvent::FocusChanged {
+                window: Some(window),
+            } => window_event("focus", *window),
+            _ => Self::encode_wm_event(event),
+        }
+    }
+
+    /// Sway `shutdown` event sent to subscribers when the compositor exits.
+    #[must_use]
+    pub fn shutdown_event() -> IpcMessage {
+        IpcMessage::event(
+            EventType::Shutdown,
+            json!({ "change": "exit" }).to_string().into_bytes(),
+        )
+    }
+
     /// Encode a `WmEvent` into zero or more Sway-compatible IPC event frames.
     #[must_use]
     pub fn encode_wm_event(event: &WmEvent) -> Option<(EventType, IpcMessage)> {
@@ -218,6 +309,18 @@ impl IpcRouter {
             WmEvent::WindowOpened { window, .. } => {
                 let payload = json!({
                     "change": "new",
+                    "container": { "window_id": window.raw() }
+                })
+                .to_string()
+                .into_bytes();
+                Some((
+                    EventType::Window,
+                    IpcMessage::event(EventType::Window, payload),
+                ))
+            }
+            WmEvent::WindowTitleChanged { window } => {
+                let payload = json!({
+                    "change": "title",
                     "container": { "window_id": window.raw() }
                 })
                 .to_string()
@@ -313,8 +416,7 @@ mod tests {
         let tree_out = IpcRouter::handle_message(
             &IpcMessage::new(MessageType::GetTree, Vec::new()),
             &mut wm,
-            "normal",
-            "",
+            &IpcSessionInfo::default(),
         )
         .expect("get_tree");
         let tree: IpcTreeNode = serde_json::from_slice(&tree_out.reply.payload).expect("json");
@@ -325,8 +427,7 @@ mod tests {
         let cmd_out = IpcRouter::handle_message(
             &IpcMessage::new(MessageType::RunCommand, b"workspace 2".to_vec()),
             &mut wm,
-            "normal",
-            "",
+            &IpcSessionInfo::default(),
         )
         .expect("run_command");
         let replies: Vec<CommandReply> =

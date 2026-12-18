@@ -3,22 +3,21 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use poise_ipc::{EventType, IpcError, IpcMessage, IpcRouter};
-use poise_wm::WmEvent;
+use poise_wm::{WmEvent, WmState};
 use tracing::{debug, warn};
 
 const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
 const IPC_HEADER_LEN: usize = 14;
 
-struct Subscriber {
-    stream: UnixStream,
-    events: Vec<EventType>,
-}
-
 /// Persistent connected IPC client with non-blocking read buffer so clients like
 /// `swayipc` can reuse one Unix socket across arbitrary sequential requests.
+///
+/// Like Sway, a client that subscribed to events keeps sending ordinary requests on the same
+/// socket (i3ipc libraries and `swaymsg -t subscribe -m` rely on it).
 pub struct IpcClient {
     pub stream: UnixStream,
     buf: Vec<u8>,
+    events: Vec<EventType>,
 }
 
 impl IpcClient {
@@ -27,7 +26,22 @@ impl IpcClient {
         Self {
             stream,
             buf: Vec::new(),
+            events: Vec::new(),
         }
+    }
+
+    /// Add event subscriptions (repeated `SUBSCRIBE` messages accumulate, as in Sway).
+    pub fn subscribe(&mut self, events: &[EventType]) {
+        for ev in events {
+            if !self.events.contains(ev) {
+                self.events.push(*ev);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_subscribed(&self, event: EventType) -> bool {
+        self.events.contains(&event)
     }
 
     /// Write a reply blocking briefly so large `GET_TREE` responses never truncate on `WouldBlock`.
@@ -83,7 +97,6 @@ pub struct IpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<IpcClient>,
-    subscribers: Vec<Subscriber>,
 }
 
 impl IpcServer {
@@ -101,7 +114,6 @@ impl IpcServer {
             socket_path,
             listener,
             clients: Vec::new(),
-            subscribers: Vec::new(),
         })
     }
 
@@ -158,45 +170,49 @@ impl IpcServer {
         self.clients.push(client);
     }
 
-    pub fn register_subscriber(&mut self, stream: UnixStream, events: Vec<EventType>) {
-        let _ = stream.set_nonblocking(true);
-        self.subscribers.push(Subscriber { stream, events });
+    /// Number of connected clients subscribed to `event` (diagnostics and tests).
+    #[must_use]
+    pub fn subscriber_count(&self, event: EventType) -> usize {
+        self.clients
+            .iter()
+            .filter(|c| c.is_subscribed(event))
+            .count()
     }
 
-    /// Broadcast `WmEvent`s to all connected `SUBSCRIBE` clients, pruning closed sockets.
-    pub fn broadcast(&mut self, events: &[WmEvent]) {
-        if self.subscribers.is_empty() || events.is_empty() {
+    /// Broadcast `WmEvent`s to every client subscribed to their event type, dropping clients
+    /// whose socket is closed or full (a stuck subscriber must never stall the compositor).
+    pub fn broadcast(&mut self, events: &[WmEvent], wm: &WmState) {
+        if events.is_empty() || !self.clients.iter().any(|c| !c.events.is_empty()) {
             return;
         }
         let encoded: Vec<(EventType, Vec<u8>)> = events
             .iter()
-            .filter_map(IpcRouter::encode_wm_event)
+            .filter_map(|ev| IpcRouter::encode_wm_event_with_state(ev, wm))
             .map(|(ty, msg)| (ty, msg.encode()))
             .collect();
+        self.send_encoded(&encoded);
+    }
+
+    fn send_encoded(&mut self, encoded: &[(EventType, Vec<u8>)]) {
         if encoded.is_empty() {
             return;
         }
-
-        self.subscribers.retain_mut(|sub| {
-            for (ty, bytes) in &encoded {
-                if sub.events.contains(ty) && sub.stream.write_all(bytes).is_err() {
+        self.clients.retain_mut(|client| {
+            for (ty, bytes) in encoded {
+                if client.is_subscribed(*ty) && client.stream.write_all(bytes).is_err() {
+                    debug!("dropping ipc subscriber that cannot keep up");
                     return false;
                 }
             }
-            let _ = sub.stream.flush();
-            let mut probe = [0u8; 1];
-            match sub.stream.read(&mut probe) {
-                Ok(0) => false,
-                Ok(_) => true,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => true,
-                Err(_) => false,
-            }
+            true
         });
     }
 }
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
+        let shutdown = IpcRouter::shutdown_event().encode();
+        self.send_encoded(&[(EventType::Shutdown, shutdown)]);
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }

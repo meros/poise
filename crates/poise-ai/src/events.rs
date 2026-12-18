@@ -400,6 +400,8 @@ pub fn translate_wm_event(
             annotation_status: None,
             payload: json!({ "window_id": window.raw() }),
         }),
+        // Sway-IPC-only `window title` signal; `WindowMetadataChanged` carries it for agents.
+        WmEvent::WindowTitleChanged { .. } => None,
         WmEvent::WindowMetadataChanged { window } => {
             let (app_id, title, ws_name, annotation_status) = window_fields(wm, *window);
             Some(AiEvent {

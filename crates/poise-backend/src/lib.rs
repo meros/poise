@@ -2,6 +2,7 @@
 //! and bare-metal DRM/KMS + libinput + libseat).
 
 pub mod ai_ipc;
+pub mod desktop_compat;
 pub mod drm;
 pub mod headless;
 pub mod input_protocols;

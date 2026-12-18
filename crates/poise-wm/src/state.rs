@@ -45,6 +45,10 @@ pub enum WmEvent {
     WindowCloseRequested {
         window: WindowId,
     },
+    /// A window's title changed (Sway IPC `window` event, change `title`).
+    WindowTitleChanged {
+        window: WindowId,
+    },
     FocusChanged {
         window: Option<WindowId>,
     },
@@ -1527,6 +1531,7 @@ impl WmState {
         app_id: Option<String>,
     ) -> Vec<WmEvent> {
         let mut changed = false;
+        let mut title_changed = false;
         if let Some(&node_id) = self.window_to_node.get(&window)
             && let Some(meta) = self
                 .containers
@@ -1538,6 +1543,7 @@ impl WmState {
             {
                 meta.title = t;
                 changed = true;
+                title_changed = true;
             }
             if let Some(a) = app_id
                 && meta.app_id != a
@@ -1547,6 +1553,9 @@ impl WmState {
             }
         }
         let mut events = Vec::new();
+        if title_changed {
+            events.push(WmEvent::WindowTitleChanged { window });
+        }
         if changed {
             events.push(WmEvent::WindowMetadataChanged { window });
             self.apply_semantic_rules_on_update(window, &mut events);

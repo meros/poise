@@ -257,7 +257,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
-            ipc_server.broadcast(&queued);
+            ipc_server.broadcast(&queued, &state.wm);
         }
 
         flush_pending_buffer_uploads(backend.renderer(), &mut state);
@@ -325,6 +325,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                 state.telemetry.record_frame(frame_us, false);
                 state.confirm_session_lock_presented();
                 state.send_frame_callbacks();
+                state.send_presentation_feedback();
             }
         }
 
@@ -422,7 +423,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
-            ipc_server.broadcast(&queued);
+            ipc_server.broadcast(&queued, &state.wm);
         }
 
         flush_pending_buffer_uploads(&mut offscreen.renderer, &mut state);
@@ -460,6 +461,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
                 }
             }
             state.send_frame_callbacks();
+            state.send_presentation_feedback();
         }
 
         let _ = display.flush_clients();

@@ -1,0 +1,8 @@
+[Unit]
+Description=Poise Wayland compositor session
+Documentation=man:systemd.special(7)
+# Started by Poise once WAYLAND_DISPLAY/SWAYSOCK are in the systemd user environment, so
+# user services wanted by graphical-session.target (waybar, mako, kanshi, ...) start with it.
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

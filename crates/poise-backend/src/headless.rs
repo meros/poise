@@ -8,7 +8,7 @@ use calloop::EventLoop;
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
 use poise_config::PoiseConfig;
-use poise_ipc::{IpcMessage, IpcRouter, MessageType};
+use poise_ipc::{IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use serde_json::json;
@@ -202,6 +202,7 @@ where
                 state.confirm_session_lock_presented();
             }
             state.send_frame_callbacks();
+            state.send_presentation_feedback();
         }
 
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, offscreen_gles.as_mut());
@@ -209,7 +210,7 @@ where
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
-            ipc_server.broadcast(&queued);
+            ipc_server.broadcast(&queued, &state.wm);
         }
         let _ = display.flush_clients();
     }
@@ -254,9 +255,16 @@ pub(crate) fn debug_dump_json(
 ) -> serde_json::Value {
     let mode_name = state.mode_stack.active_mode_name().to_string();
     let config_raw = state.config_raw.clone();
+    let (xkb_layouts, xkb_active_layout) = state.xkb_layout_names();
+    let session = IpcSessionInfo {
+        mode_name: &mode_name,
+        config_text: &config_raw,
+        xkb_layouts: &xkb_layouts,
+        xkb_active_layout,
+    };
     let mut query = |ty: MessageType| -> serde_json::Value {
         let msg = IpcMessage::new(ty, Vec::new());
-        IpcRouter::handle_message(&msg, &mut state.wm, &mode_name, &config_raw)
+        IpcRouter::handle_message(&msg, &mut state.wm, &session)
             .ok()
             .and_then(|o| serde_json::from_slice(&o.reply.payload).ok())
             .unwrap_or(serde_json::Value::Null)
@@ -284,7 +292,6 @@ pub(crate) fn poll_ipc_full(
     backend_debug: Option<&dyn Fn() -> serde_json::Value>,
 ) {
     for (mut client, msgs) in ipc_server.drain_requests() {
-        let mut subscribed_events = Vec::new();
         let mut keep_alive = true;
 
         for msg in msgs {
@@ -397,7 +404,14 @@ pub(crate) fn poll_ipc_full(
 
             let mode_name = state.mode_stack.active_mode_name().to_string();
             let config_raw = state.config_raw.clone();
-            match IpcRouter::handle_message(&msg, &mut state.wm, &mode_name, &config_raw) {
+            let (xkb_layouts, xkb_active_layout) = state.xkb_layout_names();
+            let session = IpcSessionInfo {
+                mode_name: &mode_name,
+                config_text: &config_raw,
+                xkb_layouts: &xkb_layouts,
+                xkb_active_layout,
+            };
+            match IpcRouter::handle_message(&msg, &mut state.wm, &session) {
                 Ok(outcome) => {
                     if let Err(err) = client.write_reply(&outcome.reply) {
                         debug!("ipc reply write failed: {err}");
@@ -407,10 +421,7 @@ pub(crate) fn poll_ipc_full(
                     if !outcome.wm_events.is_empty() {
                         state.process_wm_events(outcome.wm_events);
                     }
-                    if !outcome.subscribed_events.is_empty() {
-                        subscribed_events = outcome.subscribed_events;
-                        break;
-                    }
+                    client.subscribe(&outcome.subscribed_events);
                 }
                 Err(err) => {
                     warn!("ipc routing error: {err}");
@@ -420,9 +431,7 @@ pub(crate) fn poll_ipc_full(
             }
         }
 
-        if !subscribed_events.is_empty() {
-            ipc_server.register_subscriber(client.stream, subscribed_events);
-        } else if keep_alive {
+        if keep_alive {
             ipc_server.return_client(client);
         }
     }

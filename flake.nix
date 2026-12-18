@@ -47,12 +47,16 @@
         let
           xmlFilter = path: _type: builtins.match ".*\\.xml$" path != null;
           pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
+          distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
         in
         pkgs.lib.cleanSourceWith {
           src = ./.;
           filter =
             path: type:
-            (xmlFilter path type) || (pngFilter path type) || (craneLib.filterCargoSources path type);
+            (xmlFilter path type)
+            || (pngFilter path type)
+            || (distFilter path type)
+            || (craneLib.filterCargoSources path type);
         };
     in
     {
@@ -83,6 +87,8 @@
               cargoExtraArgs = "--bin poise --bin poisectl";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
+                install -Dm644 dist/systemd/poise-session.target \
+                  $out/lib/systemd/user/poise-session.target
                 mkdir -p $out/share/wayland-sessions
                 cat > $out/share/wayland-sessions/poise.desktop <<'EOF'
 [Desktop Entry]
@@ -169,6 +175,53 @@ EOF
               cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
             }
           );
+
+          # Real nixpkgs clients (wayland-info, wl-clipboard, swaymsg) against a headless Poise.
+          desktop-compat-smoke =
+            pkgs.runCommand "poise-desktop-compat-smoke"
+              {
+                nativeBuildInputs = [
+                  self.packages.${system}.poise
+                  pkgs.wayland-utils
+                  pkgs.wl-clipboard
+                  pkgs.sway
+                  pkgs.jq
+                ];
+              }
+              ''
+                export HOME=$(mktemp -d)
+                export XDG_RUNTIME_DIR=$(mktemp -d)
+                export WAYLAND_DISPLAY=poise-smoke
+                export SWAYSOCK=$XDG_RUNTIME_DIR/sway.sock
+                poise --headless --socket "$WAYLAND_DISPLAY" --ipc-socket "$SWAYSOCK" > poise.log 2>&1 &
+                poise_pid=$!
+                trap 'kill $poise_pid 2>/dev/null || true' EXIT
+                for _ in $(seq 200); do
+                  [ -S "$SWAYSOCK" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
+                  sleep 0.05
+                done
+
+                wayland-info > globals.txt
+                for g in zwlr_foreign_toplevel_manager_v1 wp_presentation wp_tearing_control_manager_v1 \
+                         wp_content_type_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 \
+                         xdg_toplevel_icon_manager_v1 wp_security_context_manager_v1 xdg_wm_dialog_v1 \
+                         zwlr_layer_shell_v1 ext_session_lock_manager_v1 ext_idle_notifier_v1; do
+                  grep -q "'$g'" globals.txt || { echo "missing global $g"; cat globals.txt poise.log; exit 1; }
+                done
+
+                # wl-copy serves the selection in the background; wl-paste reads it (data-control path).
+                printf 'hello from poise' | wl-copy
+                test "$(timeout 10 wl-paste --no-newline)" = "hello from poise"
+
+                swaymsg -t get_version | jq -e '.major >= 0' > /dev/null
+                swaymsg -t get_inputs \
+                  | jq -e '[.[] | select(.type == "keyboard")][0].xkb_layout_names[0] == "English (US)"' > /dev/null
+                swaymsg -t get_tree | jq -e '.nodes[0].nodes[0].num == 1' > /dev/null
+                swaymsg workspace 2 > /dev/null
+                swaymsg -t get_workspaces | jq -e 'map(select(.focused))[0].name == "2"' > /dev/null
+
+                touch $out
+              '';
 
           tests = craneLib.cargoNextest (
             commonArgs

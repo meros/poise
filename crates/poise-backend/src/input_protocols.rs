@@ -109,8 +109,15 @@ impl InputProtocolState {
     ) -> Self {
         Self {
             text_input: TextInputManagerState::new::<PoiseState>(display),
-            input_method: InputMethodManagerState::new::<PoiseState, _>(display, |_| true),
-            virtual_keyboard: VirtualKeyboardManagerState::new::<PoiseState, _>(display, |_| true),
+            // Input injection is privileged: hidden from sandboxed (Flatpak) clients.
+            input_method: InputMethodManagerState::new::<PoiseState, _>(
+                display,
+                crate::desktop_compat::is_unsandboxed,
+            ),
+            virtual_keyboard: VirtualKeyboardManagerState::new::<PoiseState, _>(
+                display,
+                crate::desktop_compat::is_unsandboxed,
+            ),
             virtual_pointer: VirtualPointerManagerState::new::<PoiseState>(display),
             pointer_constraints: PointerConstraintsState::new::<PoiseState>(display),
             relative_pointer: RelativePointerManagerState::new::<PoiseState>(display),

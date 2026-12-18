@@ -112,6 +112,12 @@ pub struct IpcTreeNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreign_toplevel_identifier: Option<String>,
     pub fullscreen_mode: u8,
+    /// Workspace number (workspace nodes only), as Sway reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num: Option<i32>,
+    /// Output name (workspace nodes only), as Sway reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +296,8 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
                 window_id: None,
                 foreign_toplevel_identifier: None,
                 fullscreen_mode: 0,
+                num: Some(ws.num.unwrap_or(-1)),
+                output: Some(out.name.clone()),
             });
             if out.active_workspace == ws.id {
                 ws_focus.insert(0, ws_ipc_id);
@@ -328,6 +336,8 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
             window_id: None,
             foreign_toplevel_identifier: None,
             fullscreen_mode: 0,
+            num: None,
+            output: None,
         });
         if wm.focused_output == Some(out.id) {
             output_focus.insert(0, out_ipc_id);
@@ -364,10 +374,12 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
         window_id: None,
         foreign_toplevel_identifier: None,
         fullscreen_mode: 0,
+        num: None,
+        output: None,
     }
 }
 
-fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
+pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
     let c = wm.containers.get(&id)?;
     let focused = wm.focused_node == Some(id);
     let rect = IpcRect::from(c.rect);
@@ -421,6 +433,8 @@ fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
                 window_id: None,
                 foreign_toplevel_identifier: None,
                 fullscreen_mode: 0,
+                num: None,
+                output: None,
             })
         }
         ContainerKind::Leaf(meta) => {
@@ -470,21 +484,29 @@ fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
                 window_id: Some(meta.window.raw()),
                 foreign_toplevel_identifier: Some(meta.foreign_toplevel_id.clone()),
                 fullscreen_mode: u8::from(meta.fullscreen),
+                num: None,
+                output: None,
             })
         }
     }
 }
 
 #[must_use]
-pub fn default_inputs(xkb_layout: &str) -> Vec<IpcInput> {
+pub fn default_inputs(xkb_layouts: &[String], active_layout: usize) -> Vec<IpcInput> {
+    let active = xkb_layouts
+        .get(active_layout)
+        .or_else(|| xkb_layouts.first())
+        .cloned();
     vec![
         IpcInput {
             identifier: "1:1:poise-keyboard".to_string(),
             name: "Poise Keyboard".to_string(),
             input_type: "keyboard".to_string(),
-            xkb_layout_names: Some(vec![xkb_layout.to_string()]),
-            xkb_active_layout_index: Some(0),
-            xkb_active_layout_name: Some(xkb_layout.to_string()),
+            xkb_layout_names: Some(xkb_layouts.to_vec()),
+            xkb_active_layout_index: Some(
+                active_layout.min(xkb_layouts.len().saturating_sub(1)) as i32
+            ),
+            xkb_active_layout_name: active,
         },
         IpcInput {
             identifier: "2:1:poise-pointer".to_string(),
@@ -498,11 +520,29 @@ pub fn default_inputs(xkb_layout: &str) -> Vec<IpcInput> {
 }
 
 #[must_use]
-pub fn default_seats(wm: &WmState, xkb_layout: &str) -> Vec<IpcSeat> {
+pub fn default_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usize) -> Vec<IpcSeat> {
     vec![IpcSeat {
         name: "seat0".to_string(),
         capabilities: 3,
         focus: wm.focused_node.map_or(0, |n| (n.raw() + 100_000) as i64),
-        devices: default_inputs(xkb_layout),
+        devices: default_inputs(xkb_layouts, active_layout),
     }]
+}
+
+/// Full IPC node of the container holding `window`, as carried by Sway `window` events.
+#[must_use]
+pub fn window_node(wm: &WmState, window: poise_wm::WindowId) -> Option<IpcTreeNode> {
+    let node = *wm.window_to_node.get(&window)?;
+    serialize_container(wm, node)
+}
+
+/// Full IPC node of workspace `ws`, as carried by Sway `workspace` events.
+#[must_use]
+pub fn workspace_node(wm: &WmState, ws: poise_wm::WorkspaceId) -> Option<IpcTreeNode> {
+    let id = ws.raw() + 10_000;
+    serialize_tree(wm)
+        .nodes
+        .into_iter()
+        .flat_map(|out| out.nodes)
+        .find(|n| n.id == id)
 }

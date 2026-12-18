@@ -114,6 +114,7 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 
+use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::{AlphaModifierGlobalState, commit_surface_alpha};
 use crate::protocols::effect_shape::{EffectShapeGlobalState, commit_surface_effect_shape};
@@ -127,6 +128,8 @@ use crate::{delegate_alpha_modifier, delegate_effect_shape, delegate_poise_layer
 #[derive(Default)]
 pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
+    /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
+    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
 }
 
 impl ClientData for PoiseClientState {
@@ -297,6 +300,8 @@ pub struct PoiseState {
     pub effect_shape_state: EffectShapeGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
     pub input_protocols: InputProtocolState,
+    pub desktop_compat: DesktopCompatState,
+    pub loop_handle: LoopHandle<'static, Self>,
     pub seat: Seat<Self>,
 
     // Multi-output registry
@@ -433,14 +438,20 @@ impl PoiseState {
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(&display_handle, |_| true);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(
+            &display_handle,
+            crate::desktop_compat::is_unsandboxed,
+        );
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
-        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle);
+        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
-        let foreign_toplevel_list = ForeignToplevelListState::new::<Self>(&display_handle);
+        let foreign_toplevel_list = ForeignToplevelListState::new_with_filter::<Self>(
+            &display_handle,
+            crate::desktop_compat::is_unsandboxed,
+        );
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
@@ -448,6 +459,7 @@ impl PoiseState {
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
+        let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let xkb = XkbConfig {
@@ -528,6 +540,8 @@ impl PoiseState {
             effect_shape_state,
             alpha_modifier_state,
             input_protocols,
+            desktop_compat,
+            loop_handle,
             seat,
             outputs: HashMap::new(),
             primary_output_id: None,
@@ -1220,6 +1234,7 @@ impl PoiseState {
         }
         self.reconciler.reconcile(&self.wm, &mut self.scene, now);
         self.sync_subsurface_rects();
+        self.sync_wlr_foreign_toplevels();
 
         if self.is_session_locked() {
             let mut overrides = vec![SceneOverride::HideBaseLayer {
@@ -3379,6 +3394,7 @@ impl CompositorHandler for PoiseState {
         });
 
         on_commit_buffer_handler::<Self>(surface);
+        Self::commit_desktop_compat(surface);
         let sid = self.ensure_surface_id(surface);
         self.sync_surface_attributes(surface, sid);
 
@@ -3464,13 +3480,22 @@ impl CompositorHandler for PoiseState {
                     })
                 });
                 if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-                    if let Some(ref t) = title {
+                    let mut changed = false;
+                    if let Some(ref t) = title
+                        && handle.title() != *t
+                    {
                         handle.send_title(t);
+                        changed = true;
                     }
-                    if let Some(ref a) = app_id {
+                    if let Some(ref a) = app_id
+                        && handle.app_id() != *a
+                    {
                         handle.send_app_id(a);
+                        changed = true;
                     }
-                    handle.send_done();
+                    if changed {
+                        handle.send_done();
+                    }
                 }
                 let rule_events = self.wm.update_window_metadata(window_id, title, app_id);
                 if !rule_events.is_empty() {
@@ -3761,6 +3786,7 @@ impl XdgShellHandler for PoiseState {
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
             }
+            self.remove_wlr_foreign_toplevel(window_id);
             let events = self.wm.close_window(window_id);
             self.process_wm_events(events);
         }
