@@ -152,6 +152,17 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
     state.ai_socket_path = ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
+    // The host window decides the mode; only position/scale can change.
+    if let Some(id) = state.primary_output_id {
+        let caps = crate::outputs::HeadCaps {
+            custom_modes: false,
+            mode_changes: false,
+            transforms: crate::outputs::HeadCaps::NORMAL_ONLY,
+            adaptive_sync: false,
+            gamma_size: 0,
+        };
+        state.register_virtual_head(id, caps);
+    }
 
     info!(
         wayland_display = %wayland_name,
@@ -255,6 +266,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         let _ = display.dispatch_clients(&mut state);
         poll_ipc_with_state(&mut ipc_server, &mut state);
         poll_ai_ipc(&mut ai_server, &mut state);
+        state.process_virtual_output_requests();
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
@@ -429,6 +441,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         let _ = display.dispatch_clients(&mut state);
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));
         poll_ai_ipc(&mut ai_server, &mut state);
+        state.process_virtual_output_requests();
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);

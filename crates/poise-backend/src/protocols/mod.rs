@@ -1,7 +1,9 @@
 pub mod alpha_modifier;
 pub mod effect_shape;
 pub mod foreign_toplevel_management;
+pub mod gamma_control;
 pub mod layer_shell;
+pub mod output_management;
 pub mod screencopy;
 pub mod tearing_control;
 pub mod virtual_pointer;

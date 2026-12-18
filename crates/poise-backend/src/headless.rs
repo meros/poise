@@ -223,6 +223,7 @@ where
 
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, offscreen_gles.as_mut());
         poll_ai_ipc(&mut ai_server, &mut state);
+        state.process_virtual_output_requests();
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);

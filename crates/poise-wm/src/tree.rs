@@ -40,6 +40,16 @@ pub struct Output {
     pub refresh_mhz: i32,
     pub power: bool,
     pub active_workspace: WorkspaceId,
+    /// Current mode in hardware pixels (before transform).
+    #[serde(default)]
+    pub mode_size: (u32, u32),
+    /// Modes the output advertises (Sway IPC `get_outputs.modes`).
+    #[serde(default)]
+    pub modes: Vec<crate::output::OutputModeInfo>,
+    #[serde(default)]
+    pub transform: crate::output::OutputTransform,
+    #[serde(default)]
+    pub adaptive_sync: bool,
 }
 
 /// Distinguishes user-facing workspaces bound to physical outputs from virtual/offscreen

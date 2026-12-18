@@ -13,7 +13,9 @@ use poise_input::{
     parse_gesture_spec,
 };
 use poise_math::Srgba;
-use poise_wm::{LayerEffects, WindowRule, parse_sway_commands};
+use poise_wm::{
+    LayerEffects, WindowRule, parse_output_directive, parse_sway_commands, split_output_directives,
+};
 
 use crate::{AccelProfile, PoiseConfig};
 
@@ -64,8 +66,8 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                 BlockKind::Input(selector) => {
                     apply_input_directive(&mut cfg, selector, line);
                 }
-                BlockKind::Output(_selector) => {
-                    apply_output_directive(&mut cfg, line);
+                BlockKind::Output(selector) => {
+                    apply_output_directive(&mut cfg, selector, &split_tokens(line));
                 }
                 BlockKind::Seat => {
                     apply_seat_directive(&mut cfg, &split_tokens(line));
@@ -177,6 +179,9 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                 {
                     cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
                 }
+            }
+            "output" if tokens.len() >= 3 => {
+                apply_output_directive(&mut cfg, &tokens[1], &tokens[2..]);
             }
             "workspace" => {
                 if tokens.len() >= 4 && tokens[2] == "output" {
@@ -353,8 +358,15 @@ fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
     let rest = line.strip_prefix("bindswitch")?.trim();
     let mut locked = false;
     let mut cursor = rest;
-    while let Some(r) = cursor.strip_prefix("--locked") {
-        locked = true;
+    // Flags: `--locked`, `--reload` (re-run on reload; Poise always re-applies the lid
+    // state after a reload), `--no-warn`, `--inhibited`.
+    while cursor.starts_with("--") {
+        let (flag, r) = cursor
+            .split_once(char::is_whitespace)
+            .unwrap_or((cursor, ""));
+        if flag == "--locked" {
+            locked = true;
+        }
         cursor = r.trim_start();
     }
     let (trigger, cmd_str) = cursor.split_once(char::is_whitespace)?;
@@ -466,11 +478,20 @@ fn apply_input_directive(cfg: &mut PoiseConfig, selector: &str, line: &str) {
     }
 }
 
-fn apply_output_directive(cfg: &mut PoiseConfig, line: &str) {
-    let tokens = split_tokens(line);
-    if tokens.first().map(String::as_str) == Some("bg") && tokens.len() >= 3 {
-        cfg.wallpaper.path = Some(PathBuf::from(&tokens[1]));
-        cfg.wallpaper.mode = tokens[2].clone();
+/// Apply `output <selector> <directives...>` (single line or inside an `output <sel> { }` block).
+fn apply_output_directive(cfg: &mut PoiseConfig, selector: &str, tokens: &[String]) {
+    let toks: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    for group in split_output_directives(&toks) {
+        if matches!(group.first(), Some(&("bg" | "background"))) && group.len() >= 3 {
+            cfg.wallpaper.path = Some(PathBuf::from(group[1]));
+            cfg.wallpaper.mode = group[2].to_string();
+            continue;
+        }
+        if let Some(directive) = parse_output_directive(&group) {
+            let entry = cfg.output_entry_mut(selector);
+            let enabled = entry.is_enabled();
+            entry.apply_directive(&directive, enabled);
+        }
     }
 }
 
@@ -648,6 +669,8 @@ layer_effects "swaypplet-bar" {
         assert_eq!(bar_fx.corner_radius, 19.0);
         assert_eq!(bar_fx.fill_key, "#32302f");
 
+        assert!(cfg.output_config("eDP-1").is_none());
+
         let keymap = cfg.build_keymap();
         assert!(
             keymap
@@ -719,6 +742,59 @@ seat * shortcuts_inhibitor disable
         assert_eq!(
             block.input.shortcuts_inhibitor,
             ShortcutsInhibitorPolicy::Enable
+        );
+    }
+
+    #[test]
+    fn parses_sway_output_directives_single_line_and_block() {
+        let cfg = parse_sway_config(
+            r#"
+output eDP-1 mode 2880x1800@120Hz scale 1.75 pos 0 0
+output "DP-1" {
+  mode 3840x2160@60.000Hz
+  position 1646 0
+  transform 90
+  adaptive_sync on
+  bg /tmp/wall.png fill
+}
+output HDMI-A-1 disable
+output * scale 1
+bindswitch --reload --locked lid:on output eDP-1 disable
+bindswitch --reload --locked lid:off output eDP-1 enable
+"#,
+        );
+        let edp = cfg.output_config("eDP-1").expect("eDP-1");
+        assert_eq!(edp.scale, Some(1.75));
+        assert_eq!(edp.position, Some((0, 0)));
+        let mode = edp.mode.expect("mode");
+        assert_eq!(
+            (mode.width, mode.height, mode.refresh_mhz),
+            (2880, 1800, Some(120_000))
+        );
+        let dp = cfg.output_config("DP-1").expect("DP-1");
+        assert_eq!(dp.position, Some((1646, 0)));
+        assert_eq!(dp.transform, Some(poise_wm::OutputTransform::Rotate90));
+        assert_eq!(dp.adaptive_sync, Some(true));
+        assert_eq!(dp.scale, Some(1.0));
+        assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
+        assert_eq!(
+            cfg.wallpaper.path.as_deref(),
+            Some(std::path::Path::new("/tmp/wall.png"))
+        );
+        assert_eq!(cfg.switch_bindings.len(), 2);
+        let lid_on = cfg
+            .build_keymap()
+            .lookup_switch("lid:on", false)
+            .into_iter()
+            .next()
+            .map(|b| b.commands.clone())
+            .expect("lid:on binding");
+        assert_eq!(
+            lid_on,
+            vec![poise_wm::WmCommand::OutputConfig {
+                target: "eDP-1".into(),
+                directives: vec![poise_wm::OutputDirective::Disable],
+            }]
         );
     }
 }

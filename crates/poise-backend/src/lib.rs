@@ -8,6 +8,7 @@ pub mod headless;
 pub mod input_protocols;
 pub mod ipc;
 pub mod nested;
+pub mod outputs;
 pub mod protocols;
 pub mod safety;
 pub mod session_env;

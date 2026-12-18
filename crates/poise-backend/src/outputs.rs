@@ -1,0 +1,873 @@
+//! Output configuration pipeline shared by every backend.
+//!
+//! All output changes flow through one path:
+//!
+//! 1. A *request* carries a candidate set of runtime overrides (Sway `output` IPC commands, lid
+//!    switch bindings, `wlr-output-management` apply/test, config reload, hotplug).
+//! 2. [`resolve_plan`] merges the Sway config (`output *`, `output <name>`, identifier entries)
+//!    with the candidate overrides for every known head and resolves concrete modes, scales and
+//!    positions (pure, unit-tested).
+//! 3. The backend validates the plan against hardware (DRM) or its virtual subset
+//!    (headless/nested) and applies it through [`PoiseState::enable_head`],
+//!    [`PoiseState::disable_head`] and [`PoiseState::reconfigure_head`].
+//! 4. [`PoiseState::finish_output_job`] commits the overrides, answers the protocol client, and
+//!    broadcasts the new head state to `zwlr_output_manager_v1` clients, Sway IPC and `WmState`.
+
+use std::collections::{BTreeMap, HashMap};
+
+use poise_config::{OutputConfig, PoiseConfig};
+use poise_wm::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
+use smithay::utils::Transform;
+use tracing::{info, warn};
+use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;
+use wayland_protocols_wlr::output_management::v1::server::zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
+use wayland_server::backend::GlobalId;
+
+use crate::protocols::output_management::ManagerInstance;
+use crate::state::PoiseState;
+
+/// Everything Poise knows about one connected output ("head"), enabled or not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadInfo {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub physical_mm: (i32, i32),
+    pub modes: Vec<OutputModeInfo>,
+    /// Current mode when enabled.
+    pub current_mode: Option<OutputModeInfo>,
+    pub enabled: bool,
+    pub position: (i32, i32),
+    pub transform: OutputTransform,
+    pub scale: f64,
+    pub adaptive_sync: bool,
+    /// Scale picked when nothing configures one (DPI heuristic on DRM, 1.0 for virtual heads).
+    pub auto_scale: f64,
+    pub output_id: Option<OutputId>,
+    pub caps: HeadCaps,
+    /// Registration order (auto-layout places heads left to right in this order).
+    pub order: u64,
+}
+
+/// What a backend can do with a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeadCaps {
+    /// Accept arbitrary `WxH@R` modes (virtual heads).
+    pub custom_modes: bool,
+    /// Accept a different mode at all (false for a nested window sized by the host).
+    pub mode_changes: bool,
+    /// Bitmask of supported transforms, indexed by `OutputTransform::wl_value`.
+    pub transforms: u8,
+    pub adaptive_sync: bool,
+    /// Entries per gamma ramp (0 = no gamma control).
+    pub gamma_size: u32,
+}
+
+impl HeadCaps {
+    pub const NORMAL_ONLY: u8 = 1;
+    pub const ALL_TRANSFORMS: u8 = 0xff;
+
+    #[must_use]
+    pub fn supports_transform(&self, t: OutputTransform) -> bool {
+        self.transforms & (1 << t.wl_value()) != 0
+    }
+}
+
+impl HeadInfo {
+    /// Sway output identifier (`"Make Model Serial"`).
+    #[must_use]
+    pub fn identifier(&self) -> String {
+        format!("{} {} {}", self.make, self.model, self.serial)
+            .trim()
+            .to_string()
+    }
+
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!("{} ({})", self.identifier(), self.name)
+    }
+
+    #[must_use]
+    pub fn preferred_mode(&self) -> Option<OutputModeInfo> {
+        self.modes
+            .iter()
+            .find(|m| m.preferred)
+            .or_else(|| {
+                self.modes
+                    .iter()
+                    .max_by_key(|m| (u64::from(m.width) * u64::from(m.height), m.refresh_mhz))
+            })
+            .copied()
+    }
+
+    /// Logical size (after transform and scale) for a given mode.
+    #[must_use]
+    pub fn logical_size(
+        mode: OutputModeInfo,
+        transform: OutputTransform,
+        scale: f64,
+    ) -> (i32, i32) {
+        let (w, h) = transform.transformed_size(mode.width, mode.height);
+        let s = scale.clamp(0.25, 8.0);
+        (
+            (f64::from(w) / s).round().max(1.0) as i32,
+            (f64::from(h) / s).round().max(1.0) as i32,
+        )
+    }
+}
+
+/// A fully resolved target state for one head.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedHead<'a> {
+    pub name: &'a str,
+    pub enabled: bool,
+    pub mode: OutputModeInfo,
+    pub position: (i32, i32),
+    pub scale: f64,
+    pub transform: OutputTransform,
+    pub adaptive_sync: bool,
+}
+
+/// Owned form of [`ResolvedHead`] carried between resolve and apply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadPlan {
+    pub name: String,
+    pub enabled: bool,
+    pub mode: OutputModeInfo,
+    pub position: (i32, i32),
+    pub scale: f64,
+    pub transform: OutputTransform,
+    pub adaptive_sync: bool,
+}
+
+impl HeadPlan {
+    /// True when applying this plan would change nothing for `head`.
+    #[must_use]
+    pub fn is_noop_for(&self, head: &HeadInfo) -> bool {
+        if !self.enabled {
+            return !head.enabled;
+        }
+        head.enabled
+            && head.current_mode == Some(self.mode)
+            && head.position == self.position
+            && (head.scale - self.scale).abs() < 1e-6
+            && head.transform == self.transform
+            && head.adaptive_sync == self.adaptive_sync
+    }
+}
+
+/// Where an output request came from (decides strictness and how the answer is delivered).
+#[derive(Debug)]
+pub enum RequestOrigin {
+    /// Startup, reload or hotplug: lenient, a bad entry keeps the head as it is.
+    Reconcile,
+    /// Sway IPC `output ...` (including switch bindings): strict, errors are logged.
+    Ipc,
+    /// `zwlr_output_configuration_v1.apply`/`test`.
+    Protocol {
+        config: ZwlrOutputConfigurationV1,
+        serial: u32,
+    },
+}
+
+#[derive(Debug)]
+pub struct OutputRequest {
+    pub candidate: BTreeMap<String, OutputConfig>,
+    pub test_only: bool,
+    pub origin: RequestOrigin,
+}
+
+/// A request resolved against the current heads, ready for the backend.
+#[derive(Debug)]
+pub struct OutputJob {
+    pub request: OutputRequest,
+    pub plan: Result<Vec<HeadPlan>, String>,
+}
+
+impl OutputJob {
+    #[must_use]
+    pub fn test_only(&self) -> bool {
+        self.request.test_only
+    }
+}
+
+/// Gamma ramp change queued for the backend (`None` restores the identity ramp).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GammaChange {
+    pub output: OutputId,
+    pub table: Option<Vec<u16>>,
+}
+
+/// All output-management state owned by `PoiseState`.
+#[derive(Default)]
+pub struct OutputManagement {
+    pub heads: BTreeMap<String, HeadInfo>,
+    /// Runtime overrides layered over the Sway config (IPC, protocol, switch bindings).
+    pub overrides: BTreeMap<String, OutputConfig>,
+    pub pending: Vec<OutputRequest>,
+    /// `zwlr_output_manager_v1` configuration serial.
+    pub serial: u32,
+    pub next_order: u64,
+    pub(crate) managers: Vec<ManagerInstance>,
+    pub manager_global: Option<GlobalId>,
+    pub gamma_global: Option<GlobalId>,
+    pub gamma_controls: HashMap<OutputId, ZwlrGammaControlV1>,
+    pub pending_gamma: Vec<GammaChange>,
+    /// Last gamma ramp applied to virtual heads (inspection / Tier 3 tests).
+    pub virtual_gamma: HashMap<OutputId, Vec<u16>>,
+    /// Lid switch state as last reported (`lid:on` = closed).
+    pub lid_closed: Option<bool>,
+}
+
+/// Effective config for `head`: Sway config entries, then runtime overrides.
+#[must_use]
+pub fn effective_config(
+    config: &PoiseConfig,
+    overrides: &BTreeMap<String, OutputConfig>,
+    head: &HeadInfo,
+) -> Option<OutputConfig> {
+    let base = config.output_config_for(&head.name, &head.identifier());
+    match (base, overrides.get(&head.name)) {
+        (Some(b), Some(o)) => Some(o.merged_over(&b)),
+        (None, Some(o)) => Some(o.clone()),
+        (b, None) => b,
+    }
+}
+
+fn find_mode(head: &HeadInfo, w: u32, h: u32, refresh: Option<u32>) -> Option<OutputModeInfo> {
+    let same_size = head.modes.iter().filter(|m| m.width == w && m.height == h);
+    match refresh {
+        Some(r) => same_size
+            .min_by_key(|m| m.refresh_mhz.abs_diff(r))
+            .filter(|m| m.refresh_mhz.abs_diff(r) <= 1_500)
+            .copied(),
+        None => same_size.max_by_key(|m| m.refresh_mhz).copied(),
+    }
+}
+
+/// Resolve the target state of every head (pure).
+///
+/// `strict` turns per-head problems into an error for the whole request; otherwise the head
+/// keeps its current state and a warning is logged.
+pub fn resolve_plan(
+    config: &PoiseConfig,
+    candidate: &BTreeMap<String, OutputConfig>,
+    heads: &BTreeMap<String, HeadInfo>,
+    strict: bool,
+) -> Result<Vec<HeadPlan>, String> {
+    let mut ordered: Vec<&HeadInfo> = heads.values().collect();
+    ordered.sort_by_key(|h| h.order);
+
+    let mut plans: Vec<(HeadPlan, bool)> = Vec::with_capacity(ordered.len());
+    for head in &ordered {
+        let cfg = effective_config(config, candidate, head);
+        match resolve_head(head, cfg.as_ref()) {
+            Ok(p) => plans.push(p),
+            Err(err) if strict => return Err(format!("{}: {err}", head.name)),
+            Err(err) => {
+                warn!(output = %head.name, "ignoring output config: {err}");
+                plans.push(resolve_head(head, None).map_err(|e| format!("{}: {e}", head.name))?);
+            }
+        }
+    }
+
+    if !plans.is_empty() && !plans.iter().any(|(p, _)| p.enabled) {
+        if strict {
+            return Err("refusing to disable every output".to_string());
+        }
+        // Lenient: keep the first head that can light up (e.g. the laptop panel after the
+        // external monitor was unplugged while the lid binding had disabled it).
+        if let Some((first, _)) = plans.first_mut() {
+            warn!(output = %first.name, "all outputs disabled; keeping this one enabled");
+            first.enabled = true;
+        }
+    }
+
+    // Layout: explicit positions stay; the rest go to the right of everything placed so far.
+    let mut right_edge = 0;
+    for (plan, explicit) in &plans {
+        if plan.enabled && *explicit {
+            let (lw, _) = HeadInfo::logical_size(plan.mode, plan.transform, plan.scale);
+            right_edge = right_edge.max(plan.position.0 + lw);
+        }
+    }
+    for (plan, explicit) in &mut plans {
+        if plan.enabled && !*explicit {
+            let (lw, _) = HeadInfo::logical_size(plan.mode, plan.transform, plan.scale);
+            plan.position = (right_edge, 0);
+            right_edge += lw;
+        }
+    }
+    Ok(plans.into_iter().map(|(p, _)| p).collect())
+}
+
+/// Returns the plan and whether its position was explicitly configured.
+fn resolve_head(head: &HeadInfo, cfg: Option<&OutputConfig>) -> Result<(HeadPlan, bool), String> {
+    let enabled = cfg.is_none_or(OutputConfig::is_enabled);
+    let current_or_preferred = head
+        .current_mode
+        .filter(|_| head.enabled)
+        .or_else(|| head.preferred_mode())
+        .ok_or_else(|| "output reports no modes".to_string())?;
+
+    let mode = match cfg.and_then(|c| c.mode) {
+        Some(want) => {
+            if let Some(found) = find_mode(head, want.width, want.height, want.refresh_mhz) {
+                found
+            } else if head.caps.custom_modes {
+                OutputModeInfo {
+                    width: want.width,
+                    height: want.height,
+                    refresh_mhz: want.refresh_mhz.unwrap_or(60_000),
+                    preferred: false,
+                }
+            } else {
+                return Err(format!(
+                    "mode {}x{}{} not supported",
+                    want.width,
+                    want.height,
+                    want.refresh_mhz
+                        .map(|r| format!("@{:.3}Hz", f64::from(r) / 1000.0))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+        None => current_or_preferred,
+    };
+    if enabled
+        && !head.caps.mode_changes
+        && head.enabled
+        && head.current_mode.is_some_and(|cur| cur != mode)
+    {
+        return Err("this backend cannot change the mode".to_string());
+    }
+
+    let scale = cfg
+        .and_then(|c| c.scale)
+        .map(f64::from)
+        .or_else(|| head.enabled.then_some(head.scale))
+        .unwrap_or(head.auto_scale);
+    if !(0.25..=8.0).contains(&scale) || !scale.is_finite() {
+        return Err(format!("scale {scale} out of range"));
+    }
+    // Quantize to wp-fractional-scale-v1 1/120 steps.
+    let scale = (scale * 120.0).round() / 120.0;
+
+    let transform = cfg.and_then(|c| c.transform).unwrap_or(if head.enabled {
+        head.transform
+    } else {
+        OutputTransform::Normal
+    });
+    if enabled && !head.caps.supports_transform(transform) {
+        return Err(format!("transform {} not supported", transform.sway_name()));
+    }
+
+    let adaptive_sync = cfg
+        .and_then(|c| c.adaptive_sync)
+        .unwrap_or(head.enabled && head.adaptive_sync);
+    if enabled && adaptive_sync && !head.caps.adaptive_sync {
+        return Err("adaptive sync not supported".to_string());
+    }
+
+    let explicit = cfg.and_then(|c| c.position);
+    Ok((
+        HeadPlan {
+            name: head.name.clone(),
+            enabled,
+            mode,
+            position: explicit.unwrap_or(head.position),
+            scale,
+            transform,
+            adaptive_sync,
+        },
+        explicit.is_some(),
+    ))
+}
+
+#[must_use]
+pub fn to_smithay_transform(t: OutputTransform) -> Transform {
+    match t {
+        OutputTransform::Normal => Transform::Normal,
+        OutputTransform::Rotate90 => Transform::_90,
+        OutputTransform::Rotate180 => Transform::_180,
+        OutputTransform::Rotate270 => Transform::_270,
+        OutputTransform::Flipped => Transform::Flipped,
+        OutputTransform::Flipped90 => Transform::Flipped90,
+        OutputTransform::Flipped180 => Transform::Flipped180,
+        OutputTransform::Flipped270 => Transform::Flipped270,
+    }
+}
+
+impl PoiseState {
+    /// Register (or refresh) a connected head. New heads start disabled; call
+    /// [`Self::request_output_reconcile`] to light them up according to config.
+    pub fn register_head(&mut self, mut head: HeadInfo) {
+        let om = &mut self.output_mgmt;
+        if let Some(existing) = om.heads.get(&head.name) {
+            head.order = existing.order;
+            head.enabled = existing.enabled;
+            head.output_id = existing.output_id;
+            head.current_mode = existing.current_mode;
+            head.position = existing.position;
+            head.scale = existing.scale;
+            head.transform = existing.transform;
+            head.adaptive_sync = existing.adaptive_sync;
+        } else {
+            head.order = om.next_order;
+            om.next_order += 1;
+        }
+        om.heads.insert(head.name.clone(), head);
+        self.output_heads_changed();
+    }
+
+    /// Forget an unplugged head (disabling its output first).
+    pub fn unregister_head(&mut self, name: &str) {
+        self.disable_head(name);
+        self.output_mgmt.heads.remove(name);
+        self.output_heads_changed();
+    }
+
+    /// Queue a lenient re-application of config + overrides to every head.
+    pub fn request_output_reconcile(&mut self) {
+        let candidate = self.output_mgmt.overrides.clone();
+        self.output_mgmt.pending.push(OutputRequest {
+            candidate,
+            test_only: false,
+            origin: RequestOrigin::Reconcile,
+        });
+    }
+
+    /// Apply Sway `output <target> <directives>` (IPC command or switch binding).
+    pub fn request_output_directives(&mut self, target: &str, directives: &[OutputDirective]) {
+        let names: Vec<String> = if target == "*" {
+            self.output_mgmt.heads.keys().cloned().collect()
+        } else {
+            self.output_mgmt
+                .heads
+                .values()
+                .filter(|h| h.name == target || h.identifier() == target)
+                .map(|h| h.name.clone())
+                .collect()
+        };
+        if names.is_empty() {
+            warn!(%target, "output command: no such output");
+            return;
+        }
+        let mut candidate = self.output_mgmt.overrides.clone();
+        for name in names {
+            let enabled = self.output_mgmt.heads.get(&name).is_some_and(|h| h.enabled);
+            let entry = candidate
+                .entry(name.clone())
+                .or_insert_with(|| OutputConfig::named(name));
+            for d in directives {
+                entry.apply_directive(d, enabled);
+            }
+        }
+        self.output_mgmt.pending.push(OutputRequest {
+            candidate,
+            test_only: false,
+            origin: RequestOrigin::Ipc,
+        });
+    }
+
+    /// Pop the next queued request and resolve it against the current heads.
+    pub fn next_output_job(&mut self) -> Option<OutputJob> {
+        if self.output_mgmt.pending.is_empty() {
+            return None;
+        }
+        let request = self.output_mgmt.pending.remove(0);
+        if let RequestOrigin::Protocol { serial, .. } = &request.origin
+            && *serial != self.output_mgmt.serial
+        {
+            return Some(OutputJob {
+                request,
+                plan: Err("cancelled".to_string()),
+            });
+        }
+        let strict = !matches!(request.origin, RequestOrigin::Reconcile);
+        let plan = resolve_plan(
+            &self.config,
+            &request.candidate,
+            &self.output_mgmt.heads,
+            strict,
+        );
+        Some(OutputJob { request, plan })
+    }
+
+    /// Complete a job after the backend validated/applied it.
+    pub fn finish_output_job(&mut self, job: OutputJob, result: Result<(), String>) {
+        let OutputJob { request, plan } = job;
+        let outcome = plan.and(result);
+        match &outcome {
+            Ok(()) if !request.test_only => {
+                self.output_mgmt.overrides = request.candidate;
+            }
+            Ok(()) => {}
+            Err(err) => match &request.origin {
+                RequestOrigin::Protocol { .. } if err == "cancelled" => {}
+                _ => warn!(
+                    test_only = request.test_only,
+                    "output configuration failed: {err}"
+                ),
+            },
+        }
+        if let RequestOrigin::Protocol { config, .. } = &request.origin {
+            crate::protocols::output_management::send_configuration_result(config, &outcome);
+        }
+        if outcome.is_ok() && !request.test_only {
+            self.output_heads_changed();
+        }
+    }
+
+    /// Apply a resolved plan to virtual heads (headless / nested / offscreen).
+    pub fn apply_virtual_output_plan(
+        &mut self,
+        plan: &[HeadPlan],
+        test_only: bool,
+    ) -> Result<(), String> {
+        for p in plan {
+            let head = self
+                .output_mgmt
+                .heads
+                .get(&p.name)
+                .ok_or_else(|| format!("{}: unknown output", p.name))?;
+            if p.enabled && !head.caps.supports_transform(p.transform) {
+                return Err(format!("{}: transform not supported", p.name));
+            }
+        }
+        if test_only {
+            return Ok(());
+        }
+        // Enable/reconfigure first so workspaces always have somewhere to go, then disable.
+        for p in plan.iter().filter(|p| p.enabled) {
+            let Some(head) = self.output_mgmt.heads.get(&p.name) else {
+                continue;
+            };
+            if p.is_noop_for(head) {
+                continue;
+            }
+            if head.enabled {
+                self.reconfigure_head(p);
+            } else {
+                self.enable_head(p);
+            }
+        }
+        for p in plan.iter().filter(|p| !p.enabled) {
+            self.disable_head(&p.name);
+        }
+        Ok(())
+    }
+
+    /// Drain and apply all queued requests on a virtual backend.
+    pub fn process_virtual_output_requests(&mut self) {
+        while let Some(job) = self.next_output_job() {
+            let result = match &job.plan {
+                Ok(plan) => {
+                    let plan = plan.clone();
+                    self.apply_virtual_output_plan(&plan, job.test_only())
+                }
+                Err(_) => Ok(()),
+            };
+            self.finish_output_job(job, result);
+        }
+        self.process_virtual_gamma();
+    }
+
+    fn process_virtual_gamma(&mut self) {
+        for change in std::mem::take(&mut self.output_mgmt.pending_gamma) {
+            match change.table {
+                Some(t) => {
+                    self.output_mgmt.virtual_gamma.insert(change.output, t);
+                }
+                None => {
+                    self.output_mgmt.virtual_gamma.remove(&change.output);
+                }
+            }
+        }
+    }
+
+    /// Light up a disabled head with `plan` (creates the `wl_output` and WM output).
+    pub fn enable_head(&mut self, plan: &HeadPlan) -> Option<OutputId> {
+        let head = self.output_mgmt.heads.get(&plan.name)?.clone();
+        if let Some(id) = head.output_id {
+            self.reconfigure_head(plan);
+            return Some(id);
+        }
+        let id = self.add_managed_output(
+            &head.name,
+            plan.mode.width,
+            plan.mode.height,
+            plan.mode.refresh_mhz as i32,
+            head.physical_mm,
+            &head.make,
+            &head.model,
+            plan.position,
+            plan.scale as f32,
+        );
+        if plan.transform != OutputTransform::Normal {
+            self.set_output_transform(id, plan.transform);
+        }
+        if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
+            h.enabled = true;
+            h.output_id = Some(id);
+            h.current_mode = Some(plan.mode);
+            h.position = plan.position;
+            h.scale = plan.scale;
+            h.transform = plan.transform;
+            h.adaptive_sync = plan.adaptive_sync;
+        }
+        info!(output = %plan.name, "output enabled");
+        self.output_heads_changed();
+        Some(id)
+    }
+
+    /// Change mode/position/scale/transform of an enabled head.
+    pub fn reconfigure_head(&mut self, plan: &HeadPlan) {
+        let Some(id) = self
+            .output_mgmt
+            .heads
+            .get(&plan.name)
+            .and_then(|h| h.output_id)
+        else {
+            return;
+        };
+        self.set_output_transform(id, plan.transform);
+        self.update_managed_output(
+            id,
+            plan.mode.width,
+            plan.mode.height,
+            plan.mode.refresh_mhz as i32,
+            plan.position,
+            plan.scale as f32,
+        );
+        if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
+            h.current_mode = Some(plan.mode);
+            h.position = plan.position;
+            h.scale = plan.scale;
+            h.transform = plan.transform;
+            h.adaptive_sync = plan.adaptive_sync;
+        }
+        self.output_heads_changed();
+    }
+
+    /// Turn a head off (removes the `wl_output`, migrates workspaces), keeping it listed.
+    pub fn disable_head(&mut self, name: &str) {
+        let Some(id) = self.output_mgmt.heads.get(name).and_then(|h| h.output_id) else {
+            return;
+        };
+        if let Some(control) = self.output_mgmt.gamma_controls.remove(&id) {
+            control.failed();
+        }
+        self.output_mgmt.virtual_gamma.remove(&id);
+        self.remove_managed_output(id);
+        if let Some(h) = self.output_mgmt.heads.get_mut(name) {
+            h.enabled = false;
+            h.output_id = None;
+        }
+        info!(output = %name, "output disabled");
+        self.output_heads_changed();
+    }
+
+    /// Push head state to `WmState` (IPC `get_outputs`) and `zwlr_output_manager_v1` clients.
+    pub fn output_heads_changed(&mut self) {
+        let mut disabled = Vec::new();
+        for head in self.output_mgmt.heads.values() {
+            match head.output_id.and_then(|id| self.wm.outputs.get_mut(&id)) {
+                Some(out) if head.enabled => {
+                    out.make.clone_from(&head.make);
+                    out.model.clone_from(&head.model);
+                    out.serial.clone_from(&head.serial);
+                    out.modes.clone_from(&head.modes);
+                    out.transform = head.transform;
+                    out.adaptive_sync = head.adaptive_sync;
+                    if let Some(m) = head.current_mode {
+                        out.mode_size = (m.width, m.height);
+                    }
+                }
+                _ => disabled.push(DisabledOutput {
+                    name: head.name.clone(),
+                    make: head.make.clone(),
+                    model: head.model.clone(),
+                    serial: head.serial.clone(),
+                    modes: head.modes.clone(),
+                }),
+            }
+        }
+        self.wm.disabled_outputs = disabled;
+        crate::protocols::output_management::broadcast_heads(self);
+    }
+
+    /// Clear runtime overrides and re-apply config (Sway `reload`), then re-run lid bindings
+    /// so a closed lid keeps its output disabled.
+    pub fn reload_outputs(&mut self) {
+        self.output_mgmt.overrides.clear();
+        self.request_output_reconcile();
+        if self.output_mgmt.lid_closed == Some(true) {
+            self.handle_switch_trigger("lid:on");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_config::OutputModeConfig;
+
+    use super::*;
+
+    fn mode(w: u32, h: u32, r: u32, preferred: bool) -> OutputModeInfo {
+        OutputModeInfo {
+            width: w,
+            height: h,
+            refresh_mhz: r,
+            preferred,
+        }
+    }
+
+    fn head(name: &str, order: u64, modes: Vec<OutputModeInfo>, auto_scale: f64) -> HeadInfo {
+        HeadInfo {
+            name: name.into(),
+            make: "Make".into(),
+            model: name.into(),
+            serial: String::new(),
+            physical_mm: (300, 200),
+            modes,
+            current_mode: None,
+            enabled: false,
+            position: (0, 0),
+            transform: OutputTransform::Normal,
+            scale: 1.0,
+            adaptive_sync: false,
+            auto_scale,
+            output_id: None,
+            caps: HeadCaps {
+                custom_modes: false,
+                mode_changes: true,
+                transforms: HeadCaps::NORMAL_ONLY | (1 << 1),
+                adaptive_sync: false,
+                gamma_size: 256,
+            },
+            order,
+        }
+    }
+
+    fn heads() -> BTreeMap<String, HeadInfo> {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "eDP-1".into(),
+            head(
+                "eDP-1",
+                0,
+                vec![
+                    mode(2880, 1800, 120_000, true),
+                    mode(1920, 1200, 60_000, false),
+                ],
+                2.0,
+            ),
+        );
+        m.insert(
+            "DP-1".into(),
+            head(
+                "DP-1",
+                1,
+                vec![
+                    mode(2560, 1440, 59_951, true),
+                    mode(2560, 1440, 143_912, false),
+                ],
+                1.0,
+            ),
+        );
+        m
+    }
+
+    #[test]
+    fn defaults_enable_preferred_modes_and_tile_left_to_right() {
+        let plan = resolve_plan(&PoiseConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].name, "eDP-1");
+        assert_eq!(plan[0].mode, mode(2880, 1800, 120_000, true));
+        assert_eq!(plan[0].scale, 2.0);
+        assert_eq!(plan[0].position, (0, 0));
+        assert_eq!(plan[1].position, (1440, 0));
+    }
+
+    #[test]
+    fn config_and_overrides_layer_and_explicit_positions_stick() {
+        let mut cfg = PoiseConfig::default();
+        let dp = cfg.output_entry_mut("DP-1");
+        dp.mode = Some(OutputModeConfig {
+            width: 2560,
+            height: 1440,
+            refresh_mhz: Some(144_000),
+        });
+        dp.position = Some((0, 0));
+        let mut overrides = BTreeMap::new();
+        let mut o = OutputConfig::named("eDP-1");
+        o.scale = Some(1.5);
+        o.transform = Some(OutputTransform::Rotate90);
+        overrides.insert("eDP-1".to_string(), o);
+
+        let plan = resolve_plan(&cfg, &overrides, &heads(), true).unwrap();
+        let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
+        assert_eq!(dp.mode.refresh_mhz, 143_912);
+        assert_eq!(dp.position, (0, 0));
+        let edp = plan.iter().find(|p| p.name == "eDP-1").unwrap();
+        // Rotated 2880x1800 at 1.5 -> 1200x1920 logical, placed right of DP-1 (2560 wide).
+        assert_eq!(edp.position, (2560, 0));
+        assert_eq!(edp.transform, OutputTransform::Rotate90);
+    }
+
+    #[test]
+    fn strict_requests_reject_unsupported_and_all_disabled() {
+        let mut overrides = BTreeMap::new();
+        let mut o = OutputConfig::named("DP-1");
+        o.mode = Some(OutputModeConfig {
+            width: 640,
+            height: 480,
+            refresh_mhz: None,
+        });
+        overrides.insert("DP-1".to_string(), o);
+        let err = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), true).unwrap_err();
+        assert!(err.contains("not supported"), "{err}");
+        // Lenient: DP-1 keeps its preferred mode.
+        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), false).unwrap();
+        assert_eq!(plan[1].mode.width, 2560);
+
+        let mut off = BTreeMap::new();
+        for n in ["eDP-1", "DP-1"] {
+            let mut c = OutputConfig::named(n);
+            c.enabled = Some(false);
+            off.insert(n.to_string(), c);
+        }
+        assert!(resolve_plan(&PoiseConfig::default(), &off, &heads(), true).is_err());
+        let plan = resolve_plan(&PoiseConfig::default(), &off, &heads(), false).unwrap();
+        assert!(plan[0].enabled && !plan[1].enabled);
+
+        let mut flip = BTreeMap::new();
+        let mut c = OutputConfig::named("DP-1");
+        c.transform = Some(OutputTransform::Flipped);
+        flip.insert("DP-1".to_string(), c);
+        assert!(resolve_plan(&PoiseConfig::default(), &flip, &heads(), true).is_err());
+    }
+
+    #[test]
+    fn lid_close_plan_disables_panel_and_moves_external_to_origin() {
+        let mut heads = heads();
+        for (i, h) in heads.values_mut().enumerate() {
+            h.enabled = true;
+            h.current_mode = h.preferred_mode();
+            h.scale = h.auto_scale;
+            h.position = if i == 0 { (0, 0) } else { (1440, 0) };
+        }
+        let mut overrides = BTreeMap::new();
+        let mut c = OutputConfig::named("eDP-1");
+        c.apply_directive(&OutputDirective::Disable, true);
+        overrides.insert("eDP-1".to_string(), c);
+        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads, true).unwrap();
+        let edp = plan.iter().find(|p| p.name == "eDP-1").unwrap();
+        let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
+        assert!(!edp.enabled);
+        assert!(dp.enabled);
+        assert_eq!(dp.position, (0, 0));
+    }
+}

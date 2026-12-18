@@ -254,6 +254,7 @@ pub struct ManagedOutput {
     pub physical_size: (u32, u32),
     pub refresh_mhz: i32,
     pub scale: f32,
+    pub transform: poise_wm::OutputTransform,
 }
 
 /// Active interactive floating move/resize drag (`Mod4 + Left/Right`).
@@ -382,6 +383,9 @@ pub struct PoiseState {
     /// (drives zero-polling `ai.wait_for_visual_change` triggers inside the commit loop).
     pub visually_dirty_windows: BTreeSet<WindowId>,
     pub pending_screenshot_path: Option<PathBuf>,
+
+    /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
+    pub output_mgmt: crate::outputs::OutputManagement,
 }
 
 impl PoiseState {
@@ -412,7 +416,7 @@ impl PoiseState {
         // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
-        state.add_managed_output(
+        let output_id = state.add_managed_output(
             output_name,
             width,
             height,
@@ -423,6 +427,9 @@ impl PoiseState {
             (0, 0),
             1.0,
         );
+        state.register_virtual_head(output_id, Self::virtual_head_caps());
+        // Apply `output` directives from the config (scale, position, ...) on first dispatch.
+        state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
         let init_ts = state.now_ms();
         state
@@ -606,6 +613,61 @@ impl PoiseState {
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
             pending_screenshot_path: None,
+            output_mgmt: crate::outputs::OutputManagement::default(),
+        }
+        .with_output_management_globals()
+    }
+
+    fn with_output_management_globals(mut self) -> Self {
+        crate::protocols::output_management::init_globals(&mut self);
+        self
+    }
+
+    /// Register a virtual (headless / nested / offscreen) head for an already-added output.
+    pub fn register_virtual_head(&mut self, output_id: OutputId, caps: crate::outputs::HeadCaps) {
+        let Some(out) = self.outputs.get(&output_id) else {
+            return;
+        };
+        let mode = poise_wm::OutputModeInfo {
+            width: out.physical_size.0,
+            height: out.physical_size.1,
+            refresh_mhz: out.refresh_mhz.max(1_000) as u32,
+            preferred: true,
+        };
+        let position = self.wm.outputs.get(&output_id).map_or((0, 0), |o| {
+            (o.rect.x.round() as i32, o.rect.y.round() as i32)
+        });
+        let head = crate::outputs::HeadInfo {
+            name: out.name.clone(),
+            make: "Poise".to_string(),
+            model: "Virtual".to_string(),
+            serial: String::new(),
+            physical_mm: (0, 0),
+            modes: vec![mode],
+            current_mode: Some(mode),
+            enabled: true,
+            position,
+            transform: out.transform,
+            scale: f64::from(out.scale),
+            adaptive_sync: false,
+            auto_scale: 1.0,
+            output_id: Some(output_id),
+            caps,
+            order: 0,
+        };
+        self.output_mgmt.heads.remove(&head.name);
+        self.register_head(head);
+    }
+
+    /// Caps for virtual heads: any mode and transform, a 256-entry software gamma ramp.
+    #[must_use]
+    pub fn virtual_head_caps() -> crate::outputs::HeadCaps {
+        crate::outputs::HeadCaps {
+            custom_modes: true,
+            mode_changes: true,
+            transforms: crate::outputs::HeadCaps::ALL_TRANSFORMS,
+            adaptive_sync: false,
+            gamma_size: 256,
         }
     }
 
@@ -913,6 +975,7 @@ impl PoiseState {
                 physical_size: (physical_w.max(1), physical_h.max(1)),
                 refresh_mhz: refresh_mhz.max(1_000),
                 scale,
+                transform: poise_wm::OutputTransform::Normal,
             },
         );
         self.process_wm_events(events);
@@ -936,6 +999,10 @@ impl PoiseState {
             size: (physical_w.max(1) as i32, physical_h.max(1) as i32).into(),
             refresh: refresh_mhz.max(1_000),
         };
+        let transform = self
+            .outputs
+            .get(&output_id)
+            .map_or(poise_wm::OutputTransform::Normal, |o| o.transform);
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.physical_size = (physical_w.max(1), physical_h.max(1));
             out.refresh_mhz = refresh_mhz.max(1_000);
@@ -947,8 +1014,9 @@ impl PoiseState {
                 Some(logical_pos.into()),
             );
         }
-        let logical_w = (physical_w.max(1) as f32) / scale;
-        let logical_h = (physical_h.max(1) as f32) / scale;
+        let (tw, th) = transform.transformed_size(physical_w.max(1), physical_h.max(1));
+        let logical_w = (tw as f32) / scale;
+        let logical_h = (th as f32) / scale;
         let new_rect = Rect::new(
             logical_pos.0 as f32,
             logical_pos.1 as f32,
@@ -960,6 +1028,34 @@ impl PoiseState {
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
         self.refresh_all_surface_fractional_scales();
+    }
+
+    /// Set an output's `wl_output.transform` (logical size follows on the next
+    /// `update_managed_output`).
+    pub fn set_output_transform(
+        &mut self,
+        output_id: OutputId,
+        transform: poise_wm::OutputTransform,
+    ) {
+        if let Some(out) = self.outputs.get_mut(&output_id) {
+            if out.transform == transform {
+                return;
+            }
+            out.transform = transform;
+            out.smithay_output.change_current_state(
+                None,
+                Some(crate::outputs::to_smithay_transform(transform)),
+                None,
+                None,
+            );
+            let (pw, ph) = out.physical_size;
+            let refresh = out.refresh_mhz;
+            let scale = out.scale;
+            let pos = self.wm.outputs.get(&output_id).map_or((0, 0), |o| {
+                (o.rect.x.round() as i32, o.rect.y.round() as i32)
+            });
+            self.update_managed_output(output_id, pw, ph, refresh, pos, scale);
+        }
     }
 
     /// Remove a hot-unplugged output, migrating its workspaces cleanly and destroying its Wayland global.
@@ -1023,7 +1119,39 @@ impl PoiseState {
             let scale = self.output_scale(id);
             let refresh = self.outputs.get(&id).map_or(60_000, |o| o.refresh_mhz);
             self.update_managed_output(id, width, height, refresh, (0, 0), scale);
+            self.sync_head_from_output(id, true);
         }
+    }
+
+    /// Mirror a directly changed output (nested window resize, `poise_set_scale`) into its head.
+    pub fn sync_head_from_output(&mut self, id: OutputId, replace_modes: bool) {
+        let Some(out) = self.outputs.get(&id) else {
+            return;
+        };
+        let mode = poise_wm::OutputModeInfo {
+            width: out.physical_size.0,
+            height: out.physical_size.1,
+            refresh_mhz: out.refresh_mhz.max(1_000) as u32,
+            preferred: true,
+        };
+        let scale = f64::from(out.scale);
+        let pos = self.wm.outputs.get(&id).map_or((0, 0), |o| {
+            (o.rect.x.round() as i32, o.rect.y.round() as i32)
+        });
+        if let Some(h) = self
+            .output_mgmt
+            .heads
+            .values_mut()
+            .find(|h| h.output_id == Some(id))
+        {
+            if replace_modes {
+                h.modes = vec![mode];
+            }
+            h.current_mode = Some(mode);
+            h.scale = scale;
+            h.position = pos;
+        }
+        self.output_heads_changed();
     }
 
     /// Resolve the `OutputId` corresponding to a client-provided `WlOutput` resource.
@@ -1546,6 +1674,9 @@ impl PoiseState {
                 WmEvent::BackgroundChanged { path, .. } => {
                     self.wallpaper_path = Some(PathBuf::from(path));
                 }
+                WmEvent::OutputConfigRequested { target, directives } => {
+                    self.request_output_directives(target, directives);
+                }
                 WmEvent::LayerEffectsUpdated { namespace } => {
                     debug!(%namespace, "layer_effects updated");
                 }
@@ -1618,6 +1749,7 @@ impl PoiseState {
     /// Live-reload config from `self.config_path` and apply layout, appearance, rules, and keymap.
     pub fn reload_config(&mut self) {
         let Some(path) = self.config_path.clone() else {
+            self.reload_outputs();
             return;
         };
         match PoiseConfig::load_file(&path) {
@@ -1643,6 +1775,7 @@ impl PoiseState {
                 self.apply_input_config();
                 let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
                 self.process_wm_events(events);
+                self.reload_outputs();
                 for cmd in &exec_always {
                     self.spawn_command(cmd);
                 }
@@ -2396,6 +2529,11 @@ impl PoiseState {
 
     /// Execute hardware switch bindings (e.g. `"lid:on"`, `"lid:off"`).
     pub fn handle_switch_trigger(&mut self, trigger: &str) {
+        match trigger {
+            "lid:on" => self.output_mgmt.lid_closed = Some(true),
+            "lid:off" => self.output_mgmt.lid_closed = Some(false),
+            _ => {}
+        }
         let locked = self.is_session_locked();
         let bindings: Vec<Vec<WmCommand>> = self
             .keymap
@@ -2640,8 +2778,75 @@ impl PoiseState {
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
                 "outputs": outputs,
+                "heads": self.output_mgmt.heads.values().map(|h| json!({
+                    "name": h.name,
+                    "enabled": h.enabled,
+                    "position": [h.position.0, h.position.1],
+                    "scale": h.scale,
+                    "transform": h.transform.sway_name(),
+                    "mode": h.current_mode.map(|m| [m.width, m.height, m.refresh_mhz]),
+                    "gamma_size": h.caps.gamma_size,
+                    "gamma_control": h.output_id.is_some_and(|id| self.output_mgmt.gamma_controls.contains_key(&id)),
+                    "gamma_ramp_len": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).map(Vec::len),
+                    "gamma_ramp_red_last": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).and_then(|t| t.get(t.len() / 3 - 1)).copied(),
+                })).collect::<Vec<_>>(),
+                "output_manager_serial": self.output_mgmt.serial,
+                "lid_closed": self.output_mgmt.lid_closed,
             })
             .to_string();
+            return Some((reply, Vec::new()));
+        } else if let Some(trigger) = trimmed.strip_prefix("poise_switch ") {
+            // Simulate a hardware switch (`poise_switch lid:on`) for tests and debugging.
+            self.handle_switch_trigger(trigger.trim());
+            let reply = json!([{ "success": true }]).to_string();
+            return Some((reply, Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("poise_add_virtual_output ") {
+            // Simulated hotplug for virtual backends: `poise_add_virtual_output NAME W H`.
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if let [name, w, h, ..] = parts.as_slice()
+                && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
+                && !self.output_mgmt.heads.contains_key(*name)
+            {
+                let mode = poise_wm::OutputModeInfo {
+                    width: w.max(1),
+                    height: h.max(1),
+                    refresh_mhz: 60_000,
+                    preferred: true,
+                };
+                self.register_head(crate::outputs::HeadInfo {
+                    name: (*name).to_string(),
+                    make: "Poise".to_string(),
+                    model: "Virtual".to_string(),
+                    serial: String::new(),
+                    physical_mm: (0, 0),
+                    modes: vec![mode],
+                    current_mode: None,
+                    enabled: false,
+                    position: (0, 0),
+                    transform: poise_wm::OutputTransform::Normal,
+                    scale: 1.0,
+                    adaptive_sync: false,
+                    auto_scale: 1.0,
+                    output_id: None,
+                    caps: Self::virtual_head_caps(),
+                    order: 0,
+                });
+                self.request_output_reconcile();
+                self.process_virtual_output_requests();
+                let reply = json!([{ "success": true }]).to_string();
+                return Some((reply, Vec::new()));
+            }
+            let reply = json!([{ "success": false, "error": "bad or duplicate output" }]);
+            return Some((reply.to_string(), Vec::new()));
+        } else if let Some(name) = trimmed.strip_prefix("poise_remove_virtual_output ") {
+            let name = name.trim().to_string();
+            let ok = self.output_mgmt.heads.contains_key(&name);
+            if ok {
+                self.unregister_head(&name);
+                self.request_output_reconcile();
+                self.process_virtual_output_requests();
+            }
+            let reply = json!([{ "success": ok }]).to_string();
             return Some((reply, Vec::new()));
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_scale ") {
             if let Ok(scale) = rest.trim().parse::<f32>()
@@ -2651,6 +2856,7 @@ impl PoiseState {
                 let (pw, ph) = out.physical_size;
                 let refresh = out.refresh_mhz;
                 self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
+                self.sync_head_from_output(id, false);
                 let reply = json!([{ "success": true, "scale": scale }]).to_string();
                 return Some((reply, Vec::new()));
             }

@@ -9,6 +9,7 @@ pub mod history;
 pub mod id;
 pub mod layer;
 pub mod layout;
+pub mod output;
 pub mod profile;
 pub mod rules;
 pub mod solver;
@@ -35,6 +36,10 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
+pub use output::{
+    DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
+    parse_output_directives, split_output_directives,
+};
 pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
 pub use rules::{
     EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,

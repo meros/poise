@@ -60,6 +60,10 @@ pub struct IpcOutput {
     pub current_mode: IpcOutputMode,
     pub modes: Vec<IpcOutputMode>,
     pub rect: IpcRect,
+    #[serde(default)]
+    pub adaptive_sync_status: String,
+    #[serde(default)]
+    pub non_desktop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,14 +169,30 @@ pub struct IpcSeat {
 
 #[must_use]
 pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
-    wm.outputs
+    let mode_of = |m: &poise_wm::OutputModeInfo| IpcOutputMode {
+        width: m.width as i32,
+        height: m.height as i32,
+        refresh: m.refresh_mhz as i32,
+    };
+    let mut out: Vec<IpcOutput> = wm
+        .outputs
         .values()
         .map(|o| {
             let rect = IpcRect::from(o.rect);
-            let mode = IpcOutputMode {
-                width: rect.width,
-                height: rect.height,
+            let (mw, mh) = if o.mode_size.0 > 0 && o.mode_size.1 > 0 {
+                (o.mode_size.0 as i32, o.mode_size.1 as i32)
+            } else {
+                (rect.width, rect.height)
+            };
+            let current_mode = IpcOutputMode {
+                width: mw,
+                height: mh,
                 refresh: o.refresh_mhz,
+            };
+            let modes = if o.modes.is_empty() {
+                vec![current_mode.clone()]
+            } else {
+                o.modes.iter().map(mode_of).collect()
             };
             IpcOutput {
                 id: o.id.raw(),
@@ -183,21 +203,54 @@ pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
                 active: true,
                 dpms: o.power,
                 power: o.power,
-                primary: wm.focused_output == Some(o.id),
+                primary: false,
                 focused: wm.focused_output == Some(o.id),
                 scale: o.scale,
-                transform: "normal".to_string(),
-                subpixel_hinting: "none".to_string(),
+                transform: o.transform.sway_name().to_string(),
+                subpixel_hinting: "unknown".to_string(),
                 current_workspace: wm
                     .workspaces
                     .get(&o.active_workspace)
                     .map(|w| w.name.clone()),
-                current_mode: mode.clone(),
-                modes: vec![mode],
+                current_mode,
+                modes,
                 rect,
+                adaptive_sync_status: if o.adaptive_sync {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+                .to_string(),
+                non_desktop: false,
             }
         })
-        .collect()
+        .collect();
+    out.extend(wm.disabled_outputs.iter().map(|d| IpcOutput {
+        id: 0,
+        name: d.name.clone(),
+        make: d.make.clone(),
+        model: d.model.clone(),
+        serial: d.serial.clone(),
+        active: false,
+        dpms: false,
+        power: false,
+        primary: false,
+        focused: false,
+        scale: -1.0,
+        transform: "normal".to_string(),
+        subpixel_hinting: "unknown".to_string(),
+        current_workspace: None,
+        current_mode: IpcOutputMode {
+            width: 0,
+            height: 0,
+            refresh: 0,
+        },
+        modes: d.modes.iter().map(mode_of).collect(),
+        rect: IpcRect::default(),
+        adaptive_sync_status: "disabled".to_string(),
+        non_desktop: false,
+    }));
+    out
 }
 
 #[must_use]

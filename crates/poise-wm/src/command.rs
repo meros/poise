@@ -105,6 +105,11 @@ pub enum WmCommand {
     /// `seat <name> cursor move <dx> <dy>` / `seat <name> cursor set <x> <y>` (Sway): move the
     /// pointer like real input, for scripted tests.
     SeatCursor(CursorWarp),
+    /// `output <target> enable|disable|toggle|mode|pos|scale|transform|adaptive_sync ...`
+    OutputConfig {
+        target: String,
+        directives: Vec<crate::output::OutputDirective>,
+    },
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
@@ -613,6 +618,17 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
             path: (*path).to_string(),
             mode: (*mode).to_string(),
         }),
+        [target, rest @ ..] => {
+            let directives = crate::output::parse_output_directives(rest);
+            if directives.is_empty() {
+                Err(ParseCommandError::Unknown(full.to_string()))
+            } else {
+                Ok(WmCommand::OutputConfig {
+                    target: (*target).to_string(),
+                    directives,
+                })
+            }
+        }
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
 }

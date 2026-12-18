@@ -37,6 +37,11 @@ pub enum WmEvent {
         path: String,
         mode: String,
     },
+    /// Runtime `output <target> enable|disable|mode|...` request for the backend reconciler.
+    OutputConfigRequested {
+        target: String,
+        directives: Vec<crate::output::OutputDirective>,
+    },
     WindowOpened {
         window: WindowId,
         workspace: WorkspaceId,
@@ -152,6 +157,12 @@ pub struct WmState {
     pub semantic_rules: SemanticRuleEngine,
     /// Human-Priority Focus Guard protecting active human interactions from AI disruption.
     pub focus_guard: FocusGuard,
+    /// Output a workspace was evacuated from on unplug/disable; it returns there on replug.
+    pub workspace_home: BTreeMap<WorkspaceId, String>,
+    /// Workspace that was visible on an output name when it went away.
+    pub output_last_active: BTreeMap<String, WorkspaceId>,
+    /// Connected but disabled outputs (listed by `get_outputs` with `active: false`).
+    pub disabled_outputs: Vec<crate::output::DisabledOutput>,
     clock_ms: u64,
 }
 
@@ -188,6 +199,9 @@ impl WmState {
             profiles: ProfileStore::with_builtins(),
             semantic_rules: SemanticRuleEngine::new(),
             focus_guard: FocusGuard::default(),
+            workspace_home: BTreeMap::new(),
+            output_last_active: BTreeMap::new(),
+            disabled_outputs: Vec::new(),
             clock_ms: 0,
         }
     }
@@ -271,11 +285,40 @@ impl WmState {
         let mut events = Vec::new();
         let output_id = self.alloc_output_id();
         let name = name.into();
-        let ws_name = self.next_unused_workspace_name();
-        let ws_id = self.create_workspace_internal(ws_name, Some(output_id));
+        self.disabled_outputs.retain(|d| d.name != name);
+
+        // Sway semantics: workspaces evacuated from this output (or pinned to it via
+        // `workspace <ws> output <name>`) move back; orphaned workspaces are adopted.
+        let returning: Vec<WorkspaceId> = self
+            .workspaces
+            .values()
+            .filter(|ws| !ws.kind.is_agent())
+            .filter(|ws| {
+                self.workspace_home.get(&ws.id) == Some(&name)
+                    || self.workspace_outputs.get(&ws.name) == Some(&name)
+                    || ws.output.is_none_or(|o| !self.outputs.contains_key(&o))
+            })
+            .map(|ws| ws.id)
+            .collect();
+        let remembered = self.output_last_active.remove(&name);
+        let active_ws = match remembered.filter(|w| returning.contains(w)) {
+            Some(ws) => ws,
+            None => match returning.first() {
+                Some(&ws) => ws,
+                None => {
+                    let ws_name = self.next_unused_workspace_name();
+                    let ws = self.create_workspace_internal(ws_name, Some(output_id));
+                    if let Some(w) = self.workspaces.get_mut(&ws) {
+                        w.output = Some(output_id);
+                    }
+                    ws
+                }
+            },
+        };
+
         let output = Output {
             id: output_id,
-            name,
+            name: name.clone(),
             make: make.into(),
             model: model.into(),
             serial: serial.into(),
@@ -284,15 +327,92 @@ impl WmState {
             scale: scale.clamp(0.25, 8.0),
             refresh_mhz,
             power: true,
-            active_workspace: ws_id,
+            active_workspace: active_ws,
+            mode_size: (
+                (rect.w * scale).round().max(1.0) as u32,
+                (rect.h * scale).round().max(1.0) as u32,
+            ),
+            modes: Vec::new(),
+            transform: crate::output::OutputTransform::Normal,
+            adaptive_sync: false,
         };
         self.outputs.insert(output_id, output);
-        if self.focused_output.is_none() {
+
+        let mut previous_owners = BTreeSet::new();
+        for &ws_id in &returning {
+            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                if let Some(prev) = ws.output {
+                    previous_owners.insert(prev);
+                }
+                ws.output = Some(output_id);
+            }
+            if self.workspace_home.get(&ws_id) == Some(&name) {
+                self.workspace_home.remove(&ws_id);
+            }
+        }
+        for prev in previous_owners {
+            if prev != output_id && self.outputs.contains_key(&prev) {
+                self.ensure_output_has_active_workspace(prev, &mut events);
+            }
+        }
+
+        if self
+            .focused_output
+            .is_none_or(|o| !self.outputs.contains_key(&o))
+        {
             self.focused_output = Some(output_id);
         }
-        self.relayout_workspace(ws_id, &mut events);
+        let ws_on_output: Vec<WorkspaceId> = self
+            .workspaces
+            .values()
+            .filter(|ws| ws.output == Some(output_id))
+            .map(|ws| ws.id)
+            .collect();
+        for ws_id in ws_on_output {
+            self.relayout_workspace(ws_id, &mut events);
+        }
+        if !returning.is_empty() {
+            self.sync_focus_to_active_workspace(&mut events);
+        }
         events.push(WmEvent::OutputAdded(output_id));
         (output_id, events)
+    }
+
+    /// Make sure `output_id`'s `active_workspace` actually lives on it, picking another of its
+    /// workspaces or creating a fresh one (Sway never leaves an output without a workspace).
+    fn ensure_output_has_active_workspace(
+        &mut self,
+        output_id: OutputId,
+        events: &mut Vec<WmEvent>,
+    ) {
+        let Some(current) = self.outputs.get(&output_id).map(|o| o.active_workspace) else {
+            return;
+        };
+        if self
+            .workspaces
+            .get(&current)
+            .is_some_and(|ws| ws.output == Some(output_id))
+        {
+            return;
+        }
+        let replacement = self
+            .workspaces
+            .values()
+            .filter(|ws| ws.output == Some(output_id))
+            .min_by_key(|ws| (ws.num.unwrap_or(i32::MAX), ws.id))
+            .map(|ws| ws.id);
+        let ws_id = replacement.unwrap_or_else(|| {
+            let ws_name = self.next_unused_workspace_name();
+            let ws = self.create_workspace_internal(ws_name, Some(output_id));
+            if let Some(w) = self.workspaces.get_mut(&ws) {
+                w.output = Some(output_id);
+            }
+            ws
+        });
+        if let Some(out) = self.outputs.get_mut(&output_id) {
+            out.active_workspace = ws_id;
+        }
+        self.relayout_workspace(ws_id, events);
     }
 
     /// Resize an existing output (e.g. nested window resized or DRM mode change).
@@ -403,13 +523,20 @@ impl WmState {
         events
     }
 
-    /// Remove an output, migrating its workspaces cleanly to any remaining output.
+    /// Remove an output (unplug or `output <name> disable`), migrating its workspaces to the
+    /// focused (or first) remaining output and remembering where they came from so they
+    /// return when the output comes back.
     pub fn remove_output(&mut self, output_id: OutputId) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        if self.outputs.remove(&output_id).is_none() {
+        let Some(removed) = self.outputs.remove(&output_id) else {
             return events;
-        }
-        let fallback_output = self.outputs.keys().next().copied();
+        };
+        let fallback_output = self
+            .focused_output
+            .filter(|o| self.outputs.contains_key(o))
+            .or_else(|| self.outputs.keys().next().copied());
+        self.output_last_active
+            .insert(removed.name.clone(), removed.active_workspace);
         let migrated: Vec<WorkspaceId> = self
             .workspaces
             .values()
@@ -417,12 +544,15 @@ impl WmState {
             .map(|ws| ws.id)
             .collect();
         for ws_id in migrated {
+            self.workspace_home
+                .entry(ws_id)
+                .or_insert_with(|| removed.name.clone());
             if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                 ws.output = fallback_output;
             }
             self.relayout_workspace(ws_id, &mut events);
         }
-        if self.focused_output == Some(output_id) {
+        if self.focused_output == Some(output_id) || self.focused_output.is_none() {
             self.focused_output = fallback_output;
             self.sync_focus_to_active_workspace(&mut events);
         }
@@ -2071,6 +2201,9 @@ impl WmState {
             WmCommand::ApplySolvedLayout { workspace, layout } => {
                 events.extend(self.materialize_solved_layout(&workspace, &layout));
             }
+            WmCommand::OutputConfig { target, directives } => {
+                events.push(WmEvent::OutputConfigRequested { target, directives });
+            }
         }
         events
     }
@@ -2393,11 +2526,19 @@ impl WmState {
         let Some(dst_out) = self.resolve_output_target(target) else {
             return;
         };
+        let src_out = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
             ws.output = Some(dst_out);
         }
+        // An explicit move replaces any remembered hotplug home.
+        self.workspace_home.remove(&ws_id);
         if let Some(out) = self.outputs.get_mut(&dst_out) {
             out.active_workspace = ws_id;
+        }
+        if let Some(src) = src_out
+            && src != dst_out
+        {
+            self.ensure_output_has_active_workspace(src, events);
         }
         self.focused_output = Some(dst_out);
         self.relayout_workspace(ws_id, events);

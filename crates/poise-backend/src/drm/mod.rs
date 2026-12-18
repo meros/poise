@@ -8,6 +8,7 @@
 //! - `zwp-linux-dmabuf-v1` (with `TrancheFlags::Scanout` feedback), `linux-drm-syncobj-v1`,
 //!   and `ext-session-lock-v1`.
 
+pub mod edid;
 pub mod health;
 pub mod output;
 pub mod scanout;
@@ -40,7 +41,7 @@ use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
-use smithay::reexports::drm::control::{Device as ControlDevice, connector, crtc};
+use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
@@ -53,16 +54,17 @@ use tracing::{debug, error, info, warn};
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::drm::health::EmergencyChord;
 use crate::drm::output::{
-    ModeCandidate, compute_output_positions, connector_name, mode_refresh_mhz,
-    resolve_output_scale, select_mode_index,
+    ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
 use crate::ipc::IpcServer;
 use crate::nested::flush_pending_buffer_uploads;
+use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
+use poise_wm::{OutputModeInfo, OutputTransform};
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -119,7 +121,14 @@ struct GpuDevice {
     renderer_formats: Vec<DrmFormat>,
     outputs: HashMap<crtc::Handle, KmsOutputPresenter>,
     connector_to_crtc: HashMap<connector::Handle, crtc::Handle>,
+    /// Every connected connector (lit or not).
+    connectors: HashMap<connector::Handle, ConnectorMeta>,
     notifier_token: RegistrationToken,
+}
+
+struct ConnectorMeta {
+    name: String,
+    modes: Vec<Mode>,
 }
 
 struct DrmBackendState {
@@ -148,6 +157,8 @@ struct DrmBackendState {
     applied_input_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
+    /// Last gamma ramp per output, re-applied after VT switches.
+    gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
 }
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
@@ -237,6 +248,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         input_devices: Vec::new(),
         applied_input_generation: 0,
         device_allowlist,
+        gamma_tables: HashMap::new(),
     };
 
     // 1. Register Wayland client listener.
@@ -558,6 +570,7 @@ impl DrmBackendState {
             renderer_formats,
             outputs: HashMap::new(),
             connector_to_crtc: HashMap::new(),
+            connectors: HashMap::new(),
             notifier_token,
         };
         self.gpus.insert(dev_id, gpu);
@@ -621,17 +634,20 @@ impl DrmBackendState {
             return;
         };
         self.loop_handle.remove(gpu.notifier_token);
-        for presenter in gpu.outputs.into_values() {
-            self.poise.remove_managed_output(presenter.output_id);
+        drop(gpu.outputs);
+        for meta in gpu.connectors.into_values() {
+            self.poise.unregister_head(&meta.name);
         }
         if self.primary_gpu_id == Some(dev_id) {
             self.primary_gpu_id = self.gpus.keys().next().copied();
         }
-        self.relayout_all_outputs();
+        self.poise.request_output_reconcile();
+        self.process_output_requests();
         info!(?dev_id, "removed DRM GPU device");
     }
 
-    /// Scan all connectors on `dev_id` for hotplug additions and removals.
+    /// Scan all connectors on `dev_id` for hotplug additions and removals, register them as
+    /// heads, and reconcile which ones are lit (config, runtime overrides, lid state).
     fn scan_gpu_connectors(&mut self, dev_id: libc::dev_t) {
         // Textures are uploaded into the primary GPU's renderer only, so a secondary GPU cannot
         // composite client content yet. Driving its connectors would render with foreign GL
@@ -657,221 +673,395 @@ impl DrmBackendState {
         };
 
         let mut connected_now = HashSet::new();
-        let mut to_add = Vec::new();
-
+        let mut new_heads = Vec::new();
         for &conn_handle in res_handles.connectors() {
             let Ok(info) = gpu.drm.get_connector(conn_handle, true) else {
                 continue;
             };
-            if info.state() == connector::State::Connected {
-                connected_now.insert(conn_handle);
-                if !gpu.connector_to_crtc.contains_key(&conn_handle) {
-                    to_add.push((conn_handle, info));
-                }
+            if info.state() != connector::State::Connected {
+                continue;
             }
+            connected_now.insert(conn_handle);
+            if gpu.connectors.contains_key(&conn_handle) {
+                continue;
+            }
+            let name = connector_name(&info);
+            let modes = info.modes().to_vec();
+            if modes.is_empty() {
+                warn!(output = %name, "connected output reported no usable DRM modes");
+                continue;
+            }
+            let head = describe_connector(&gpu.drm, &res_handles, conn_handle, &info, &name);
+            info!(
+                output = %name,
+                make = %head.make,
+                model = %head.model,
+                serial = %head.serial,
+                modes = head.modes.len(),
+                "DRM connector connected"
+            );
+            gpu.connectors
+                .insert(conn_handle, ConnectorMeta { name, modes });
+            new_heads.push(head);
         }
 
-        // 1. Remove disconnected connectors cleanly.
         let disconnected: Vec<connector::Handle> = gpu
-            .connector_to_crtc
+            .connectors
             .keys()
             .copied()
             .filter(|c| !connected_now.contains(c))
             .collect();
-        let mut removed_output_ids = Vec::new();
+        let mut gone = Vec::new();
         for conn in disconnected {
+            let Some(meta) = gpu.connectors.remove(&conn) else {
+                continue;
+            };
             if let Some(crtc_handle) = gpu.connector_to_crtc.remove(&conn)
                 && let Some(presenter) = gpu.outputs.remove(&crtc_handle)
             {
                 let _ = presenter.surface.clear();
-                info!(output = %presenter.name, "hot-unplugged DRM connector");
-                removed_output_ids.push(presenter.output_id);
+                self.gamma_tables.remove(&presenter.output_id);
+            }
+            info!(output = %meta.name, "hot-unplugged DRM connector");
+            gone.push(meta.name);
+        }
+
+        for name in gone {
+            self.poise.unregister_head(&name);
+        }
+        for head in new_heads {
+            self.poise.register_head(head);
+        }
+        self.poise.request_output_reconcile();
+        self.process_output_requests();
+    }
+
+    /// Drain queued output requests (config, IPC, `wlr-output-management`) and gamma ramps.
+    fn process_output_requests(&mut self) {
+        while let Some(job) = self.poise.next_output_job() {
+            let result = match &job.plan {
+                Ok(plan) => {
+                    let plan = plan.clone();
+                    self.apply_output_plan(&plan, job.test_only())
+                }
+                Err(_) => Ok(()),
+            };
+            self.poise.finish_output_job(job, result);
+        }
+        self.apply_pending_gamma();
+    }
+
+    fn locate_connector(&self, name: &str) -> Option<(libc::dev_t, connector::Handle)> {
+        self.gpus.iter().find_map(|(&dev, gpu)| {
+            gpu.connectors
+                .iter()
+                .find(|(_, m)| m.name == name)
+                .map(|(&c, _)| (dev, c))
+        })
+    }
+
+    fn find_drm_mode(
+        &self,
+        dev: libc::dev_t,
+        conn: connector::Handle,
+        want: &HeadPlan,
+    ) -> Option<Mode> {
+        let meta = self.gpus.get(&dev)?.connectors.get(&conn)?;
+        meta.modes
+            .iter()
+            .filter(|m| {
+                let (w, h) = m.size();
+                u32::from(w) == want.mode.width && u32::from(h) == want.mode.height
+            })
+            .min_by_key(|m| mode_refresh_mhz(m).abs_diff(want.mode.refresh_mhz))
+            .copied()
+    }
+
+    /// Validate and (unless `test_only`) apply a resolved output plan to the hardware.
+    fn apply_output_plan(&mut self, plan: &[HeadPlan], test_only: bool) -> Result<(), String> {
+        // 1. Validate: every enabled head has a connector, a matching mode, and a CRTC.
+        let mut needs_crtc: HashMap<libc::dev_t, usize> = HashMap::new();
+        let mut modes = HashMap::new();
+        for p in plan.iter().filter(|p| p.enabled) {
+            let (dev, conn) = self
+                .locate_connector(&p.name)
+                .ok_or_else(|| format!("{}: not connected", p.name))?;
+            let mode = self
+                .find_drm_mode(dev, conn, p)
+                .ok_or_else(|| format!("{}: mode not available", p.name))?;
+            modes.insert(p.name.clone(), (dev, conn, mode));
+            let gpu = &self.gpus[&dev];
+            match gpu.connector_to_crtc.get(&conn) {
+                Some(crtc) => {
+                    if test_only
+                        && let Some(presenter) = self.gpus[&dev].outputs.get(crtc)
+                        && p.transform != presenter.transform
+                    {
+                        // Validated below with a real atomic test commit.
+                    }
+                }
+                None => *needs_crtc.entry(dev).or_default() += 1,
+            }
+        }
+        for (dev, count) in &needs_crtc {
+            let gpu = &self.gpus[dev];
+            let freed = plan
+                .iter()
+                .filter(|p| !p.enabled)
+                .filter_map(|p| self.locate_connector(&p.name))
+                .filter(|(d, c)| d == dev && gpu.connector_to_crtc.contains_key(c))
+                .count();
+            let free = gpu.drm.crtcs().len() - gpu.outputs.len() + freed;
+            if *count > free {
+                return Err(format!("not enough CRTCs ({count} needed, {free} free)"));
+            }
+        }
+        // Transforms on already-lit outputs: ask KMS before committing to anything.
+        for p in plan.iter().filter(|p| p.enabled) {
+            let (dev, conn, _) = modes[&p.name];
+            if let Some(gpu) = self.gpus.get_mut(&dev)
+                && let Some(crtc) = gpu.connector_to_crtc.get(&conn).copied()
+                && let Some(presenter) = gpu.outputs.get_mut(&crtc)
+                && presenter.transform != p.transform
+            {
+                presenter
+                    .test_transform(p.transform)
+                    .map_err(|e| format!("{}: {e}", p.name))?;
+            }
+        }
+        if test_only {
+            return Ok(());
+        }
+
+        // 2. Hardware-disable outputs going dark (frees CRTCs); WM state follows in step 5.
+        let mut to_disable = Vec::new();
+        for p in plan.iter().filter(|p| !p.enabled) {
+            if let Some((dev, conn)) = self.locate_connector(&p.name)
+                && let Some(gpu) = self.gpus.get_mut(&dev)
+                && let Some(crtc) = gpu.connector_to_crtc.remove(&conn)
+                && let Some(presenter) = gpu.outputs.remove(&crtc)
+            {
+                let _ = presenter.surface.clear();
+                self.gamma_tables.remove(&presenter.output_id);
+                to_disable.push(p.name.clone());
             }
         }
 
-        // 2. Attach newly connected connectors to available CRTCs.
-        let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
-        let import_node = gpu.render_node.or(Some(gpu.node));
-        let mut added_outputs = Vec::new();
-        // CRTCs claimed earlier in this same scan, see below.
-        let mut claimed_crtcs: HashSet<crtc::Handle> = HashSet::new();
-
-        for (conn_handle, info) in to_add {
-            let name = connector_name(&info);
-            let out_cfg = self.poise.config.output_config(&name).cloned();
-            if out_cfg.as_ref().is_some_and(|c| !c.enabled) {
-                info!(output = %name, "skipping connector disabled in config");
-                continue;
+        // 3. Reconfigure lit outputs; 4. light up new ones.
+        let mut errors = Vec::new();
+        for p in plan.iter().filter(|p| p.enabled) {
+            let (dev, conn, mode) = modes[&p.name];
+            let lit = self
+                .gpus
+                .get(&dev)
+                .and_then(|g| g.connector_to_crtc.get(&conn).copied());
+            match lit {
+                Some(crtc) => {
+                    if let Err(e) = self.reconfigure_drm_output(dev, crtc, mode, p) {
+                        errors.push(format!("{}: {e}", p.name));
+                    }
+                }
+                None => {
+                    if let Err(e) = self.enable_drm_output(dev, conn, mode, p) {
+                        errors.push(format!("{}: {e}", p.name));
+                    }
+                }
             }
+        }
 
-            let modes = info.modes();
-            let candidates: Vec<ModeCandidate> =
-                modes.iter().map(ModeCandidate::from_drm_mode).collect();
-            let Some(mode_idx) = select_mode_index(&candidates, out_cfg.as_ref()) else {
-                warn!(output = %name, "connected output reported no usable DRM modes");
-                continue;
-            };
-            let chosen_mode = modes[mode_idx];
-            let (phys_w, phys_h) = chosen_mode.size();
-            let refresh_mhz = mode_refresh_mhz(&chosen_mode) as i32;
-            let phys_mm = info.size().unwrap_or((0, 0));
-            let scale = resolve_output_scale(
-                (u32::from(phys_w), u32::from(phys_h)),
-                phys_mm,
-                out_cfg.as_ref(),
-            );
+        // 5. Now that the remaining outputs are up, migrate workspaces off the disabled ones.
+        for name in to_disable {
+            self.poise.disable_head(&name);
+        }
+        self.poise.scene.damage.mark_full();
+        self.mark_all_outputs_dirty();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
 
-            // Find an unused CRTC compatible with one of this connector's encoders.
-            // Include CRTCs claimed earlier in this same scan: connectors hotplugged together
-            // (eDP + external at startup) must not both take the first free CRTC.
-            let used_crtcs: HashSet<crtc::Handle> = gpu
-                .outputs
-                .keys()
-                .copied()
-                .chain(claimed_crtcs.iter().copied())
-                .collect();
-            let chosen_crtc = info.encoders().iter().find_map(|&enc_handle| {
+    fn reconfigure_drm_output(
+        &mut self,
+        dev: libc::dev_t,
+        crtc: crtc::Handle,
+        mode: Mode,
+        p: &HeadPlan,
+    ) -> Result<(), String> {
+        let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
+        let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
+        if presenter.mode != mode {
+            presenter.update_mode(mode, p.scale as f32)?;
+        }
+        presenter.scale = p.scale as f32;
+        presenter.set_transform(p.transform);
+        if presenter.surface.vrr_enabled() != p.adaptive_sync {
+            presenter
+                .surface
+                .use_vrr(p.adaptive_sync)
+                .map_err(|e| format!("adaptive sync: {e}"))?;
+        }
+        presenter.needs_redraw = true;
+        self.poise.reconfigure_head(p);
+        Ok(())
+    }
+
+    fn enable_drm_output(
+        &mut self,
+        dev: libc::dev_t,
+        conn: connector::Handle,
+        mode: Mode,
+        p: &HeadPlan,
+    ) -> Result<(), String> {
+        let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
+        let res_handles = gpu
+            .drm
+            .resource_handles()
+            .map_err(|e| format!("resource handles: {e}"))?;
+        let info = gpu
+            .drm
+            .get_connector(conn, false)
+            .map_err(|e| format!("connector: {e}"))?;
+        // Connectors that come up together (eDP + external at startup) must not both take the first
+        // free CRTC: each output enters `gpu.outputs` below before the next one is enabled.
+        let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
+        let crtc_handle = info
+            .encoders()
+            .iter()
+            .find_map(|&enc_handle| {
                 let enc = gpu.drm.get_encoder(enc_handle).ok()?;
                 res_handles
                     .filter_crtcs(enc.possible_crtcs())
                     .into_iter()
-                    .find(|c| !used_crtcs.contains(c))
-            });
-            let Some(crtc_handle) = chosen_crtc else {
-                warn!(output = %name, "no free compatible CRTC available for connector");
-                continue;
-            };
-            claimed_crtcs.insert(crtc_handle);
-
-            let drm_surface = match gpu
-                .drm
-                .create_surface(crtc_handle, chosen_mode, &[conn_handle])
-            {
-                Ok(s) => s,
-                Err(err) => {
-                    warn!(output = %name, "failed to create DrmSurface: {err}");
-                    continue;
-                }
-            };
-
-            let direct_scanout = out_cfg.as_ref().is_none_or(|c| c.direct_scanout);
-            let hw_cursor = out_cfg.as_ref().is_none_or(|c| c.hardware_cursor);
-
-            added_outputs.push((
-                conn_handle,
-                crtc_handle,
-                drm_surface,
-                chosen_mode,
-                name,
-                u32::from(phys_w),
-                u32::from(phys_h),
-                refresh_mhz,
-                (phys_mm.0 as i32, phys_mm.1 as i32),
-                scale,
-                direct_scanout,
-                hw_cursor,
-                gpu.gbm.clone(),
-                gpu.renderer_formats.clone(),
-            ));
+                    .find(|c| !used.contains(c))
+            })
+            .ok_or("no free compatible CRTC")?;
+        let surface = gpu
+            .drm
+            .create_surface(crtc_handle, mode, &[conn])
+            .map_err(|e| format!("create surface: {e}"))?;
+        if p.adaptive_sync {
+            surface
+                .use_vrr(true)
+                .map_err(|e| format!("adaptive sync: {e}"))?;
         }
+        let gamma_size = gpu
+            .drm
+            .get_crtc(crtc_handle)
+            .map_or(0, |c| c.gamma_length());
+        let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
+        let import_node = gpu.render_node.or(Some(gpu.node));
+        let gbm = gpu.gbm.clone();
+        let renderer_formats = gpu.renderer_formats.clone();
+        let cfg = self.poise.output_mgmt.heads.get(&p.name).and_then(|h| {
+            self.poise
+                .config
+                .output_config_for(&h.name, &h.identifier())
+        });
+        let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
+        let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
 
-        // Release mutable borrow on `gpu` before updating `self.poise`.
-        for oid in removed_output_ids {
-            self.poise.remove_managed_output(oid);
-        }
-
-        for (
-            conn_handle,
+        // Placeholder id until the head is enabled below (the presenter needs one up front).
+        let mut presenter = KmsOutputPresenter::new(
+            surface,
             crtc_handle,
-            drm_surface,
-            chosen_mode,
-            name,
-            phys_w,
-            phys_h,
-            refresh_mhz,
-            phys_mm,
-            scale,
+            conn,
+            mode,
+            poise_wm::OutputId(0),
+            p.name.clone(),
+            p.scale as f32,
             direct_scanout,
             hw_cursor,
             gbm,
-            renderer_formats,
-        ) in added_outputs
-        {
-            let output_id = self.poise.add_managed_output(
-                &name,
-                phys_w,
-                phys_h,
-                refresh_mhz,
-                phys_mm,
-                "Poise",
-                &name,
-                (0, 0),
-                scale,
-            );
-            info!(
-                output = %name,
-                phys_w,
-                phys_h,
-                refresh_mhz,
-                scale,
-                direct_scanout,
-                hw_cursor,
-                "hotplugged DRM output"
-            );
-            let presenter = KmsOutputPresenter::new(
-                drm_surface,
-                crtc_handle,
-                conn_handle,
-                chosen_mode,
-                output_id,
-                name,
-                scale,
-                direct_scanout,
-                hw_cursor,
-                gbm,
-                import_node,
-                &renderer_formats,
-                cursor_size,
-            );
-            if let Some(gpu) = self.gpus.get_mut(&dev_id) {
-                gpu.connector_to_crtc.insert(conn_handle, crtc_handle);
-                gpu.outputs.insert(crtc_handle, presenter);
-            }
+            import_node,
+            &renderer_formats,
+            cursor_size,
+        );
+        if p.transform != OutputTransform::Normal {
+            presenter.test_transform(p.transform)?;
+            presenter.set_transform(p.transform);
         }
-
-        self.relayout_all_outputs();
+        if let Some(h) = self.poise.output_mgmt.heads.get_mut(&p.name) {
+            h.caps.gamma_size = gamma_size;
+        }
+        let output_id = self
+            .poise
+            .enable_head(p)
+            .ok_or("head vanished while enabling")?;
+        presenter.output_id = output_id;
+        info!(
+            output = %p.name,
+            w = p.mode.width,
+            h = p.mode.height,
+            refresh_mhz = p.mode.refresh_mhz,
+            scale = p.scale,
+            transform = p.transform.sway_name(),
+            x = p.position.0,
+            y = p.position.1,
+            "enabled DRM output"
+        );
+        if let Some(gpu) = self.gpus.get_mut(&dev) {
+            gpu.connector_to_crtc.insert(conn, crtc_handle);
+            gpu.outputs.insert(crtc_handle, presenter);
+        }
+        Ok(())
     }
 
-    /// Recompute global logical `(x, y)` output positions after hotplug/unplug or scale changes.
-    fn relayout_all_outputs(&mut self) {
-        let mut ordered: Vec<(poise_wm::OutputId, String, u32, u32, i32, f32)> = self
-            .poise
-            .outputs
-            .values()
-            .map(|o| {
-                (
-                    o.id,
-                    o.name.clone(),
-                    o.physical_size.0,
-                    o.physical_size.1,
-                    o.refresh_mhz,
-                    o.scale,
-                )
-            })
-            .collect();
-        ordered.sort_by_key(|entry| entry.0.0);
-
-        let descriptors: Vec<(String, u32, u32, f32)> = ordered
-            .iter()
-            .map(|(_, name, w, h, _, scale)| (name.clone(), *w, *h, *scale))
-            .collect();
-        let positions = compute_output_positions(&descriptors, &self.poise.config.outputs);
-
-        for ((oid, _, pw, ph, refresh, scale), pos) in ordered.into_iter().zip(positions) {
-            self.poise
-                .update_managed_output(oid, pw, ph, refresh, pos, scale);
+    /// Write queued `wlr-gamma-control` ramps to the CRTCs (KMS `GAMMA_LUT` via the gamma ioctl).
+    fn apply_pending_gamma(&mut self) {
+        for change in std::mem::take(&mut self.poise.output_mgmt.pending_gamma) {
+            match change.table {
+                Some(t) => {
+                    self.gamma_tables.insert(change.output, t);
+                }
+                None => {
+                    self.gamma_tables.remove(&change.output);
+                }
+            }
+            if let Err(err) = self.write_gamma(change.output) {
+                warn!(output = change.output.0, "gamma update failed: {err}");
+                if let Some(control) = self.poise.output_mgmt.gamma_controls.remove(&change.output)
+                {
+                    control.failed();
+                }
+            }
         }
-        self.poise.scene.damage.mark_full();
+    }
+
+    fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
+        let (gpu, crtc) = self
+            .gpus
+            .values()
+            .find_map(|g| {
+                g.outputs
+                    .iter()
+                    .find(|(_, p)| p.output_id == output)
+                    .map(|(c, _)| (g, *c))
+            })
+            .ok_or("output not lit")?;
+        let size = gpu
+            .drm
+            .get_crtc(crtc)
+            .map_err(|e| e.to_string())?
+            .gamma_length() as usize;
+        if size == 0 {
+            return Err("CRTC has no gamma LUT".to_string());
+        }
+        let table = match self.gamma_tables.get(&output) {
+            Some(t) if t.len() == size * 3 => t.clone(),
+            Some(t) => {
+                return Err(format!(
+                    "ramp has {} entries, CRTC wants {}",
+                    t.len(),
+                    size * 3
+                ));
+            }
+            None => identity_gamma(size),
+        };
+        let (r, rest) = table.split_at(size);
+        let (g, b) = rest.split_at(size);
+        gpu.drm.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
     }
 
     fn on_pause_session(&mut self) {
@@ -912,6 +1102,15 @@ impl DrmBackendState {
                 }
             }
             self.scan_gpu_connectors(*dev_id);
+        }
+        let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
+        for oid in with_gamma {
+            if let Err(err) = self.write_gamma(oid) {
+                warn!(
+                    output = oid.0,
+                    "re-applying gamma after VT switch failed: {err}"
+                );
+            }
         }
         self.poise.scene.damage.mark_full();
         self.render_all_outputs();
@@ -1155,6 +1354,11 @@ impl DrmBackendState {
                 "libinput devices re-configured"
             );
         }
+        if !self.poise.output_mgmt.pending.is_empty()
+            || !self.poise.output_mgmt.pending_gamma.is_empty()
+        {
+            self.process_output_requests();
+        }
 
         // Scripted pointer motion (`seat - cursor move|set`), handled exactly like libinput motion:
         // outputs are marked dirty directly, without scene damage or `cursor_dirty`.
@@ -1324,5 +1528,128 @@ fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_confi
             AccelProfile::Adaptive => libinput_rs::AccelProfile::Adaptive,
         };
         let _ = device.config_accel_set_profile(prof);
+    }
+}
+
+fn identity_gamma(size: usize) -> Vec<u16> {
+    let ramp: Vec<u16> = (0..size)
+        .map(|i| ((i * 0xffff) / (size.max(2) - 1)) as u16)
+        .collect();
+    let mut t = Vec::with_capacity(size * 3);
+    for _ in 0..3 {
+        t.extend_from_slice(&ramp);
+    }
+    t
+}
+
+/// Read a connector property's raw value by name.
+fn connector_property(drm: &DrmDevice, conn: connector::Handle, name: &str) -> Option<u64> {
+    let props = drm.get_properties(conn).ok()?;
+    let (handles, values) = props.as_props_and_values();
+    handles.iter().zip(values).find_map(|(h, v)| {
+        let info = drm.get_property(*h).ok()?;
+        (info.name().to_str().ok()? == name).then_some(*v)
+    })
+}
+
+/// Build the head description of a newly connected connector (modes, EDID identity, caps).
+fn describe_connector(
+    drm: &DrmDevice,
+    res: &ResourceHandles,
+    conn: connector::Handle,
+    info: &connector::Info,
+    name: &str,
+) -> HeadInfo {
+    let mut modes: Vec<OutputModeInfo> = Vec::new();
+    for m in info.modes() {
+        let c = ModeCandidate::from_drm_mode(m);
+        let mi = OutputModeInfo {
+            width: c.width,
+            height: c.height,
+            refresh_mhz: c.refresh_mhz,
+            preferred: c.preferred,
+        };
+        if !modes.iter().any(|x| {
+            x.width == mi.width && x.height == mi.height && x.refresh_mhz == mi.refresh_mhz
+        }) {
+            modes.push(mi);
+        }
+    }
+    let candidates: Vec<ModeCandidate> = info
+        .modes()
+        .iter()
+        .map(ModeCandidate::from_drm_mode)
+        .collect();
+    let preferred = select_mode_index(&candidates, None).map(|i| candidates[i]);
+    let phys_mm = info.size().unwrap_or((0, 0));
+    let auto_scale = preferred.map_or(1.0, |p| {
+        f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
+    });
+
+    let edid = connector_property(drm, conn, "EDID")
+        .filter(|&blob| blob != 0)
+        .and_then(|blob| drm.get_property_blob(blob).ok())
+        .and_then(|bytes| edid::parse_edid(&bytes))
+        .unwrap_or_default();
+
+    let crtcs: Vec<crtc::Handle> = info
+        .encoders()
+        .iter()
+        .filter_map(|&e| drm.get_encoder(e).ok())
+        .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
+        .collect();
+    let rotation = crtcs.iter().any(|c| {
+        drm.planes(c).is_ok_and(|planes| {
+            planes.primary.iter().any(|p| {
+                drm.get_properties(p.handle).is_ok_and(|props| {
+                    props.as_props_and_values().0.iter().any(|h| {
+                        drm.get_property(*h)
+                            .is_ok_and(|i| i.name().to_str() == Ok("rotation"))
+                    })
+                })
+            })
+        })
+    });
+    let gamma_size = crtcs
+        .first()
+        .and_then(|c| drm.get_crtc(*c).ok())
+        .map_or(0, |c| c.gamma_length());
+    let vrr_capable = connector_property(drm, conn, "vrr_capable") == Some(1);
+
+    HeadInfo {
+        name: name.to_string(),
+        make: if edid.make.is_empty() {
+            "Unknown".to_string()
+        } else {
+            edid.make
+        },
+        model: if edid.model.is_empty() {
+            name.to_string()
+        } else {
+            edid.model
+        },
+        serial: edid.serial,
+        physical_mm: (phys_mm.0 as i32, phys_mm.1 as i32),
+        modes,
+        current_mode: None,
+        enabled: false,
+        position: (0, 0),
+        transform: OutputTransform::Normal,
+        scale: auto_scale,
+        adaptive_sync: false,
+        auto_scale,
+        output_id: None,
+        caps: HeadCaps {
+            custom_modes: false,
+            mode_changes: true,
+            transforms: if rotation {
+                HeadCaps::ALL_TRANSFORMS
+            } else {
+                HeadCaps::NORMAL_ONLY
+            },
+            adaptive_sync: vrr_capable,
+            gamma_size,
+        },
+        order: 0,
     }
 }

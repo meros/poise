@@ -697,6 +697,7 @@ pub fn translate_wm_event(
         | WmEvent::OutputRemoved(_)
         | WmEvent::OutputPowerChanged { .. }
         | WmEvent::BackgroundChanged { .. }
+        | WmEvent::OutputConfigRequested { .. }
         | WmEvent::WindowCloseRequested { .. }
         | WmEvent::ConfigureRequested { .. }
         | WmEvent::NopTriggered { .. }

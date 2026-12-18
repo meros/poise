@@ -1,0 +1,369 @@
+//! Pure output-configuration vocabulary shared by the Sway config parser, Sway IPC `output`
+//! commands, and the backend's `wlr-output-management` reconciler.
+
+use serde::{Deserialize, Serialize};
+
+/// `wl_output.transform` values in Sway's spelling (`normal`, `90`, `flipped-270`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputTransform {
+    #[default]
+    Normal,
+    #[serde(rename = "90")]
+    Rotate90,
+    #[serde(rename = "180")]
+    Rotate180,
+    #[serde(rename = "270")]
+    Rotate270,
+    Flipped,
+    #[serde(rename = "flipped-90")]
+    Flipped90,
+    #[serde(rename = "flipped-180")]
+    Flipped180,
+    #[serde(rename = "flipped-270")]
+    Flipped270,
+}
+
+impl OutputTransform {
+    pub const ALL: [Self; 8] = [
+        Self::Normal,
+        Self::Rotate90,
+        Self::Rotate180,
+        Self::Rotate270,
+        Self::Flipped,
+        Self::Flipped90,
+        Self::Flipped180,
+        Self::Flipped270,
+    ];
+
+    /// Parse Sway's `transform` argument.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "normal" | "0" => Self::Normal,
+            "90" => Self::Rotate90,
+            "180" => Self::Rotate180,
+            "270" => Self::Rotate270,
+            "flipped" => Self::Flipped,
+            "flipped-90" => Self::Flipped90,
+            "flipped-180" => Self::Flipped180,
+            "flipped-270" => Self::Flipped270,
+            _ => return None,
+        })
+    }
+
+    /// Sway IPC / config spelling.
+    #[must_use]
+    pub const fn sway_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Rotate90 => "90",
+            Self::Rotate180 => "180",
+            Self::Rotate270 => "270",
+            Self::Flipped => "flipped",
+            Self::Flipped90 => "flipped-90",
+            Self::Flipped180 => "flipped-180",
+            Self::Flipped270 => "flipped-270",
+        }
+    }
+
+    /// `wl_output.transform` wire value.
+    #[must_use]
+    pub const fn wl_value(self) -> u32 {
+        match self {
+            Self::Normal => 0,
+            Self::Rotate90 => 1,
+            Self::Rotate180 => 2,
+            Self::Rotate270 => 3,
+            Self::Flipped => 4,
+            Self::Flipped90 => 5,
+            Self::Flipped180 => 6,
+            Self::Flipped270 => 7,
+        }
+    }
+
+    #[must_use]
+    pub fn from_wl_value(v: u32) -> Option<Self> {
+        Self::ALL.get(v as usize).copied()
+    }
+
+    /// Whether this transform swaps width and height (90°/270° rotations).
+    #[must_use]
+    pub const fn swaps_axes(self) -> bool {
+        matches!(
+            self,
+            Self::Rotate90 | Self::Rotate270 | Self::Flipped90 | Self::Flipped270
+        )
+    }
+
+    /// Apply this transform to a physical `(width, height)` mode size.
+    #[must_use]
+    pub const fn transformed_size(self, w: u32, h: u32) -> (u32, u32) {
+        if self.swaps_axes() { (h, w) } else { (w, h) }
+    }
+}
+
+/// One `output <name> <directive>` statement (config file or runtime IPC command).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum OutputDirective {
+    Enable,
+    Disable,
+    Toggle,
+    Mode {
+        width: u32,
+        height: u32,
+        /// Refresh rate in mHz.
+        refresh_mhz: Option<u32>,
+    },
+    Position {
+        x: i32,
+        y: i32,
+    },
+    Scale(f32),
+    Transform(OutputTransform),
+    AdaptiveSync(bool),
+}
+
+/// Parse the tokens after `output <name>` (e.g. `["mode", "2560x1440@144Hz"]`).
+///
+/// Returns `None` for directives handled elsewhere (`bg`, `power`/`dpms`) or unknown ones.
+#[must_use]
+pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
+    let (head, rest) = tokens.split_first()?;
+    match *head {
+        "enable" => Some(OutputDirective::Enable),
+        "disable" => Some(OutputDirective::Disable),
+        "toggle" => Some(OutputDirective::Toggle),
+        "mode" | "resolution" | "res" | "custom_mode" => {
+            let args: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|t| !t.starts_with("--"))
+                .collect();
+            parse_mode_args(&args)
+        }
+        "pos" | "position" => {
+            let x = rest.first()?.parse().ok()?;
+            let y = rest.get(1)?.parse().ok()?;
+            Some(OutputDirective::Position { x, y })
+        }
+        "scale" => {
+            let s: f32 = rest.first()?.parse().ok()?;
+            (s.is_finite() && s > 0.0).then_some(OutputDirective::Scale(s))
+        }
+        "transform" => OutputTransform::parse(rest.first()?).map(OutputDirective::Transform),
+        "adaptive_sync" => parse_bool(rest.first()?).map(OutputDirective::AdaptiveSync),
+        _ => None,
+    }
+}
+
+/// Sway `output` sub-command keywords; each starts a new directive on a combined line such as
+/// `output eDP-1 mode 1920x1080 pos 0 0 scale 1.5`.
+const OUTPUT_KEYWORDS: &[&str] = &[
+    "enable",
+    "disable",
+    "toggle",
+    "mode",
+    "resolution",
+    "res",
+    "custom_mode",
+    "pos",
+    "position",
+    "scale",
+    "transform",
+    "adaptive_sync",
+    "bg",
+    "background",
+    "power",
+    "dpms",
+    "scale_filter",
+    "subpixel",
+    "max_render_time",
+    "render_bit_depth",
+    "allow_tearing",
+    "color_profile",
+];
+
+/// Split the tokens after `output <name>` into one token group per directive keyword.
+#[must_use]
+pub fn split_output_directives<'a>(tokens: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut groups: Vec<Vec<&'a str>> = Vec::new();
+    for &tok in tokens {
+        if OUTPUT_KEYWORDS.contains(&tok) || groups.is_empty() {
+            groups.push(vec![tok]);
+        } else if let Some(last) = groups.last_mut() {
+            last.push(tok);
+        }
+    }
+    groups
+}
+
+/// Parse every recognised configuration directive of a (possibly combined) `output` line.
+#[must_use]
+pub fn parse_output_directives(tokens: &[&str]) -> Vec<OutputDirective> {
+    split_output_directives(tokens)
+        .iter()
+        .filter_map(|g| parse_output_directive(g))
+        .collect()
+}
+
+fn parse_bool(s: &str) -> Option<bool> {
+    match s {
+        "on" | "enable" | "enabled" | "yes" | "true" | "1" => Some(true),
+        "off" | "disable" | "disabled" | "no" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse `WIDTHxHEIGHT[@RATE[Hz]]` or `WIDTH HEIGHT [RATE[Hz]]`.
+fn parse_mode_args(args: &[&str]) -> Option<OutputDirective> {
+    let (dims, rate) = match args {
+        [single] => match single.split_once('@') {
+            Some((d, r)) => (d.to_string(), Some(r)),
+            None => ((*single).to_string(), None),
+        },
+        [w, h] if !w.contains('x') => (format!("{w}x{h}"), None),
+        [w, h, r] if !w.contains('x') => (format!("{w}x{h}"), Some(*r)),
+        [single, r, ..] => ((*single).to_string(), Some(*r)),
+        [] => return None,
+    };
+    let (w, h) = dims.split_once('x')?;
+    let width: u32 = w.trim().parse().ok()?;
+    let height: u32 = h.trim().parse().ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let refresh_mhz = match rate {
+        Some(r) => {
+            let hz: f64 = r.trim().trim_end_matches("Hz").trim().parse().ok()?;
+            if !hz.is_finite() || hz <= 0.0 {
+                return None;
+            }
+            Some((hz * 1000.0).round() as u32)
+        }
+        None => None,
+    };
+    Some(OutputDirective::Mode {
+        width,
+        height,
+        refresh_mhz,
+    })
+}
+
+/// A display mode advertised by an output (`get_outputs` `modes` / `zwlr_output_mode_v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputModeInfo {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub preferred: bool,
+}
+
+/// A connected but disabled output, still listed by Sway IPC `get_outputs` (`active: false`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DisabledOutput {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub modes: Vec<OutputModeInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sway_output_directives() {
+        assert_eq!(
+            parse_output_directive(&["mode", "2560x1440@143.912Hz"]),
+            Some(OutputDirective::Mode {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: Some(143_912)
+            })
+        );
+        assert_eq!(
+            parse_output_directive(&["mode", "--custom", "1920x1080"]),
+            Some(OutputDirective::Mode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: None
+            })
+        );
+        assert_eq!(
+            parse_output_directive(&["res", "1920", "1080", "60"]),
+            Some(OutputDirective::Mode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(60_000)
+            })
+        );
+        assert_eq!(
+            parse_output_directive(&["pos", "1920", "-200"]),
+            Some(OutputDirective::Position { x: 1920, y: -200 })
+        );
+        assert_eq!(
+            parse_output_directive(&["scale", "1.5"]),
+            Some(OutputDirective::Scale(1.5))
+        );
+        assert_eq!(parse_output_directive(&["scale", "0"]), None);
+        assert_eq!(
+            parse_output_directive(&["transform", "flipped-90"]),
+            Some(OutputDirective::Transform(OutputTransform::Flipped90))
+        );
+        assert_eq!(
+            parse_output_directive(&["adaptive_sync", "on"]),
+            Some(OutputDirective::AdaptiveSync(true))
+        );
+        assert_eq!(
+            parse_output_directive(&["disable"]),
+            Some(OutputDirective::Disable)
+        );
+        assert_eq!(parse_output_directive(&["bg", "x.png", "fill"]), None);
+    }
+
+    #[test]
+    fn splits_combined_output_lines() {
+        let d = parse_output_directives(&[
+            "mode",
+            "1920x1080@60Hz",
+            "pos",
+            "0",
+            "0",
+            "scale",
+            "1.5",
+            "bg",
+            "x.png",
+            "fill",
+        ]);
+        assert_eq!(
+            d,
+            vec![
+                OutputDirective::Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_mhz: Some(60_000)
+                },
+                OutputDirective::Position { x: 0, y: 0 },
+                OutputDirective::Scale(1.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn transform_roundtrips_and_swaps_axes() {
+        for t in OutputTransform::ALL {
+            assert_eq!(OutputTransform::parse(t.sway_name()), Some(t));
+            assert_eq!(OutputTransform::from_wl_value(t.wl_value()), Some(t));
+        }
+        assert_eq!(
+            OutputTransform::Rotate90.transformed_size(1920, 1080),
+            (1080, 1920)
+        );
+        assert_eq!(
+            OutputTransform::Flipped.transformed_size(1920, 1080),
+            (1920, 1080)
+        );
+    }
+}

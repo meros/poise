@@ -12,7 +12,7 @@ use poise_input::{
     SwitchBinding,
 };
 use poise_math::{Oklch, SpringConfig};
-use poise_wm::{LayerEffects, LayoutMode, WindowRule};
+use poise_wm::{LayerEffects, LayoutMode, OutputDirective, OutputTransform, WindowRule};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -200,8 +200,12 @@ pub struct OutputConfig {
     pub scale: Option<f32>,
     /// Optional logical `(x, y)` placement in global compositor space.
     pub position: Option<(i32, i32)>,
-    /// Whether this output is enabled for scanout.
-    pub enabled: bool,
+    /// Whether this output is enabled for scanout (`None` = enabled unless set elsewhere).
+    pub enabled: Option<bool>,
+    /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
+    pub transform: Option<OutputTransform>,
+    /// Optional variable refresh rate (`adaptive_sync on|off`).
+    pub adaptive_sync: Option<bool>,
     /// Allow zero-copy atomic KMS direct scanout on this output.
     pub direct_scanout: bool,
     /// Allow dedicated KMS hardware cursor plane on this output.
@@ -215,9 +219,67 @@ impl Default for OutputConfig {
             mode: None,
             scale: None,
             position: None,
-            enabled: true,
+            enabled: None,
+            transform: None,
+            adaptive_sync: None,
             direct_scanout: true,
             hardware_cursor: true,
+        }
+    }
+}
+
+impl OutputConfig {
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// Fold one Sway `output` directive into this config. `Toggle` flips the current
+    /// (effective) enable state, which the caller passes as `currently_enabled`.
+    pub fn apply_directive(&mut self, directive: &OutputDirective, currently_enabled: bool) {
+        match *directive {
+            OutputDirective::Enable => self.enabled = Some(true),
+            OutputDirective::Disable => self.enabled = Some(false),
+            OutputDirective::Toggle => self.enabled = Some(!currently_enabled),
+            OutputDirective::Mode {
+                width,
+                height,
+                refresh_mhz,
+            } => {
+                self.mode = Some(OutputModeConfig {
+                    width,
+                    height,
+                    refresh_mhz,
+                });
+            }
+            OutputDirective::Position { x, y } => self.position = Some((x, y)),
+            OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
+            OutputDirective::Transform(t) => self.transform = Some(t),
+            OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
+        }
+    }
+
+    /// Layer `self` over `base`: every field `self` sets wins; the name is `self`'s.
+    #[must_use]
+    pub fn merged_over(&self, base: &Self) -> Self {
+        Self {
+            name: self.name.clone(),
+            mode: self.mode.or(base.mode),
+            scale: self.scale.or(base.scale),
+            position: self.position.or(base.position),
+            enabled: self.enabled.or(base.enabled),
+            transform: self.transform.or(base.transform),
+            adaptive_sync: self.adaptive_sync.or(base.adaptive_sync),
+            direct_scanout: self.direct_scanout && base.direct_scanout,
+            hardware_cursor: self.hardware_cursor && base.hardware_cursor,
         }
     }
 }
@@ -386,9 +448,40 @@ impl PoiseConfig {
         Ok(())
     }
 
+    /// Effective config for an output: `output *` first, then entries matching the connector
+    /// name or the Sway identifier (`"Make Model Serial"`), later entries winning.
     #[must_use]
-    pub fn output_config(&self, name: &str) -> Option<&OutputConfig> {
-        self.outputs.iter().find(|o| o.name == name)
+    pub fn output_config(&self, name: &str) -> Option<OutputConfig> {
+        self.output_config_for(name, "")
+    }
+
+    #[must_use]
+    pub fn output_config_for(&self, name: &str, identifier: &str) -> Option<OutputConfig> {
+        let mut merged: Option<OutputConfig> = None;
+        let wildcard = self.outputs.iter().filter(|o| o.name == "*");
+        let specific = self
+            .outputs
+            .iter()
+            .filter(|o| o.name == name || (!identifier.is_empty() && o.name == identifier));
+        for entry in wildcard.chain(specific) {
+            merged = Some(match merged {
+                Some(base) => entry.merged_over(&base),
+                None => entry.clone(),
+            });
+        }
+        merged.map(|mut m| {
+            m.name = name.to_string();
+            m
+        })
+    }
+
+    /// Entry for `name` in `outputs`, created on first use (used by the Sway parser).
+    pub fn output_entry_mut(&mut self, name: &str) -> &mut OutputConfig {
+        if let Some(idx) = self.outputs.iter().position(|o| o.name == name) {
+            return &mut self.outputs[idx];
+        }
+        self.outputs.push(OutputConfig::named(name));
+        self.outputs.last_mut().expect("just pushed")
     }
 
     #[must_use]
@@ -495,5 +588,30 @@ mod tests {
         assert!((edp.scale.unwrap() - 1.5).abs() < 1e-6);
         assert_eq!(edp.mode.unwrap().refresh_mhz, Some(120_000));
         assert!(PoiseConfig::from_toml("[[outputs]]\nname = \"eDP-1\"\nscale = 0.1").is_err());
+    }
+
+    #[test]
+    fn output_wildcard_merges_under_specific_entries() {
+        let mut cfg = PoiseConfig::default();
+        cfg.output_entry_mut("*").scale = Some(2.0);
+        cfg.output_entry_mut("*").adaptive_sync = Some(true);
+        let edp = cfg.output_entry_mut("eDP-1");
+        edp.scale = Some(1.5);
+        edp.enabled = Some(false);
+        let dell = cfg.output_entry_mut("Dell Inc. U2720Q ABC123");
+        dell.position = Some((1280, 0));
+
+        let e = cfg.output_config("eDP-1").expect("merged");
+        assert_eq!(e.scale, Some(1.5));
+        assert_eq!(e.adaptive_sync, Some(true));
+        assert!(!e.is_enabled());
+
+        let d = cfg
+            .output_config_for("DP-3", "Dell Inc. U2720Q ABC123")
+            .expect("by identifier");
+        assert_eq!(d.name, "DP-3");
+        assert_eq!(d.position, Some((1280, 0)));
+        assert_eq!(d.scale, Some(2.0));
+        assert!(PoiseConfig::default().output_config("HDMI-A-1").is_none());
     }
 }

@@ -16,7 +16,7 @@ use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend};
 use poise_render::{
     CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph, ScanoutDemotionReason,
 };
-use poise_wm::OutputId;
+use poise_wm::{OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
@@ -100,6 +100,8 @@ pub struct KmsOutputPresenter {
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
+    /// Output transform, realised with the primary plane's KMS `rotation` property.
+    pub transform: OutputTransform,
 }
 
 impl KmsOutputPresenter {
@@ -180,19 +182,89 @@ impl KmsOutputPresenter {
             last_hardware_cursor: false,
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
+            transform: OutputTransform::Normal,
         }
+    }
+
+    /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
+    #[must_use]
+    pub fn framebuffer_size(&self) -> (u32, u32) {
+        let (w, h) = self.mode.size();
+        self.transform
+            .transformed_size(u32::from(w).max(1), u32::from(h).max(1))
+    }
+
+    /// Switch the output transform (call [`Self::test_transform`] first).
+    pub fn set_transform(&mut self, transform: OutputTransform) {
+        if self.transform == transform {
+            return;
+        }
+        self.transform = transform;
+        let (w, h) = self.framebuffer_size();
+        self.swapchain.resize(w, h);
+        self.needs_redraw = true;
+    }
+
+    /// Ask KMS (atomic test-only commit) whether the primary plane can scan out with `transform`.
+    pub fn test_transform(&mut self, transform: OutputTransform) -> Result<(), String> {
+        if transform == OutputTransform::Normal {
+            return Ok(());
+        }
+        if self.surface.is_legacy() {
+            return Err("legacy KMS cannot rotate planes".to_string());
+        }
+        let (mw, mh) = self.mode.size();
+        let (fw, fh) = transform.transformed_size(u32::from(mw).max(1), u32::from(mh).max(1));
+        let allocator = GbmAllocator::new(
+            self.gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
+        let mut probe = Swapchain::new(
+            allocator,
+            fw,
+            fh,
+            self.swapchain_format.0,
+            self.swapchain_format.1.clone(),
+        );
+        let slot = probe
+            .acquire()
+            .map_err(|e| format!("probe buffer: {e}"))?
+            .ok_or_else(|| "probe buffer unavailable".to_string())?;
+        let fb = self
+            .exporter
+            .add_framebuffer(
+                self.surface.device_fd(),
+                ExportBuffer::Allocator(&*slot),
+                true,
+            )
+            .map_err(|e| format!("probe fb: {e}"))?
+            .ok_or_else(|| "probe fb export returned None".to_string())?;
+        let plane = PlaneState {
+            handle: self.surface.plane(),
+            config: Some(PlaneConfig {
+                src: Rectangle::from_size((f64::from(fw), f64::from(fh)).into()),
+                dst: Rectangle::from_size((i32::from(mw), i32::from(mh)).into()),
+                transform: crate::outputs::to_smithay_transform(transform),
+                alpha: 1.0,
+                damage_clips: None,
+                fb: *fb.as_ref(),
+                fence: None,
+            }),
+        };
+        self.surface
+            .test_state([plane], true)
+            .map_err(|e| format!("KMS rejected transform {}: {e}", transform.sway_name()))
     }
 
     /// Resize the primary swapchain when switching DRM modes.
     pub fn update_mode(&mut self, mode: Mode, scale: f32) -> Result<(), String> {
         self.mode = mode;
         self.scale = scale.clamp(0.25, 8.0);
-        let (w, h) = mode.size();
         self.surface
             .use_mode(mode)
             .map_err(|e| format!("drm use_mode failed: {e}"))?;
-        self.swapchain
-            .resize(u32::from(w).max(1), u32::from(h).max(1));
+        let (w, h) = self.framebuffer_size();
+        self.swapchain.resize(w, h);
         self.needs_redraw = true;
         Ok(())
     }
@@ -298,13 +370,20 @@ impl KmsOutputPresenter {
             return Ok(PresentOutcome::WaitingVBlank);
         };
         let (mode_w, mode_h) = self.mode.size();
-        let physical_size =
+        let crtc_size =
             Size::<i32, Physical>::from((i32::from(mode_w).max(1), i32::from(mode_h).max(1)));
+        let (fb_w, fb_h) = self.framebuffer_size();
+        let physical_size = Size::<i32, Physical>::from((fb_w as i32, fb_h as i32));
+        // Rotated outputs always composite into a rotated framebuffer; the plane planner's
+        // direct-scanout and cursor-plane geometry assume an unrotated CRTC.
+        let untransformed = self.transform == OutputTransform::Normal;
 
         let caps = KmsCapabilities {
             atomic: !self.surface.is_legacy(),
-            direct_scanout_enabled: self.direct_scanout_enabled,
-            hardware_cursor_enabled: self.hardware_cursor_enabled && self.cursor_plane.is_some(),
+            direct_scanout_enabled: self.direct_scanout_enabled && untransformed,
+            hardware_cursor_enabled: self.hardware_cursor_enabled
+                && self.cursor_plane.is_some()
+                && untransformed,
             cursor_max_size: self.cursor_size,
             scale: self.scale,
             session_locked: state.is_session_locked(),
@@ -494,7 +573,7 @@ impl KmsOutputPresenter {
         let primary_src = Rectangle::<f64, BufferCoords>::from_size(
             (f64::from(physical_size.w), f64::from(physical_size.h)).into(),
         );
-        let primary_dst = Rectangle::from_size(physical_size);
+        let primary_dst = Rectangle::from_size(crtc_size);
 
         let submitted_with_hw_cursor = if cursor_geom.is_some()
             && self.try_submit_planes(
@@ -512,7 +591,7 @@ impl KmsOutputPresenter {
                 config: Some(PlaneConfig {
                     src: primary_src,
                     dst: primary_dst,
-                    transform: Transform::Normal,
+                    transform: crate::outputs::to_smithay_transform(self.transform),
                     alpha: 1.0,
                     damage_clips: None,
                     fb: *fb.as_ref(),
@@ -560,7 +639,7 @@ impl KmsOutputPresenter {
             config: Some(PlaneConfig {
                 src: primary_src,
                 dst: primary_dst,
-                transform: Transform::Normal,
+                transform: crate::outputs::to_smithay_transform(self.transform),
                 alpha: 1.0,
                 damage_clips: None,
                 fb: *primary_fb.as_ref(),
