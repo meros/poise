@@ -4,7 +4,7 @@
 //! - `wp_presentation` (video players, games, frame pacing)
 //! - `wp_tearing_control_v1` and `wp_content_type_v1` (games, mpv)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
-//! - `xdg_toplevel_icon_v1`, `xdg_wm_dialog_v1`
+//! - `xdg_wm_dialog_v1`
 //! - `wp_security_context_v1` (Flatpak): sandboxed clients cannot see privileged globals.
 //!
 //! Kept out of `state.rs` so the main compositor state only carries one extra field.
@@ -32,10 +32,9 @@ use smithay::wayland::selection::wlr_data_control::{
 };
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
-use smithay::wayland::xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager};
 use smithay::{
     delegate_content_type, delegate_data_control, delegate_ext_data_control, delegate_presentation,
-    delegate_security_context, delegate_xdg_dialog, delegate_xdg_toplevel_icon,
+    delegate_security_context, delegate_xdg_dialog,
 };
 use tracing::{debug, info, warn};
 
@@ -73,7 +72,6 @@ pub struct DesktopCompatState {
     pub ext_data_control: ExtDataControlState,
     pub security_context: SecurityContextState,
     pub xdg_dialog: XdgDialogState,
-    pub xdg_toplevel_icon: XdgToplevelIconManager,
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
     presentation_seq: u64,
 }
@@ -91,10 +89,10 @@ pub fn is_unsandboxed(client: &Client) -> bool {
 impl DesktopCompatState {
     #[must_use]
     pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
-        let mut xdg_toplevel_icon = XdgToplevelIconManager::new::<PoiseState>(dh);
-        for size in [16, 24, 32, 48, 64] {
-            xdg_toplevel_icon.add_icon_size(size);
-        }
+        // `xdg_toplevel_icon_v1` is deliberately not advertised: Smithay 0.7.1's
+        // `remove_destruction_hook` never removes the hook (it compares with `!=`), so a client
+        // that destroys its icon and then the icon's buffer, as it should, is disconnected with a
+        // `no_buffer` error. Chrome does that at startup and could not run. Poise shows no icons.
         Self {
             presentation: PresentationState::new::<PoiseState>(dh, PRESENTATION_CLOCK),
             content_type: ContentTypeState::new::<PoiseState>(dh),
@@ -111,7 +109,6 @@ impl DesktopCompatState {
             ),
             security_context: SecurityContextState::new::<PoiseState, _>(dh, is_unsandboxed),
             xdg_dialog: XdgDialogState::new::<PoiseState>(dh),
-            xdg_toplevel_icon,
             wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
             presentation_seq: 0,
         }
@@ -382,8 +379,6 @@ impl XdgDialogHandler for PoiseState {
     }
 }
 
-impl XdgToplevelIconHandler for PoiseState {}
-
 delegate_presentation!(PoiseState);
 delegate_content_type!(PoiseState);
 delegate_tearing_control!(PoiseState);
@@ -391,5 +386,4 @@ delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
 delegate_security_context!(PoiseState);
 delegate_xdg_dialog!(PoiseState);
-delegate_xdg_toplevel_icon!(PoiseState);
 delegate_wlr_foreign_toplevel!(PoiseState);

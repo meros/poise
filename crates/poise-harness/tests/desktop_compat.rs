@@ -337,7 +337,6 @@ fn desktop_ecosystem_globals_are_advertised() {
         "wp_content_type_manager_v1",
         "zwlr_data_control_manager_v1",
         "ext_data_control_manager_v1",
-        "xdg_toplevel_icon_manager_v1",
         "wp_security_context_manager_v1",
         "xdg_wm_dialog_v1",
         // Already present before; listed so this test is the desktop-compat checklist.
@@ -359,6 +358,14 @@ fn desktop_ecosystem_globals_are_advertised() {
             client.state.advertised_globals
         );
     }
+    // With Smithay 0.7.1 this protocol disconnects Chrome at startup; see `DesktopCompatState`.
+    assert!(
+        !client
+            .state
+            .advertised_globals
+            .iter()
+            .any(|g| g == "xdg_toplevel_icon_manager_v1")
+    );
 }
 
 #[test]

@@ -247,7 +247,7 @@ EOF
                 wayland-info > globals.txt
                 for g in zwlr_foreign_toplevel_manager_v1 wp_presentation wp_tearing_control_manager_v1 \
                          wp_content_type_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 \
-                         xdg_toplevel_icon_manager_v1 wp_security_context_manager_v1 xdg_wm_dialog_v1 \
+                         wp_security_context_manager_v1 xdg_wm_dialog_v1 \
                          zwlr_layer_shell_v1 ext_session_lock_manager_v1 ext_idle_notifier_v1; do
                   grep -q "'$g'" globals.txt || { echo "missing global $g"; cat globals.txt poise.log; exit 1; }
                 done
