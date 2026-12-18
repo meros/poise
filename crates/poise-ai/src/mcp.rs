@@ -25,6 +25,8 @@ pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
 pub const RESOURCE_DESKTOP_AUDIT: &str = "poise://desktop/audit";
 pub const RESOURCE_DESKTOP_PROFILES: &str = "poise://desktop/profiles";
 pub const RESOURCE_DESKTOP_RULES: &str = "poise://desktop/rules";
+pub const RESOURCE_DESKTOP_TIMELINE: &str = "poise://desktop/timeline";
+pub const RESOURCE_DESKTOP_TELEMETRY: &str = "poise://desktop/telemetry";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -308,6 +310,12 @@ impl<B: McpBridge> McpServer<B> {
             "poise_list_rules" => "ai.list_rules",
             "poise_capture_window_diff" => "ai.capture_window_diff",
             "poise_wait_for_visual_change" => "ai.wait_for_visual_change",
+            "poise_timeline_list" => "ai.timeline_list",
+            "poise_timeline_diff" => "ai.timeline_diff",
+            "poise_timeline_mark" => "ai.timeline_mark",
+            "poise_timeline_restore" => "ai.timeline_restore",
+            "poise_scrub_timeline" => "ai.scrub_timeline",
+            "poise_get_telemetry" => "ai.get_telemetry",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -425,6 +433,8 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_AUDIT => "ai.audit_log",
             RESOURCE_DESKTOP_PROFILES => "ai.list_profiles",
             RESOURCE_DESKTOP_RULES => "ai.list_rules",
+            RESOURCE_DESKTOP_TIMELINE => "ai.timeline_list",
+            RESOURCE_DESKTOP_TELEMETRY => "ai.get_telemetry",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -468,6 +478,8 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_AUDIT
                 | RESOURCE_DESKTOP_PROFILES
                 | RESOURCE_DESKTOP_RULES
+                | RESOURCE_DESKTOP_TIMELINE
+                | RESOURCE_DESKTOP_TELEMETRY
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -497,6 +509,8 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_AUDIT
                 | RESOURCE_DESKTOP_PROFILES
                 | RESOURCE_DESKTOP_RULES
+                | RESOURCE_DESKTOP_TIMELINE
+                | RESOURCE_DESKTOP_TELEMETRY
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -1120,6 +1134,73 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_timeline_list",
+            "description": "List recorded time-travel session timeline keyframes with optional since_seq, actor, and limit filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since_seq": { "type": "integer", "description": "Return only keyframes with seq strictly greater than since_seq" },
+                    "actor": { "type": "string", "description": "Optional actor filter (e.g. 'local-admin', 'human', 'system', or an agent_id)" },
+                    "limit": { "type": "integer", "description": "Optional max number of most recent matching keyframes to return" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_timeline_diff",
+            "description": "Compute a pure LayoutDiff comparing any two historical session timeline keyframes (from_seq -> to_seq) without mutating live desktop state.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["from_seq", "to_seq"],
+                "properties": {
+                    "from_seq": { "type": "integer", "description": "Starting historical timeline keyframe sequence number" },
+                    "to_seq": { "type": "integer", "description": "Target historical timeline keyframe sequence number" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_timeline_mark",
+            "description": "Record an explicit named time-travel checkpoint keyframe on the session timeline.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["label"],
+                "properties": {
+                    "label": { "type": "string", "description": "Human-readable checkpoint label (e.g. 'before-refactor')" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_timeline_restore",
+            "description": "Restore a historical session timeline keyframe by seq (supports dry_run: true for diff inspection, preview: true for non-destructive Ghost Layout Preview Mode, or atomic undoable restore).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["seq"],
+                "properties": {
+                    "seq": { "type": "integer", "description": "Historical timeline keyframe sequence number to restore" },
+                    "dry_run": { "type": "boolean", "description": "When true, compute LayoutDiff without mutating live desktop state" },
+                    "preview": { "type": "boolean", "description": "When true, enter non-destructive Ghost Layout Preview Mode for human approval" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_scrub_timeline",
+            "description": "Toggle or control non-destructive Interactive Timeline Scrubbing Mode (floating Liquid Glass timeline scrubber bar with translucent ghost CloneNode previews).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "Explicitly enable or disable TimelineScrubMode (omit to toggle or enter when seq is set)" },
+                    "seq": { "type": "integer", "description": "Optional historical timeline keyframe sequence number to select" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_get_telemetry",
+            "description": "Return real-time compositor rendering stats (frames rendered, avg/p95 frame time us, direct-scanout vs GPU-composite counters) and AI control-plane telemetry (RPC counts, dhash64 cache hits, scoped sessions, workflows, visual-diff wakeups).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
     ]
 }
 
@@ -1157,6 +1238,18 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "description": "Active semantic window auto-routing and focus-isolation rules evaluated when windows open or update.",
             "mimeType": "application/json",
         }),
+        json!({
+            "uri": RESOURCE_DESKTOP_TIMELINE,
+            "name": "Poise Session Timeline",
+            "description": "Bounded deterministic time-travel session timeline keyframes recorded across desktop and AI transitions.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_DESKTOP_TELEMETRY,
+            "name": "Poise Live Compositor & AI Telemetry",
+            "description": "Real-time compositor render frame timings, direct-scanout vs GPU-composite stats, and AI control-plane RPC/cache/session metrics.",
+            "mimeType": "application/json",
+        }),
     ]
 }
 
@@ -1179,6 +1272,14 @@ mod tests {
                 }
                 "ai.list_profiles" => Ok(json!({ "count": 3, "profiles": [] })),
                 "ai.list_rules" => Ok(json!({ "count": 0, "rules": [] })),
+                "ai.timeline_list" => {
+                    Ok(json!({ "total_recorded": 1, "capacity": 128, "keyframes": [] }))
+                }
+                "ai.get_telemetry" => Ok(json!({
+                    "uptime_ms": 1000,
+                    "compositor": { "total_frames_rendered": 10 },
+                    "ai": { "total_rpc_calls": 4 }
+                })),
                 "poise.capture_window" => Ok(json!(WindowCaptureResult {
                     window_id: params["window_id"].as_u64().unwrap_or(1),
                     width: 64,
@@ -1240,14 +1341,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            7
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1348,6 +1449,12 @@ mod tests {
             "poise_list_rules",
             "poise_capture_window_diff",
             "poise_wait_for_visual_change",
+            "poise_timeline_list",
+            "poise_timeline_diff",
+            "poise_timeline_mark",
+            "poise_timeline_restore",
+            "poise_scrub_timeline",
+            "poise_get_telemetry",
         ] {
             assert!(
                 tool_names.contains(&required),

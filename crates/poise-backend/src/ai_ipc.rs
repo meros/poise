@@ -12,10 +12,11 @@ use poise_ai::{
     EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
     PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer,
     RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
-    SessionIdentity, SessionRpcOutcome, TransactionResult, VirtualInputCommand, VirtualInputResult,
-    VisualChangeWaitResult, VisualDiff, WaitResult, WindowCaptureDiffResult, WindowCaptureResult,
-    base64, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance, diff_rgba_frames,
-    dispatch_session_rpc_with_identity_line, format_dhash64,
+    SessionIdentity, SessionRpcOutcome, TelemetryCollector, TimelineError, TimelineRecorder,
+    TimelineRestoreResult, TimelineScrubResult, TransactionResult, VirtualInputCommand,
+    VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult, WindowCaptureDiffResult,
+    WindowCaptureResult, base64, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance,
+    diff_rgba_frames, dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_math::Rect;
@@ -388,6 +389,7 @@ impl AiIpcServer {
                     };
 
                     if triggered {
+                        state.telemetry.record_visual_diff_wakeup();
                         state.session_last_frames.insert(
                             (client.session.session_id, wait.window_id),
                             next_buf.clone(),
@@ -581,6 +583,26 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn audit_journal_mut(&mut self) -> &mut AuditJournal {
         &mut self.state.audit_journal
+    }
+
+    fn timeline(&self) -> &TimelineRecorder {
+        &self.state.timeline
+    }
+
+    fn timeline_mut(&mut self) -> &mut TimelineRecorder {
+        &mut self.state.timeline
+    }
+
+    fn telemetry(&self) -> &TelemetryCollector {
+        &self.state.telemetry
+    }
+
+    fn telemetry_mut(&mut self) -> &mut TelemetryCollector {
+        &mut self.state.telemetry
+    }
+
+    fn set_active_actor(&mut self, actor: Option<String>) {
+        self.state.active_ai_actor = actor;
     }
 
     fn snapshot(&mut self) -> SemanticDesktopSnapshot {
@@ -1080,6 +1102,15 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String) {
         let events = self.state.wm.restore_rollback_token(token, &label);
         self.state.process_wm_events(events);
+        let now_ms = self.state.now_ms();
+        let actor = self
+            .state
+            .active_ai_actor
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
+        self.state
+            .timeline
+            .record_if_changed(now_ms, label, actor, &self.state.wm);
         self.state.sync_scene(0.0);
     }
 
@@ -1193,6 +1224,66 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             total_profiles: self.state.wm.profiles.len(),
             total_rules: self.state.wm.semantic_rules.len(),
         })
+    }
+
+    fn restore_timeline_keyframe(
+        &mut self,
+        seq: u64,
+        actor: &str,
+        dry_run: bool,
+        preview: bool,
+    ) -> Result<TimelineRestoreResult, AiBackendError> {
+        let entry = self
+            .state
+            .timeline
+            .get(seq)
+            .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
+            .clone();
+        if preview {
+            let diff = self.state.wm.dry_run_restore_snapshot(&entry.snapshot);
+            let label = format!("timeline:restore:{seq}");
+            self.state
+                .enter_timeline_restore_preview(seq, label, diff.clone());
+            return Ok(TimelineRestoreResult {
+                keyframe: entry.keyframe,
+                dry_run: false,
+                preview: true,
+                restored: false,
+                checkpoint_id: None,
+                composition_mode: Some(self.state.mode_stack.active_mode_name().to_string()),
+                diff,
+            });
+        }
+        if dry_run {
+            let diff = self.state.wm.dry_run_restore_snapshot(&entry.snapshot);
+            return Ok(TimelineRestoreResult {
+                keyframe: entry.keyframe,
+                dry_run: true,
+                preview: false,
+                restored: false,
+                checkpoint_id: None,
+                composition_mode: None,
+                diff,
+            });
+        }
+        let (keyframe, outcome) = self.state.restore_timeline_keyframe_live(seq, actor)?;
+        Ok(TimelineRestoreResult {
+            keyframe,
+            dry_run: false,
+            preview: false,
+            restored: true,
+            checkpoint_id: outcome.checkpoint_id,
+            composition_mode: None,
+            diff: outcome.diff,
+        })
+    }
+
+    fn scrub_timeline(
+        &mut self,
+        enabled: Option<bool>,
+        seq: Option<u64>,
+    ) -> Result<TimelineScrubResult, AiBackendError> {
+        self.state.toggle_timeline_scrub(enabled, seq)
     }
 }
 

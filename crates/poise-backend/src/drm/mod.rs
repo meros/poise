@@ -1043,15 +1043,26 @@ impl DrmBackendState {
         let started = Instant::now();
         let result =
             presenter.render_and_present(&mut self.poise, &mut gpu.renderer, &mut gpu.gles_backend);
-        presenter.stats.record_frame_time(started.elapsed());
-        if let Err(err) = result
-            && presenter.stats.record_present_error()
-        {
-            warn!(
-                output = %presenter.name,
-                total_errors = presenter.stats.present_errors,
-                "KMS frame present failed: {err}"
-            );
+        let elapsed = started.elapsed();
+        presenter.stats.record_frame_time(elapsed);
+        let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
+        match result {
+            Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
+                self.poise.telemetry.record_frame(frame_us, true);
+            }
+            Ok(scanout::PresentOutcome::Composited { .. }) => {
+                self.poise.telemetry.record_frame(frame_us, false);
+            }
+            Ok(scanout::PresentOutcome::WaitingVBlank) => {}
+            Err(err) => {
+                if presenter.stats.record_present_error() {
+                    warn!(
+                        output = %presenter.name,
+                        total_errors = presenter.stats.present_errors,
+                        "KMS frame present failed: {err}"
+                    );
+                }
+            }
         }
     }
 

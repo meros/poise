@@ -13,6 +13,8 @@ pub mod protocol;
 pub mod recipe;
 pub mod session;
 pub mod snapshot;
+pub mod telemetry;
+pub mod timeline;
 pub mod virtual_input;
 pub mod vision;
 pub mod workflow;
@@ -30,7 +32,8 @@ pub use events::{
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,
-    RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge,
+    RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT,
+    RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE, SocketMcpBridge,
     mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
 };
 pub use poise_wm::{
@@ -65,6 +68,16 @@ pub use snapshot::{
     HistorySummary, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
     SemanticOutput, SemanticWindow, SemanticWorkspace, build_history_summary,
     build_semantic_snapshot,
+};
+pub use telemetry::{
+    AiControlPlaneTelemetry, CompositorRenderTelemetry, DEFAULT_FRAME_WINDOW,
+    DesktopTelemetrySnapshot, MAX_TRACKED_METHODS, TelemetryCollector,
+};
+pub use timeline::{
+    DEFAULT_TIMELINE_CAPACITY, TimelineDiffParams, TimelineDiffResult, TimelineEntry,
+    TimelineError, TimelineKeyframe, TimelineListParams, TimelineListResult, TimelineMarkParams,
+    TimelineMarkResult, TimelineRecorder, TimelineRestoreParams, TimelineRestoreResult,
+    TimelineScrubParams, TimelineScrubResult, timeline_diff,
 };
 pub use virtual_input::{
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, ClickWindowParams, KeyAction, KeyStroke, PointerAction,

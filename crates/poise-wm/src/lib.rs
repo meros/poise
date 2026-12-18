@@ -22,7 +22,8 @@ pub use command::{
 pub use glass::{GlassSurfaceKind, LayerEffects};
 pub use history::{
     DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
-    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WorkspaceChange,
+    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WmSnapshot,
+    WorkspaceChange,
 };
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
 pub use layer::{

@@ -100,6 +100,8 @@ pub enum WmCommand {
     ToggleOverview,
     /// Toggle the native Liquid Glass Agent Command Deck HUD (`poise_agent_hud`).
     ToggleAgentHud,
+    /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
+    ToggleTimelineScrub,
     ReloadConfig,
     /// SwayFX / swaypplet per-namespace glass and blur material update:
     /// `layer_effects "<namespace>" "<semicolon-separated directives>"`.
@@ -439,6 +441,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
         "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
+        "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

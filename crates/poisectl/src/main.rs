@@ -6,8 +6,8 @@ use std::time::Duration;
 use poise_ai::{
     AgentAnnotation, AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, ConfigFormat,
     FocusPolicy, KeyAction, PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction,
-    RuleMatcher, SemanticRule, SocketMcpBridge, SolveLayoutParams, VirtualPointerButton,
-    WaitForWindowParams, WindowId, WorkflowPlan, base64, run_mcp_stdio,
+    RuleMatcher, SemanticRule, SocketMcpBridge, SolveLayoutParams, TimelineListParams,
+    VirtualPointerButton, WaitForWindowParams, WindowId, WorkflowPlan, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 
@@ -52,6 +52,12 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai watch-visual <window_id> [--since-hash <hex>] [--min-change-ratio <0..1>] [--timeout-ms <ms>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai config export [--format <json|toml>] [--output <path>] [--include-builtins]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai config import <path|-> [--format <json|toml>] [--replace]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai timeline list [--since-seq <n>] [--actor <actor>] [--limit <n>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai timeline diff <from_seq> <to_seq>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai timeline mark <label...>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai timeline restore <seq> [--dry-run] [--preview]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai timeline scrub [on|off|toggle] [--seq <n>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai telemetry\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
@@ -1732,6 +1738,184 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     std::process::exit(2);
                 }
             }
+        }
+        "timeline" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai timeline <list|diff|mark|restore|scrub> ...");
+                std::process::exit(2);
+            };
+            match action {
+                "list" => {
+                    let mut params = TimelineListParams::default();
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--since-seq" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --since-seq");
+                                    std::process::exit(2);
+                                };
+                                params.since_seq = Some(raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --since-seq: {raw}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            "--actor" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --actor");
+                                    std::process::exit(2);
+                                };
+                                params.actor = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--limit" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --limit");
+                                    std::process::exit(2);
+                                };
+                                params.limit = Some(raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --limit: {raw}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for timeline list: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client.timeline_list(&params).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai timeline list: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "diff" => {
+                    if rest.len() != 3 {
+                        eprintln!("usage: poisectl ai timeline diff <from_seq> <to_seq>");
+                        std::process::exit(2);
+                    }
+                    let from_seq: u64 = rest[1].parse().unwrap_or_else(|_| {
+                        eprintln!("invalid from_seq: {}", rest[1]);
+                        std::process::exit(2);
+                    });
+                    let to_seq: u64 = rest[2].parse().unwrap_or_else(|_| {
+                        eprintln!("invalid to_seq: {}", rest[2]);
+                        std::process::exit(2);
+                    });
+                    let res = client.timeline_diff(from_seq, to_seq).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai timeline diff: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "mark" => {
+                    if rest.len() < 2 {
+                        eprintln!("usage: poisectl ai timeline mark <label...>");
+                        std::process::exit(2);
+                    }
+                    let label = rest[1..].join(" ");
+                    let res = client.timeline_mark(&label).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai timeline mark: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "restore" => {
+                    let Some(raw_seq) = rest.get(1) else {
+                        eprintln!(
+                            "usage: poisectl ai timeline restore <seq> [--dry-run] [--preview]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let seq: u64 = raw_seq.parse().unwrap_or_else(|_| {
+                        eprintln!("invalid seq: {raw_seq}");
+                        std::process::exit(2);
+                    });
+                    let mut dry_run = false;
+                    let mut preview = false;
+                    let mut idx = 2;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--dry-run" => {
+                                dry_run = true;
+                                idx += 1;
+                            }
+                            "--preview" => {
+                                preview = true;
+                                idx += 1;
+                            }
+                            other => {
+                                eprintln!("unknown argument for timeline restore: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .timeline_restore(seq, dry_run, preview)
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai timeline restore: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "scrub" => {
+                    let mut enabled: Option<bool> = None;
+                    let mut seq: Option<u64> = None;
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "on" | "enable" | "true" => {
+                                enabled = Some(true);
+                                idx += 1;
+                            }
+                            "off" | "disable" | "false" => {
+                                enabled = Some(false);
+                                idx += 1;
+                            }
+                            "toggle" => {
+                                enabled = None;
+                                idx += 1;
+                            }
+                            "--seq" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --seq");
+                                    std::process::exit(2);
+                                };
+                                seq = Some(raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --seq: {raw}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for timeline scrub: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client.scrub_timeline(enabled, seq).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai timeline scrub: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!(
+                        "unknown timeline subcommand: {other} (expected list, diff, mark, restore, or scrub)"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+        "telemetry" => {
+            let res = client.get_telemetry().unwrap_or_else(|e| {
+                eprintln!("poisectl ai telemetry: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         other => {
             eprintln!("unknown ai subcommand: {other}");

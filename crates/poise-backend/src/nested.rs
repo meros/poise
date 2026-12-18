@@ -267,6 +267,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
             last_frame = Instant::now();
             state.sync_scene(dt);
 
+            let frame_start = Instant::now();
             let out_rect = state.output_rect();
             let damage = state.scene.damage.take_clipped(out_rect);
             let graph = RenderGraph::compile(&state.scene, out_rect, damage);
@@ -320,6 +321,8 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
                 let _ = backend.submit(Some(&[full]));
+                let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                state.telemetry.record_frame(frame_us, false);
                 state.confirm_session_lock_presented();
                 state.send_frame_callbacks();
             }
@@ -433,13 +436,17 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
             let damage = state.scene.damage.take_clipped(out_rect);
             let screenshot_path = state.pending_screenshot_path.take();
             if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
+                let frame_start = Instant::now();
                 let wallpaper = state.wallpaper_path.clone();
                 offscreen
                     .backend
                     .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_deref());
                 let graph = RenderGraph::compile(&state.scene, out_rect, damage);
                 match offscreen.render_rgba(&graph, &state.gles_textures) {
-                    Ok((_, img)) => {
+                    Ok((stats, img)) => {
+                        let frame_us =
+                            frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                        state.telemetry.record_frame(frame_us, stats.direct_scanout);
                         state.confirm_session_lock_presented();
                         if let Some(path) = screenshot_path {
                             if let Err(err) = img.save_png(&path) {

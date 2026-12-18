@@ -1974,20 +1974,20 @@ mod tests {
         assert_eq!(responses.len(), 9);
         assert!(responses.iter().all(|r| r.error.is_none()));
 
-        // Verify MCP tools/list has all 39 tools & resources/list has 5 resources.
+        // Verify MCP tools/list has all 45 tools & resources/list has 7 resources.
         assert_eq!(
             responses[2].result.as_ref().unwrap()["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            7
         );
 
         // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
@@ -2588,7 +2588,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
 
         // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -3058,14 +3058,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            7
         );
 
         // Verify poise_solve_layout preview returned active LayoutPreviewMode result.
@@ -3517,7 +3517,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(mcp_responses[2].result.as_ref().unwrap()["isError"], false);
         assert_eq!(mcp_responses[3].result.as_ref().unwrap()["isError"], false);
@@ -3888,14 +3888,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            7
         );
 
         let prof_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4250,14 +4250,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            45
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            7
         );
 
         let rules_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4280,5 +4280,397 @@ mod tests {
 
         // `poise_capture_window_diff` succeeded cleanly.
         assert_eq!(mcp_responses[8].result.as_ref().unwrap()["isError"], false);
+    }
+
+    #[test]
+    fn tier3_v04_m4_timeline_time_travel_and_telemetry() {
+        use std::io::Cursor;
+
+        use poise_ai::{
+            AiClient, AiClientError, DesktopTelemetrySnapshot, ERR_PERMISSION_DENIED,
+            JsonRpcResponse, McpServer, RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE,
+            SocketMcpBridge, TimelineListParams, TimelineListResult,
+        };
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let solid_buf = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for _ in 0..(w * h) {
+                out.extend_from_slice(&rgba);
+            }
+            out
+        };
+
+        // 1. Open two real Wayland clients on human workspace "1" in SplitH layout.
+        let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        c1.open_toplevel("editor.rs - Helix", "helix");
+        c1.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [48, 128, 224, 255]));
+        assert_eq!(
+            c1.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        c2.open_toplevel("cargo nextest", "foot");
+        c2.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [52, 196, 152, 255]));
+        assert_eq!(
+            c2.wait_for_size((640, 720), Duration::from_secs(2)),
+            (640, 720)
+        );
+
+        let mut admin = comp.ai();
+        let snap_splith = admin.get_desktop().expect("splith snapshot");
+        let w1 = snap_splith
+            .windows
+            .iter()
+            .find(|w| w.app_id == "helix")
+            .expect("w1")
+            .id;
+        let w2 = snap_splith
+            .windows
+            .iter()
+            .find(|w| w.app_id == "foot")
+            .expect("w2")
+            .id;
+        let r1_splith = snap_splith
+            .windows
+            .iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        let r2_splith = snap_splith
+            .windows
+            .iter()
+            .find(|w| w.id == w2)
+            .unwrap()
+            .rect;
+
+        // 2. Explicit timeline mark + layout mutation to SplitV + second mark.
+        let mark_splith = admin
+            .timeline_mark("baseline-splith")
+            .expect("timeline mark splith");
+        assert_eq!(mark_splith.keyframe.label, "mark:baseline-splith");
+        assert_eq!(mark_splith.keyframe.window_count, 2);
+
+        let tx_splitv = admin
+            .run_commands("layout splitv", Some("switch-to-splitv"), false)
+            .expect("run_commands splitv");
+        assert!(tx_splitv.diff.changed);
+        let snap_splitv = admin.get_desktop().expect("splitv snapshot");
+        let r1_splitv = snap_splitv
+            .windows
+            .iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!(
+            (r1_splitv.w - 1280.0).abs() < 2.0 && (r1_splitv.h - 360.0).abs() < 2.0,
+            "expected SplitV 1280x360, got {r1_splitv:?}"
+        );
+
+        let mark_splitv = admin
+            .timeline_mark("after-splitv")
+            .expect("timeline mark splitv");
+        assert!(mark_splitv.keyframe.seq > mark_splith.keyframe.seq);
+
+        // 3. Verify ordered timeline_list and accurate pure timeline_diff without mutating state.
+        let listed = admin
+            .timeline_list(&TimelineListParams::default())
+            .expect("timeline_list");
+        assert!(
+            listed.keyframes.len() >= 4,
+            "expected init + opens + marks/layout in timeline, got {:?}",
+            listed.keyframes
+        );
+        assert!(
+            listed
+                .keyframes
+                .windows(2)
+                .all(|pair| pair[0].seq < pair[1].seq),
+            "timeline keyframes must be strictly ordered by seq"
+        );
+
+        let diff_res = admin
+            .timeline_diff(mark_splith.keyframe.seq, mark_splitv.keyframe.seq)
+            .expect("timeline_diff");
+        assert!(diff_res.diff.changed);
+        assert_eq!(diff_res.diff.window_changes.len(), 2);
+
+        // 4. Verify timeline_restore: dry_run -> preview (+ cancel & commit) -> direct restore + undo!
+        let dry_res = admin
+            .timeline_restore(mark_splith.keyframe.seq, true, false)
+            .expect("timeline_restore dry_run");
+        assert!(dry_res.dry_run);
+        assert!(!dry_res.restored);
+        assert!(dry_res.diff.changed);
+        assert_eq!(dry_res.diff.window_changes.len(), 2);
+        // Live desktop must still be SplitV!
+        let still_splitv = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((still_splitv.h - 360.0).abs() < 2.0);
+
+        // preview: true enters non-destructive Ghost Layout Preview Mode!
+        let prev_res = admin
+            .timeline_restore(mark_splith.keyframe.seq, false, true)
+            .expect("timeline_restore preview");
+        assert!(prev_res.preview);
+        assert!(!prev_res.restored);
+        assert_eq!(prev_res.composition_mode.as_deref(), Some("layout_preview"));
+        assert_eq!(
+            admin.get_desktop().unwrap().composition_mode,
+            "layout_preview"
+        );
+        // Live desktop STILL untouched while in Ghost Layout Preview!
+        let still_splitv_preview = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((still_splitv_preview.h - 360.0).abs() < 2.0);
+
+        // Cancel preview cleanly -> returns to normal mode with zero mutation.
+        let cancel = admin.cancel_preview().expect("cancel preview");
+        assert!(cancel.cancelled);
+        assert_eq!(cancel.composition_mode, "normal");
+
+        // Re-enter preview and commit atomically -> restores historical SplitH geometry!
+        let _ = admin
+            .timeline_restore(mark_splith.keyframe.seq, false, true)
+            .expect("re-enter timeline preview");
+        let committed = admin.commit_preview().expect("commit timeline preview");
+        assert!(committed.committed);
+        assert!(committed.checkpoint_id.is_some());
+        let after_commit = admin.get_desktop().unwrap();
+        let r1_restored = after_commit
+            .windows
+            .iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        let r2_restored = after_commit
+            .windows
+            .iter()
+            .find(|w| w.id == w2)
+            .unwrap()
+            .rect;
+        assert!(
+            (r1_restored.w - r1_splith.w).abs() < 2.0 && (r1_restored.h - r1_splith.h).abs() < 2.0
+        );
+        assert!(
+            (r2_restored.w - r2_splith.w).abs() < 2.0 && (r2_restored.h - r2_splith.h).abs() < 2.0
+        );
+
+        // Undo reverses the preview-committed restore back to SplitV!
+        let undone_preview = admin.undo().expect("undo preview restore");
+        assert!(undone_preview.applied);
+        let after_undo_preview = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((after_undo_preview.h - 360.0).abs() < 2.0);
+
+        // Direct live restore + ai.undo!
+        let direct = admin
+            .timeline_restore(mark_splith.keyframe.seq, false, false)
+            .expect("direct timeline restore");
+        assert!(direct.restored);
+        assert!(direct.checkpoint_id.is_some());
+        let r1_direct = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((r1_direct.w - r1_splith.w).abs() < 2.0);
+
+        let undone_direct = admin.undo().expect("undo direct restore");
+        assert!(undone_direct.applied);
+        let r1_after_undo = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((r1_after_undo.h - 360.0).abs() < 2.0);
+
+        // 5. Non-destructive Interactive Timeline Scrubbing Mode (`ai.scrub_timeline`).
+        let scrub_on = admin
+            .scrub_timeline(Some(true), Some(mark_splith.keyframe.seq))
+            .expect("enable timeline scrub");
+        assert!(scrub_on.active);
+        assert_eq!(scrub_on.composition_mode, "timeline_scrub");
+        assert_eq!(
+            scrub_on.selected_keyframe.as_ref().map(|k| k.seq),
+            Some(mark_splith.keyframe.seq)
+        );
+        // Live WM geometry remains untouched during scrub!
+        let r1_during_scrub = admin
+            .get_desktop()
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|w| w.id == w1)
+            .unwrap()
+            .rect;
+        assert!((r1_during_scrub.h - 360.0).abs() < 2.0);
+
+        let scrub_off = admin
+            .scrub_timeline(Some(false), None)
+            .expect("disable timeline scrub");
+        assert!(!scrub_off.active);
+        assert_eq!(scrub_off.composition_mode, "normal");
+
+        // 6. Exercise telemetry signals: agent workspace, scoped session + denial, capture cache hit.
+        let _ = admin
+            .create_agent_workspace("agent:obs", "observer", 960.0, 600.0)
+            .expect("create agent:obs");
+        let tok = admin
+            .mint_token(
+                "observer",
+                None,
+                Some(vec!["agent:obs".to_string()]),
+                Some(60_000),
+            )
+            .expect("mint scoped token");
+        let mut scoped_client = AiClient::connect(&comp.ai_socket).expect("scoped connect");
+        scoped_client.authenticate(&tok.token).expect("scoped auth");
+        // Trigger a scoped denial so denied_calls increments cleanly!
+        match scoped_client.timeline_restore(mark_splith.keyframe.seq, false, false) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected scoped timeline_restore denied, got {other:?}"),
+        }
+
+        // Capture w1 once (miss), then again with if_changed_since_hash (cache hit!).
+        let cap1 = admin
+            .capture_window_if_changed(w1, None, None)
+            .expect("cap1");
+        assert!(!cap1.unchanged);
+        let cap2 = admin
+            .capture_window_if_changed(w1, None, Some(&cap1.dhash64))
+            .expect("cap2 cache hit");
+        assert!(cap2.unchanged);
+
+        let tel = admin.get_telemetry().expect("get_telemetry");
+        assert_eq!(tel.compositor.active_outputs, 1);
+        assert_eq!(tel.compositor.active_windows, 2);
+        assert_eq!(tel.compositor.active_agent_workspaces, 1);
+        assert!(tel.compositor.total_frames_rendered >= 1);
+        assert!(tel.ai.total_rpc_calls >= 15);
+        assert_eq!(tel.ai.capture_window_total, 2);
+        assert_eq!(tel.ai.capture_window_cache_hits, 1);
+        assert_eq!(tel.ai.active_scoped_sessions, 1);
+        assert!(tel.ai.denied_calls >= 1);
+        assert!(tel.ai.dry_run_calls >= 1);
+        assert!(
+            tel.ai
+                .per_method_calls
+                .get("ai.timeline_restore")
+                .copied()
+                .unwrap_or(0)
+                >= 4
+        );
+
+        // 7. End-to-end MCP verification of new M4 tools + `poise://desktop/timeline` &
+        //    `poise://desktop/telemetry` resources!
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{{"uri":"{timeline_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{{"uri":"{telemetry_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"poise_timeline_mark","arguments":{{"label":"mcp-checkpoint"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"poise_timeline_list","arguments":{{"limit":3}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"poise_timeline_diff","arguments":{{"from_seq":{from_seq},"to_seq":{to_seq}}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"poise_scrub_timeline","arguments":{{"enabled":true,"seq":{from_seq}}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"poise_scrub_timeline","arguments":{{"enabled":false}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"poise_timeline_restore","arguments":{{"seq":{from_seq},"dry_run":true}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"poise_get_telemetry","arguments":{{}}}}}}"#,
+                "\n",
+            ),
+            timeline_uri = RESOURCE_DESKTOP_TIMELINE,
+            telemetry_uri = RESOURCE_DESKTOP_TELEMETRY,
+            from_seq = mark_splith.keyframe.seq,
+            to_seq = mark_splitv.keyframe.seq,
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 12);
+        assert!(mcp_responses.iter().all(|r| r.error.is_none()));
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            45
+        );
+        assert_eq!(
+            mcp_responses[2].result.as_ref().unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+
+        let tl_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
+        assert_eq!(tl_res["uri"], RESOURCE_DESKTOP_TIMELINE);
+        let parsed_tl: TimelineListResult =
+            serde_json::from_str(tl_res["text"].as_str().unwrap()).unwrap();
+        assert!(parsed_tl.keyframes.len() >= 4);
+
+        let tel_res = &mcp_responses[4].result.as_ref().unwrap()["contents"][0];
+        assert_eq!(tel_res["uri"], RESOURCE_DESKTOP_TELEMETRY);
+        let parsed_tel: DesktopTelemetrySnapshot =
+            serde_json::from_str(tel_res["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed_tel.ai.capture_window_cache_hits, 1);
+        assert_eq!(parsed_tel.compositor.active_agent_workspaces, 1);
+
+        for (idx, resp) in mcp_responses.iter().enumerate().skip(5) {
+            assert_eq!(
+                resp.result.as_ref().unwrap()["isError"],
+                false,
+                "MCP tool call index {idx} failed: {resp:?}",
+            );
+        }
+
+        drop(scoped_client);
     }
 }

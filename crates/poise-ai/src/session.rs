@@ -318,6 +318,20 @@ impl AgentSessionRegistry {
             .collect();
         ListSessionsResult { sessions, tokens }
     }
+
+    /// Count currently connected non-admin scoped sessions whose token is still active at `now_ms`.
+    #[must_use]
+    pub fn active_scoped_session_count(&self, now_ms: u64) -> usize {
+        self.active_sessions
+            .values()
+            .filter(|s| {
+                !s.is_admin
+                    && s.token_id
+                        .as_deref()
+                        .is_none_or(|tid| self.check_token_active(tid, now_ms).is_ok())
+            })
+            .count()
+    }
 }
 
 fn generate_token_secret(seq: u64, agent_id: &str, now_ms: u64) -> String {

@@ -191,8 +191,14 @@ where
             let out_rect = state.output_rect();
             let dmg = state.scene.damage.take_clipped(out_rect);
             if !dmg.is_empty() || state.is_session_locked() {
+                let frame_start = Instant::now();
                 let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
-                let _ = renderer.execute(&graph);
+                let direct_scanout = renderer
+                    .execute(&graph)
+                    .map(|stats| stats.direct_scanout)
+                    .unwrap_or(graph.direct_scanout);
+                let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                state.telemetry.record_frame(frame_us, direct_scanout);
                 state.confirm_session_lock_presented();
             }
             state.send_frame_callbacks();
@@ -323,29 +329,36 @@ pub(crate) fn poll_ipc_full(
                             flush_pending_shm_uploads(gles, state);
                             state.sync_scene(0.0);
                             let out_rect = state.output_rect();
+                            let frame_start = Instant::now();
                             let graph =
                                 RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
                             match gles.render_graph(&graph) {
-                                Ok((frame, stats)) => match frame.save_png(path) {
-                                    Ok(()) => json!({
-                                        "success": true,
-                                        "path": path,
-                                        "width": frame.width,
-                                        "height": frame.height,
-                                        "gl_renderer": gles.gl_renderer_name(),
-                                        "pass_count": stats.pass_count,
-                                        "draw_op_count": stats.draw_op_count,
-                                        "liquid_glass_passes": stats.liquid_glass_passes,
-                                        "mipmap_passes": stats.mipmap_passes,
-                                        "direct_scanout": stats.direct_scanout,
-                                    })
-                                    .to_string(),
-                                    Err(err) => json!({
-                                        "success": false,
-                                        "error": format!("save_png failed: {err}"),
-                                    })
-                                    .to_string(),
-                                },
+                                Ok((frame, stats)) => {
+                                    let frame_us =
+                                        frame_start.elapsed().as_micros().min(u128::from(u64::MAX))
+                                            as u64;
+                                    state.telemetry.record_frame(frame_us, stats.direct_scanout);
+                                    match frame.save_png(path) {
+                                        Ok(()) => json!({
+                                            "success": true,
+                                            "path": path,
+                                            "width": frame.width,
+                                            "height": frame.height,
+                                            "gl_renderer": gles.gl_renderer_name(),
+                                            "pass_count": stats.pass_count,
+                                            "draw_op_count": stats.draw_op_count,
+                                            "liquid_glass_passes": stats.liquid_glass_passes,
+                                            "mipmap_passes": stats.mipmap_passes,
+                                            "direct_scanout": stats.direct_scanout,
+                                        })
+                                        .to_string(),
+                                        Err(err) => json!({
+                                            "success": false,
+                                            "error": format!("save_png failed: {err}"),
+                                        })
+                                        .to_string(),
+                                    }
+                                }
                                 Err(err) => json!({
                                     "success": false,
                                     "error": format!("render_graph failed: {err}"),

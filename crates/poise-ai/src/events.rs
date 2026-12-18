@@ -604,6 +604,18 @@ pub fn translate_wm_event(
             annotation_status: None,
             payload: json!({ "agent_hud_toggled": true }),
         }),
+        WmEvent::TimelineScrubToggled => Some(AiEvent {
+            seq: next_seq(),
+            timestamp_ms,
+            topic: EventTopic::Mode,
+            kind: "mode.changed".to_string(),
+            window_id: None,
+            app_id: None,
+            title: None,
+            workspace: None,
+            annotation_status: None,
+            payload: json!({ "timeline_scrub_toggled": true }),
+        }),
         WmEvent::AgentPeekRequested { workspace } => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,

@@ -10,7 +10,9 @@
 
 use std::path::PathBuf;
 
-use poise_input::{AgentHudMode, CompositionModeStack, LayoutPreviewMode};
+use poise_input::{
+    AgentHudMode, CompositionModeStack, LayoutPreviewMode, TimelineScrubKeyframe, TimelineScrubMode,
+};
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame};
@@ -18,7 +20,9 @@ use poise_scene::{
     BufferHandle, EffectShape, ProvenanceKind, ReconcilerConfig, SceneGraph, SceneNodeKind,
     SceneReconciler, SurfaceEffectShapeState,
 };
-use poise_wm::{AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WmCommand, WmState};
+use poise_wm::{
+    AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WmCommand, WmSnapshot, WmState,
+};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -1412,4 +1416,165 @@ fn golden_agent_hud_command_deck() {
             MAX_DIFF_RATIO,
         )
         .expect("agent HUD command deck golden match");
+}
+
+#[test]
+fn golden_timeline_scrub_overlay() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // Build a realistic 5-keyframe session history:
+    //   seq 1: single editor
+    //   seq 2: editor + terminal side-by-side
+    //   seq 3: 3-pane IDE layout (editor left | terminal top-right / telemetry bottom-right) [MARK]
+    //   seq 4: vertical SplitV stack across all 3 windows
+    //   seq 5: live 3-column SplitH layout (what sits dimmed underneath the scrub overlay)
+    let (w1, _) = wm.open_window("main.rs - Helix", "helix");
+    let snap1 = WmSnapshot::capture(&wm);
+
+    let (w2, _) = wm.open_window("cargo nextest", "foot");
+    let snap2 = WmSnapshot::capture(&wm);
+
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w3, _) = wm.open_window("telemetry", "btop");
+    let snap3 = WmSnapshot::capture(&wm);
+
+    wm.apply(WmCommand::SetLayout(LayoutMode::SplitV));
+    let snap4 = WmSnapshot::capture(&wm);
+
+    wm.apply(WmCommand::SetLayout(LayoutMode::SplitH));
+    wm.apply(WmCommand::FocusWindow(w2));
+    let snap5 = WmSnapshot::capture(&wm);
+
+    let live_r1 = wm.window_rect(w1).unwrap();
+    let live_r2 = wm.window_rect(w2).unwrap();
+    let live_r3 = wm.window_rect(w3).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        80,
+        320,
+        340,
+        &make_editor_buffer(320, 340),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        81,
+        320,
+        200,
+        &make_terminal_buffer(320, 200, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w3,
+        82,
+        320,
+        200,
+        &make_dashboard_buffer(320, 200, 195.0),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render live desktop before scrub");
+
+    // Enter non-destructive TimelineScrubMode scrubbed to keyframe #3 (seq 3, middle of 5)!
+    let keyframes = vec![
+        TimelineScrubKeyframe {
+            seq: 1,
+            timestamp_ms: 1_000,
+            label: "window:open:1".to_string(),
+            actor: "human".to_string(),
+            snapshot: snap1,
+        },
+        TimelineScrubKeyframe {
+            seq: 2,
+            timestamp_ms: 2_000,
+            label: "window:open:2".to_string(),
+            actor: "human".to_string(),
+            snapshot: snap2,
+        },
+        TimelineScrubKeyframe {
+            seq: 3,
+            timestamp_ms: 3_000,
+            label: "mark:ide-three-pane".to_string(),
+            actor: "local-admin".to_string(),
+            snapshot: snap3,
+        },
+        TimelineScrubKeyframe {
+            seq: 4,
+            timestamp_ms: 4_000,
+            label: "layout:splitv".to_string(),
+            actor: "alpha".to_string(),
+            snapshot: snap4,
+        },
+        TimelineScrubKeyframe {
+            seq: 5,
+            timestamp_ms: 5_000,
+            label: "layout:splith".to_string(),
+            actor: "human".to_string(),
+            snapshot: snap5,
+        },
+    ];
+
+    let mut stack = CompositionModeStack::new();
+    stack.enter_timeline_scrub(TimelineScrubMode::new(keyframes, Some(3)));
+    assert!(stack.is_timeline_scrub_active());
+    assert_eq!(stack.active_mode_name(), "timeline_scrub");
+    assert_eq!(stack.active_timeline_scrub().unwrap().selected_index, 2);
+
+    // Live WmState MUST remain 100% untouched while scrubbing!
+    assert_eq!(wm.window_rect(w1).unwrap(), live_r1);
+    assert_eq!(wm.window_rect(w2).unwrap(), live_r2);
+    assert_eq!(wm.window_rect(w3).unwrap(), live_r3);
+
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_scrub, stats) = gpu
+        .render_graph(&graph)
+        .expect("render timeline scrub overlay");
+    assert_eq!(
+        stats.mipmap_passes, 3,
+        "all 3 historical ghost previews must be zero-copy CloneNodes"
+    );
+    assert!(
+        stats.liquid_glass_passes >= 1,
+        "expected floating linear F16 Liquid Glass timeline scrubber bar"
+    );
+
+    let (diff_vs_live, _) = frame_scrub.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.35,
+        "timeline scrub overlay should clearly compose over dimmed desktop ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_scrub
+        .assert_matches_golden(
+            golden_path("timeline_scrub_overlay"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("timeline scrub overlay golden match");
 }

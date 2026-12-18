@@ -34,6 +34,12 @@ use crate::session::{
 use crate::snapshot::{
     HistorySummary, SemanticDesktopSnapshot, SemanticWindow, build_history_summary,
 };
+use crate::telemetry::{DesktopTelemetrySnapshot, TelemetryCollector};
+use crate::timeline::{
+    TimelineDiffParams, TimelineDiffResult, TimelineError, TimelineListParams, TimelineListResult,
+    TimelineMarkParams, TimelineMarkResult, TimelineRecorder, TimelineRestoreParams,
+    TimelineRestoreResult, TimelineScrubParams, TimelineScrubResult,
+};
 use crate::virtual_input::{
     ClickWindowParams, KeyAction, KeyStroke, PointerAction, ScrollWindowParams, SendKeyParams,
     TypeTextParams, VirtualInputCommand, VirtualInputResult, VirtualModifiers,
@@ -495,6 +501,18 @@ pub trait AiControlBackend {
 
     fn audit_journal_mut(&mut self) -> &mut AuditJournal;
 
+    fn timeline(&self) -> &TimelineRecorder;
+
+    fn timeline_mut(&mut self) -> &mut TimelineRecorder;
+
+    fn telemetry(&self) -> &TelemetryCollector;
+
+    fn telemetry_mut(&mut self) -> &mut TelemetryCollector;
+
+    /// Optional hook letting the backend attribute downstream WM/timeline transitions to the
+    /// currently executing AI session's `agent_id`.
+    fn set_active_actor(&mut self, _actor: Option<String>) {}
+
     fn snapshot(&mut self) -> SemanticDesktopSnapshot;
 
     fn capture_window(
@@ -614,6 +632,23 @@ pub trait AiControlBackend {
         bundle: AiStateBundle,
         replace: bool,
     ) -> Result<ConfigImportResult, AiBackendError>;
+
+    /// Restore a historical timeline keyframe by `seq` (supporting `dry_run` and non-destructive
+    /// Ghost Layout Preview Mode via `preview: true`, or atomic undoable restore).
+    fn restore_timeline_keyframe(
+        &mut self,
+        seq: u64,
+        actor: &str,
+        dry_run: bool,
+        preview: bool,
+    ) -> Result<TimelineRestoreResult, AiBackendError>;
+
+    /// Toggle or enter/exit non-destructive Interactive Timeline Scrubbing Mode (`TimelineScrubMode`).
+    fn scrub_timeline(
+        &mut self,
+        enabled: Option<bool>,
+        seq: Option<u64>,
+    ) -> Result<TimelineScrubResult, AiBackendError>;
 }
 
 #[derive(Debug, Deserialize)]
@@ -1201,6 +1236,9 @@ pub fn dispatch_session_rpc_with_identity_line<B: AiControlBackend>(
                 AuditOutcome::Failed,
                 Some(msg.clone()),
             );
+            backend
+                .telemetry_mut()
+                .record_rpc("<parse_error>", AuditOutcome::Failed);
             return SessionRpcOutcome::Reply(JsonRpcResponse::err(Value::Null, ERR_PARSE, msg));
         }
     };
@@ -1251,8 +1289,13 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             AuditOutcome::Denied,
             Some(msg.clone()),
         );
+        backend
+            .telemetry_mut()
+            .record_rpc(&req.method, AuditOutcome::Denied);
         return SessionRpcOutcome::Reply(JsonRpcResponse::err(id, ERR_PERMISSION_DENIED, msg));
     }
+
+    backend.set_active_actor(Some(session.agent_id.clone()));
 
     let outcome = match req.method.as_str() {
         "ai.subscribe" | "poise.subscribe" => {
@@ -1489,6 +1532,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                                                 next_height: h,
                                             },
                                         };
+                                        backend.telemetry_mut().record_visual_diff_wakeup();
                                         SessionRpcOutcome::Reply(JsonRpcResponse::ok(
                                             id,
                                             json!(VisualChangeWaitResult {
@@ -1521,6 +1565,8 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             Err(err_resp) => SessionRpcOutcome::Reply(*err_resp),
         },
     };
+
+    backend.set_active_actor(None);
 
     // Record structured audit journal entry for every dispatched RPC.
     let (audit_outcome, detail) = match &outcome {
@@ -1567,6 +1613,9 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         audit_outcome,
         detail,
     );
+    backend
+        .telemetry_mut()
+        .record_rpc(&req.method, audit_outcome);
 
     outcome
 }
@@ -1822,6 +1871,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                         e.to_string(),
                     ))
                 })?;
+            backend.telemetry_mut().record_capture_window(cap.unchanged);
             Ok(json!(cap))
         }
         "ai.capture_window_diff" | "poise.capture_window_diff" => {
@@ -2743,6 +2793,19 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 };
                 Box::new(JsonRpcResponse::err(id.clone(), code, err.to_string()))
             })?;
+            backend
+                .telemetry_mut()
+                .record_workflow_run(report.rolled_back);
+            if report.succeeded {
+                let now = backend.now_ms();
+                let snap = poise_wm::WmSnapshot::capture(backend.wm());
+                backend.timeline_mut().record_snapshot(
+                    now,
+                    format!("workflow:{}", report.name),
+                    session.agent_id.clone(),
+                    snap,
+                );
+            }
             Ok(json!(report))
         }
         "ai.list_profiles" | "poise.list_profiles" => {
@@ -3089,6 +3152,99 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 ))
             })?;
             Ok(json!(res))
+        }
+        "ai.timeline_list" | "poise.timeline_list" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: TimelineListParams = parse_params(id, &req.params)?;
+            Ok(json!(backend.timeline().list(&params)))
+        }
+        "ai.timeline_diff" | "poise.timeline_diff" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: TimelineDiffParams = parse_params(id, &req.params)?;
+            let res = backend
+                .timeline()
+                .diff_seqs(params.from_seq, params.to_seq)
+                .map_err(|e| {
+                    let code = match e {
+                        TimelineError::NotFound(_) => ERR_NOT_FOUND,
+                        TimelineError::EmptyLabel => ERR_INVALID_PARAMS,
+                    };
+                    Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.timeline_mark" | "poise.timeline_mark" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: TimelineMarkParams = parse_params(id, &req.params)?;
+            let trimmed = params.label.trim();
+            if trimmed.is_empty() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    TimelineError::EmptyLabel.to_string(),
+                )));
+            }
+            let now = backend.now_ms();
+            let snap = poise_wm::WmSnapshot::capture(backend.wm());
+            let label = if trimmed.starts_with("mark:") {
+                trimmed.to_string()
+            } else {
+                format!("mark:{trimmed}")
+            };
+            let keyframe = backend
+                .timeline_mut()
+                .record_snapshot(now, label, session.agent_id.clone(), snap)
+                .clone();
+            Ok(json!(TimelineMarkResult { keyframe }))
+        }
+        "ai.timeline_restore" | "poise.timeline_restore" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            if caps.allowed_workspaces.is_some() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "workspace-scoped sessions cannot execute global `ai.timeline_restore`",
+                )));
+            }
+            let params: TimelineRestoreParams = parse_params(id, &req.params)?;
+            let res = backend
+                .restore_timeline_keyframe(
+                    params.seq,
+                    &session.agent_id,
+                    params.dry_run,
+                    params.preview,
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.scrub_timeline" | "poise.scrub_timeline" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: TimelineScrubParams = parse_params(id, &req.params)?;
+            let res = backend
+                .scrub_timeline(params.enabled, params.seq)
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.get_telemetry" | "poise.get_telemetry" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let now = backend.now_ms();
+            let active_scoped = backend.session_registry().active_scoped_session_count(now);
+            let snap = backend
+                .telemetry()
+                .snapshot(now, backend.wm(), active_scoped);
+            Ok(json!(snap))
         }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
@@ -3806,6 +3962,68 @@ impl AiClient {
         )?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn timeline_list(
+        &mut self,
+        params: &TimelineListParams,
+    ) -> Result<TimelineListResult, AiClientError> {
+        let val = self.call_raw("ai.timeline_list", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn timeline_diff(
+        &mut self,
+        from_seq: u64,
+        to_seq: u64,
+    ) -> Result<TimelineDiffResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.timeline_diff",
+            json!({ "from_seq": from_seq, "to_seq": to_seq }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn timeline_mark(&mut self, label: &str) -> Result<TimelineMarkResult, AiClientError> {
+        let val = self.call_raw("ai.timeline_mark", json!({ "label": label }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn timeline_restore(
+        &mut self,
+        seq: u64,
+        dry_run: bool,
+        preview: bool,
+    ) -> Result<TimelineRestoreResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.timeline_restore",
+            json!({
+                "seq": seq,
+                "dry_run": dry_run,
+                "preview": preview,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn scrub_timeline(
+        &mut self,
+        enabled: Option<bool>,
+        seq: Option<u64>,
+    ) -> Result<TimelineScrubResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.scrub_timeline",
+            json!({
+                "enabled": enabled,
+                "seq": seq,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn get_telemetry(&mut self) -> Result<DesktopTelemetrySnapshot, AiClientError> {
+        let val = self.call_raw("ai.get_telemetry", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -3821,12 +4039,17 @@ mod tests {
         clock_ms: u64,
         sessions: AgentSessionRegistry,
         audit: AuditJournal,
+        timeline: TimelineRecorder,
+        telemetry: TelemetryCollector,
         overview: bool,
         agent_hud: bool,
+        timeline_scrub: bool,
+        timeline_scrub_index: usize,
         pip: Option<WindowId>,
         peek_workspace: Option<String>,
         peek_style: Option<String>,
         preview: Option<(String, Vec<WmCommand>, LayoutDiff)>,
+        preview_restore_seq: Option<u64>,
         injected_inputs: Vec<(WindowId, VirtualInputCommand)>,
     }
 
@@ -3836,17 +4059,24 @@ mod tests {
             wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
             let _ = wm.open_window("editor", "nvim");
             let _ = wm.open_window("terminal", "foot");
+            let mut timeline = TimelineRecorder::default();
+            timeline.record(1_000, "session:init", "system", &wm);
             Self {
                 wm,
                 clock_ms: 1_000,
                 sessions: AgentSessionRegistry::new(),
                 audit: AuditJournal::default(),
+                timeline,
+                telemetry: TelemetryCollector::default(),
                 overview: false,
                 agent_hud: false,
+                timeline_scrub: false,
+                timeline_scrub_index: 0,
                 pip: None,
                 peek_workspace: None,
                 peek_style: None,
                 preview: None,
+                preview_restore_seq: None,
                 injected_inputs: Vec::new(),
             }
         }
@@ -3875,6 +4105,22 @@ mod tests {
 
         fn audit_journal_mut(&mut self) -> &mut AuditJournal {
             &mut self.audit
+        }
+
+        fn timeline(&self) -> &TimelineRecorder {
+            &self.timeline
+        }
+
+        fn timeline_mut(&mut self) -> &mut TimelineRecorder {
+            &mut self.timeline
+        }
+
+        fn telemetry(&self) -> &TelemetryCollector {
+            &self.telemetry
+        }
+
+        fn telemetry_mut(&mut self) -> &mut TelemetryCollector {
+            &mut self.telemetry
         }
 
         fn snapshot(&mut self) -> SemanticDesktopSnapshot {
@@ -4213,6 +4459,102 @@ mod tests {
                 imported_rules,
                 total_profiles: self.wm.profiles.len(),
                 total_rules: self.wm.semantic_rules.len(),
+            })
+        }
+
+        fn restore_timeline_keyframe(
+            &mut self,
+            seq: u64,
+            actor: &str,
+            dry_run: bool,
+            preview: bool,
+        ) -> Result<TimelineRestoreResult, AiBackendError> {
+            let entry = self
+                .timeline
+                .get(seq)
+                .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
+                .clone();
+            if preview {
+                let diff = self.wm.dry_run_restore_snapshot(&entry.snapshot);
+                let label = format!("timeline:restore:{seq}");
+                self.preview = Some((label, Vec::new(), diff.clone()));
+                self.preview_restore_seq = Some(seq);
+                return Ok(TimelineRestoreResult {
+                    keyframe: entry.keyframe,
+                    dry_run: false,
+                    preview: true,
+                    restored: false,
+                    checkpoint_id: None,
+                    composition_mode: Some("layout_preview".to_string()),
+                    diff,
+                });
+            }
+            if dry_run {
+                let diff = self.wm.dry_run_restore_snapshot(&entry.snapshot);
+                return Ok(TimelineRestoreResult {
+                    keyframe: entry.keyframe,
+                    dry_run: true,
+                    preview: false,
+                    restored: false,
+                    checkpoint_id: None,
+                    composition_mode: None,
+                    diff,
+                });
+            }
+            let out = self
+                .wm
+                .restore_snapshot_with_undo(entry.snapshot, format!("timeline:restore:{seq}"));
+            let now = self.clock_ms;
+            self.timeline
+                .record(now, format!("timeline:restore:{seq}"), actor, &self.wm);
+            Ok(TimelineRestoreResult {
+                keyframe: entry.keyframe,
+                dry_run: false,
+                preview: false,
+                restored: true,
+                checkpoint_id: out.checkpoint_id,
+                composition_mode: None,
+                diff: out.diff,
+            })
+        }
+
+        fn scrub_timeline(
+            &mut self,
+            enabled: Option<bool>,
+            seq: Option<u64>,
+        ) -> Result<TimelineScrubResult, AiBackendError> {
+            let keyframes: Vec<_> = self.timeline.iter().map(|e| e.keyframe.clone()).collect();
+            let active = match enabled {
+                Some(on) => on,
+                None => seq.is_some() || !self.timeline_scrub,
+            };
+            self.timeline_scrub = active;
+            if let Some(target) = seq {
+                let idx = keyframes
+                    .iter()
+                    .position(|k| k.seq == target)
+                    .ok_or_else(|| {
+                        AiBackendError::NotFound(TimelineError::NotFound(target).to_string())
+                    })?;
+                self.timeline_scrub_index = idx;
+            } else if active {
+                self.timeline_scrub_index = keyframes.len().saturating_sub(1);
+            }
+            let selected_index = self
+                .timeline_scrub_index
+                .min(keyframes.len().saturating_sub(1));
+            let selected_keyframe = keyframes.get(selected_index).cloned();
+            Ok(TimelineScrubResult {
+                active,
+                composition_mode: if active {
+                    "timeline_scrub".to_string()
+                } else {
+                    "normal".to_string()
+                },
+                keyframe_count: keyframes.len(),
+                selected_index,
+                selected_keyframe,
+                keyframes,
             })
         }
     }
@@ -5220,5 +5562,182 @@ mod tests {
         assert_eq!(imported.imported_profiles, 1);
         assert_eq!(backend.wm.semantic_rules.len(), 1);
         assert!(backend.wm.profiles.get("my-saved").is_some());
+    }
+
+    #[test]
+    fn v04_m4_timeline_rpcs_scrub_and_telemetry_work_end_to_end() {
+        let mut backend = MockBackend::new();
+        let mut admin_caps = AgentCapabilities::full();
+        let r1_init = backend.wm.window_rect(WindowId(1)).unwrap();
+
+        // 1. Mark initial keyframe, mutate layout, mark second keyframe.
+        let m1_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.timeline_mark","params":{"label":"before-splitv"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let m1: TimelineMarkResult = serde_json::from_value(m1_resp.result.unwrap()).unwrap();
+        assert_eq!(m1.keyframe.label, "mark:before-splitv");
+
+        let _ = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"poise.run_commands","params":{"commands":"layout splitv; [con_id=1] focus"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let r1_splitv = backend.wm.window_rect(WindowId(1)).unwrap();
+        assert_ne!(r1_init, r1_splitv);
+
+        let m2_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ai.timeline_mark","params":{"label":"after-splitv"}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let m2: TimelineMarkResult = serde_json::from_value(m2_resp.result.unwrap()).unwrap();
+
+        // 2. List & diff keyframes without mutating live state.
+        let list_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ai.timeline_list","params":{}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let listed: TimelineListResult = serde_json::from_value(list_resp.result.unwrap()).unwrap();
+        assert!(listed.keyframes.len() >= 3);
+
+        let diff_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "ai.timeline_diff",
+                "params": { "from_seq": m1.keyframe.seq, "to_seq": m2.keyframe.seq }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let diff_res: TimelineDiffResult =
+            serde_json::from_value(diff_resp.result.unwrap()).unwrap();
+        assert!(diff_res.diff.changed);
+        assert_eq!(diff_res.diff.window_changes.len(), 2);
+
+        // 3. Dry-run & preview restore leave WM untouched; live restore + undo reverses cleanly.
+        let dry_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "ai.timeline_restore",
+                "params": { "seq": m1.keyframe.seq, "dry_run": true }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let dry_res: TimelineRestoreResult =
+            serde_json::from_value(dry_resp.result.unwrap()).unwrap();
+        assert!(dry_res.dry_run);
+        assert!(!dry_res.restored);
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), r1_splitv);
+
+        let prev_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "ai.timeline_restore",
+                "params": { "seq": m1.keyframe.seq, "preview": true }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let prev_res: TimelineRestoreResult =
+            serde_json::from_value(prev_resp.result.unwrap()).unwrap();
+        assert!(prev_res.preview);
+        assert_eq!(prev_res.composition_mode.as_deref(), Some("layout_preview"));
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), r1_splitv);
+
+        let live_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "ai.timeline_restore",
+                "params": { "seq": m1.keyframe.seq }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let live_res: TimelineRestoreResult =
+            serde_json::from_value(live_resp.result.unwrap()).unwrap();
+        assert!(live_res.restored);
+        assert!(live_res.checkpoint_id.is_some());
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), r1_init);
+
+        // 4. Scrub timeline toggle & telemetry check (including capture_window dhash64 cache hit).
+        let scrub_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "ai.scrub_timeline",
+                "params": { "enabled": true, "seq": m1.keyframe.seq }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let scrub: TimelineScrubResult =
+            serde_json::from_value(scrub_resp.result.unwrap()).unwrap();
+        assert!(scrub.active);
+        assert_eq!(scrub.composition_mode, "timeline_scrub");
+        assert_eq!(
+            scrub.selected_keyframe.as_ref().map(|k| k.seq),
+            Some(m1.keyframe.seq)
+        );
+
+        let cap1_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"ai.capture_window","params":{"window_id":1}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let cap1: WindowCaptureResult = serde_json::from_value(cap1_resp.result.unwrap()).unwrap();
+        assert!(!cap1.unchanged);
+
+        let cap2_resp = dispatch_rpc_line(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "ai.capture_window",
+                "params": { "window_id": 1, "if_changed_since_hash": cap1.dhash64 }
+            }))
+            .unwrap(),
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let cap2: WindowCaptureResult = serde_json::from_value(cap2_resp.result.unwrap()).unwrap();
+        assert!(cap2.unchanged);
+
+        let tel_resp = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":12,"method":"ai.get_telemetry","params":{}}"#,
+            &mut admin_caps,
+            &mut backend,
+        )
+        .unwrap();
+        let tel: DesktopTelemetrySnapshot =
+            serde_json::from_value(tel_resp.result.unwrap()).unwrap();
+        assert_eq!(tel.compositor.active_outputs, 1);
+        assert_eq!(tel.compositor.active_windows, 2);
+        assert_eq!(tel.ai.capture_window_total, 2);
+        assert_eq!(tel.ai.capture_window_cache_hits, 1);
+        assert!(tel.ai.total_rpc_calls >= 11);
+        assert_eq!(tel.ai.dry_run_calls, 1);
     }
 }

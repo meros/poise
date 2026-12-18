@@ -6,12 +6,14 @@ use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_ai::{
-    AgentSessionRegistry, AiEvent, AuditJournal, EventTopic, RgbaBuffer, translate_wm_event,
+    AgentSessionRegistry, AiBackendError, AiEvent, AuditJournal, EventTopic, RgbaBuffer,
+    TelemetryCollector, TimelineError, TimelineKeyframe, TimelineRecorder, TimelineScrubResult,
+    translate_wm_event,
 };
 use poise_config::PoiseConfig;
 use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
-    ModeOutcome, Modifiers, PointerButton,
+    ModeOutcome, Modifiers, PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -348,6 +350,12 @@ pub struct PoiseState {
     pub session_registry: AgentSessionRegistry,
     /// Bounded ring-buffer audit journal recording every AI control-plane RPC.
     pub audit_journal: AuditJournal,
+    /// Bounded deterministic time-travel session timeline capturing restorable keyframes.
+    pub timeline: TimelineRecorder,
+    /// Real-time bounded-memory compositor and AI control-plane telemetry collector.
+    pub telemetry: TelemetryCollector,
+    /// Active AI session `agent_id` attributed to WM transitions triggered inside an AI RPC.
+    pub active_ai_actor: Option<String>,
     /// Per-(session_id, window_id) last captured RGBA8 framebuffer used by `ai.capture_window_diff`.
     pub session_last_frames: BTreeMap<(u64, WindowId), RgbaBuffer>,
     /// Windows that committed a new buffer since the last AI visual-change notification pass
@@ -396,6 +404,10 @@ impl PoiseState {
             1.0,
         );
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
+        let init_ts = state.now_ms();
+        state
+            .timeline
+            .record(init_ts, "session:init", "system", &state.wm);
         state
     }
 
@@ -551,6 +563,9 @@ impl PoiseState {
             next_ai_event_seq: 1,
             session_registry: AgentSessionRegistry::new(),
             audit_journal: AuditJournal::default(),
+            timeline: TimelineRecorder::default(),
+            telemetry: TelemetryCollector::default(),
+            active_ai_actor: None,
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
             pending_screenshot_path: None,
@@ -1396,6 +1411,9 @@ impl PoiseState {
                 WmEvent::AgentHudToggled => {
                     self.mode_stack.toggle_agent_hud();
                 }
+                WmEvent::TimelineScrubToggled => {
+                    let _ = self.toggle_timeline_scrub(None, None);
+                }
                 WmEvent::AgentPeekRequested { workspace } => {
                     self.mode_stack
                         .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
@@ -1426,8 +1444,67 @@ impl PoiseState {
                 _ => {}
             }
         }
+        self.record_timeline_from_events(&events);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
+    }
+
+    fn record_timeline_from_events(&mut self, events: &[WmEvent]) {
+        let mut label: Option<String> = None;
+        let mut priority: u8 = 0;
+
+        for ev in events {
+            let candidate = match ev {
+                WmEvent::TransactionCommitted { label: lbl, .. } => Some((10, lbl.clone())),
+                WmEvent::HistoryRestored {
+                    label: lbl,
+                    is_redo,
+                } => Some((
+                    9,
+                    if *is_redo {
+                        format!("redo:{lbl}")
+                    } else {
+                        format!("undo:{lbl}")
+                    },
+                )),
+                WmEvent::WindowOpened { window, .. } => {
+                    Some((8, format!("window:open:{}", window.raw())))
+                }
+                WmEvent::WindowClosed { window } => {
+                    Some((7, format!("window:close:{}", window.raw())))
+                }
+                WmEvent::WorkspaceCreated { name, .. } => {
+                    Some((6, format!("workspace:create:{name}")))
+                }
+                WmEvent::WorkspaceDestroyed { name, .. } => {
+                    Some((6, format!("workspace:destroy:{name}")))
+                }
+                WmEvent::WindowMoved { window, .. } => {
+                    Some((5, format!("window:move:{}", window.raw())))
+                }
+                WmEvent::LayoutChanged { .. } => Some((4, "layout:change".to_string())),
+                WmEvent::WorkspaceChanged { name, .. } => {
+                    Some((3, format!("workspace:focus:{name}")))
+                }
+                _ => None,
+            };
+            if let Some((prio, lbl)) = candidate
+                && prio > priority
+            {
+                priority = prio;
+                label = Some(lbl);
+            }
+        }
+
+        if let Some(lbl) = label {
+            let now_ms = self.now_ms();
+            let actor = self
+                .active_ai_actor
+                .clone()
+                .unwrap_or_else(|| "human".to_string());
+            self.timeline
+                .record_if_changed(now_ms, lbl, actor, &self.wm);
+        }
     }
 
     /// Live-reload config from `self.config_path` and apply layout, appearance, rules, and keymap.
@@ -1631,15 +1708,142 @@ impl PoiseState {
         );
     }
 
+    /// Enter non-destructive Ghost Layout Preview Mode for a historical timeline keyframe restore
+    /// without mutating `poise-wm`.
+    pub fn enter_timeline_restore_preview(&mut self, seq: u64, label: String, diff: LayoutDiff) {
+        self.mode_stack
+            .enter_layout_preview(LayoutPreviewMode::from_timeline_restore(
+                label.clone(),
+                seq,
+                diff,
+            ));
+        self.sync_scene(0.0);
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "action": "enter_preview",
+                "composition_mode": self.mode_stack.active_mode_name(),
+                "preview_active": true,
+                "preview_label": label,
+                "restore_seq": seq,
+            }),
+        );
+    }
+
+    /// Restore a historical timeline keyframe atomically onto `self.wm`, recording an undo
+    /// checkpoint and emitting downstream Wayland configures + AI events.
+    pub fn restore_timeline_keyframe_live(
+        &mut self,
+        seq: u64,
+        actor: &str,
+    ) -> Result<(TimelineKeyframe, poise_wm::TransactionOutcome), AiBackendError> {
+        let entry = self
+            .timeline
+            .get(seq)
+            .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
+            .clone();
+        let label = format!("timeline:restore:{seq}");
+        let outcome = self
+            .wm
+            .restore_snapshot_with_undo(entry.snapshot, label.clone());
+        self.trigger_arrange_provenance(&outcome.diff, &[]);
+        let prev_actor = self.active_ai_actor.replace(actor.to_string());
+        self.process_wm_events(outcome.events.clone());
+        self.active_ai_actor = prev_actor;
+        Ok((entry.keyframe, outcome))
+    }
+
+    /// Toggle or enter/exit non-destructive Interactive Timeline Scrubbing Mode without mutating
+    /// `poise-wm`.
+    pub fn toggle_timeline_scrub(
+        &mut self,
+        enabled: Option<bool>,
+        seq: Option<u64>,
+    ) -> Result<TimelineScrubResult, AiBackendError> {
+        let scrub_entries: Vec<TimelineScrubKeyframe> = self
+            .timeline
+            .iter()
+            .map(|e| TimelineScrubKeyframe {
+                seq: e.keyframe.seq,
+                timestamp_ms: e.keyframe.timestamp_ms,
+                label: e.keyframe.label.clone(),
+                actor: e.keyframe.actor.clone(),
+                snapshot: e.snapshot.clone(),
+            })
+            .collect();
+        let keyframes: Vec<TimelineKeyframe> =
+            self.timeline.iter().map(|e| e.keyframe.clone()).collect();
+
+        if let Some(target_seq) = seq
+            && !keyframes.iter().any(|k| k.seq == target_seq)
+        {
+            return Err(AiBackendError::NotFound(
+                TimelineError::NotFound(target_seq).to_string(),
+            ));
+        }
+
+        let want_active = match enabled {
+            Some(on) => on,
+            None => seq.is_some() || !self.mode_stack.is_timeline_scrub_active(),
+        };
+
+        if want_active {
+            let mode = TimelineScrubMode::new(scrub_entries, seq);
+            self.mode_stack.enter_timeline_scrub(mode);
+        } else {
+            self.mode_stack.exit_timeline_scrub();
+        }
+        self.sync_scene(0.0);
+
+        let active = self.mode_stack.is_timeline_scrub_active();
+        let selected_index = self
+            .mode_stack
+            .active_timeline_scrub()
+            .map_or(0, |m| m.selected_index)
+            .min(keyframes.len().saturating_sub(1));
+        let selected_keyframe = keyframes.get(selected_index).cloned();
+        let res = TimelineScrubResult {
+            active,
+            composition_mode: self.mode_stack.active_mode_name().to_string(),
+            keyframe_count: keyframes.len(),
+            selected_index,
+            selected_keyframe: selected_keyframe.clone(),
+            keyframes,
+        };
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "composition_mode": res.composition_mode,
+                "timeline_scrub_active": res.active,
+                "keyframe_count": res.keyframe_count,
+                "selected_index": res.selected_index,
+                "selected_seq": selected_keyframe.map(|k| k.seq),
+            }),
+        );
+        Ok(res)
+    }
+
     /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
     /// checkpoint) and emit a `mode.changed` notification.
     pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
         let preview = self.mode_stack.take_layout_preview()?;
-        let outcome = self
-            .wm
-            .apply_transaction(preview.label.clone(), preview.commands.clone());
-        self.trigger_arrange_provenance(&outcome.diff, &preview.commands);
-        self.process_wm_events(outcome.events.clone());
+        let outcome = if let Some(seq) = preview.restore_seq {
+            let actor = self
+                .active_ai_actor
+                .clone()
+                .unwrap_or_else(|| "human".to_string());
+            let (_, out) = self.restore_timeline_keyframe_live(seq, &actor).ok()?;
+            out
+        } else {
+            let out = self
+                .wm
+                .apply_transaction(preview.label.clone(), preview.commands.clone());
+            self.trigger_arrange_provenance(&out.diff, &preview.commands);
+            self.process_wm_events(out.events.clone());
+            out
+        };
         self.push_ai_event(
             EventTopic::Mode,
             "mode.changed",
@@ -1696,7 +1900,10 @@ impl PoiseState {
         {
             let action = if matches!(
                 outcome,
-                ModeOutcome::Action(InputAction::CommitTransaction { .. })
+                ModeOutcome::Action(
+                    InputAction::CommitTransaction { .. }
+                        | InputAction::RestoreTimelineKeyframe { .. }
+                )
             ) {
                 "commit_preview"
             } else {
@@ -1733,6 +1940,28 @@ impl PoiseState {
                 let outcome = self.wm.apply_transaction(label, commands.clone());
                 self.trigger_arrange_provenance(&outcome.diff, &commands);
                 self.process_wm_events(outcome.events);
+            }
+            InputAction::RestoreTimelineKeyframe { seq, .. } => {
+                let actor = self
+                    .active_ai_actor
+                    .clone()
+                    .unwrap_or_else(|| "human".to_string());
+                if let Err(err) = self.restore_timeline_keyframe_live(seq, &actor) {
+                    warn!(seq, "failed to restore timeline keyframe: {err}");
+                }
+                self.push_ai_event(
+                    EventTopic::Mode,
+                    "mode.changed",
+                    json!({
+                        "action": "timeline_restore",
+                        "composition_mode": self.mode_stack.active_mode_name(),
+                        "timeline_scrub_active": self.mode_stack.is_timeline_scrub_active(),
+                        "restored_seq": seq,
+                    }),
+                );
+            }
+            InputAction::ToggleTimelineScrub => {
+                let _ = self.toggle_timeline_scrub(None, None);
             }
             InputAction::Spawn(cmd) => self.spawn_command(&cmd),
             InputAction::ToggleOverview => {
@@ -2784,12 +3013,17 @@ impl PoiseState {
                 if let Some(label) = prev_preview
                     && !poise.mode_stack.is_layout_preview_active()
                 {
-                    let action =
-                        if matches!(pending_action, Some(InputAction::CommitTransaction { .. })) {
-                            "commit_preview"
-                        } else {
-                            "cancel_preview"
-                        };
+                    let action = if matches!(
+                        pending_action,
+                        Some(
+                            InputAction::CommitTransaction { .. }
+                                | InputAction::RestoreTimelineKeyframe { .. }
+                        )
+                    ) {
+                        "commit_preview"
+                    } else {
+                        "cancel_preview"
+                    };
                     poise.push_ai_event(
                         EventTopic::Mode,
                         "mode.changed",

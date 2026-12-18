@@ -76,12 +76,12 @@ pub struct HistoryStepOutcome {
     pub events: Vec<WmEvent>,
 }
 
-/// Structural snapshot of `WmState` captured at transaction boundaries.
+/// Structural snapshot of `WmState` captured at transaction and timeline boundaries.
 ///
 /// Intentionally excludes `WmHistory` (preventing recursive growth) and `ConfigureTracker`
-/// (preserving monotonic Wayland configure serials across undo/redo).
+/// (preserving monotonic Wayland configure serials across undo/redo and time-travel restore).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct WmSnapshot {
+pub struct WmSnapshot {
     pub next_output_id: u64,
     pub next_workspace_id: u64,
     pub next_node_id: u64,
@@ -130,6 +130,59 @@ impl WmSnapshot {
             .get(&node_id)
             .and_then(Container::as_leaf)
             .map(|m| m.window)
+    }
+
+    #[must_use]
+    pub fn workspace_count(&self) -> usize {
+        self.workspaces.len()
+    }
+
+    #[must_use]
+    pub fn window_count(&self) -> usize {
+        self.window_to_node.len()
+    }
+
+    #[must_use]
+    pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
+        let oid = self.focused_output?;
+        self.outputs.get(&oid).map(|o| o.active_workspace)
+    }
+
+    #[must_use]
+    pub fn active_workspace_name(&self) -> Option<&str> {
+        let ws_id = self.active_workspace_id()?;
+        self.workspaces.get(&ws_id).map(|w| w.name.as_str())
+    }
+
+    #[must_use]
+    pub fn window_rect(&self, window: WindowId) -> Option<Rect> {
+        let nid = *self.window_to_node.get(&window)?;
+        self.containers.get(&nid).map(|c| c.rect)
+    }
+
+    #[must_use]
+    pub fn window_workspace(&self, window: WindowId) -> Option<WorkspaceId> {
+        let nid = *self.window_to_node.get(&window)?;
+        self.containers.get(&nid).map(|c| c.workspace)
+    }
+
+    /// Return all visible (non-scratchpad, non-empty) window rects on `workspace`, sorted by
+    /// `WindowId` for deterministic scene projection.
+    #[must_use]
+    pub fn workspace_window_rects(&self, workspace: WorkspaceId) -> Vec<(WindowId, Rect)> {
+        let mut out: Vec<(WindowId, Rect)> = self
+            .window_to_node
+            .iter()
+            .filter_map(|(&win, &nid)| {
+                let c = self.containers.get(&nid)?;
+                if c.workspace != workspace || self.scratchpad.contains(&nid) || c.rect.is_empty() {
+                    return None;
+                }
+                Some((win, c.rect))
+            })
+            .collect();
+        out.sort_by_key(|(w, _)| w.raw());
+        out
     }
 
     #[must_use]

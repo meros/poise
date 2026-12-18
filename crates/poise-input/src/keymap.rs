@@ -53,9 +53,15 @@ pub enum InputAction {
         label: String,
         commands: Vec<WmCommand>,
     },
+    /// Atomically restore a historical timeline keyframe by sequence number (recording one undo checkpoint).
+    RestoreTimelineKeyframe {
+        seq: u64,
+        label: String,
+    },
     Spawn(String),
     ToggleOverview,
     ToggleAgentHud,
+    ToggleTimelineScrub,
     ToggleClonePreview,
     PeekWorkspace {
         workspace: Option<String>,
@@ -204,6 +210,11 @@ impl Keymap {
             ),
             Keybinding::simple(Modifiers::SUPER, "tab", InputAction::ToggleOverview),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "a", InputAction::ToggleAgentHud),
+            Keybinding::simple(
+                Modifiers::SUPER_SHIFT,
+                "t",
+                InputAction::ToggleTimelineScrub,
+            ),
             Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
             Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

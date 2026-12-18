@@ -69,6 +69,7 @@ pub enum WmEvent {
     SpawnRequested(String),
     OverviewToggled,
     AgentHudToggled,
+    TimelineScrubToggled,
     AgentPeekRequested {
         workspace: String,
     },
@@ -1276,6 +1277,56 @@ impl WmState {
         self.restore_snapshot(token.snapshot, &current, label, false)
     }
 
+    /// Compute the exact [`LayoutDiff`] that restoring a historical [`WmSnapshot`] would produce
+    /// against the current live `WmState` without mutating `self`.
+    #[must_use]
+    pub fn dry_run_restore_snapshot(&self, snapshot: &WmSnapshot) -> LayoutDiff {
+        let mut simulated = self.clone_without_history();
+        let before = WmSnapshot::capture(&simulated);
+        let events =
+            simulated.restore_snapshot(snapshot.clone(), &before, "dry_run_restore", false);
+        let after = WmSnapshot::capture(&simulated);
+        before.diff_against(&after, &events)
+    }
+
+    /// Atomically restore a historical [`WmSnapshot`] onto `self`, recording an undo checkpoint
+    /// in `self.history` so the time-travel restore is cleanly reversible via [`Self::undo`].
+    pub fn restore_snapshot_with_undo(
+        &mut self,
+        snapshot: WmSnapshot,
+        label: impl Into<String>,
+    ) -> TransactionOutcome {
+        let label = label.into();
+        let before = WmSnapshot::capture(self);
+        let mut events = self.restore_snapshot(snapshot, &before, &label, false);
+        let after = WmSnapshot::capture(self);
+        let diff = before.diff_against(&after, &events);
+
+        let checkpoint_id = if !before.structural_eq(&after) {
+            Some(
+                self.history
+                    .push_undo(label.clone(), 1, self.clock_ms, before),
+            )
+        } else {
+            None
+        };
+
+        if checkpoint_id.is_some() {
+            events.push(WmEvent::TransactionCommitted {
+                label: label.clone(),
+                checkpoint_id,
+            });
+        }
+
+        TransactionOutcome {
+            label,
+            checkpoint_id,
+            diff,
+            events,
+            applied_commands: 1,
+        }
+    }
+
     /// Capture the current workspace layout, gaps, roles, marks, and annotations into a named
     /// [`DesktopProfile`] stored in `self.profiles`.
     pub fn save_profile(
@@ -1721,6 +1772,7 @@ impl WmState {
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
             WmCommand::ToggleAgentHud => events.push(WmEvent::AgentHudToggled),
+            WmCommand::ToggleTimelineScrub => events.push(WmEvent::TimelineScrubToggled),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::SetBindingMode(mode) => {
                 if self.active_binding_mode != mode {

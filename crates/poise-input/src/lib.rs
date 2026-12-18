@@ -12,5 +12,5 @@ pub use keymap::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
 pub use mode::{
     AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, AgentPeekStyle, CompositionMode,
     CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode, OverviewMode,
-    PointerButton,
+    PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
 };

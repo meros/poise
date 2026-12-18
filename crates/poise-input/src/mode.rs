@@ -5,7 +5,8 @@ use poise_scene::{
     AgentStatus, SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler,
 };
 use poise_wm::{
-    GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmState, WorkspaceKind,
+    GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
+    WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +107,14 @@ pub trait CompositionMode {
     }
 
     fn as_agent_hud(&self) -> Option<&AgentHudMode> {
+        None
+    }
+
+    fn as_timeline_scrub(&self) -> Option<&TimelineScrubMode> {
+        None
+    }
+
+    fn as_timeline_scrub_mut(&mut self) -> Option<&mut TimelineScrubMode> {
         None
     }
 
@@ -551,6 +560,9 @@ pub struct LayoutPreviewMode {
     pub label: String,
     pub commands: Vec<WmCommand>,
     pub diff: LayoutDiff,
+    /// When set, committing this preview restores timeline keyframe `seq` atomically instead of
+    /// executing `commands`.
+    pub restore_seq: Option<u64>,
 }
 
 impl LayoutPreviewMode {
@@ -560,6 +572,18 @@ impl LayoutPreviewMode {
             label: label.into(),
             commands,
             diff,
+            restore_seq: None,
+        }
+    }
+
+    /// Construct a Ghost Layout Preview Mode for a historical time-travel keyframe restore.
+    #[must_use]
+    pub fn from_timeline_restore(label: impl Into<String>, seq: u64, diff: LayoutDiff) -> Self {
+        Self {
+            label: label.into(),
+            commands: Vec::new(),
+            diff,
+            restore_seq: Some(seq),
         }
     }
 
@@ -592,6 +616,12 @@ impl CompositionMode for LayoutPreviewMode {
                 key, pressed: true, ..
             } => {
                 if key.eq_ignore_ascii_case("return") || key.eq_ignore_ascii_case("kp_enter") {
+                    if let Some(seq) = self.restore_seq {
+                        return ModeOutcome::PopAction(InputAction::RestoreTimelineKeyframe {
+                            seq,
+                            label: self.label.clone(),
+                        });
+                    }
                     return ModeOutcome::PopTransaction {
                         label: self.label.clone(),
                         commands: self.commands.clone(),
@@ -1583,6 +1613,547 @@ impl CompositionMode for AgentHudMode {
     }
 }
 
+/// One historical keyframe entry supplied to [`TimelineScrubMode`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineScrubKeyframe {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub label: String,
+    pub actor: String,
+    pub snapshot: WmSnapshot,
+}
+
+/// Non-destructive Interactive Timeline Scrubbing Mode (`Mod+Shift+T` or `ai.scrub_timeline`).
+///
+/// Dims the live desktop underneath, projects translucent zero-copy `CloneNode` ghost previews of
+/// the selected historical keyframe's window geometry with Oklch target outlines, and displays a
+/// floating linear `F16` Liquid Glass timeline scrubber bar at the bottom of the output showing
+/// keyframe pips and the active selection highlight — without mutating `poise-wm`.
+///
+/// Interactive controls:
+/// - `Left` / `h` and `Right` / `l` (`Home` / `End`): scrub across keyframes
+/// - `Enter`: restore the selected keyframe atomically (recording an undo checkpoint)
+/// - `Escape` (or `Mod+Shift+T`): cancel cleanly with zero WM mutation
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineScrubMode {
+    pub keyframes: Vec<TimelineScrubKeyframe>,
+    pub selected_index: usize,
+}
+
+impl TimelineScrubMode {
+    #[must_use]
+    pub fn new(keyframes: Vec<TimelineScrubKeyframe>, selected_seq: Option<u64>) -> Self {
+        let selected_index = selected_seq
+            .and_then(|seq| keyframes.iter().position(|k| k.seq == seq))
+            .unwrap_or_else(|| keyframes.len().saturating_sub(1));
+        Self {
+            keyframes,
+            selected_index,
+        }
+    }
+
+    #[must_use]
+    pub fn selected_keyframe(&self) -> Option<&TimelineScrubKeyframe> {
+        self.keyframes.get(self.selected_index)
+    }
+
+    pub fn select_seq(&mut self, seq: u64) -> bool {
+        if let Some(idx) = self.keyframes.iter().position(|k| k.seq == seq) {
+            self.selected_index = idx;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scrubber_bar_rect(output_rect: Rect) -> Rect {
+        let bar_w = (output_rect.w * 0.78)
+            .clamp(240.0, 820.0)
+            .min(output_rect.w - 24.0);
+        let bar_h = if output_rect.h < 420.0 { 52.0 } else { 62.0 };
+        Rect::new(
+            output_rect.x + (output_rect.w - bar_w) * 0.5,
+            output_rect.bottom() - bar_h - 12.0,
+            bar_w.max(120.0),
+            bar_h,
+        )
+    }
+}
+
+impl CompositionMode for TimelineScrubMode {
+    fn name(&self) -> &'static str {
+        "timeline_scrub"
+    }
+
+    fn as_timeline_scrub(&self) -> Option<&TimelineScrubMode> {
+        Some(self)
+    }
+
+    fn as_timeline_scrub_mut(&mut self) -> Option<&mut TimelineScrubMode> {
+        Some(self)
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        _wm: &WmState,
+        _scene: &SceneGraph,
+        keymap: &Keymap,
+    ) -> ModeOutcome {
+        if !self.keyframes.is_empty() && self.selected_index >= self.keyframes.len() {
+            self.selected_index = self.keyframes.len() - 1;
+        }
+        match event {
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => {
+                if matches!(
+                    keymap.lookup(*modifiers, key),
+                    Some(InputAction::ToggleTimelineScrub)
+                ) || key.eq_ignore_ascii_case("escape")
+                {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                if key.eq_ignore_ascii_case("return") || key.eq_ignore_ascii_case("kp_enter") {
+                    return match self.selected_keyframe() {
+                        Some(kf) => ModeOutcome::PopAction(InputAction::RestoreTimelineKeyframe {
+                            seq: kf.seq,
+                            label: kf.label.clone(),
+                        }),
+                        None => ModeOutcome::Pop { commit: None },
+                    };
+                }
+                if !self.keyframes.is_empty() {
+                    match key.to_ascii_lowercase().as_str() {
+                        "left" | "h" => {
+                            self.selected_index = self.selected_index.saturating_sub(1);
+                        }
+                        "right" | "l" => {
+                            if self.selected_index + 1 < self.keyframes.len() {
+                                self.selected_index += 1;
+                            }
+                        }
+                        "home" => {
+                            self.selected_index = 0;
+                        }
+                        "end" => {
+                            self.selected_index = self.keyframes.len() - 1;
+                        }
+                        _ => {}
+                    }
+                }
+                ModeOutcome::Consumed
+            }
+            _ => ModeOutcome::Consumed,
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        // 1. Dim the live desktop underneath without hiding it so the user sees live geometry
+        //    compared against the selected historical keyframe's translucent ghost projection.
+        let mut overrides = vec![SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 60_000),
+            kind: SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.006, 0.010, 0.020, 0.58),
+            },
+            local_rect: output_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: None,
+            z_index: 640,
+        }];
+
+        let focus_outline = Oklch::new(0.84, 0.17, 174.0, 0.98).to_linear_rgba();
+        let moved_outline = Oklch::new(0.78, 0.18, 258.0, 0.96).to_linear_rgba();
+        let steady_outline = Oklch::new(0.64, 0.07, 232.0, 0.72).to_linear_rgba();
+        let focus_glow = Oklch::new(0.76, 0.15, 174.0, 0.24).to_linear_rgba();
+        let moved_glow = Oklch::new(0.72, 0.16, 258.0, 0.20).to_linear_rgba();
+        let steady_glow = Oklch::new(0.55, 0.05, 232.0, 0.10).to_linear_rgba();
+
+        // 2. Project translucent zero-copy CloneNode ghost previews for the selected historical
+        //    keyframe's window geometry with Oklch target rings.
+        if let Some(selected) = self.selected_keyframe() {
+            let snap = &selected.snapshot;
+            let target_ws = snap
+                .active_workspace_id()
+                .or_else(|| wm.active_workspace_id());
+
+            if let Some(ws_id) = target_ws {
+                let mut tiles: Vec<(WindowId, Rect, bool, bool)> = snap
+                    .workspace_window_rects(ws_id)
+                    .into_iter()
+                    .map(|(win, hist_rect)| {
+                        let live_rect = wm.window_rect(win);
+                        let live_ws = wm.window_workspace(win);
+                        let changed = live_ws != Some(ws_id)
+                            || live_rect.is_none_or(|lr| !lr.approx_eq(hist_rect, 0.5));
+                        let is_focus = snap.focused_window() == Some(win);
+                        (win, hist_rect, changed, is_focus)
+                    })
+                    .collect();
+                tiles.sort_by_key(|(win, _, changed, is_focus)| (*is_focus, *changed, win.raw()));
+
+                for (i, (win, target_rect, changed, is_focus)) in tiles.into_iter().enumerate() {
+                    let base_id = u64::MAX - 60_200 - (i as u64) * 5;
+                    let z_off = (i as i32) * 4;
+                    let outline_color = if is_focus {
+                        focus_outline
+                    } else if changed {
+                        moved_outline
+                    } else {
+                        steady_outline
+                    };
+                    let glow_color = if is_focus {
+                        focus_glow
+                    } else if changed {
+                        moved_glow
+                    } else {
+                        steady_glow
+                    };
+
+                    // Soft outer Oklch target aura behind ghost tile.
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id),
+                        kind: SceneNodeKind::SolidRect { color: glow_color },
+                        local_rect: target_rect.expand(2.5),
+                        transform: Mat4::IDENTITY,
+                        opacity: 1.0,
+                        clip: Some(Squircle::smooth(13.0)),
+                        z_index: 650 + z_off,
+                    });
+
+                    // Translucent zero-copy CloneNode displaying live window texture at the
+                    // historical keyframe's geometry.
+                    if let Some(surface) = reconciler.surface_for_window(win) {
+                        let ghost_rect = target_rect.inset(3.0);
+                        if !ghost_rect.is_empty() {
+                            overrides.push(SceneOverride::InjectNode {
+                                id: SceneNodeId(base_id + 1),
+                                kind: SceneNodeKind::CloneNode {
+                                    source: surface,
+                                    window: Some(win),
+                                    prefer_mipmapped: true,
+                                },
+                                local_rect: ghost_rect,
+                                transform: Mat4::IDENTITY,
+                                opacity: if changed || is_focus { 0.80 } else { 0.62 },
+                                clip: Some(Squircle::smooth(9.0)),
+                                z_index: 651 + z_off,
+                            });
+                        }
+                    }
+
+                    // Crisp hollow Oklch C^2 squircle target outline ring.
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id + 2),
+                        kind: SceneNodeKind::HaloOutline {
+                            color: outline_color,
+                            thickness: if changed || is_focus { 3.0 } else { 1.8 },
+                            rim_highlight: if is_focus {
+                                0.38
+                            } else if changed {
+                                0.28
+                            } else {
+                                0.14
+                            },
+                        },
+                        local_rect: target_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: 1.0,
+                        clip: Some(Squircle::smooth(11.0)),
+                        z_index: 652 + z_off,
+                    });
+
+                    // Top-left time-travel delta beacon dot on moved/resized ghost tiles.
+                    if (changed || is_focus) && target_rect.w >= 72.0 && target_rect.h >= 44.0 {
+                        let dot = Rect::new(target_rect.x + 11.0, target_rect.y + 11.0, 8.0, 8.0);
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(base_id + 3),
+                            kind: SceneNodeKind::SolidRect {
+                                color: outline_color,
+                            },
+                            local_rect: dot,
+                            transform: Mat4::IDENTITY,
+                            opacity: 0.96,
+                            clip: Some(Squircle::new(4.0, 2.0)),
+                            z_index: 653 + z_off,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Floating bottom linear-F16 Liquid Glass timeline scrubber bar with keyframe pips and
+        //    active selection highlight.
+        if output_rect.w >= 240.0 && output_rect.h >= 120.0 {
+            let bar_rect = Self::scrubber_bar_rect(output_rect);
+            let bar_radius = 18.0_f32;
+            let bar_material = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.50,
+                dispersion: 0.022,
+                reflection: 0.42,
+                lensing: 1.10,
+                frost_radius: 14.0,
+                frost: 0.56,
+                absorb: 0.16,
+                photochromic: 0.12,
+                specular: 0.58,
+                shine: 0.78,
+                bezel: 10.0,
+                thickness: 10.0,
+                fill_color: "#0c1728".to_string(),
+                fill_alpha: 0.48,
+                ..LayerEffects::default()
+            };
+
+            // Soft outer Oklch halo glow beneath the floating scrubber bar.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_010),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.68, 0.14, 224.0, 0.22).to_linear_rgba(),
+                },
+                local_rect: bar_rect.expand(3.5),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(bar_radius + 3.5)),
+                z_index: 729,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_011),
+                kind: SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(bar_material),
+                    radii: [bar_radius; 4],
+                    feather: 1.2,
+                },
+                local_rect: bar_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: None,
+                z_index: 730,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_012),
+                kind: SceneNodeKind::HaloOutline {
+                    color: Oklch::new(0.82, 0.15, 218.0, 0.94).to_linear_rgba(),
+                    thickness: 1.8,
+                    rim_highlight: 0.36,
+                },
+                local_rect: bar_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.96,
+                clip: Some(Squircle::smooth(bar_radius)),
+                z_index: 731,
+            });
+
+            // Header row inside scrubber bar: Enter emerald dot, center label capsule, Esc coral dot.
+            let header_y = bar_rect.y + 10.0;
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_013),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.82, 0.17, 152.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(bar_rect.x + 16.0, header_y, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 733,
+            });
+            let cap_w = (bar_rect.w * 0.32).clamp(64.0, 180.0);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_014),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.93, 0.03, 210.0, 0.90).to_linear_rgba(),
+                },
+                local_rect: Rect::new(
+                    bar_rect.x + (bar_rect.w - cap_w) * 0.5,
+                    header_y + 1.5,
+                    cap_w,
+                    5.0,
+                ),
+                transform: Mat4::IDENTITY,
+                opacity: 0.92,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 733,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_015),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.72, 0.19, 28.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(bar_rect.right() - 24.0, header_y, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 733,
+            });
+
+            // Timeline rail + progress fill + keyframe pips.
+            let track_pad = 26.0_f32;
+            let track_x = bar_rect.x + track_pad;
+            let track_w = (bar_rect.w - track_pad * 2.0).max(40.0);
+            let track_y = bar_rect.bottom() - 19.0;
+            let track_h = 4.0_f32;
+            let rail_cy = track_y + track_h * 0.5;
+
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 60_020),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.42, 0.04, 232.0, 0.55).to_linear_rgba(),
+                },
+                local_rect: Rect::new(track_x, track_y, track_w, track_h),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(2.0, 2.0)),
+                z_index: 733,
+            });
+
+            let count = self.keyframes.len();
+            if count > 0 {
+                // Show up to 24 evenly spaced visible pips (windowed around selected_index if larger).
+                let max_pips = 24usize;
+                let (start_idx, visible_count) = if count <= max_pips {
+                    (0, count)
+                } else {
+                    let half = max_pips / 2;
+                    let start = self
+                        .selected_index
+                        .saturating_sub(half)
+                        .min(count - max_pips);
+                    (start, max_pips)
+                };
+                let sel_vis = self
+                    .selected_index
+                    .saturating_sub(start_idx)
+                    .min(visible_count - 1);
+                let sel_t = if visible_count <= 1 {
+                    0.5
+                } else {
+                    sel_vis as f32 / (visible_count - 1) as f32
+                };
+
+                // Luminous Oklch progress fill from left rail edge up to the selected pip.
+                let fill_w = (track_w * sel_t).max(4.0);
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(u64::MAX - 60_021),
+                    kind: SceneNodeKind::SolidRect {
+                        color: Oklch::new(0.80, 0.17, 192.0, 0.92).to_linear_rgba(),
+                    },
+                    local_rect: Rect::new(track_x, track_y, fill_w, track_h),
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    clip: Some(Squircle::new(2.0, 2.0)),
+                    z_index: 734,
+                });
+
+                for vis_i in 0..visible_count {
+                    let kf_idx = start_idx + vis_i;
+                    let kf = &self.keyframes[kf_idx];
+                    let t = if visible_count <= 1 {
+                        0.5
+                    } else {
+                        vis_i as f32 / (visible_count - 1) as f32
+                    };
+                    let cx = track_x + track_w * t;
+                    let is_selected = kf_idx == self.selected_index;
+                    let pip_id = u64::MAX - 60_040 - (vis_i as u64) * 3;
+
+                    if is_selected {
+                        // Concentric glowing Oklch playhead halo + bright core!
+                        let outer_r = 9.0_f32;
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(pip_id),
+                            kind: SceneNodeKind::SolidRect {
+                                color: Oklch::new(0.82, 0.17, 174.0, 0.36).to_linear_rgba(),
+                            },
+                            local_rect: Rect::new(
+                                cx - outer_r,
+                                rail_cy - outer_r,
+                                outer_r * 2.0,
+                                outer_r * 2.0,
+                            ),
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: Some(Squircle::new(outer_r, 2.0)),
+                            z_index: 736,
+                        });
+                        let ring_r = 6.5_f32;
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(pip_id + 1),
+                            kind: SceneNodeKind::HaloOutline {
+                                color: focus_outline,
+                                thickness: 2.0,
+                                rim_highlight: 0.40,
+                            },
+                            local_rect: Rect::new(
+                                cx - ring_r,
+                                rail_cy - ring_r,
+                                ring_r * 2.0,
+                                ring_r * 2.0,
+                            ),
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: Some(Squircle::new(ring_r, 2.0)),
+                            z_index: 737,
+                        });
+                        let core_r = 4.0_f32;
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(pip_id + 2),
+                            kind: SceneNodeKind::SolidRect {
+                                color: Oklch::new(0.96, 0.04, 178.0, 1.0).to_linear_rgba(),
+                            },
+                            local_rect: Rect::new(
+                                cx - core_r,
+                                rail_cy - core_r,
+                                core_r * 2.0,
+                                core_r * 2.0,
+                            ),
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: Some(Squircle::new(core_r, 2.0)),
+                            z_index: 738,
+                        });
+                    } else {
+                        let pip_r = 4.0_f32;
+                        let pip_color = if kf.label.starts_with("mark:") {
+                            Oklch::new(0.84, 0.17, 74.0, 0.96).to_linear_rgba()
+                        } else if kf_idx < self.selected_index {
+                            Oklch::new(0.76, 0.14, 212.0, 0.92).to_linear_rgba()
+                        } else {
+                            Oklch::new(0.64, 0.06, 240.0, 0.80).to_linear_rgba()
+                        };
+                        overrides.push(SceneOverride::InjectNode {
+                            id: SceneNodeId(pip_id),
+                            kind: SceneNodeKind::SolidRect { color: pip_color },
+                            local_rect: Rect::new(
+                                cx - pip_r,
+                                rail_cy - pip_r,
+                                pip_r * 2.0,
+                                pip_r * 2.0,
+                            ),
+                            transform: Mat4::IDENTITY,
+                            opacity: 1.0,
+                            clip: Some(Squircle::new(pip_r, 2.0)),
+                            z_index: 735,
+                        });
+                    }
+                }
+            }
+        }
+
+        overrides
+    }
+}
+
 /// Non-destructive Composition Mode Stack (`NormalMode` permanently at bottom).
 pub struct CompositionModeStack {
     base: NormalMode,
@@ -1624,6 +2195,37 @@ impl CompositionModeStack {
     #[must_use]
     pub fn is_agent_hud_active(&self) -> bool {
         self.active_mode_name() == "agent_hud"
+    }
+
+    #[must_use]
+    pub fn is_timeline_scrub_active(&self) -> bool {
+        self.active_mode_name() == "timeline_scrub"
+    }
+
+    #[must_use]
+    pub fn active_timeline_scrub(&self) -> Option<&TimelineScrubMode> {
+        self.overlays.last().and_then(|m| m.as_timeline_scrub())
+    }
+
+    pub fn active_timeline_scrub_mut(&mut self) -> Option<&mut TimelineScrubMode> {
+        self.overlays
+            .last_mut()
+            .and_then(|m| m.as_timeline_scrub_mut())
+    }
+
+    /// Push or replace the active non-destructive [`TimelineScrubMode`] on top of the stack.
+    pub fn enter_timeline_scrub(&mut self, mode: TimelineScrubMode) {
+        if self.is_timeline_scrub_active() {
+            self.overlays.pop();
+        }
+        self.overlays.push(Box::new(mode));
+    }
+
+    /// Exit [`TimelineScrubMode`] cleanly without mutating `poise-wm`.
+    pub fn exit_timeline_scrub(&mut self) -> Option<TimelineScrubMode> {
+        let mode = self.active_timeline_scrub()?.clone();
+        self.overlays.pop();
+        Some(mode)
     }
 
     #[must_use]
@@ -2161,5 +2763,121 @@ mod tests {
         );
         assert!(!stack.is_agent_hud_active());
         assert_eq!(esc_outcome, ModeOutcome::Consumed);
+    }
+
+    #[test]
+    fn timeline_scrub_mode_projects_ghost_clones_and_supports_scrub_enter_and_escape() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("editor", "helix");
+        let (w2, _) = wm.open_window("term", "foot");
+        let snap1 = WmSnapshot::capture(&wm);
+        let r1_splith = wm.window_rect(w1).unwrap();
+
+        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::SplitV));
+        let snap2 = WmSnapshot::capture(&wm);
+        let r1_splitv = wm.window_rect(w1).unwrap();
+        assert_ne!(r1_splith, r1_splitv);
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let keymap = Keymap::default_sway_like("foot");
+        assert_eq!(
+            keymap.lookup(Modifiers::SUPER_SHIFT, "t"),
+            Some(&InputAction::ToggleTimelineScrub)
+        );
+
+        let keyframes = vec![
+            TimelineScrubKeyframe {
+                seq: 1,
+                timestamp_ms: 100,
+                label: "mark:splith".to_string(),
+                actor: "human".to_string(),
+                snapshot: snap1,
+            },
+            TimelineScrubKeyframe {
+                seq: 2,
+                timestamp_ms: 200,
+                label: "layout:splitv".to_string(),
+                actor: "alpha".to_string(),
+                snapshot: snap2,
+            },
+        ];
+
+        let mut stack = CompositionModeStack::new();
+        stack.enter_timeline_scrub(TimelineScrubMode::new(keyframes.clone(), None));
+        assert!(stack.is_timeline_scrub_active());
+        assert_eq!(stack.active_mode_name(), "timeline_scrub");
+        assert_eq!(stack.active_timeline_scrub().unwrap().selected_index, 1);
+
+        // Press Left / h to scrub back to keyframe seq 1 without mutating wm!
+        let left = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Left".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(left, ModeOutcome::Consumed);
+        assert_eq!(stack.active_timeline_scrub().unwrap().selected_index, 0);
+        assert_eq!(wm.window_rect(w1).unwrap(), r1_splitv);
+
+        // Verify scene overrides project translucent zero-copy CloneNodes + Liquid Glass scrubber bar.
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+        let paint = scene.collect_paint_order();
+        let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
+        let glass: Vec<_> = paint.iter().filter(|n| n.glass.is_some()).collect();
+        assert_eq!(clones.len(), 2, "expected 2 historical ghost CloneNodes");
+        assert_eq!(
+            glass.len(),
+            1,
+            "expected 1 Liquid Glass timeline scrubber bar"
+        );
+
+        // Enter restores selected keyframe seq 1 atomically!
+        let enter = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Return".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_timeline_scrub_active());
+        assert_eq!(
+            enter,
+            ModeOutcome::Action(InputAction::RestoreTimelineKeyframe {
+                seq: 1,
+                label: "mark:splith".to_string(),
+            })
+        );
+
+        // Re-enter and press Escape -> cancels cleanly with zero mutation!
+        stack.enter_timeline_scrub(TimelineScrubMode::new(keyframes, Some(1)));
+        assert_eq!(stack.active_timeline_scrub().unwrap().selected_index, 0);
+        let esc = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Escape".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_timeline_scrub_active());
+        assert_eq!(esc, ModeOutcome::Consumed);
+        assert_eq!(wm.window_rect(w2).unwrap().h, r1_splitv.h);
     }
 }

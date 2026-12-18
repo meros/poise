@@ -104,8 +104,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Native linear `F16` Liquid Glass Agent Command Deck HUD (`AgentHudMode` in `poise-input/src/mode.rs`, toggled via `Mod+Shift+A`, `ai.toggle_agent_hud`, `poisectl ai hud`, MCP tool `poise_toggle_agent_hud` — 34 tools total): centered frosted `LiquidGlassRect` deck displaying live zero-copy `CloneNode` thumbnail cards for every active `WorkspaceKind::Agent` and agent-annotated window with live Oklch status halos (`working`, `needs_approval`, `done`, `error`) and interactive keyboard/pointer controls (`Left`/`Right`/`Tab`, `Enter` peek/focus, `u` undo, `Escape` dismiss).
   - Hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/agent_hud_command_deck.png`) + Tier 3 E2E integration test (`tier3_v04_m2_workflows_profiles_and_agent_hud`).
 
-### `v0.4` M3 — Semantic Auto-Routing Rules, Compositor-Native Visual Diff / `dhash64` Triggers & Persistent AI Config (`feat/v0.4-ai-semantic-rules-and-vision`)
-- **Status:** Completed (`feat/v0.4-ai-semantic-rules-and-vision`)
+### `v0.4` M3 — Semantic Auto-Routing Rules, Compositor-Native Visual Diff / `dhash64` Triggers & Persistent AI Config (`main` `1d3ceee`)
+- **Status:** Shipped
 - **Scope:**
   - Pure-Rust deterministic `SemanticRuleEngine` (`poise-wm/src/rules.rs`, zero regex/Wayland/GPU deps) with `*`/`?` glob + title substring `RuleMatcher`, `FocusPolicy::{Focus, NoFocus, Peek}`, and `RuleAction` (`assign_workspace`, `auto_create_agent_workspace`, `floating`, `mark`, `annotation`) evaluated atomically on initial Wayland toplevel commit (and optionally on title/app_id updates when `!initial_only`), routing spawned agent GUI apps into sandboxed `WorkspaceKind::Agent` workspaces with zero human focus theft.
   - Pure-Rust compositor-native perceptual hashing (`compute_dhash64`, `dhash_hamming_distance`) and tile-based RGBA8 visual differ (`diff_rgba_frames` → `VisualDiff { prev_hash, next_hash, hamming_distance, changed_pixel_ratio, dirty_regions }`) in `poise-ai/src/vision.rs` with deterministic unit + `proptest` invariants.
@@ -113,7 +113,20 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Persistent `AiStateBundle { profiles, rules }` JSON/TOML export & import (`ai.export_config`, `ai.import_config`, `poisectl ai config {export, import}`), `poisectl ai rule {add, remove, list}`, `poisectl ai watch-visual`, 5 new MCP tools (`poise_add_rule`, `poise_remove_rule`, `poise_list_rules`, `poise_capture_window_diff`, `poise_wait_for_visual_change` — 39 tools total), and 5th MCP resource (`poise://desktop/rules`).
   - Tier 3 E2E integration test (`tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip`) verifying zero-focus-steal auto-routing on real Wayland clients, conditional `dhash64` short-circuiting, zero-polling visual-change wakeups with accurate `dirty_regions`, TOML/JSON config round-trips, and MCP tools/resources.
 
-### `v0.4` M4 — Daily-Driver Dogfood Consolidation
+### `v0.4` M4 — Deterministic Time-Travel Session Timeline, Interactive Timeline Scrubbing Mode & Real-Time Compositor/AI Telemetry (`feat/v0.4-ai-timeline-and-telemetry`)
+- **Status:** Completed (completes the full `v0.4` AI-Native Autonomous Desktop cycle)
+- **Scope:**
+  - Bounded ring-buffer `TimelineRecorder` (`poise-ai/src/timeline.rs`) capturing lightweight `TimelineKeyframe` metadata paired with restorable `WmSnapshot` checkpoints across desktop & AI transitions (window open/close, transactions, recipes, profiles, workflows, undo/redo, and explicit `ai.timeline_mark`), plus pure-Rust `timeline_diff(from, to) -> LayoutDiff` and atomic undoable `WmState::restore_snapshot_with_undo` (supporting `dry_run: true`, Ghost Layout Preview Mode `preview: true`, and live restore + `ai.undo`).
+  - Pure-Rust bounded-memory `TelemetryCollector` & `DesktopTelemetrySnapshot` (`poise-ai/src/telemetry.rs`) tracking real-time compositor render metrics (total frames, last/avg/p95 frame time µs, direct-scanout vs GPU-composite counters, active outputs/windows/agent workspaces) and AI control-plane stats (total & per-method RPC counts, allowed/denied/dry-run/failed counts, `capture_window` `dhash64` cache hits, active scoped sessions, workflow runs/rollbacks, visual-diff trigger wakeups).
+  - Non-destructive Interactive Timeline Scrubbing Mode (`TimelineScrubMode` in `poise-input/src/mode.rs`, toggled via `Mod+Shift+T` or `ai.scrub_timeline`) floating a linear `F16` Liquid Glass scrubber bar with keyframe pips and glowing playhead over translucent zero-copy `CloneNode` historical ghost previews with Oklch target rings (`Left`/`Right`/`h`/`l` scrub, `Enter` restore with undo checkpoint, `Escape` cancel).
+  - 6 new JSON-RPC 2.0 RPCs (`ai.timeline_list`, `ai.timeline_diff`, `ai.timeline_mark`, `ai.timeline_restore`, `ai.scrub_timeline`, `ai.get_telemetry`), 6 new MCP tools (`poise_timeline_list`, `poise_timeline_diff`, `poise_timeline_mark`, `poise_timeline_restore`, `poise_scrub_timeline`, `poise_get_telemetry` — 45 tools total), 2 new MCP resources (`poise://desktop/timeline`, `poise://desktop/telemetry` — 7 resources total), and `poisectl ai timeline {list, diff, mark, restore, scrub}` + `poisectl ai telemetry`.
+  - Hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/timeline_scrub_overlay.png`) + Tier 3 E2E integration test (`tier3_v04_m4_timeline_time_travel_and_telemetry`).
+
+---
+
+## Next Cycle: `v0.5` — Daily-Driver Dogfood Consolidation & Vulkan/HDR
+
+### `v0.5` M1 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -124,7 +137,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.4` M5 — Vulkan / HDR Linear Compositor Backend
+### `v0.5` M2 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -150,5 +163,6 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 | `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `main` (`8f98541`) | Shipped |
 | `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `main` (`64ec863`) | Shipped |
 | `v0.4` M2 AI Workflow Runner, Desktop Profiles & Liquid Glass Agent HUD | `main` (`18ee3f8`) | Shipped |
-| `v0.4` M3 Semantic Auto-Routing Rules, Visual-Diff Triggers & Config Export/Import | `feat/v0.4-ai-semantic-rules-and-vision` | Completed (landing into `main`) |
-| `v0.4` M4 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.4` M3 Semantic Auto-Routing Rules, Visual-Diff Triggers & Config Export/Import | `main` (`1d3ceee`) | Shipped |
+| `v0.4` M4 Deterministic Time-Travel Session Timeline, Scrubbing Mode & Live Telemetry | `feat/v0.4-ai-timeline-and-telemetry` | Completed (landing into `main`) |
+| `v0.5` M1 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
