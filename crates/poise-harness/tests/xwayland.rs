@@ -1,0 +1,359 @@
+//! Tier 3: real X11 clients through xwayland-satellite + Xwayland on a headless Poise.
+//!
+//! Needs `xwayland-satellite` (on `PATH` or `$POISE_XWAYLAND_SATELLITE`) and `Xwayland` on
+//! `PATH`. Without them the test prints why and passes, unless `POISE_REQUIRE_XWAYLAND=1`
+//! (set by `nix flake check`), where a missing binary fails it.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use poise_backend::xwayland::find_satellite;
+use poise_config::{PoiseConfig, XwaylandMode};
+use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_ipc::IpcTreeNode;
+use poise_wm::WindowRule;
+use x11rb::connection::Connection;
+use x11rb::protocol::Event;
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+fn xwayland_available() -> bool {
+    let have_xwayland = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("Xwayland").is_file()));
+    let have_satellite = find_satellite().is_some();
+    if have_xwayland && have_satellite {
+        return true;
+    }
+    let msg = format!(
+        "skipping: Xwayland on PATH = {have_xwayland}, xwayland-satellite found = {have_satellite}"
+    );
+    assert!(
+        std::env::var_os("POISE_REQUIRE_XWAYLAND").is_none(),
+        "POISE_REQUIRE_XWAYLAND is set but {msg}"
+    );
+    eprintln!("{msg}");
+    false
+}
+
+fn all_windows(node: &IpcTreeNode, floating: bool, out: &mut Vec<(IpcTreeNode, bool)>) {
+    if node.window_id.is_some() {
+        out.push((node.clone(), floating));
+    }
+    for child in &node.nodes {
+        all_windows(child, floating, out);
+    }
+    for child in &node.floating_nodes {
+        all_windows(child, true, out);
+    }
+}
+
+fn x11_window(comp: &HeadlessCompositor, class: &str) -> Option<(IpcTreeNode, bool)> {
+    let mut out = Vec::new();
+    all_windows(&comp.get_tree(), false, &mut out);
+    out.into_iter().find(|(n, _)| {
+        n.shell.as_deref() == Some("xwayland")
+            && n.window_properties
+                .as_ref()
+                .is_some_and(|p| p.class == class)
+    })
+}
+
+fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+struct X11Client {
+    conn: RustConnection,
+    screen: usize,
+}
+
+impl X11Client {
+    /// Connect on a thread so a broken server cannot hang the test forever.
+    fn connect(display: &str) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let target = display.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(RustConnection::connect(Some(&target)).map_err(|e| e.to_string()));
+        });
+        let (conn, screen) = rx
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("X11 connection to {display} timed out: {e}"))
+            .expect("X11 connect");
+        Self { conn, screen }
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        self.conn
+            .intern_atom(false, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    }
+
+    fn open(
+        &self,
+        title: &str,
+        class: &str,
+        transient_for: Option<Window>,
+        window_type: Option<&str>,
+    ) -> Window {
+        let screen = &self.conn.setup().roots[self.screen];
+        let win = self.conn.generate_id().unwrap();
+        self.conn
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                win,
+                screen.root,
+                0,
+                0,
+                300,
+                200,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .background_pixel(screen.white_pixel)
+                    .event_mask(EventMask::FOCUS_CHANGE | EventMask::STRUCTURE_NOTIFY),
+            )
+            .unwrap();
+        self.conn
+            .change_property8(
+                PropMode::REPLACE,
+                win,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                title.as_bytes(),
+            )
+            .unwrap();
+        let wm_class = format!("{}\0{class}\0", class.to_lowercase());
+        self.conn
+            .change_property8(
+                PropMode::REPLACE,
+                win,
+                AtomEnum::WM_CLASS,
+                AtomEnum::STRING,
+                wm_class.as_bytes(),
+            )
+            .unwrap();
+        if let Some(parent) = transient_for {
+            self.conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    win,
+                    AtomEnum::WM_TRANSIENT_FOR,
+                    AtomEnum::WINDOW,
+                    &[parent],
+                )
+                .unwrap();
+        }
+        if let Some(ty) = window_type {
+            let prop = self.atom("_NET_WM_WINDOW_TYPE");
+            let value = self.atom(ty);
+            self.conn
+                .change_property32(PropMode::REPLACE, win, prop, AtomEnum::ATOM, &[value])
+                .unwrap();
+        }
+        self.conn.map_window(win).unwrap();
+        self.conn.flush().unwrap();
+        win
+    }
+
+    /// Map an override-redirect window (how X11 toolkits draw menus) at root coordinates.
+    fn open_menu(&self, x: i16, y: i16, w: u16, h: u16) -> Window {
+        let screen = &self.conn.setup().roots[self.screen];
+        let win = self.conn.generate_id().unwrap();
+        self.conn
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                win,
+                screen.root,
+                x,
+                y,
+                w,
+                h,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .background_pixel(screen.black_pixel)
+                    .override_redirect(1)
+                    .event_mask(EventMask::BUTTON_PRESS),
+            )
+            .unwrap();
+        self.conn.map_window(win).unwrap();
+        self.conn.flush().unwrap();
+        win
+    }
+
+    /// Drain events; the position of a button press on `win`, if one arrived.
+    fn button_press_on(&self, win: Window) -> Option<(i16, i16)> {
+        let mut found = None;
+        while let Some(ev) = self.conn.poll_for_event().unwrap() {
+            if let Event::ButtonPress(b) = ev
+                && b.event == win
+            {
+                found = Some((b.event_x, b.event_y));
+            }
+        }
+        found
+    }
+
+    /// Wait until the X server reports keyboard focus entering `win`.
+    fn wait_focus_in(&self, win: Window, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            while let Some(ev) = self.conn.poll_for_event().unwrap() {
+                if let Event::FocusIn(f) = ev
+                    && f.event == win
+                {
+                    return true;
+                }
+            }
+            // The focus may already be set before we started listening.
+            if let Ok(reply) = self.conn.get_input_focus().unwrap().reply()
+                && reply.focus == win
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+#[test]
+fn x11_clients_tile_float_match_criteria_and_take_focus() {
+    if !xwayland_available() {
+        return;
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "poise_backend::xwayland=debug".into()),
+        )
+        .with_test_writer()
+        .try_init();
+    let mut config = PoiseConfig::default();
+    config.layout.inner_gap = 0.0;
+    config.layout.outer_gap = 0.0;
+    config.appearance.border_width = 0.0;
+    config.appearance.animate_layout = false;
+    config.xwayland = XwaylandMode::Enable;
+    config.window_rules.push(WindowRule {
+        class: Some("PoiseX11Float".into()),
+        floating: Some(true),
+        ..WindowRule::default()
+    });
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+
+    // Lazy: a display is reserved but nothing runs before an X11 client connects.
+    let status: serde_json::Value =
+        serde_json::from_str(&comp.run_command("poise_xwayland")).unwrap();
+    let display = status[0]["display"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no X display reserved: {status}"))
+        .to_string();
+    assert_eq!(status[0]["running"], false, "{status}");
+
+    // A Wayland window first, so the X11 window has to share the workspace with it.
+    let mut wl = WaylandTestClient::connect(&comp.wayland_socket);
+    wl.open_toplevel("wayland-native", "foot");
+
+    let x = X11Client::connect(&display);
+    let status: serde_json::Value =
+        serde_json::from_str(&comp.run_command("poise_xwayland")).unwrap();
+    assert_eq!(status[0]["running"], true, "{status}");
+
+    // 1. A normal X11 window joins the i3 tree as a tile and takes focus.
+    let main = x.open("x11 main", "PoiseX11Test", None, None);
+    let (node, floating) = wait_for("tiled X11 window", Duration::from_secs(20), || {
+        wl.pump(Duration::from_millis(10));
+        x11_window(&comp, "PoiseX11Test").filter(|(n, _)| n.rect.width == 640)
+    });
+    assert!(!floating, "a normal X11 window tiles");
+    assert_eq!(
+        node.app_id, None,
+        "X11 windows have no app_id (Sway semantics)"
+    );
+    assert_eq!(node.name.as_deref(), Some("x11 main"));
+    assert_eq!((node.rect.width, node.rect.height), (640, 720));
+    assert!(node.focused, "the new X11 window is focused");
+    assert!(
+        x.wait_focus_in(main, Duration::from_secs(10)),
+        "X11 client never received keyboard focus"
+    );
+
+    // 2. Sway criteria address X11 windows by class.
+    let reply = comp.run_command(r#"[class="PoiseX11Test"] focus"#);
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    let reply = comp.run_command(r#"[shell="xwayland"] focus"#);
+    assert!(reply.contains("\"success\":true"), "{reply}");
+
+    // 3. A menu (override-redirect) stays out of the tree, is drawn where the client put it
+    // relative to its window, and takes clicks there. X11 root coordinates are not Poise's global
+    // ones (Wayland never tells satellite where a toplevel is), so do what toolkits do: translate
+    // a window-local position (60,100) to root coordinates first.
+    let windows_in_tree = || {
+        let mut out = Vec::new();
+        all_windows(&comp.get_tree(), false, &mut out);
+        out.len()
+    };
+    let before = windows_in_tree();
+    let root = x.conn.setup().roots[x.screen].root;
+    let at = x
+        .conn
+        .translate_coordinates(main, root, 60, 100)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let menu = x.open_menu(at.dst_x, at.dst_y, 120, 80);
+    // Menu-local (50,40) in Poise's global coordinates.
+    let click = format!(
+        "poise_click {} {}",
+        node.rect.x + 60 + 50,
+        node.rect.y + 100 + 40
+    );
+    let pos = wait_for("click on the X11 menu", Duration::from_secs(20), || {
+        let _ = comp.run_command(&click);
+        std::thread::sleep(Duration::from_millis(50));
+        x.button_press_on(menu)
+    });
+    assert_eq!(
+        pos,
+        (50, 40),
+        "menu drawn at the position the client asked for"
+    );
+    assert_eq!(windows_in_tree(), before, "menus never join the i3 tree");
+    x.conn.destroy_window(menu).unwrap();
+    x.conn.flush().unwrap();
+
+    // 4. A transient dialog floats.
+    let _dialog = x.open(
+        "x11 dialog",
+        "PoiseX11Dialog",
+        Some(main),
+        Some("_NET_WM_WINDOW_TYPE_DIALOG"),
+    );
+    let (_, floating) = wait_for("X11 dialog", Duration::from_secs(20), || {
+        x11_window(&comp, "PoiseX11Dialog")
+    });
+    assert!(floating, "a transient X11 dialog floats");
+
+    // 5. `for_window [class=...]` rules apply to X11 windows.
+    let _ruled = x.open("x11 ruled", "PoiseX11Float", None, None);
+    let (_, floating) = wait_for("X11 ruled window", Duration::from_secs(20), || {
+        x11_window(&comp, "PoiseX11Float")
+    });
+    assert!(floating, "for_window [class=PoiseX11Float] floating enable");
+}

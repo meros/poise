@@ -97,6 +97,8 @@ impl HeadlessCompositor {
         config.layout.outer_gap = 0.0;
         config.appearance.border_width = 0.0;
         config.appearance.animate_layout = false;
+        // Plain harness tests do not need an X display; the XWayland test opts in.
+        config.xwayland = poise_config::XwaylandMode::Disable;
         Self::start_with_config(width, height, config)
     }
 

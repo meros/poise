@@ -34,6 +34,13 @@
           libxrandr
         ];
 
+      # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
+      xwaylandDepsFor =
+        pkgs: with pkgs; [
+          xwayland-satellite
+          xwayland
+        ];
+
       nativeBuildDepsFor =
         pkgs: with pkgs; [
           pkg-config
@@ -107,7 +114,8 @@ EOF
               postFixup = ''
                 wrapProgram $out/bin/poise \
                   --run 'export POISE_ORIG_LD_LIBRARY_PATH="''${POISE_ORIG_LD_LIBRARY_PATH-''${LD_LIBRARY_PATH+=$LD_LIBRARY_PATH}}"' \
-                  --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}"
+                  --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}" \
+                  --prefix PATH : "${pkgs.lib.makeBinPath (xwaylandDepsFor pkgs)}"
               '';
               passthru.providedSessions = [ "poise" ];
             }
@@ -139,7 +147,8 @@ EOF
                 just
                 sccache
                 wayland-protocols
-              ]);
+              ])
+              ++ (xwaylandDepsFor pkgs);
 
             buildInputs = runtimeDeps;
 
@@ -281,6 +290,12 @@ EOF
             // {
               inherit cargoArtifacts;
               cargoNextestExtraArgs = "--workspace";
+              # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
+              nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
+              POISE_REQUIRE_XWAYLAND = "1";
+              # The two loader variables below are for Poise only, not for Xwayland (child_env.rs).
+              POISE_ORIG_LD_LIBRARY_PATH = "";
+              POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs);
               __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
               LIBGL_ALWAYS_SOFTWARE = "1";

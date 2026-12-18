@@ -193,6 +193,14 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 
 ---
 
+## Dogfood Readiness
+
+Gaps closed so Poise can be the owner's daily-driver session (fan-out from the dogfooding-readiness review).
+
+- **XWayland** (`feat/dogfood-xwayland`): X11 apps run through lazily started `xwayland-satellite` (`DISPLAY` reserved at startup, satellite spawned on the first X11 connection, re-armed after exit; `xwayland enable|disable|force`). X11 windows join the i3 tree with `shell: "xwayland"`, Sway `window_properties.class` and `[class=...]` / `for_window [class=...]` criteria; transient/dialog/fixed-size windows float by the pure `poise_wm::placement` policy; `xdg_popup`s (X11 menus/tooltips and Wayland menus) are now placed and rendered; clipboard/primary bridging and HiDPI via satellite. Decision record in `docs/ARCHITECTURE.md` (XWayland). Tier 3 test drives a real x11rb client through satellite + Xwayland.
+
+---
+
 ## Active Branches & Coordination
 
 | Milestone | Branch | Status |

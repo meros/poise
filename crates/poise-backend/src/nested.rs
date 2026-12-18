@@ -163,6 +163,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         };
         state.register_virtual_head(id, caps);
     }
+    state.start_xwayland(&handle);
 
     info!(
         wayland_display = %wayland_name,
@@ -397,6 +398,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     );
     state.ai_socket_path = ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
+    state.start_xwayland(&handle);
 
     info!(
         wayland_display = %wayland_name,

@@ -10,6 +10,7 @@ pub mod id;
 pub mod layer;
 pub mod layout;
 pub mod output;
+pub mod placement;
 pub mod profile;
 pub mod rules;
 pub mod solver;
@@ -40,6 +41,7 @@ pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
 };
+pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
 pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
 pub use rules::{
     EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,
@@ -53,5 +55,5 @@ pub use state::{WmEvent, WmState};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
-    Workspace, WorkspaceKind,
+    WindowShell, Workspace, WorkspaceKind, criteria_match,
 };

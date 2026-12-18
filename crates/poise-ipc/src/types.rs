@@ -115,6 +115,9 @@ pub struct IpcTreeNode {
     pub window_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreign_toplevel_identifier: Option<String>,
+    /// X11 properties of `xwayland` windows (Sway: absent for Wayland-native windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_properties: Option<IpcWindowProperties>,
     pub fullscreen_mode: u8,
     /// Workspace number (workspace nodes only), as Sway reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +125,14 @@ pub struct IpcTreeNode {
     /// Output name (workspace nodes only), as Sway reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+}
+
+/// Sway `window_properties` of an X11 (`xwayland`) window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcWindowProperties {
+    pub class: String,
+    pub instance: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +359,7 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
                 shell: None,
                 window_id: None,
                 foreign_toplevel_identifier: None,
+                window_properties: None,
                 fullscreen_mode: 0,
                 num: Some(ws.num.unwrap_or(-1)),
                 output: Some(out.name.clone()),
@@ -388,6 +400,7 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
             shell: None,
             window_id: None,
             foreign_toplevel_identifier: None,
+            window_properties: None,
             fullscreen_mode: 0,
             num: None,
             output: None,
@@ -426,6 +439,7 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
         shell: None,
         window_id: None,
         foreign_toplevel_identifier: None,
+        window_properties: None,
         fullscreen_mode: 0,
         num: None,
         output: None,
@@ -485,6 +499,7 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
                 shell: None,
                 window_id: None,
                 foreign_toplevel_identifier: None,
+                window_properties: None,
                 fullscreen_mode: 0,
                 num: None,
                 output: None,
@@ -530,12 +545,18 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
                 nodes: Vec::new(),
                 floating_nodes: Vec::new(),
                 representation: None,
-                app_id: Some(meta.app_id.clone()),
+                app_id: meta.wayland_app_id().map(ToOwned::to_owned),
                 pid: meta.pid,
                 visible: Some(visible),
-                shell: Some("xdg_shell".to_string()),
+                shell: Some(meta.shell.sway_name().to_string()),
                 window_id: Some(meta.window.raw()),
                 foreign_toplevel_identifier: Some(meta.foreign_toplevel_id.clone()),
+                window_properties: meta.x11_class().map(|class| IpcWindowProperties {
+                    class: class.to_string(),
+                    // xwayland-satellite only forwards the WM_CLASS class (as the app_id).
+                    instance: class.to_string(),
+                    title: meta.title.clone(),
+                }),
                 fullscreen_mode: u8::from(meta.fullscreen),
                 num: None,
                 output: None,

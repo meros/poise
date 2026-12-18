@@ -1371,11 +1371,13 @@ dependencies = [
  "poise-wm",
  "serde_json",
  "tempfile",
+ "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "wayland-scanner",
+ "x11rb",
 ]
 
 [[package]]

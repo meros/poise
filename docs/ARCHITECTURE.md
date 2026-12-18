@@ -48,6 +48,98 @@ Wayland protocols are thin adapters registered against internal capability trait
 
 ---
 
+### XWayland: xwayland-satellite, not Smithay `X11Wm`
+
+X11 apps (Steam, older Electron builds, Java/Wine tools) run through
+[`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite), which Poise starts on
+demand (`crates/poise-backend/src/xwayland.rs`). Satellite is a rootless X11 window manager and
+Wayland client in one process: it runs `Xwayland`, manages its windows, and shows each one to
+Poise as an ordinary `xdg_toplevel` (menus, tooltips and override-redirect windows as
+`xdg_popup`). Poise never speaks X11 itself.
+
+**Why not Smithay's built-in `xwayland` + `X11Wm`?** It does not fit the backend state model.
+`PoiseState` uses bare `WlSurface` as the seat's `KeyboardFocus`/`PointerFocus`/`TouchFocus`, and
+every input path in `state.rs` (pointer motion and buttons, keyboard focus, session lock, layer
+focus) is written against it. `X11Wm` needs focus targets that can also be an `X11Surface`
+(its `KeyboardTarget::enter` is what sends `SetInputFocus`/`WM_TAKE_FOCUS`), i.e. a focus enum
+threaded through all of those paths, plus an `XwmHandler` with ~20 callbacks (configure/stacking
+requests, override-redirect tracking, `xwayland_shell` surface association) and X11<->Wayland
+selection bridging in the `SelectionHandler`. That is a broad rewrite of the busiest file in the
+backend, while several feature branches edit it concurrently. Satellite keeps all of that out of
+process:
+
+| | Smithay `X11Wm` | xwayland-satellite (chosen) |
+| --- | --- | --- |
+| Changes to `state.rs` | focus-target enum, XWM handler, selection bridge | three fields and a handful of one-line hooks |
+| Crash isolation | an X11 bug can take down the compositor | satellite or Xwayland can crash; Poise restarts it on the next X11 connection |
+| Clipboard / primary bridging | compositor code | built in (X11 `CLIPBOARD`/`PRIMARY` <-> `wl_data_device`/primary selection) |
+| HiDPI | compositor policy | built in (see below) |
+| Window types, transient-for, size hints | full X11 detail | translated to xdg semantics (see below) |
+| Extra runtime dependency | none | `xwayland-satellite` (packaged in nixpkgs, wrapped onto `PATH`) |
+
+The cost is X11 detail that does not survive the translation (`instance`, `window_role` and the
+raw `_NET_WM_WINDOW_TYPE` are not visible to Poise). The placement policy in
+`poise-wm/src/placement.rs` still takes the full X11 hints, so moving to `X11Wm` later only
+changes where the hints come from.
+
+**Lazy start.** At startup Poise reserves the first free X display: `/tmp/.X<n>-lock` (taken over
+when its owner pid is dead), the `/tmp/.X11-unix/X<n>` socket and its abstract twin. `DISPLAY=:<n>`
+is set for every spawned command (`exec`, `exec_always`, bindings) and, on bare metal, exported to
+systemd and D-Bus activation with the other session variables (`start_systemd_session`).
+Nothing else runs: the first X11 connection wakes a calloop source, which starts `xwayland-satellite :<n> -listenfd <unix> -listenfd <abstract>` with the
+listening sockets inherited, so satellite (and the Xwayland it launches) accepts that same
+connection. If satellite exits, the sources are re-armed and the next X11 client starts it again;
+if it exits within 10 s of starting, re-arming backs off (1 s doubling to 60 s) so a broken install
+cannot crash-loop. Satellite needs `XDG_RUNTIME_DIR`; when the session has none (CI sandboxes),
+Poise gives it a private `0700` directory.
+Satellite gets the same sanitized environment as every launched app (`child_env.rs`): Xwayland
+loaded against Poise's Mesa build segfaults at startup.
+`xwayland disable` (Sway syntax, also `xwayland = "disable"` in TOML) reserves nothing and
+removes `DISPLAY` from children; `xwayland force` starts satellite at startup.
+`poisectl`/`swaymsg poise_xwayland` reports the display and whether satellite runs.
+The binary is taken from `$POISE_XWAYLAND_SATELLITE` or `PATH`; the Nix package wraps
+`xwayland-satellite` and `Xwayland` onto `PATH`.
+
+**Which windows are X11.** Poise recognises satellite by the peer pid of its Wayland connection
+(the process Poise spawned). A private `WAYLAND_SOCKET` connection does not work: satellite starts
+Xwayland before it connects itself, and Xwayland inherits and steals it. Every toplevel of that
+client gets `shell: "xwayland"` in the tree. Its `app_id` is the X11 `WM_CLASS` class, which Poise reports as
+Sway does: `app_id: null`, `window_properties: {class, instance, title}`, and matches with
+`[class="..."]` criteria and `for_window [class="..."]` rules (`[app_id=...]` matches Wayland
+windows only; `[shell="xwayland"]` matches all X11 windows).
+
+**Placement.** `poise_wm::placement::initial_placement` decides on the first commit of every
+toplevel, Wayland or X11:
+
+| Hint (X11 source -> what Poise sees through satellite) | Placement |
+| --- | --- |
+| override-redirect; `_NET_WM_WINDOW_TYPE` menu, dropdown, popup menu, tooltip, combo, DnD, notification -> `xdg_popup` | unmanaged: drawn above windows at its own position, never in the tree |
+| `WM_TRANSIENT_FOR`, untyped transients, `_NET_WM_WINDOW_TYPE_DIALOG` -> `xdg_toplevel.set_parent` | floating |
+| `WM_NORMAL_HINTS` min == max -> `xdg_toplevel` min/max size | floating, centred at that size |
+| everything else | tiled |
+
+`for_window` rules run afterwards and can override the result. `xdg_popup`s (Wayland and X11
+alike) are placed by `crates/poise-backend/src/popups.rs`: positioner geometry unconstrained
+against the parent's output, a scene node above windows and the `top` layer, and dismissal of
+grabbing popups on a click outside them.
+
+**X11 coordinates.** Wayland never tells a client where its window is, so to X11 clients every
+toplevel sits at its output's origin. Menus that toolkits place relative to their own window land
+correctly; an X11 app that positions windows at absolute root coordinates, or reads the position
+of another app's window, sees these coordinates and not Poise's layout.
+
+**HiDPI policy.** Poise does not scale X11 windows itself. Satellite gives the X server one
+global scale: it picks the scale of the *smallest* output scale in use, renders X11 clients at
+that many physical pixels per logical pixel and has Poise scale the buffers through
+`wp_viewporter`, and publishes the matching `Xft/DPI` / `Gdk/WindowScalingFactor` through its
+XSETTINGS manager (it steps aside if another XSETTINGS manager runs). GTK and Qt X11 apps come
+out sharp at integer scales; on mixed-DPI setups text is sized for the lowest-DPI output, and
+apps that ignore XSETTINGS (Wine, some Java) need per-app settings (`GDK_SCALE`, `QT_SCALE_FACTOR`,
+Wine's DPI setting). This is the same trade-off Sway's `xwayland force`/`scale` discussion and
+niri make; it keeps X11 sharp on the common single-HiDPI-laptop setup without compositor work.
+
+---
+
 ## 4. Workspace Crate Layout (Engineered for Fast Rust Recompilation)
 
 Keep heavy dependencies (`smithay`, `drm`, `wayland-server`, `xkbcommon`) strictly quarantined at the edges so 90% of day-to-day edits recompile tiny pure-Rust leaf crates in `<1s`:

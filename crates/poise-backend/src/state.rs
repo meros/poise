@@ -386,6 +386,10 @@ pub struct PoiseState {
 
     /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
     pub output_mgmt: crate::outputs::OutputManagement,
+    // XWayland (xwayland-satellite), xdg_popup rendering, first-commit window placement
+    pub xwayland: crate::xwayland::XwaylandState,
+    pub popups: crate::popups::PopupTracker,
+    pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
 
 impl PoiseState {
@@ -613,6 +617,9 @@ impl PoiseState {
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
             pending_screenshot_path: None,
+            xwayland: Default::default(),
+            popups: Default::default(),
+            toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
         }
         .with_output_management_globals()
@@ -807,6 +814,7 @@ impl PoiseState {
             )
             .env("XDG_SESSION_TYPE", "wayland");
         crate::child_env::sanitize_child_env(&mut child);
+        self.apply_display_env(&mut child);
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");
         }
@@ -1388,6 +1396,7 @@ impl PoiseState {
         self.reconciler.reconcile(&self.wm, &mut self.scene, now);
         self.sync_subsurface_rects();
         self.sync_wlr_foreign_toplevels();
+        self.sync_popup_rects();
 
         if self.is_session_locked() {
             let mut overrides = vec![SceneOverride::HideBaseLayer {
@@ -1423,6 +1432,7 @@ impl PoiseState {
         if dt_secs > 0.0 {
             let _ = self.scene.tick(dt_secs);
             self.sync_subsurface_rects();
+            self.sync_popup_rects();
         }
     }
 
@@ -2556,6 +2566,9 @@ impl PoiseState {
     /// `poise_inspect_layers`, `poise_inspect_glass`, `poise_inspect_v2`, `poise_set_scale`).
     pub fn handle_custom_ipc_command(&mut self, cmd_str: &str) -> Option<(String, Vec<WmEvent>)> {
         let trimmed = cmd_str.trim();
+        if trimmed == "poise_xwayland" {
+            return Some((self.xwayland_ipc_status(), Vec::new()));
+        }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
             return Some((reply, Vec::new()));
         }
@@ -2867,7 +2880,7 @@ impl PoiseState {
     }
 
     /// Ensure `wl_surface` has an assigned `SurfaceId` in `SceneGraph::surfaces`.
-    fn ensure_surface_id(&mut self, surface: &WlSurface) -> SurfaceId {
+    pub(crate) fn ensure_surface_id(&mut self, surface: &WlSurface) -> SurfaceId {
         let key = surface.id();
         if let Some(&sid) = self.surface_to_id.get(&key) {
             self.surface_id_to_wl.insert(sid, surface.clone());
@@ -3128,9 +3141,16 @@ impl PoiseState {
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
             self.reconciler.node_for_window(win)
         } else {
-            self.layer_surfaces.get(&root_key).map(|l| l.scene_node)
+            self.layer_surfaces
+                .get(&root_key)
+                .map(|l| l.scene_node)
+                .or_else(|| self.popups.scene_node_for(&root_key))
         };
-        let parent_window = self.surface_to_window.get(&root_key).copied();
+        let parent_window = self
+            .surface_to_window
+            .get(&root_key)
+            .copied()
+            .or_else(|| self.popups.window_for(&root_key));
 
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
@@ -3361,6 +3381,9 @@ impl PoiseState {
         if !pressed && self.floating_drag.is_some() {
             self.floating_drag = None;
             return;
+        }
+        if pressed {
+            self.dismiss_popups_on_outside_press();
         }
 
         if self.is_session_locked() {
@@ -3782,6 +3805,7 @@ impl CompositorHandler for PoiseState {
             self.surface_to_window.insert(surface.id(), window_id);
             self.window_toplevels.insert(window_id, toplevel);
             self.process_wm_events(events);
+            self.place_new_toplevel(window_id, surface);
 
             if let Some(rect) = self.wm.window_rect(window_id) {
                 self.send_toplevel_configure(window_id, rect);
@@ -4106,6 +4130,7 @@ impl XdgShellHandler for PoiseState {
             self.window_toplevels.remove(&window_id);
             self.session_last_frames.retain(|&(_, w), _| w != window_id);
             self.visually_dirty_windows.remove(&window_id);
+            self.toplevel_policy.forget(window_id);
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
             }
@@ -4124,19 +4149,31 @@ impl XdgShellHandler for PoiseState {
         self.prune_unused_textures();
     }
 
-    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        let _ = surface.send_configure();
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        self.track_new_popup(surface, positioner);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: smithay::utils::Serial) {}
+    fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, _serial: smithay::utils::Serial) {
+        self.grab_popup(&surface);
+    }
 
     fn reposition_request(
         &mut self,
         surface: PopupSurface,
-        _positioner: PositionerState,
+        positioner: PositionerState,
         token: u32,
     ) {
-        surface.send_repositioned(token);
+        self.reposition_popup(&surface, positioner, token);
+    }
+
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.untrack_popup(&surface);
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) {
+            self.toplevel_parent_changed(window, surface.parent().is_some());
+        }
     }
 }
 

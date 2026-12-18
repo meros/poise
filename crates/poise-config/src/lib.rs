@@ -304,6 +304,35 @@ pub struct PoiseConfig {
     pub gesture_bindings: Vec<GestureBinding>,
     pub startup_exec: Vec<String>,
     pub startup_exec_always: Vec<String>,
+    /// Sway `xwayland enable|disable|force`.
+    pub xwayland: XwaylandMode,
+}
+
+/// Sway-compatible `xwayland` setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum XwaylandMode {
+    /// Reserve an X display and start xwayland-satellite on the first X11 connection.
+    #[default]
+    Enable,
+    /// No X display at all; `DISPLAY` is removed from the environment of spawned commands.
+    Disable,
+    /// Start xwayland-satellite (and Xwayland) immediately at startup.
+    Force,
+}
+
+impl XwaylandMode {
+    /// Parse the argument of Sway's `xwayland` directive (`enable`, `disable`, `force`, plus the
+    /// boolean spellings Sway accepts).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "enable" | "yes" | "true" | "on" => Some(Self::Enable),
+            "disable" | "no" | "false" | "off" => Some(Self::Disable),
+            "force" => Some(Self::Force),
+            _ => None,
+        }
+    }
 }
 
 impl Default for PoiseConfig {
@@ -325,6 +354,7 @@ impl Default for PoiseConfig {
             gesture_bindings: Vec::new(),
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
+            xwayland: XwaylandMode::default(),
         }
     }
 }

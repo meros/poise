@@ -148,6 +148,79 @@ pub struct WindowMeta {
     pub floating_rect: Rect,
     #[serde(default)]
     pub annotation: AgentAnnotation,
+    /// Which protocol the client speaks (`xdg_shell` or X11 through `xwayland`).
+    #[serde(default)]
+    pub shell: WindowShell,
+}
+
+impl WindowMeta {
+    /// Sway `app_id`: only Wayland-native windows have one.
+    #[must_use]
+    pub fn wayland_app_id(&self) -> Option<&str> {
+        (self.shell == WindowShell::XdgShell).then_some(self.app_id.as_str())
+    }
+
+    /// X11 `WM_CLASS` class: only `xwayland` windows have one. Under xwayland-satellite the class
+    /// arrives as the xdg_toplevel `app_id`, so it is stored in `app_id` and exposed here.
+    #[must_use]
+    pub fn x11_class(&self) -> Option<&str> {
+        (self.shell == WindowShell::Xwayland).then_some(self.app_id.as_str())
+    }
+}
+
+/// Protocol a managed window comes from (Sway IPC `shell`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WindowShell {
+    #[default]
+    #[serde(rename = "xdg_shell")]
+    XdgShell,
+    #[serde(rename = "xwayland")]
+    Xwayland,
+}
+
+impl WindowShell {
+    #[must_use]
+    pub const fn sway_name(self) -> &'static str {
+        match self {
+            Self::XdgShell => "xdg_shell",
+            Self::Xwayland => "xwayland",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "xdg_shell" => Some(Self::XdgShell),
+            "xwayland" => Some(Self::Xwayland),
+            _ => None,
+        }
+    }
+}
+
+/// Sway criteria matching shared by `for_window [...]` rules and `[...] command` prefixes.
+///
+/// Follows Sway: `app_id` only matches Wayland-native windows and `class` only matches X11
+/// windows; at least one of `app_id`, `class`, `title` or `shell` must be given.
+#[must_use]
+pub fn criteria_match(
+    meta: &WindowMeta,
+    app_id: Option<&str>,
+    class: Option<&str>,
+    title: Option<&str>,
+    shell: Option<WindowShell>,
+) -> bool {
+    fn field_ok(value: Option<&str>, pat: Option<&str>) -> bool {
+        match (pat, value) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(pat), Some(v)) => v == pat || v.contains(pat),
+        }
+    }
+    let any = app_id.is_some() || class.is_some() || title.is_some() || shell.is_some();
+    any && field_ok(meta.wayland_app_id(), app_id)
+        && field_ok(meta.x11_class(), class)
+        && field_ok(Some(meta.title.as_str()), title)
+        && shell.is_none_or(|s| s == meta.shell)
 }
 
 /// Rule matched against newly opened or updated windows (`for_window [...]`).
@@ -155,6 +228,12 @@ pub struct WindowMeta {
 pub struct WindowRule {
     pub app_id: Option<String>,
     pub title: Option<String>,
+    /// X11 `WM_CLASS` class (`for_window [class="Steam"]`).
+    #[serde(default)]
+    pub class: Option<String>,
+    /// `for_window [shell="xwayland"]`.
+    #[serde(default)]
+    pub shell: Option<WindowShell>,
     pub floating: Option<bool>,
     pub sticky: Option<bool>,
     pub border_none: Option<bool>,
@@ -162,17 +241,24 @@ pub struct WindowRule {
 }
 
 impl WindowRule {
+    /// Whether this rule has any criteria at all (rules without one are dropped by the parser).
     #[must_use]
-    pub fn matches(&self, app_id: &str, title: &str) -> bool {
-        let app_ok = self
-            .app_id
-            .as_deref()
-            .is_none_or(|pat| app_id == pat || app_id.contains(pat));
-        let title_ok = self
-            .title
-            .as_deref()
-            .is_none_or(|pat| title == pat || title.contains(pat));
-        (self.app_id.is_some() || self.title.is_some()) && app_ok && title_ok
+    pub fn has_criteria(&self) -> bool {
+        self.app_id.is_some()
+            || self.title.is_some()
+            || self.class.is_some()
+            || self.shell.is_some()
+    }
+
+    #[must_use]
+    pub fn matches(&self, meta: &WindowMeta) -> bool {
+        criteria_match(
+            meta,
+            self.app_id.as_deref(),
+            self.class.as_deref(),
+            self.title.as_deref(),
+            self.shell,
+        )
     }
 }
 

@@ -154,6 +154,11 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                     cfg.appearance.border_width = w.max(0.0);
                 }
             }
+            "xwayland" => {
+                if let Some(mode) = tokens.get(1).and_then(|v| crate::XwaylandMode::parse(v)) {
+                    cfg.xwayland = mode;
+                }
+            }
             "focus_follows_mouse" => {
                 cfg.focus_follows_mouse = tokens.get(1).map(String::as_str) != Some("no");
             }
@@ -508,6 +513,8 @@ fn parse_for_window(line: &str) -> Option<WindowRule> {
             match k {
                 "app_id" => rule.app_id = Some(v.to_string()),
                 "title" => rule.title = Some(v.to_string()),
+                "class" => rule.class = Some(v.to_string()),
+                "shell" => rule.shell = poise_wm::WindowShell::parse(v),
                 _ => {}
             }
         }
@@ -534,7 +541,7 @@ fn parse_for_window(line: &str) -> Option<WindowRule> {
         }
     }
 
-    (rule.app_id.is_some() || rule.title.is_some()).then_some(rule)
+    rule.has_criteria().then_some(rule)
 }
 
 fn parse_hex_rgba(s: &str) -> Option<Srgba> {
@@ -631,6 +638,9 @@ mode "swaypplet-jump" {
 }
 for_window [app_id="pwvucontrol"] floating enable
 for_window [title="Picture in picture"] floating enable, sticky enable, border none
+for_window [class="steam"] floating enable
+for_window [shell="xwayland"] border none
+xwayland force
 workspace "33:wp" output "eDP-1"
 layer_effects "swaypplet-bar" {
   liquid_glass enable;
@@ -657,7 +667,14 @@ layer_effects "swaypplet-bar" {
                 "/home/meros/Pictures/wallpapers/beach-waves-4k.jpg"
             ))
         );
-        assert_eq!(cfg.window_rules.len(), 2);
+        assert_eq!(cfg.window_rules.len(), 4);
+        assert_eq!(cfg.window_rules[2].class.as_deref(), Some("steam"));
+        assert_eq!(cfg.window_rules[2].floating, Some(true));
+        assert_eq!(
+            cfg.window_rules[3].shell,
+            Some(poise_wm::WindowShell::Xwayland)
+        );
+        assert_eq!(cfg.xwayland, crate::XwaylandMode::Force);
         assert_eq!(cfg.switch_bindings.len(), 1);
         assert_eq!(
             cfg.workspace_outputs.get("33:wp").map(String::as_str),

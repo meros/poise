@@ -833,6 +833,7 @@ impl WmState {
                     title_format: None,
                     floating_rect: default_float,
                     annotation: AgentAnnotation::default(),
+                    shell: crate::tree::WindowShell::XdgShell,
                 }),
                 weight: 1.0,
                 rect: Rect::ZERO,
@@ -1116,6 +1117,7 @@ impl WmState {
                     title_format: None,
                     floating_rect: default_float,
                     annotation: initial_annotation,
+                    shell: crate::tree::WindowShell::XdgShell,
                 }),
                 weight: 1.0,
                 rect: Rect::ZERO,
@@ -1661,6 +1663,64 @@ impl WmState {
         events
     }
 
+    /// Record which protocol a window speaks (`xdg_shell` or `xwayland`) and re-run
+    /// `for_window` rules, since `class`/`shell` criteria depend on it.
+    pub fn set_window_shell(
+        &mut self,
+        window: WindowId,
+        shell: crate::tree::WindowShell,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let changed = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get_mut(n))
+            .and_then(Container::as_leaf_mut)
+            .is_some_and(|meta| {
+                let changed = meta.shell != shell;
+                meta.shell = shell;
+                changed
+            });
+        if changed {
+            self.apply_rules_for_window(window, &mut events);
+        }
+        events
+    }
+
+    /// Apply the initial placement decided by [`crate::placement::initial_placement`]: float the
+    /// window (centered at `size` when the client asked for a fixed size) or leave it tiled.
+    pub fn apply_initial_placement(
+        &mut self,
+        window: WindowId,
+        placement: crate::placement::Placement,
+        size: Option<(f32, f32)>,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        if placement != crate::placement::Placement::Floating {
+            return events;
+        }
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let ws_id = match self.containers.get(&node_id) {
+            Some(c) => c.workspace,
+            None => return events,
+        };
+        self.set_node_floating(node_id, true, &mut events);
+        if let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+            let area = self.workspace_area(ws_id);
+            let (w, h) = (w.min(area.w), h.min(area.h));
+            let rect = Rect::new(
+                area.x + (area.w - w) * 0.5,
+                area.y + (area.h - h) * 0.5,
+                w,
+                h,
+            );
+            events.extend(self.set_floating_rect(window, rect));
+        }
+        events
+    }
+
     pub fn update_window_metadata(
         &mut self,
         window: WindowId,
@@ -1778,18 +1838,13 @@ impl WmState {
         let Some(&node_id) = self.window_to_node.get(&window) else {
             return;
         };
-        let Some((app_id, title)) = self
-            .containers
-            .get(&node_id)
-            .and_then(Container::as_leaf)
-            .map(|m| (m.app_id.clone(), m.title.clone()))
-        else {
+        let Some(meta) = self.containers.get(&node_id).and_then(Container::as_leaf) else {
             return;
         };
         let matching: Vec<WindowRule> = self
             .window_rules
             .iter()
-            .filter(|r| r.matches(&app_id, &title))
+            .filter(|r| r.matches(meta))
             .cloned()
             .collect();
         for rule in matching {
@@ -2472,18 +2527,16 @@ impl WmState {
             }
         }
         for container in self.containers.values() {
-            if let Some(meta) = container.as_leaf() {
-                let app_ok = c
-                    .app_id
-                    .as_deref()
-                    .is_none_or(|a| meta.app_id == a || meta.app_id.contains(a));
-                let title_ok = c
-                    .title
-                    .as_deref()
-                    .is_none_or(|t| meta.title == t || meta.title.contains(t));
-                if (c.app_id.is_some() || c.title.is_some()) && app_ok && title_ok {
-                    return Some(container.id);
-                }
+            if let Some(meta) = container.as_leaf()
+                && crate::tree::criteria_match(
+                    meta,
+                    c.app_id.as_deref(),
+                    c.class.as_deref(),
+                    c.title.as_deref(),
+                    c.shell,
+                )
+            {
+                return Some(container.id);
             }
         }
         None

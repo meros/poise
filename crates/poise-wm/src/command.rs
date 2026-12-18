@@ -43,6 +43,12 @@ pub struct WindowCriteria {
     pub con_id: Option<u64>,
     pub app_id: Option<String>,
     pub title: Option<String>,
+    /// X11 `WM_CLASS` class (`[class="Steam"]`).
+    #[serde(default)]
+    pub class: Option<String>,
+    /// `[shell="xwayland"]` / `[shell="xdg_shell"]`.
+    #[serde(default)]
+    pub shell: Option<crate::tree::WindowShell>,
 }
 
 /// Atomic commands accepted by `WmState`.
@@ -313,6 +319,8 @@ fn parse_criteria_prefix(cmd: &str) -> Option<(WindowCriteria, &str)> {
                 "con_id" => criteria.con_id = v.parse::<u64>().ok(),
                 "app_id" => criteria.app_id = Some(v.to_string()),
                 "title" => criteria.title = Some(v.to_string()),
+                "class" => criteria.class = Some(v.to_string()),
+                "shell" => criteria.shell = crate::tree::WindowShell::parse(v),
                 _ => {}
             }
         }

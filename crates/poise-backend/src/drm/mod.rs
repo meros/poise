@@ -340,6 +340,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ai_socket_path.display()
     );
 
+    backend.poise.start_xwayland(&idle_loop.handle());
     backend.poise.start_systemd_session();
     if cfg.run_startup {
         backend.poise.run_startup_commands();

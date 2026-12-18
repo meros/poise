@@ -154,6 +154,7 @@ where
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
+    state.start_xwayland(&handle);
     state.ai_socket_path = ai_socket_path.clone();
 
     info!(
