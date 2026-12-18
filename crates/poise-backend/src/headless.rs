@@ -15,6 +15,7 @@ use serde_json::json;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::{debug, info, warn};
 
+use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::ipc::IpcServer;
 use crate::state::{PoiseClientState, PoiseState};
 
@@ -28,6 +29,8 @@ pub struct HeadlessConfig {
     /// Optional explicit filesystem path for the Wayland Unix socket (used by isolated harnesses).
     pub wayland_socket_path: Option<PathBuf>,
     pub ipc_socket: PathBuf,
+    /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
+    pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
     pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
@@ -51,6 +54,7 @@ impl Default for HeadlessConfig {
             wayland_socket_path: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
+            ai_socket: None,
             config: PoiseConfig::default(),
             config_path: None,
             exec_on_start: None,
@@ -85,6 +89,11 @@ where
     let dh = display.handle();
 
     let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let ai_socket_path = cfg
+        .ai_socket
+        .clone()
+        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
+    let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
     let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
 
@@ -144,10 +153,12 @@ where
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
+    state.ai_socket_path = ai_socket_path.clone();
 
     info!(
         wayland = %wayland_label,
         swaysock = %cfg.ipc_socket.display(),
+        poise_ai_sock = %ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
         offscreen_gles = offscreen_gles.is_some(),
@@ -188,6 +199,7 @@ where
         }
 
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, offscreen_gles.as_mut());
+        poll_ai_ipc(&mut ai_server, &mut state);
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);

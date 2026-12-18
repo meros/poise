@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+poise-ai = { workspace = true }
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
 poise-ipc = { workspace = true }

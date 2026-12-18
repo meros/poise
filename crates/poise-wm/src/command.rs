@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::id::{OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
-use crate::tree::LayoutMode;
+use crate::tree::{AgentAnnotation, LayoutMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +106,15 @@ pub enum WmCommand {
     },
     /// `nop <payload>` (used by swaypplet keybind hooks such as `nop swaypplet toggle`).
     Nop(Option<String>),
+    /// Undo the most recent transactional layout checkpoint (`poise_undo`).
+    Undo,
+    /// Redo the most recently undone transactional checkpoint (`poise_redo`).
+    Redo,
+    /// Attach or update structured AI-agent metadata on a managed window.
+    AnnotateWindow {
+        window: WindowId,
+        annotation: AgentAnnotation,
+    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -403,6 +412,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             })
         }
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
+        "poise_undo" => Ok(WmCommand::Undo),
+        "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {
             Some("manual" | "manual-tree") => {
                 Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree))
@@ -596,5 +607,11 @@ mod tests {
         assert_eq!(cmds.len(), 6);
         assert_eq!(parse_workspace_num("17:w3"), Some(17));
         assert_eq!(parse_workspace_num("scratch"), None);
+    }
+
+    #[test]
+    fn parses_poise_undo_and_redo() {
+        let cmds = parse_sway_commands("poise_undo; poise_redo").expect("undo/redo commands");
+        assert_eq!(cmds, vec![WmCommand::Undo, WmCommand::Redo]);
     }
 }

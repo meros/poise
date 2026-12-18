@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use poise_ai::AiClient;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
@@ -79,6 +80,7 @@ pub struct HeadlessCompositor {
     _tmp: TempDir,
     pub wayland_socket: PathBuf,
     pub ipc_socket: PathBuf,
+    pub ai_socket: PathBuf,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -119,6 +121,7 @@ impl HeadlessCompositor {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");
+        let ai_socket = tmp.path().join("poise-ai-test.sock");
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
@@ -129,6 +132,7 @@ impl HeadlessCompositor {
             wayland_socket: None,
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
+            ai_socket: Some(ai_socket.clone()),
             config,
             config_path: None,
             exec_on_start: None,
@@ -153,6 +157,7 @@ impl HeadlessCompositor {
             _tmp: tmp,
             wayland_socket,
             ipc_socket,
+            ai_socket,
             stop,
             handle: Some(handle),
         }
@@ -185,6 +190,10 @@ impl HeadlessCompositor {
 
     pub fn ipc(&self) -> IpcClient {
         IpcClient::connect(&self.ipc_socket).expect("connect SWAYSOCK")
+    }
+
+    pub fn ai(&self) -> AiClient {
+        AiClient::connect(&self.ai_socket).expect("connect POISE_AI_SOCK")
     }
 
     pub fn run_command(&self, cmd: &str) -> String {
@@ -1556,5 +1565,270 @@ mod tests {
             margin[0] < 45 && margin[1] < 48,
             "overview margin should be dimmed backdrop: {margin:?}"
         );
+    }
+
+    #[test]
+    fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
+        use std::io::Cursor;
+
+        use poise_ai::{
+            AgentCapabilities, AiClientError, ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer,
+            RESOURCE_DESKTOP_HISTORY, RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge, base64,
+        };
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // Workspace 1: editor window with distinctive teal RGBA pixels.
+        let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        c1.open_toplevel("main.rs - Neovim", "nvim");
+        let teal = [32u8, 210, 185, 255];
+        let mut buf1 = Vec::with_capacity(160 * 100 * 4);
+        for _ in 0..(160 * 100) {
+            buf1.extend_from_slice(&teal);
+        }
+        c1.commit_rgba_shm_buffer(160, 100, &buf1);
+
+        // Switch to workspace 2 and open browser + terminal windows.
+        assert!(comp.run_command("workspace 2").contains("\"success\":true"));
+        let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        c2.open_toplevel("PR #99 - Firefox", "firefox");
+        let crimson = [220u8, 44, 72, 255];
+        let mut buf2 = Vec::with_capacity(120 * 80 * 4);
+        for _ in 0..(120 * 80) {
+            buf2.extend_from_slice(&crimson);
+        }
+        c2.commit_rgba_shm_buffer(120, 80, &buf2);
+
+        let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
+        c3.open_toplevel("cargo test", "foot");
+        let gold = [240u8, 195, 40, 255];
+        let mut buf3 = Vec::with_capacity(100 * 60 * 4);
+        for _ in 0..(100 * 60) {
+            buf3.extend_from_slice(&gold);
+        }
+        c3.commit_rgba_shm_buffer(100, 60, &buf3);
+
+        // 1. Semantic desktop snapshot over POISE_AI_SOCK across both workspaces.
+        let mut ai = comp.ai();
+        let snap = ai.get_desktop().expect("get_desktop");
+        assert_eq!(snap.outputs.len(), 1);
+        assert_eq!(snap.workspaces.len(), 2);
+        assert_eq!(snap.windows.len(), 3);
+        assert_eq!(snap.active_workspace.as_deref(), Some("2"));
+
+        let win_a = snap
+            .windows
+            .iter()
+            .find(|w| w.app_id == "nvim")
+            .expect("nvim window");
+        let win_b = snap
+            .windows
+            .iter()
+            .find(|w| w.app_id == "firefox")
+            .expect("firefox window");
+        let win_c = snap
+            .windows
+            .iter()
+            .find(|w| w.app_id == "foot")
+            .expect("foot window");
+
+        assert_eq!(win_a.workspace, "1");
+        assert!(!win_a.visible, "ws 1 window should be off-workspace");
+        assert!(win_a.has_buffer);
+        assert_eq!(win_b.workspace, "2");
+        assert_eq!(win_c.workspace, "2");
+        assert_eq!(snap.focused_window, Some(win_c.id));
+
+        // 2. Capability-scoped read-only session enforcement.
+        let mut ro_ai = comp.ai();
+        let hello = ro_ai
+            .hello(Some(AgentCapabilities::read_only()))
+            .expect("hello read_only");
+        assert!(hello.capabilities.read_tree);
+        assert!(hello.capabilities.capture_window);
+        assert!(!hello.capabilities.arrange_windows);
+        assert!(ro_ai.get_desktop().is_ok());
+        match ro_ai.run_commands("split v", None, false) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected permission denied on read-only session, got {other:?}"),
+        }
+
+        // 3. Capture inactive/off-workspace window (win_a on workspace 1) without switching
+        //    workspaces or stealing focus!
+        let cap_full = ai
+            .capture_window(win_a.id, None)
+            .expect("capture off-workspace window full");
+        assert_eq!(cap_full.width, 160);
+        assert_eq!(cap_full.height, 100);
+        assert_eq!(cap_full.mime_type, "image/png");
+        let decoded_full = RgbaFrame::decode_png(
+            &base64::decode(&cap_full.png_base64).expect("decode full base64"),
+        )
+        .expect("decode full png");
+        assert_eq!(decoded_full.pixel(80, 50), teal);
+
+        let cap_scaled = ai
+            .capture_window(win_a.id, Some(80))
+            .expect("capture off-workspace window scaled");
+        assert_eq!(cap_scaled.width, 80);
+        assert_eq!(cap_scaled.height, 50);
+        assert_eq!(cap_scaled.original_width, 160);
+        assert_eq!(cap_scaled.original_height, 100);
+        let decoded_scaled = RgbaFrame::decode_png(
+            &base64::decode(&cap_scaled.png_base64).expect("decode scaled base64"),
+        )
+        .expect("decode scaled png");
+        assert_eq!(decoded_scaled.pixel(40, 25), teal);
+
+        // Confirm active workspace & focus were NOT disturbed by off-workspace capture.
+        let after_cap = ai.get_desktop().expect("snapshot after capture");
+        assert_eq!(after_cap.active_workspace.as_deref(), Some("2"));
+        assert_eq!(after_cap.focused_window, Some(win_c.id));
+
+        // 4. Dry-run transaction returns accurate LayoutDiff without mutating live state.
+        let dry = ai
+            .run_commands(
+                "move container to workspace 1; workspace 1",
+                Some("preview-move"),
+                true,
+            )
+            .expect("dry_run run_commands");
+        assert!(dry.dry_run);
+        assert!(dry.checkpoint_id.is_none());
+        assert!(dry.diff.changed);
+        assert_eq!(dry.diff.workspace_changes.len(), 1);
+        assert_eq!(dry.diff.workspace_changes[0].before.as_deref(), Some("2"));
+        assert_eq!(dry.diff.workspace_changes[0].after.as_deref(), Some("1"));
+        assert!(
+            dry.diff
+                .window_changes
+                .iter()
+                .any(|wc| wc.window.raw() == win_c.id)
+        );
+
+        let still_unchanged = ai
+            .get_desktop()
+            .expect("live state unchanged after dry_run");
+        assert_eq!(still_unchanged.active_workspace.as_deref(), Some("2"));
+        assert_eq!(still_unchanged.focused_window, Some(win_c.id));
+        assert_eq!(still_unchanged.history.undo_depth, 0);
+
+        // 5. Apply atomic workspace recipe, then undo and verify exact prior state restoration.
+        let recipe_res = ai
+            .apply_recipe("review-pr", Some("1"), None, false)
+            .expect("apply review-pr recipe");
+        assert!(!recipe_res.dry_run);
+        assert!(recipe_res.checkpoint_id.is_some());
+        assert!(recipe_res.diff.changed);
+
+        let after_recipe = ai.get_desktop().expect("desktop after review-pr");
+        assert_eq!(after_recipe.active_workspace.as_deref(), Some("1"));
+        assert_eq!(after_recipe.history.undo_depth, 1);
+        let b_after = after_recipe
+            .windows
+            .iter()
+            .find(|w| w.id == win_b.id)
+            .expect("win_b after recipe");
+        assert_eq!(b_after.workspace, "1");
+        assert_eq!(b_after.annotations.badge.as_deref(), Some("PR"));
+
+        let undo_res = ai.undo().expect("undo review-pr");
+        assert!(undo_res.applied);
+        assert_eq!(undo_res.undo_depth, 0);
+        assert_eq!(undo_res.redo_depth, 1);
+
+        let restored = ai.get_desktop().expect("desktop after undo");
+        assert_eq!(restored.active_workspace.as_deref(), Some("2"));
+        assert_eq!(restored.focused_window, Some(win_c.id));
+        let b_restored = restored
+            .windows
+            .iter()
+            .find(|w| w.id == win_b.id)
+            .expect("win_b restored");
+        assert_eq!(b_restored.workspace, "2");
+        assert!(b_restored.annotations.is_empty());
+
+        // 6. End-to-end MCP stdio server connected to live POISE_AI_SOCK.
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","method":"notifications/initialized","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"ping","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"resources/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{{"uri":"{snap_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{{"uri":"{hist_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"poise_capture_window","arguments":{{"window_id":{win_a_id}}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"poise_annotate_window","arguments":{{"window_id":{win_a_id},"badge":"AGENT","status":"checked"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"poise_undo","arguments":{{}}}}}}"#,
+                "\n"
+            ),
+            snap_uri = RESOURCE_DESKTOP_SNAPSHOT,
+            hist_uri = RESOURCE_DESKTOP_HISTORY,
+            win_a_id = win_a.id,
+        );
+
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+        assert!(mcp.is_initialized());
+
+        let responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .expect("utf8 mcp output")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid mcp json-rpc response"))
+            .collect();
+        assert_eq!(responses.len(), 9);
+        assert!(responses.iter().all(|r| r.error.is_none()));
+
+        // Verify MCP tools/list has all 12 tools & resources/list has 2 resources.
+        assert_eq!(
+            responses[2].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            12
+        );
+        assert_eq!(
+            responses[3].result.as_ref().unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
+        let cap_blocks = responses[6].result.as_ref().unwrap()["content"]
+            .as_array()
+            .unwrap();
+        assert_eq!(cap_blocks[0]["type"], "image");
+        let mcp_png_b64 = cap_blocks[0]["data"].as_str().unwrap();
+        let mcp_frame =
+            RgbaFrame::decode_png(&base64::decode(mcp_png_b64).unwrap()).expect("decode mcp png");
+        assert_eq!(mcp_frame.width, 160);
+        assert_eq!(mcp_frame.height, 100);
+        assert_eq!(mcp_frame.pixel(10, 10), teal);
+
+        // Verify MCP annotate followed by MCP undo left win_a annotation clean again and workspace untouched.
+        let final_snap = ai.get_desktop().expect("final desktop snapshot");
+        assert_eq!(final_snap.active_workspace.as_deref(), Some("2"));
+        assert_eq!(final_snap.focused_window, Some(win_c.id));
+        let win_a_final = final_snap
+            .windows
+            .iter()
+            .find(|w| w.id == win_a.id)
+            .unwrap();
+        assert!(win_a_final.annotations.is_empty());
     }
 }

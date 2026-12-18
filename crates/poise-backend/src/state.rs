@@ -10,7 +10,7 @@ use poise_input::{
     CompositionModeStack, InputAction, InputEvent, Keymap, ModeOutcome, Modifiers, PointerButton,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
-use poise_render::CursorDescriptor;
+use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_render::gles::ImportedTexture;
 use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, ReconcilerConfig, SceneGraph, SceneNodeId,
@@ -259,6 +259,7 @@ pub struct PoiseState {
     pub config_path: Option<PathBuf>,
     pub wayland_display_name: String,
     pub ipc_socket_path: PathBuf,
+    pub ai_socket_path: PathBuf,
 
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
@@ -328,6 +329,9 @@ pub struct PoiseState {
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
     pub surface_latest_buffer: HashMap<SurfaceId, u64>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
+    /// Retained CPU RGBA8 copies of live & frozen SHM/single-pixel buffers for zero-focus-stealing
+    /// per-window visual capture (`poise.capture_window`).
+    pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
     pub queued_ipc_events: Vec<WmEvent>,
     pub pending_screenshot_path: Option<PathBuf>,
 }
@@ -451,6 +455,8 @@ impl PoiseState {
         let config_raw = config.to_toml_string();
         let wallpaper_path = config.wallpaper.path.clone();
 
+        let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
+
         Self {
             start_time: Instant::now(),
             running: true,
@@ -458,6 +464,7 @@ impl PoiseState {
             config_path,
             wayland_display_name,
             ipc_socket_path,
+            ai_socket_path,
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,
@@ -517,6 +524,7 @@ impl PoiseState {
             committed_buffers: HashMap::new(),
             surface_latest_buffer: HashMap::new(),
             gles_textures: HashMap::new(),
+            cpu_buffer_snapshots: HashMap::new(),
             queued_ipc_events: Vec::new(),
             pending_screenshot_path: None,
         }
@@ -647,6 +655,7 @@ impl PoiseState {
             .env("WAYLAND_DISPLAY", &self.wayland_display_name)
             .env("SWAYSOCK", &self.ipc_socket_path)
             .env("I3SOCK", &self.ipc_socket_path)
+            .env("POISE_AI_SOCK", &self.ai_socket_path)
             .env("XDG_CURRENT_DESKTOP", "sway")
             .env("XDG_SESSION_TYPE", "wayland");
         if let Err(err) = child.spawn() {
@@ -685,6 +694,48 @@ impl PoiseState {
             }
         }
         self.gles_textures.retain(|id, _| live_ids.contains(id));
+        self.cpu_buffer_snapshots
+            .retain(|id, _| live_ids.contains(id));
+    }
+
+    /// Resolve the `SurfaceId` backing a managed `WindowId`, even if the window is currently
+    /// occluded, minimized, or on an inactive workspace.
+    #[must_use]
+    pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
+        self.reconciler.surface_for_window(window).or_else(|| {
+            let toplevel = self.window_toplevels.get(&window)?;
+            self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
+        })
+    }
+
+    /// Capture a managed window's latest or frozen RGBA8 framebuffer without switching workspaces,
+    /// mutating layout, or stealing user focus.
+    ///
+    /// Returns `(frame, from_frozen_snapshot)`.
+    pub fn capture_window_rgba(&self, window: WindowId) -> Result<(RgbaFrame, bool), String> {
+        let sid = self
+            .window_surface_id(window)
+            .ok_or_else(|| format!("window {} has no attached Wayland surface", window.raw()))?;
+        let src = self
+            .scene
+            .surfaces
+            .get(sid)
+            .ok_or_else(|| format!("surface {} not registered in SurfaceStore", sid.0))?;
+
+        if let Some(live) = src.live_buffer
+            && let Some(frame) = self.cpu_buffer_snapshots.get(&live.id)
+        {
+            return Ok((frame.clone(), false));
+        }
+        if let Some(frozen) = src.frozen_snapshot
+            && let Some(frame) = self.cpu_buffer_snapshots.get(&frozen.id)
+        {
+            return Ok((frame.clone(), true));
+        }
+        Err(format!(
+            "window {} has no readable CPU buffer snapshot (unmapped or GPU-only DMA-BUF)",
+            window.raw()
+        ))
     }
 
     #[must_use]
@@ -1800,14 +1851,19 @@ impl PoiseState {
                 self.committed_buffers.remove(&prev_id);
                 self.gles_textures.remove(&prev_id);
             }
+            let rgba_bytes = vec![r, g, b, a];
+            if let Ok(frame) = RgbaFrame::from_rgba(1, 1, rgba_bytes.clone()) {
+                self.cpu_buffer_snapshots.insert(buffer_id, frame);
+            }
             self.pending_shm_uploads.push(PendingShmUpload {
                 surface_id,
                 buffer_id,
                 width: 1,
                 height: 1,
                 opaque,
-                rgba_bytes: vec![r, g, b, a],
+                rgba_bytes,
             });
+            self.prune_unused_textures();
             self.scene.damage.mark_full();
             drop(renderer_buffer);
             return;
@@ -1867,6 +1923,9 @@ impl PoiseState {
                 self.committed_buffers.remove(&prev_id);
                 self.gles_textures.remove(&prev_id);
             }
+            if let Ok(frame) = RgbaFrame::from_rgba(width, height, rgba_bytes.clone()) {
+                self.cpu_buffer_snapshots.insert(buffer_id, frame);
+            }
             self.pending_shm_uploads.push(PendingShmUpload {
                 surface_id,
                 buffer_id,
@@ -1875,6 +1934,7 @@ impl PoiseState {
                 opaque,
                 rgba_bytes,
             });
+            self.prune_unused_textures();
             self.scene.damage.mark_full();
             // Drop `renderer_buffer` after copying pixels so Smithay releases the SHM buffer cleanly.
             drop(renderer_buffer);

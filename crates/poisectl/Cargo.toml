@@ -13,5 +13,6 @@ name = "poisectl"
 path = "src/main.rs"
 
 [dependencies]
+poise-ai = { workspace = true }
 poise-ipc = { workspace = true }
 serde_json = { workspace = true }

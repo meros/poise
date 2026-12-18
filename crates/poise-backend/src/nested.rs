@@ -21,6 +21,7 @@ use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use smithay::utils::{Physical, Rectangle, Size};
 use tracing::{error, info, warn};
 
+use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::{poll_ipc_with_state, poll_ipc_with_state_and_gles};
 use crate::ipc::IpcServer;
 use crate::state::{PoiseClientState, PoiseState};
@@ -33,6 +34,7 @@ pub struct NestedConfig {
     pub height: u32,
     pub wayland_socket: Option<String>,
     pub ipc_socket: PathBuf,
+    pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
     pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
@@ -50,6 +52,7 @@ impl Default for NestedConfig {
             wayland_socket: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
+            ai_socket: None,
             config: PoiseConfig::default(),
             config_path: None,
             exec_on_start: None,
@@ -126,6 +129,11 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "wayland-poise-0".to_string());
 
     let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let ai_socket_path = cfg
+        .ai_socket
+        .clone()
+        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
+    let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
     let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
 
@@ -141,18 +149,21 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         height,
         cfg.config.appearance.animate_layout,
     );
+    state.ai_socket_path = ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
 
     info!(
         wayland_display = %wayland_name,
         swaysock = %cfg.ipc_socket.display(),
+        poise_ai_sock = %ai_socket_path.display(),
         width,
         height,
         "poise nested compositor ready"
     );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={}",
-        cfg.ipc_socket.display()
+        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={} POISE_AI_SOCK={}",
+        cfg.ipc_socket.display(),
+        ai_socket_path.display()
     );
 
     if cfg.run_config_exec {
@@ -242,6 +253,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
         poll_ipc_with_state(&mut ipc_server, &mut state);
+        poll_ai_ipc(&mut ai_server, &mut state);
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);
@@ -338,6 +350,11 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         .unwrap_or_else(|| "wayland-poise-0".to_string());
 
     let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let ai_socket_path = cfg
+        .ai_socket
+        .clone()
+        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
+    let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
     let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
 
@@ -353,18 +370,21 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
+    state.ai_socket_path = ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
 
     info!(
         wayland_display = %wayland_name,
         swaysock = %cfg.ipc_socket.display(),
+        poise_ai_sock = %ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
         "poise offscreen GLES3 compositor ready"
     );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={}",
-        cfg.ipc_socket.display()
+        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={} POISE_AI_SOCK={}",
+        cfg.ipc_socket.display(),
+        ai_socket_path.display()
     );
 
     if cfg.run_config_exec {
@@ -395,6 +415,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));
+        poll_ai_ipc(&mut ai_server, &mut state);
 
         if !state.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut state.queued_ipc_events);

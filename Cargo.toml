@@ -7,6 +7,7 @@ members = [
     "crates/poise-input",
     "crates/poise-ipc",
     "crates/poise-config",
+    "crates/poise-ai",
     "crates/poise-render",
     "crates/poise-backend",
     "crates/poise-compositor",
@@ -34,13 +35,14 @@ new_without_default = "allow"
 
 [workspace.dependencies]
 # Workspace crates — strict dependency quarantine:
-# Pure core crates (math, wm, scene, input, ipc, config) have ZERO Smithay/Wayland/GPU deps.
+# Pure core crates (math, wm, scene, input, ipc, config, ai) have ZERO Smithay/Wayland/GPU deps.
 poise-math = { path = "crates/poise-math" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
 poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }
+poise-ai = { path = "crates/poise-ai" }
 poise-render = { path = "crates/poise-render" }
 poise-backend = { path = "crates/poise-backend" }
 

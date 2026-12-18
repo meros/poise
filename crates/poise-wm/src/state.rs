@@ -6,11 +6,15 @@ use crate::command::{
     Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand, parse_workspace_num,
 };
 use crate::glass::LayerEffects;
+use crate::history::{
+    HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory, WmSnapshot,
+};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{LayoutEngineKind, arrange_workspace};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
-    Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule, Workspace,
+    AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
+    Workspace,
 };
 
 /// Events emitted by `WmState` mutations for downstream planes (Scene, IPC, Backend).
@@ -64,6 +68,17 @@ pub enum WmEvent {
     LayerEffectsUpdated {
         namespace: String,
     },
+    WindowAnnotated {
+        window: WindowId,
+    },
+    TransactionCommitted {
+        label: String,
+        checkpoint_id: Option<u64>,
+    },
+    HistoryRestored {
+        label: String,
+        is_redo: bool,
+    },
 }
 
 /// Pure, deterministic window manager state (Plane 1).
@@ -93,6 +108,8 @@ pub struct WmState {
     pub window_rules: Vec<WindowRule>,
     /// Pinned `workspace "<name>" output "<output_name>"` mappings.
     pub workspace_outputs: BTreeMap<String, String>,
+    /// Bounded transactional undo/redo checkpoint stack.
+    pub history: WmHistory,
     clock_ms: u64,
 }
 
@@ -125,8 +142,25 @@ impl WmState {
             layer_effects: BTreeMap::new(),
             window_rules: Vec::new(),
             workspace_outputs: BTreeMap::new(),
+            history: WmHistory::default(),
             clock_ms: 0,
         }
+    }
+
+    pub(crate) const fn next_output_id_raw(&self) -> u64 {
+        self.next_output_id
+    }
+
+    pub(crate) const fn next_workspace_id_raw(&self) -> u64 {
+        self.next_workspace_id
+    }
+
+    pub(crate) const fn next_node_id_raw(&self) -> u64 {
+        self.next_node_id
+    }
+
+    pub(crate) const fn next_window_id_raw(&self) -> u64 {
+        self.next_window_id
     }
 
     pub fn set_gaps(&mut self, inner_gap: f32, outer_gap: f32) -> Vec<WmEvent> {
@@ -536,6 +570,7 @@ impl WmState {
                     border_none: false,
                     title_format: None,
                     floating_rect: default_float,
+                    annotation: AgentAnnotation::default(),
                 }),
                 weight: 1.0,
                 rect: Rect::ZERO,
@@ -608,6 +643,290 @@ impl WmState {
         {
             meta.pid = pid;
         }
+    }
+
+    /// Read structured AI-agent annotations attached to `window`, if it exists.
+    #[must_use]
+    pub fn window_annotation(&self, window: WindowId) -> Option<&AgentAnnotation> {
+        let node_id = *self.window_to_node.get(&window)?;
+        self.containers
+            .get(&node_id)
+            .and_then(Container::as_leaf)
+            .map(|m| &m.annotation)
+    }
+
+    /// Set or replace structured AI-agent annotations on `window`.
+    pub fn annotate_window(
+        &mut self,
+        window: WindowId,
+        annotation: AgentAnnotation,
+    ) -> Vec<WmEvent> {
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return Vec::new();
+        };
+        if let Some(meta) = self
+            .containers
+            .get_mut(&node_id)
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.annotation = annotation;
+            return vec![WmEvent::WindowAnnotated { window }];
+        }
+        Vec::new()
+    }
+
+    /// Evaluate `commands` against an isolated clone of `self` without mutating live state,
+    /// returning a structured [`LayoutDiff`] describing every window, focus, and workspace change.
+    #[must_use]
+    pub fn dry_run_transaction(&self, commands: &[WmCommand]) -> LayoutDiff {
+        let before = WmSnapshot::capture(self);
+        let mut preview = self.clone_without_history();
+        let mut events = Vec::new();
+        for cmd in commands {
+            events.extend(preview.apply(cmd.clone()));
+        }
+        let after = WmSnapshot::capture(&preview);
+        before.diff_against(&after, &events)
+    }
+
+    /// Execute a batch of commands atomically and record a single undo checkpoint in `self.history`
+    /// whenever state changed.
+    pub fn apply_transaction(
+        &mut self,
+        label: impl Into<String>,
+        commands: Vec<WmCommand>,
+    ) -> TransactionOutcome {
+        let label = label.into();
+        let applied_commands = commands.len();
+        let before = WmSnapshot::capture(self);
+        let mut events = Vec::new();
+        for cmd in commands {
+            events.extend(self.apply(cmd));
+        }
+        let after = WmSnapshot::capture(self);
+        let diff = before.diff_against(&after, &events);
+
+        let checkpoint_id = if !before.structural_eq(&after) {
+            Some(
+                self.history
+                    .push_undo(label.clone(), applied_commands, self.clock_ms, before),
+            )
+        } else {
+            None
+        };
+
+        if checkpoint_id.is_some() {
+            events.push(WmEvent::TransactionCommitted {
+                label: label.clone(),
+                checkpoint_id,
+            });
+        }
+
+        TransactionOutcome {
+            label,
+            checkpoint_id,
+            diff,
+            events,
+            applied_commands,
+        }
+    }
+
+    /// Undo the most recent checkpoint in `self.history` in one atomic step.
+    pub fn undo(&mut self) -> Option<HistoryStepOutcome> {
+        let checkpoint = self.history.pop_undo()?;
+        let current = WmSnapshot::capture(self);
+        let entry = checkpoint.summary.clone();
+        self.history.push_redo(WmCheckpoint {
+            summary: entry.clone(),
+            snapshot: current.clone(),
+        });
+        let events = self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, false);
+        let after = WmSnapshot::capture(self);
+        let diff = current.diff_against(&after, &events);
+        Some(HistoryStepOutcome {
+            entry,
+            diff,
+            events,
+        })
+    }
+
+    /// Redo the most recently undone checkpoint in `self.history` in one atomic step.
+    pub fn redo(&mut self) -> Option<HistoryStepOutcome> {
+        let checkpoint = self.history.pop_redo()?;
+        let current = WmSnapshot::capture(self);
+        let entry = checkpoint.summary.clone();
+        self.history.push_undo_raw(WmCheckpoint {
+            summary: entry.clone(),
+            snapshot: current.clone(),
+        });
+        let events = self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, true);
+        let after = WmSnapshot::capture(self);
+        let diff = current.diff_against(&after, &events);
+        Some(HistoryStepOutcome {
+            entry,
+            diff,
+            events,
+        })
+    }
+
+    fn clone_without_history(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.history = WmHistory::new(self.history.capacity());
+        cloned
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        snapshot: WmSnapshot,
+        before: &WmSnapshot,
+        label: &str,
+        is_redo: bool,
+    ) -> Vec<WmEvent> {
+        // Track currently live windows so restoring a snapshot never resurrects destroyed Wayland
+        // clients or orphans windows opened after the checkpoint was captured.
+        let live_windows: BTreeSet<WindowId> = self.window_to_node.keys().copied().collect();
+        let added_since: Vec<(WindowId, WindowMeta, Vec<String>, WorkspaceId)> = self
+            .window_to_node
+            .iter()
+            .filter(|(w, _)| !snapshot.window_to_node.contains_key(w))
+            .filter_map(|(&w, &nid)| {
+                let c = self.containers.get(&nid)?;
+                let meta = c.as_leaf()?.clone();
+                Some((w, meta, c.marks.clone(), c.workspace))
+            })
+            .collect();
+
+        // Preserve monotonic ID allocators so future nodes/workspaces never collide.
+        self.next_output_id = self.next_output_id.max(snapshot.next_output_id);
+        self.next_workspace_id = self.next_workspace_id.max(snapshot.next_workspace_id);
+        self.next_node_id = self.next_node_id.max(snapshot.next_node_id);
+        self.next_window_id = self.next_window_id.max(snapshot.next_window_id);
+
+        self.outputs = snapshot.outputs;
+        self.workspaces = snapshot.workspaces;
+        self.containers = snapshot.containers;
+        self.window_to_node = snapshot.window_to_node;
+        self.scratchpad = snapshot.scratchpad;
+        self.focused_output = snapshot.focused_output;
+        self.focused_node = snapshot.focused_node;
+        self.inner_gap = snapshot.inner_gap;
+        self.outer_gap = snapshot.outer_gap;
+        self.default_layout = snapshot.default_layout;
+        self.active_binding_mode = snapshot.active_binding_mode;
+        self.layer_effects = snapshot.layer_effects;
+
+        // Reconcile windows closed since the checkpoint was taken.
+        let vanished: Vec<WindowId> = self
+            .window_to_node
+            .keys()
+            .copied()
+            .filter(|w| !live_windows.contains(w))
+            .collect();
+        for w in vanished {
+            let _ = self.close_window(w);
+        }
+
+        // Re-attach windows opened since the checkpoint so they are never lost.
+        for (win_id, meta, marks, preferred_ws) in added_since {
+            let target_ws = if self.workspaces.contains_key(&preferred_ws) {
+                preferred_ws
+            } else if let Some(active) = self.active_workspace_id() {
+                active
+            } else if let Some(&first_ws) = self.workspaces.keys().next() {
+                first_ws
+            } else {
+                continue;
+            };
+            let root_id = self.workspaces[&target_ws].root;
+            let node_id = self.alloc_node_id();
+            let is_floating = meta.floating;
+            let rect = meta.floating_rect;
+            self.containers.insert(
+                node_id,
+                Container {
+                    id: node_id,
+                    parent: if is_floating { None } else { Some(root_id) },
+                    workspace: target_ws,
+                    kind: ContainerKind::Leaf(meta),
+                    weight: 1.0,
+                    rect,
+                    marks,
+                },
+            );
+            self.window_to_node.insert(win_id, node_id);
+            if is_floating {
+                if let Some(ws) = self.workspaces.get_mut(&target_ws) {
+                    ws.floating.push(node_id);
+                }
+            } else if let Some(Container {
+                kind:
+                    ContainerKind::Branch {
+                        children,
+                        active_child,
+                        ..
+                    },
+                ..
+            }) = self.containers.get_mut(&root_id)
+            {
+                children.push(node_id);
+                *active_child = Some(node_id);
+            }
+            let mut relayout_ev = Vec::new();
+            self.relayout_workspace(target_ws, &mut relayout_ev);
+        }
+
+        // Emit downstream configure, focus, workspace, and layout events for every change.
+        let mut events = Vec::new();
+        let mut changed_workspaces = BTreeSet::new();
+
+        for (&oid, out) in &self.outputs {
+            let prev_ws = before.outputs.get(&oid).map(|o| o.active_workspace);
+            if prev_ws != Some(out.active_workspace)
+                && let Some(ws) = self.workspaces.get(&out.active_workspace)
+            {
+                events.push(WmEvent::WorkspaceChanged {
+                    workspace: ws.id,
+                    name: ws.name.clone(),
+                });
+                changed_workspaces.insert(ws.id);
+            }
+        }
+
+        let after_focus = self.focused_window();
+        if before.focused_window() != after_focus {
+            events.push(WmEvent::FocusChanged {
+                window: after_focus,
+            });
+        }
+
+        for (&win, &node_id) in &self.window_to_node {
+            let Some(after_c) = self.containers.get(&node_id) else {
+                continue;
+            };
+            let prev_rect = before
+                .window_to_node
+                .get(&win)
+                .and_then(|nid| before.containers.get(nid))
+                .map(|c| c.rect);
+            if prev_rect.is_none_or(|r| !r.approx_eq(after_c.rect, 0.25)) {
+                let serial = self.configures.issue(win, after_c.rect, self.clock_ms);
+                events.push(WmEvent::ConfigureRequested {
+                    window: win,
+                    rect: after_c.rect,
+                    serial,
+                });
+                changed_workspaces.insert(after_c.workspace);
+            }
+        }
+
+        for ws_id in changed_workspaces {
+            events.push(WmEvent::LayoutChanged { workspace: ws_id });
+        }
+        events.push(WmEvent::HistoryRestored {
+            label: label.to_string(),
+            is_redo,
+        });
+        events
     }
 
     pub fn update_window_metadata(
@@ -1012,6 +1331,19 @@ impl WmState {
             }
             WmCommand::OutputBackground { target, path, mode } => {
                 events.push(WmEvent::BackgroundChanged { target, path, mode });
+            }
+            WmCommand::Undo => {
+                if let Some(step) = self.undo() {
+                    events.extend(step.events);
+                }
+            }
+            WmCommand::Redo => {
+                if let Some(step) = self.redo() {
+                    events.extend(step.events);
+                }
+            }
+            WmCommand::AnnotateWindow { window, annotation } => {
+                events.extend(self.annotate_window(window, annotation));
             }
         }
         events
@@ -2027,6 +2359,232 @@ mod tests {
         assert!(meta.floating);
         assert!(meta.sticky);
         assert!(wm.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn transaction_dry_run_undo_redo_and_annotations() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1200.0, 800.0), 1.0);
+        let (w1, _) = wm.open_window("editor", "code");
+        let (w2, _) = wm.open_window("browser", "firefox");
+        let (w3, _) = wm.open_window("terminal", "foot");
+
+        let before_snap = WmSnapshot::capture(&wm);
+        let cmds = vec![
+            WmCommand::FocusWindow(w2),
+            WmCommand::MoveToWorkspace("2".to_string()),
+            WmCommand::FocusWorkspace("2".to_string()),
+            WmCommand::AnnotateWindow {
+                window: w2,
+                annotation: AgentAnnotation {
+                    badge: Some("PR".to_string()),
+                    status: Some("reviewing".to_string()),
+                    owner: Some("agent-1".to_string()),
+                    tags: [("pr".to_string(), "42".to_string())].into_iter().collect(),
+                },
+            },
+        ];
+
+        // Dry run returns accurate LayoutDiff without mutating live state.
+        let preview = wm.dry_run_transaction(&cmds);
+        assert!(preview.changed);
+        assert!(WmSnapshot::capture(&wm).structural_eq(&before_snap));
+        assert_eq!(wm.history.undo_depth(), 0);
+        assert!(wm.window_annotation(w2).unwrap().is_empty());
+        assert_eq!(preview.focus_before, Some(w3));
+        assert_eq!(preview.focus_after, Some(w2));
+        assert_eq!(preview.workspace_changes.len(), 1);
+        assert_eq!(preview.workspace_changes[0].after.as_deref(), Some("2"));
+        assert!(preview.window_changes.iter().any(|wc| wc.window == w2));
+
+        // Commit transaction atomically.
+        let outcome = wm.apply_transaction("move browser to ws2", cmds);
+        assert!(outcome.checkpoint_id.is_some());
+        assert_eq!(outcome.diff, preview);
+        assert_eq!(wm.history.undo_depth(), 1);
+        assert_eq!(wm.history.redo_depth(), 0);
+        assert_eq!(wm.focused_window(), Some(w2));
+        assert_eq!(
+            wm.window_annotation(w2).unwrap().badge.as_deref(),
+            Some("PR")
+        );
+        let after_snap = WmSnapshot::capture(&wm);
+        assert!(wm.check_invariants().is_ok());
+
+        // Undo restores exact prior state in one step.
+        let undone = wm.undo().expect("undo entry");
+        assert_eq!(undone.entry.label, "move browser to ws2");
+        assert!(WmSnapshot::capture(&wm).structural_eq(&before_snap));
+        assert_eq!(wm.history.undo_depth(), 0);
+        assert_eq!(wm.history.redo_depth(), 1);
+        assert!(wm.window_annotation(w2).unwrap().is_empty());
+        assert!(wm.check_invariants().is_ok());
+
+        // Redo restores exact post-transaction state in one step.
+        let redone = wm.redo().expect("redo entry");
+        assert_eq!(redone.entry.label, "move browser to ws2");
+        assert!(WmSnapshot::capture(&wm).structural_eq(&after_snap));
+        assert_eq!(wm.history.undo_depth(), 1);
+        assert_eq!(wm.history.redo_depth(), 0);
+        assert_eq!(
+            wm.window_annotation(w2).unwrap().badge.as_deref(),
+            Some("PR")
+        );
+        assert!(wm.check_invariants().is_ok());
+
+        // Verify poise_undo / poise_redo via WmCommand::apply.
+        let evs = wm.apply(WmCommand::Undo);
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, WmEvent::HistoryRestored { is_redo: false, .. }))
+        );
+        assert!(WmSnapshot::capture(&wm).structural_eq(&before_snap));
+        let evs = wm.apply(WmCommand::Redo);
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, WmEvent::HistoryRestored { is_redo: true, .. }))
+        );
+        assert!(WmSnapshot::capture(&wm).structural_eq(&after_snap));
+
+        // Ensure w1 is still valid and bounded history evicts oldest.
+        assert!(wm.window_rect(w1).is_some());
+        wm.history = WmHistory::new(2);
+        wm.apply_transaction(
+            "t1",
+            vec![WmCommand::SetGaps {
+                inner: Some(4.0),
+                outer: None,
+            }],
+        );
+        wm.apply_transaction(
+            "t2",
+            vec![WmCommand::SetGaps {
+                inner: Some(8.0),
+                outer: None,
+            }],
+        );
+        wm.apply_transaction(
+            "t3",
+            vec![WmCommand::SetGaps {
+                inner: Some(12.0),
+                outer: None,
+            }],
+        );
+        assert_eq!(wm.history.undo_depth(), 2);
+        assert_eq!(wm.history.undo_entries()[0].label, "t2");
+        assert_eq!(wm.history.undo_entries()[1].label, "t3");
+    }
+
+    #[derive(Debug, Clone)]
+    enum TxOp {
+        SplitH,
+        SplitV,
+        FocusDir(Direction),
+        MoveDir(Direction),
+        ToggleFloat,
+        ToggleFullscreen,
+        SwitchWs(u8),
+        MoveToWs(u8),
+        SetLayout(LayoutMode),
+        SetGaps(u8),
+        MasterStack,
+        ManualTree,
+    }
+
+    fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
+        prop_oneof![
+            Just(TxOp::SplitH),
+            Just(TxOp::SplitV),
+            Just(TxOp::FocusDir(Direction::Left)),
+            Just(TxOp::FocusDir(Direction::Right)),
+            Just(TxOp::FocusDir(Direction::Up)),
+            Just(TxOp::FocusDir(Direction::Down)),
+            Just(TxOp::MoveDir(Direction::Left)),
+            Just(TxOp::MoveDir(Direction::Right)),
+            Just(TxOp::ToggleFloat),
+            Just(TxOp::ToggleFullscreen),
+            (1u8..=3).prop_map(TxOp::SwitchWs),
+            (1u8..=3).prop_map(TxOp::MoveToWs),
+            Just(TxOp::SetLayout(LayoutMode::SplitH)),
+            Just(TxOp::SetLayout(LayoutMode::SplitV)),
+            Just(TxOp::SetLayout(LayoutMode::Tabbed)),
+            Just(TxOp::SetLayout(LayoutMode::Stacked)),
+            (0u8..=16).prop_map(TxOp::SetGaps),
+            Just(TxOp::MasterStack),
+            Just(TxOp::ManualTree),
+        ]
+    }
+
+    fn tx_op_to_cmd(op: &TxOp) -> WmCommand {
+        match op {
+            TxOp::SplitH => WmCommand::Split(SplitOrientation::Horizontal),
+            TxOp::SplitV => WmCommand::Split(SplitOrientation::Vertical),
+            TxOp::FocusDir(d) => WmCommand::FocusDirection(*d),
+            TxOp::MoveDir(d) => WmCommand::MoveDirection(*d),
+            TxOp::ToggleFloat => WmCommand::ToggleFloating,
+            TxOp::ToggleFullscreen => WmCommand::ToggleFullscreen,
+            TxOp::SwitchWs(n) => WmCommand::FocusWorkspace(n.to_string()),
+            TxOp::MoveToWs(n) => WmCommand::MoveToWorkspace(n.to_string()),
+            TxOp::SetLayout(l) => WmCommand::SetLayout(*l),
+            TxOp::SetGaps(g) => WmCommand::SetGaps {
+                inner: Some(f32::from(*g)),
+                outer: None,
+            },
+            TxOp::MasterStack => WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack),
+            TxOp::ManualTree => WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn transaction_undo_redo_round_trip_and_dry_run_invariants(
+            batches in prop::collection::vec(prop::collection::vec(tx_op_strategy(), 1..5), 1..12)
+        ) {
+            let mut wm = WmState::new();
+            wm.add_output("test-0", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+            for i in 0..4 {
+                let _ = wm.open_window(format!("win-{i}"), format!("app-{i}"));
+            }
+
+            let mut snapshots = vec![WmSnapshot::capture(&wm)];
+
+            for (idx, batch) in batches.iter().enumerate() {
+                let cmds: Vec<WmCommand> = batch.iter().map(tx_op_to_cmd).collect();
+                let before = WmSnapshot::capture(&wm);
+
+                let dry = wm.dry_run_transaction(&cmds);
+                prop_assert!(
+                    WmSnapshot::capture(&wm).structural_eq(&before),
+                    "dry_run_transaction mutated live state at batch {idx}"
+                );
+
+                let outcome = wm.apply_transaction(format!("batch-{idx}"), cmds);
+                prop_assert_eq!(outcome.diff, dry);
+                prop_assert!(wm.check_invariants().is_ok());
+
+                if outcome.checkpoint_id.is_some() {
+                    snapshots.push(WmSnapshot::capture(&wm));
+                }
+            }
+
+            // Undo every committed checkpoint and assert exact restoration at every step.
+            for expected in snapshots.iter().rev().skip(1) {
+                let step = wm.undo();
+                prop_assert!(step.is_some());
+                prop_assert!(wm.check_invariants().is_ok());
+                prop_assert!(WmSnapshot::capture(&wm).structural_eq(expected));
+            }
+            prop_assert!(wm.undo().is_none());
+
+            // Redo every checkpoint and assert exact forward replay.
+            for expected in snapshots.iter().skip(1) {
+                let step = wm.redo();
+                prop_assert!(step.is_some());
+                prop_assert!(wm.check_invariants().is_ok());
+                prop_assert!(WmSnapshot::capture(&wm).structural_eq(expected));
+            }
+            prop_assert!(wm.redo().is_none());
+        }
     }
 
     #[derive(Debug, Clone)]

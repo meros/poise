@@ -47,6 +47,7 @@ use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use tracing::{debug, error, info, warn};
 
+use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::drm::output::{
     ModeCandidate, compute_output_positions, connector_name, mode_refresh_mhz,
     resolve_output_scale, select_mode_index,
@@ -62,6 +63,7 @@ use crate::state::{PoiseClientState, PoiseState};
 pub struct DrmConfig {
     pub wayland_socket: Option<String>,
     pub ipc_socket: PathBuf,
+    pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
     pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
@@ -76,6 +78,7 @@ impl Default for DrmConfig {
             wayland_socket: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
+            ai_socket: None,
             config: PoiseConfig::default(),
             config_path: None,
             exec_on_start: None,
@@ -101,6 +104,7 @@ struct DrmBackendState {
     session: LibSeatSession,
     libinput: Libinput,
     ipc_server: IpcServer,
+    ai_server: AiIpcServer,
     gpus: HashMap<libc::dev_t, GpuDevice>,
     primary_gpu_id: Option<libc::dev_t>,
     loop_handle: LoopHandle<'static, DrmBackendState>,
@@ -138,8 +142,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "wayland-1".to_string());
 
     let ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
+    let ai_socket_path = cfg
+        .ai_socket
+        .clone()
+        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
+    let ai_server = AiIpcServer::bind(&ai_socket_path)?;
     let mut idle_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
-    let poise = PoiseState::new_bare_metal(
+    let mut poise = PoiseState::new_bare_metal(
         dh.clone(),
         idle_loop.handle(),
         cfg.config.clone(),
@@ -148,6 +157,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.ipc_socket.clone(),
         cfg.config.appearance.animate_layout,
     );
+    poise.ai_socket_path = ai_socket_path.clone();
 
     let mut event_loop: EventLoop<'static, DrmBackendState> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
@@ -163,6 +173,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         session,
         libinput,
         ipc_server,
+        ai_server,
         gpus: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
@@ -241,13 +252,15 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     info!(
         wayland_display = %wayland_name,
         swaysock = %cfg.ipc_socket.display(),
+        poise_ai_sock = %ai_socket_path.display(),
         gpu_count = backend.gpus.len(),
         output_count = backend.poise.outputs.len(),
         "poise bare-metal DRM/KMS compositor ready"
     );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={}",
-        cfg.ipc_socket.display()
+        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={} POISE_AI_SOCK={}",
+        cfg.ipc_socket.display(),
+        ai_socket_path.display()
     );
 
     backend.poise.run_startup_commands();
@@ -260,6 +273,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
         let _ = display.dispatch_clients(&mut backend.poise);
         poll_ipc_with_state(&mut backend.ipc_server, &mut backend.poise);
+        poll_ai_ipc(&mut backend.ai_server, &mut backend.poise);
 
         if !backend.poise.queued_ipc_events.is_empty() {
             let queued = std::mem::take(&mut backend.poise.queued_ipc_events);

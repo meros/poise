@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut height: u32 = 720;
     let mut wayland_socket: Option<String> = None;
     let mut ipc_socket: Option<PathBuf> = None;
+    let mut ai_socket: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
     let mut run_config_exec = false;
@@ -52,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--socket" => wayland_socket = args.next(),
             "--ipc-socket" => ipc_socket = args.next().map(PathBuf::from),
+            "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
@@ -68,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                        --height <px>                 Output height (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
                        --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
+                       --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
                        --exec <cmd>                  Command to run once compositor is ready"
                 );
@@ -98,14 +101,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: `getuid` is always safe and side-effect free.
     let uid = unsafe { libc::getuid() };
     let default_ipc =
-        PathBuf::from(runtime).join(format!("sway-ipc.{uid}.{}.sock", std::process::id()));
+        PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{}.sock", std::process::id()));
+    let default_ai =
+        PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{}.sock", std::process::id()));
     let ipc_socket = ipc_socket.unwrap_or(default_ipc);
+    let ai_socket = Some(ai_socket.unwrap_or(default_ai));
 
     match resolved_mode {
         BackendMode::Drm => {
             let cfg = DrmConfig {
                 wayland_socket,
                 ipc_socket,
+                ai_socket,
                 config,
                 config_path: loaded_config_path,
                 exec_on_start,
@@ -118,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 height,
                 wayland_socket,
                 ipc_socket,
+                ai_socket,
                 config,
                 config_path: loaded_config_path,
                 exec_on_start,
@@ -131,6 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 height,
                 wayland_socket,
                 ipc_socket,
+                ai_socket,
                 config,
                 config_path: loaded_config_path,
                 exec_on_start,
@@ -144,6 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 height,
                 wayland_socket,
                 ipc_socket,
+                ai_socket,
                 config,
                 config_path: loaded_config_path,
                 exec_on_start,

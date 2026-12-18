@@ -15,6 +15,7 @@ poise-scene = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-config = { workspace = true }
+poise-ai = { workspace = true }
 poise-render = { workspace = true, features = ["gles"] }
 smithay = { workspace = true }
 calloop = { workspace = true }

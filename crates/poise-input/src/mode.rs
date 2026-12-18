@@ -386,6 +386,23 @@ impl CompositionModeStack {
         }
     }
 
+    pub fn set_overview(&mut self, enabled: bool) {
+        if enabled && !self.is_overview_active() {
+            self.overlays.push(Box::new(OverviewMode::default()));
+        } else if !enabled && self.is_overview_active() {
+            self.overlays.pop();
+        }
+    }
+
+    #[must_use]
+    pub fn clone_preview_window(&self) -> Option<WindowId> {
+        self.base.clone_preview_window
+    }
+
+    pub fn set_clone_preview(&mut self, window: Option<WindowId>) {
+        self.base.clone_preview_window = window;
+    }
+
     pub fn toggle_clone_preview(&mut self, window: Option<WindowId>) {
         if self.base.clone_preview_window.is_some() {
             self.base.clone_preview_window = None;

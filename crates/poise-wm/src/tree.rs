@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +54,30 @@ pub struct Workspace {
     pub layout_engine: LayoutEngineKind,
 }
 
+/// Structured AI-agent metadata attached to a managed window (used by `poise-ai`
+/// and upcoming M3 visual halos/badges).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAnnotation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
+}
+
+impl AgentAnnotation {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.badge.is_none()
+            && self.status.is_none()
+            && self.owner.is_none()
+            && self.tags.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowMeta {
     pub window: WindowId,
@@ -65,6 +91,8 @@ pub struct WindowMeta {
     pub border_none: bool,
     pub title_format: Option<String>,
     pub floating_rect: Rect,
+    #[serde(default)]
+    pub annotation: AgentAnnotation,
 }
 
 /// Rule matched against newly opened or updated windows (`for_window [...]`).

@@ -193,6 +193,52 @@ impl RgbaFrame {
         }
     }
 
+    /// Aspect-preserving bilinear downscale so `width <= max_width`.
+    ///
+    /// Returns an unchanged clone when `max_width == 0` or `self.width <= max_width`.
+    #[must_use]
+    pub fn downscale_max_width(&self, max_width: u32) -> Self {
+        if max_width == 0 || self.width <= max_width || self.width == 0 || self.height == 0 {
+            return self.clone();
+        }
+        let dst_w = max_width.max(1);
+        let dst_h = ((u64::from(self.height) * u64::from(dst_w) + u64::from(self.width) / 2)
+            / u64::from(self.width))
+        .max(1) as u32;
+        let mut out = Self::new(dst_w, dst_h);
+
+        let scale_x = self.width as f32 / dst_w as f32;
+        let scale_y = self.height as f32 / dst_h as f32;
+
+        for y in 0..dst_h {
+            let src_y = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (self.height - 1) as f32);
+            let y0 = src_y.floor() as u32;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let fy = src_y - y0 as f32;
+            for x in 0..dst_w {
+                let src_x = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (self.width - 1) as f32);
+                let x0 = src_x.floor() as u32;
+                let x1 = (x0 + 1).min(self.width - 1);
+                let fx = src_x - x0 as f32;
+
+                let p00 = self.pixel(x0, y0);
+                let p10 = self.pixel(x1, y0);
+                let p01 = self.pixel(x0, y1);
+                let p11 = self.pixel(x1, y1);
+
+                let mut rgba = [0u8; 4];
+                for c in 0..4 {
+                    let top = f32::from(p00[c]) * (1.0 - fx) + f32::from(p10[c]) * fx;
+                    let bot = f32::from(p01[c]) * (1.0 - fx) + f32::from(p11[c]) * fx;
+                    let val = top * (1.0 - fy) + bot * fy;
+                    rgba[c] = val.round().clamp(0.0, 255.0) as u8;
+                }
+                out.set_pixel(x, y, rgba);
+            }
+        }
+        out
+    }
+
     /// Compose multiple equal-sized frames side-by-side with a thin dark divider (for filmstrips).
     pub fn horizontal_strip(frames: &[&RgbaFrame], gap: u32, gap_rgba: [u8; 4]) -> Self {
         if frames.is_empty() {
@@ -1066,5 +1112,28 @@ mod tests {
         assert_eq!(diff.total_pixels, 256);
         assert_eq!(diff.differing_pixels, 1);
         assert_eq!(diff.max_channel_delta, 160);
+    }
+
+    #[test]
+    fn downscale_max_width_preserves_aspect_ratio_and_colors() {
+        let mut frame = RgbaFrame::new(160, 80);
+        for y in 0..80 {
+            for x in 0..160 {
+                let px = if x < 80 {
+                    [200, 40, 60, 255]
+                } else {
+                    [30, 180, 220, 255]
+                };
+                frame.set_pixel(x, y, px);
+            }
+        }
+        let scaled = frame.downscale_max_width(40);
+        assert_eq!(scaled.width, 40);
+        assert_eq!(scaled.height, 20);
+        assert_eq!(scaled.pixel(5, 10), [200, 40, 60, 255]);
+        assert_eq!(scaled.pixel(35, 10), [30, 180, 220, 255]);
+
+        // Unchanged when already <= max_width.
+        assert_eq!(frame.downscale_max_width(200), frame);
     }
 }

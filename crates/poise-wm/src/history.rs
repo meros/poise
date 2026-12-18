@@ -1,0 +1,376 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use poise_math::Rect;
+use serde::{Deserialize, Serialize};
+
+use crate::glass::LayerEffects;
+use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
+use crate::state::{WmEvent, WmState};
+use crate::tree::{Container, LayoutMode, Output, Workspace};
+
+/// Default maximum number of checkpoints retained in `WmHistory`.
+pub const DEFAULT_HISTORY_CAPACITY: usize = 64;
+
+/// Per-window geometry and workspace state change reported by `LayoutDiff`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowRectDiff {
+    pub window: WindowId,
+    pub before: Rect,
+    pub after: Rect,
+    pub before_workspace: Option<WorkspaceId>,
+    pub after_workspace: Option<WorkspaceId>,
+    pub before_floating: bool,
+    pub after_floating: bool,
+    pub before_fullscreen: bool,
+    pub after_fullscreen: bool,
+}
+
+/// Active workspace transition on an output reported by `LayoutDiff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChange {
+    pub output: OutputId,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Structured diff comparing two `WmState` snapshots (used by `dry_run_transaction`,
+/// `apply_transaction`, `undo`, and `redo`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDiff {
+    pub window_changes: Vec<WindowRectDiff>,
+    pub focus_before: Option<WindowId>,
+    pub focus_after: Option<WindowId>,
+    pub workspace_changes: Vec<WorkspaceChange>,
+    pub opened_windows: Vec<WindowId>,
+    pub closed_windows: Vec<WindowId>,
+    pub spawn_requests: Vec<String>,
+    pub close_requests: Vec<WindowId>,
+    pub overview_toggled: bool,
+    pub changed: bool,
+}
+
+/// Metadata summarizing one entry in the undo/redo journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntrySummary {
+    pub id: u64,
+    pub label: String,
+    pub command_count: usize,
+    pub timestamp_ms: u64,
+}
+
+/// Result of executing an atomic command batch via `WmState::apply_transaction`.
+#[derive(Debug, Clone)]
+pub struct TransactionOutcome {
+    pub label: String,
+    pub checkpoint_id: Option<u64>,
+    pub diff: LayoutDiff,
+    pub events: Vec<WmEvent>,
+    pub applied_commands: usize,
+}
+
+/// Result of stepping backwards (`undo`) or forwards (`redo`) through `WmHistory`.
+#[derive(Debug, Clone)]
+pub struct HistoryStepOutcome {
+    pub entry: HistoryEntrySummary,
+    pub diff: LayoutDiff,
+    pub events: Vec<WmEvent>,
+}
+
+/// Structural snapshot of `WmState` captured at transaction boundaries.
+///
+/// Intentionally excludes `WmHistory` (preventing recursive growth) and `ConfigureTracker`
+/// (preserving monotonic Wayland configure serials across undo/redo).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WmSnapshot {
+    pub next_output_id: u64,
+    pub next_workspace_id: u64,
+    pub next_node_id: u64,
+    pub next_window_id: u64,
+    pub outputs: BTreeMap<OutputId, Output>,
+    pub workspaces: BTreeMap<WorkspaceId, Workspace>,
+    pub containers: BTreeMap<NodeId, Container>,
+    pub window_to_node: BTreeMap<WindowId, NodeId>,
+    pub scratchpad: Vec<NodeId>,
+    pub focused_output: Option<OutputId>,
+    pub focused_node: Option<NodeId>,
+    pub inner_gap: f32,
+    pub outer_gap: f32,
+    pub default_layout: LayoutMode,
+    pub active_binding_mode: String,
+    pub layer_effects: BTreeMap<String, LayerEffects>,
+}
+
+impl WmSnapshot {
+    #[must_use]
+    pub fn capture(wm: &WmState) -> Self {
+        Self {
+            next_output_id: wm.next_output_id_raw(),
+            next_workspace_id: wm.next_workspace_id_raw(),
+            next_node_id: wm.next_node_id_raw(),
+            next_window_id: wm.next_window_id_raw(),
+            outputs: wm.outputs.clone(),
+            workspaces: wm.workspaces.clone(),
+            containers: wm.containers.clone(),
+            window_to_node: wm.window_to_node.clone(),
+            scratchpad: wm.scratchpad.clone(),
+            focused_output: wm.focused_output,
+            focused_node: wm.focused_node,
+            inner_gap: wm.inner_gap,
+            outer_gap: wm.outer_gap,
+            default_layout: wm.default_layout,
+            active_binding_mode: wm.active_binding_mode.clone(),
+            layer_effects: wm.layer_effects.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn focused_window(&self) -> Option<WindowId> {
+        let node_id = self.focused_node?;
+        self.containers
+            .get(&node_id)
+            .and_then(Container::as_leaf)
+            .map(|m| m.window)
+    }
+
+    #[must_use]
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.outputs == other.outputs
+            && self.workspaces == other.workspaces
+            && self.containers == other.containers
+            && self.window_to_node == other.window_to_node
+            && self.scratchpad == other.scratchpad
+            && self.focused_output == other.focused_output
+            && self.focused_node == other.focused_node
+            && (self.inner_gap - other.inner_gap).abs() < 1e-4
+            && (self.outer_gap - other.outer_gap).abs() < 1e-4
+            && self.default_layout == other.default_layout
+            && self.active_binding_mode == other.active_binding_mode
+            && self.layer_effects == other.layer_effects
+    }
+
+    #[must_use]
+    pub fn diff_against(&self, after: &Self, events: &[WmEvent]) -> LayoutDiff {
+        let mut window_changes = Vec::new();
+        let mut opened_windows = Vec::new();
+        let mut closed_windows = Vec::new();
+
+        for (&win, &before_node_id) in &self.window_to_node {
+            match after.window_to_node.get(&win) {
+                Some(&after_node_id) => {
+                    let Some(before_c) = self.containers.get(&before_node_id) else {
+                        continue;
+                    };
+                    let Some(after_c) = after.containers.get(&after_node_id) else {
+                        continue;
+                    };
+                    let before_leaf = before_c.as_leaf();
+                    let after_leaf = after_c.as_leaf();
+                    let before_floating = before_leaf.is_some_and(|m| m.floating);
+                    let after_floating = after_leaf.is_some_and(|m| m.floating);
+                    let before_fullscreen = before_leaf.is_some_and(|m| m.fullscreen);
+                    let after_fullscreen = after_leaf.is_some_and(|m| m.fullscreen);
+
+                    let rect_changed = !before_c.rect.approx_eq(after_c.rect, 0.25);
+                    let ws_changed = before_c.workspace != after_c.workspace;
+                    let mode_changed =
+                        before_floating != after_floating || before_fullscreen != after_fullscreen;
+
+                    if rect_changed || ws_changed || mode_changed {
+                        window_changes.push(WindowRectDiff {
+                            window: win,
+                            before: before_c.rect,
+                            after: after_c.rect,
+                            before_workspace: Some(before_c.workspace),
+                            after_workspace: Some(after_c.workspace),
+                            before_floating,
+                            after_floating,
+                            before_fullscreen,
+                            after_fullscreen,
+                        });
+                    }
+                }
+                None => closed_windows.push(win),
+            }
+        }
+
+        for &win in after.window_to_node.keys() {
+            if !self.window_to_node.contains_key(&win) {
+                opened_windows.push(win);
+            }
+        }
+
+        let mut workspace_changes = Vec::new();
+        let mut output_ids: Vec<OutputId> = self
+            .outputs
+            .keys()
+            .chain(after.outputs.keys())
+            .copied()
+            .collect();
+        output_ids.sort();
+        output_ids.dedup();
+        for oid in output_ids {
+            let before_name = self
+                .outputs
+                .get(&oid)
+                .and_then(|o| self.workspaces.get(&o.active_workspace))
+                .map(|w| w.name.clone());
+            let after_name = after
+                .outputs
+                .get(&oid)
+                .and_then(|o| after.workspaces.get(&o.active_workspace))
+                .map(|w| w.name.clone());
+            if before_name != after_name {
+                workspace_changes.push(WorkspaceChange {
+                    output: oid,
+                    before: before_name,
+                    after: after_name,
+                });
+            }
+        }
+
+        let mut spawn_requests = Vec::new();
+        let mut close_requests = Vec::new();
+        let mut overview_toggled = false;
+        for ev in events {
+            match ev {
+                WmEvent::SpawnRequested(cmd) => spawn_requests.push(cmd.clone()),
+                WmEvent::WindowCloseRequested { window } => close_requests.push(*window),
+                WmEvent::OverviewToggled => overview_toggled = true,
+                _ => {}
+            }
+        }
+
+        let focus_before = self.focused_window();
+        let focus_after = after.focused_window();
+        let changed = !self.structural_eq(after)
+            || !spawn_requests.is_empty()
+            || !close_requests.is_empty()
+            || overview_toggled;
+
+        LayoutDiff {
+            window_changes,
+            focus_before,
+            focus_after,
+            workspace_changes,
+            opened_windows,
+            closed_windows,
+            spawn_requests,
+            close_requests,
+            overview_toggled,
+            changed,
+        }
+    }
+}
+
+/// One checkpoint entry stored in `WmHistory`.
+#[derive(Debug, Clone)]
+pub struct WmCheckpoint {
+    pub summary: HistoryEntrySummary,
+    pub(crate) snapshot: WmSnapshot,
+}
+
+/// Bounded undo/redo journal owned by `WmState`.
+#[derive(Debug, Clone)]
+pub struct WmHistory {
+    capacity: usize,
+    next_id: u64,
+    undo_stack: VecDeque<WmCheckpoint>,
+    redo_stack: VecDeque<WmCheckpoint>,
+}
+
+impl Default for WmHistory {
+    fn default() -> Self {
+        Self::new(DEFAULT_HISTORY_CAPACITY)
+    }
+}
+
+impl WmHistory {
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            next_id: 1,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    #[must_use]
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    #[must_use]
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Undo stack summaries ordered from oldest to most recent.
+    #[must_use]
+    pub fn undo_entries(&self) -> Vec<HistoryEntrySummary> {
+        self.undo_stack.iter().map(|c| c.summary.clone()).collect()
+    }
+
+    /// Redo stack summaries ordered from oldest to next-to-redo.
+    #[must_use]
+    pub fn redo_entries(&self) -> Vec<HistoryEntrySummary> {
+        self.redo_stack.iter().map(|c| c.summary.clone()).collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    pub(crate) fn push_undo(
+        &mut self,
+        label: String,
+        command_count: usize,
+        timestamp_ms: u64,
+        snapshot: WmSnapshot,
+    ) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        while self.undo_stack.len() >= self.capacity {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(WmCheckpoint {
+            summary: HistoryEntrySummary {
+                id,
+                label,
+                command_count,
+                timestamp_ms,
+            },
+            snapshot,
+        });
+        self.redo_stack.clear();
+        id
+    }
+
+    pub(crate) fn pop_undo(&mut self) -> Option<WmCheckpoint> {
+        self.undo_stack.pop_back()
+    }
+
+    pub(crate) fn push_redo(&mut self, checkpoint: WmCheckpoint) {
+        while self.redo_stack.len() >= self.capacity {
+            self.redo_stack.pop_front();
+        }
+        self.redo_stack.push_back(checkpoint);
+    }
+
+    pub(crate) fn pop_redo(&mut self) -> Option<WmCheckpoint> {
+        self.redo_stack.pop_back()
+    }
+
+    pub(crate) fn push_undo_raw(&mut self, checkpoint: WmCheckpoint) {
+        while self.undo_stack.len() >= self.capacity {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(checkpoint);
+    }
+}

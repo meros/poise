@@ -1265,11 +1265,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-ai"
+version = "0.1.0"
+dependencies = [
+ "poise-math",
+ "poise-wm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "poise-backend"
 version = "0.1.0"
 dependencies = [
  "calloop 0.14.4",
  "libc",
+ "poise-ai",
  "poise-config",
  "poise-input",
  "poise-ipc",
@@ -1315,6 +1328,7 @@ dependencies = [
 name = "poise-harness"
 version = "0.1.0"
 dependencies = [
+ "poise-ai",
  "poise-backend",
  "poise-config",
  "poise-ipc",
@@ -1395,6 +1409,7 @@ dependencies = [
 name = "poisectl"
 version = "0.1.0"
 dependencies = [
+ "poise-ai",
  "poise-ipc",
  "serde_json",
 ]
