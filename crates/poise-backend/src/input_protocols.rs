@@ -118,7 +118,10 @@ impl InputProtocolState {
                 display,
                 crate::desktop_compat::is_unsandboxed,
             ),
-            virtual_pointer: VirtualPointerManagerState::new::<PoiseState>(display),
+            virtual_pointer: VirtualPointerManagerState::new::<PoiseState, _>(
+                display,
+                crate::desktop_compat::is_unsandboxed,
+            ),
             pointer_constraints: PointerConstraintsState::new::<PoiseState>(display),
             relative_pointer: RelativePointerManagerState::new::<PoiseState>(display),
             shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<PoiseState>(display),

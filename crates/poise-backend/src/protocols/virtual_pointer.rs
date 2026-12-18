@@ -41,16 +41,29 @@ pub struct VirtualPointerManagerState {
     _global: GlobalId,
 }
 
+/// Global data of the manager: decides which clients may see (and so bind) it.
+pub struct VirtualPointerGlobalData {
+    filter: Box<dyn Fn(&Client) -> bool + Send + Sync>,
+}
+
 impl VirtualPointerManagerState {
-    pub fn new<D>(display: &DisplayHandle) -> Self
+    /// Create the global, visible only to clients for which `filter` returns `true`
+    /// (input injection is privileged: hide it from sandboxed clients).
+    pub fn new<D, F>(display: &DisplayHandle, filter: F) -> Self
     where
-        D: GlobalDispatch<ZwlrVirtualPointerManagerV1, ()>
+        F: Fn(&Client) -> bool + Send + Sync + 'static,
+        D: GlobalDispatch<ZwlrVirtualPointerManagerV1, VirtualPointerGlobalData>
             + Dispatch<ZwlrVirtualPointerManagerV1, ()>
             + Dispatch<ZwlrVirtualPointerV1, VirtualPointerData>
             + VirtualPointerHandler
             + 'static,
     {
-        let global = display.create_global::<D, ZwlrVirtualPointerManagerV1, _>(VERSION, ());
+        let global = display.create_global::<D, ZwlrVirtualPointerManagerV1, _>(
+            VERSION,
+            VirtualPointerGlobalData {
+                filter: Box::new(filter),
+            },
+        );
         Self { _global: global }
     }
 }
@@ -61,9 +74,10 @@ pub struct VirtualPointerData {
     frame: Mutex<Option<AxisFrame>>,
 }
 
-impl<D> GlobalDispatch<ZwlrVirtualPointerManagerV1, (), D> for VirtualPointerManagerState
+impl<D> GlobalDispatch<ZwlrVirtualPointerManagerV1, VirtualPointerGlobalData, D>
+    for VirtualPointerManagerState
 where
-    D: GlobalDispatch<ZwlrVirtualPointerManagerV1, ()>
+    D: GlobalDispatch<ZwlrVirtualPointerManagerV1, VirtualPointerGlobalData>
         + Dispatch<ZwlrVirtualPointerManagerV1, ()>
         + Dispatch<ZwlrVirtualPointerV1, VirtualPointerData>
         + VirtualPointerHandler
@@ -74,10 +88,14 @@ where
         _handle: &DisplayHandle,
         _client: &Client,
         resource: New<ZwlrVirtualPointerManagerV1>,
-        _global_data: &(),
+        _global_data: &VirtualPointerGlobalData,
         data_init: &mut DataInit<'_, D>,
     ) {
         data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, global_data: &VirtualPointerGlobalData) -> bool {
+        (global_data.filter)(&client)
     }
 }
 
@@ -223,7 +241,7 @@ where
 macro_rules! delegate_virtual_pointer {
     ($ty:ty) => {
         smithay::reexports::wayland_server::delegate_global_dispatch!($ty: [
-            wayland_protocols_wlr::virtual_pointer::v1::server::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1: ()
+            wayland_protocols_wlr::virtual_pointer::v1::server::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1: $crate::protocols::virtual_pointer::VirtualPointerGlobalData
         ] => $crate::protocols::virtual_pointer::VirtualPointerManagerState);
         smithay::reexports::wayland_server::delegate_dispatch!($ty: [
             wayland_protocols_wlr::virtual_pointer::v1::server::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1: ()

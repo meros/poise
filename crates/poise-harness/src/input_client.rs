@@ -31,6 +31,10 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
+};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -59,6 +63,9 @@ pub struct InputClientState {
     pub inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub gestures_mgr: Option<ZwpPointerGesturesV1>,
     pub virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
+    pub security_context_mgr: Option<WpSecurityContextManagerV1>,
+    /// Every global interface name the registry advertised to this client.
+    pub advertised: Vec<String>,
 
     pub surface: Option<wl_surface::WlSurface>,
     pub xdg_surface: Option<xdg_surface::XdgSurface>,
@@ -96,6 +103,14 @@ pub struct InputClientState {
     pub im_content_purpose: Option<u32>,
 
     pub inhibitor_active: Option<bool>,
+}
+
+/// Keeps a security-context listener alive (dropping the close fd ends it).
+pub struct SandboxListener {
+    _context: WpSecurityContextV1,
+    _listener: std::os::unix::net::UnixListener,
+    _close_keep: UnixStream,
+    _close_fd: UnixStream,
 }
 
 /// Minimal real Wayland client for input-protocol round-trips.
@@ -352,6 +367,31 @@ impl InputTestClient {
         self.roundtrip();
     }
 
+    /// Create a Flatpak-style `wp_security_context_v1` listener at `socket_path`. Clients that
+    /// connect there are sandboxed. The listener lives until the returned guard is dropped.
+    pub fn create_sandbox_listener(&mut self, socket_path: &Path) -> SandboxListener {
+        let listener = std::os::unix::net::UnixListener::bind(socket_path).expect("bind sandbox");
+        let (close_keep, close_fd) = UnixStream::pair().expect("close fd pair");
+        let qh = self.qh();
+        let ctx = self
+            .state
+            .security_context_mgr
+            .as_ref()
+            .expect("wp_security_context_manager_v1")
+            .create_listener(listener.as_fd(), close_fd.as_fd(), &qh, ());
+        ctx.set_sandbox_engine("org.flatpak".to_string());
+        ctx.set_app_id("org.example.Untrusted".to_string());
+        ctx.set_instance_id("1".to_string());
+        ctx.commit();
+        self.roundtrip();
+        SandboxListener {
+            _context: ctx,
+            _listener: listener,
+            _close_keep: close_keep,
+            _close_fd: close_fd,
+        }
+    }
+
     pub fn roundtrip(&mut self) {
         let _ = self.queue.roundtrip(&mut self.state);
     }
@@ -393,6 +433,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
         else {
             return;
         };
+        state.advertised.push(interface.clone());
         match interface.as_str() {
             "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(5), qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
@@ -415,6 +456,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
             }
             "zwp_pointer_gestures_v1" => {
                 state.gestures_mgr = Some(registry.bind(name, version.min(3), qh, ()));
+            }
+            "wp_security_context_manager_v1" => {
+                state.security_context_mgr = Some(registry.bind(name, 1, qh, ()));
             }
             "zwlr_virtual_pointer_manager_v1" => {
                 state.virtual_pointer_mgr = Some(registry.bind(name, version.min(2), qh, ()));
@@ -682,6 +726,8 @@ delegate_noop!(InputClientState: ignore ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(InputClientState: ignore ZwpPointerGesturesV1);
 delegate_noop!(InputClientState: ignore ZwlrVirtualPointerManagerV1);
 delegate_noop!(InputClientState: ignore ZwlrVirtualPointerV1);
+delegate_noop!(InputClientState: ignore WpSecurityContextManagerV1);
+delegate_noop!(InputClientState: ignore WpSecurityContextV1);
 
 #[cfg(test)]
 mod tests {
@@ -887,6 +933,49 @@ mod tests {
         assert_eq!(focused.name, "2");
         app.wait_until(Duration::from_millis(100), |_| false);
         assert_eq!(app.state.swipe_begins, [2]);
+    }
+
+    #[test]
+    fn sandboxed_clients_cannot_see_input_injection_globals() {
+        const PRIVILEGED: [&str; 3] = [
+            "zwlr_virtual_pointer_manager_v1",
+            "zwp_virtual_keyboard_manager_v1",
+            "zwp_input_method_manager_v2",
+        ];
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+
+        // A host (unsandboxed) client sees every injection global.
+        let mut host = InputTestClient::connect(&comp.wayland_socket);
+        for g in PRIVILEGED {
+            assert!(
+                host.state.advertised.iter().any(|a| a == g),
+                "host client should see {g}"
+            );
+        }
+
+        // A client connecting through a wp_security_context_v1 listener (Flatpak) does not.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sandbox_socket = dir.path().join("wayland-sandbox");
+        let _guard = host.create_sandbox_listener(&sandbox_socket);
+        let mut sandboxed = InputTestClient::connect(&sandbox_socket);
+        assert!(
+            sandboxed
+                .state
+                .advertised
+                .iter()
+                .any(|a| a == "wl_compositor"),
+            "sandboxed client still gets ordinary globals: {:?}",
+            sandboxed.state.advertised
+        );
+        for g in PRIVILEGED {
+            assert!(
+                !sandboxed.state.advertised.iter().any(|a| a == g),
+                "sandboxed client must not see {g}"
+            );
+        }
+        assert!(sandboxed.state.virtual_pointer_mgr.is_none());
+        assert!(sandboxed.state.input_method_mgr.is_none());
+        sandboxed.roundtrip();
     }
 
     #[test]
