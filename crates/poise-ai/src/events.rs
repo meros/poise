@@ -25,10 +25,11 @@ pub enum EventTopic {
     Annotation,
     Layer,
     Mode,
+    Input,
 }
 
 impl EventTopic {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Window,
         Self::Workspace,
         Self::Focus,
@@ -36,6 +37,7 @@ impl EventTopic {
         Self::Annotation,
         Self::Layer,
         Self::Mode,
+        Self::Input,
     ];
 
     #[must_use]
@@ -48,6 +50,7 @@ impl EventTopic {
             Self::Annotation => "annotation",
             Self::Layer => "layer",
             Self::Mode => "mode",
+            Self::Input => "input",
         }
     }
 
@@ -61,6 +64,7 @@ impl EventTopic {
             "annotation" | "annotations" => Some(Self::Annotation),
             "layer" | "layers" => Some(Self::Layer),
             "mode" | "modes" => Some(Self::Mode),
+            "input" | "inputs" => Some(Self::Input),
             _ => None,
         }
     }
@@ -79,7 +83,7 @@ impl EventTopic {
             }
             let Some(topic) = Self::parse(trimmed) else {
                 return Err(format!(
-                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, all)"
+                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, all)"
                 ));
             };
             out.insert(topic);
@@ -98,7 +102,7 @@ pub struct AiEvent {
     /// Dot-separated event kind (e.g. `"window.opened"`, `"window.updated"`, `"window.closed"`,
     /// `"window.moved"`, `"focus.changed"`, `"workspace.changed"`, `"workspace.created"`,
     /// `"workspace.destroyed"`, `"layout.changed"`, `"annotation.updated"`, `"layer.opened"`,
-    /// `"layer.closed"`, `"layer.updated"`, `"mode.changed"`).
+    /// `"layer.closed"`, `"layer.updated"`, `"mode.changed"`, `"input.injected"`).
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
@@ -647,7 +651,8 @@ mod tests {
     #[test]
     fn topic_parsing_supports_all_and_rejects_unknown() {
         let all = EventTopic::parse_list(&[]).unwrap();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
+        assert!(all.contains(&EventTopic::Input));
 
         let subset = EventTopic::parse_list(&["window".into(), "annotation".into()]).unwrap();
         assert!(subset.contains(&EventTopic::Window));

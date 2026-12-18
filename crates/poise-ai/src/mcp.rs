@@ -92,6 +92,7 @@ impl McpBridge for SocketMcpBridge {
                     "annotation",
                     "layer",
                     "mode",
+                    "input",
                 ])
                 .map_err(|e| e.to_string())?;
             self.subscribed_stream = true;
@@ -290,6 +291,10 @@ impl<B: McpBridge> McpServer<B> {
             "poise_list_sessions" => "ai.list_sessions",
             "poise_get_audit_log" => "ai.audit_log",
             "poise_solve_layout" => "ai.solve_layout",
+            "poise_send_key" => "ai.send_key",
+            "poise_type_text" => "ai.type_text",
+            "poise_click_window" => "ai.click_window",
+            "poise_scroll_window" => "ai.scroll_window",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -728,7 +733,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "agent_id": { "type": "string", "description": "Logical agent identifier (e.g. 'agent-alpha')" },
                     "capabilities": {
                         "type": "object",
-                        "description": "Optional AgentCapabilities mask (defaults to full capabilities within allowed_workspaces)"
+                        "description": "Optional AgentCapabilities mask (defaults to scoped capabilities with inject_input=false)"
+                    },
+                    "inject_input": {
+                        "type": "boolean",
+                        "description": "Explicit opt-in granting virtual input injection (default false)"
                     },
                     "allowed_workspaces": {
                         "type": "array",
@@ -795,6 +804,78 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "dry_run": { "type": "boolean", "description": "Compute solved layout and LayoutDiff without mutating live WM state" },
                     "preview": { "type": "boolean", "description": "Enter non-destructive Ghost Layout Preview Mode with the solved layout" },
                     "label": { "type": "string", "description": "Optional label for the undo checkpoint or preview banner" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_send_key",
+            "description": "Inject a targeted synthetic Wayland keyboard event directly into a window without stealing human focus or switching workspaces (requires inject_input capability and workspace scope).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id", "key"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Target Poise WindowId" },
+                    "key": { "type": "string", "description": "Key name (e.g. 'a', 'Return', 'Escape', 'Tab', 'F5', 'Up', 'space')" },
+                    "modifiers": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["ctrl", "shift", "alt", "super"] },
+                        "description": "Optional modifier keys active during the key event"
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["tap", "press", "release"],
+                        "description": "Key action (default 'tap')"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_type_text",
+            "description": "Type deterministic printable ASCII text directly into a target window without stealing human focus (requires inject_input capability and workspace scope).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id", "text"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Target Poise WindowId" },
+                    "text": { "type": "string", "description": "Printable ASCII text (including spaces, tabs, and newlines) to type" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_click_window",
+            "description": "Deliver a targeted synthetic Wayland pointer move/press/release/click/double_click at window-local coordinates without moving the human cursor or stealing focus (requires inject_input capability and workspace scope).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id", "x", "y"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Target Poise WindowId" },
+                    "x": { "type": "number", "description": "Window-local X coordinate" },
+                    "y": { "type": "number", "description": "Window-local Y coordinate" },
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "description": "Pointer button (default 'left')"
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "double_click", "press", "release", "move"],
+                        "description": "Pointer action (default 'click')"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_scroll_window",
+            "description": "Deliver targeted synthetic Wayland pointer scroll axis events at window-local coordinates without moving the human cursor or stealing focus (requires inject_input capability and workspace scope).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["window_id", "x", "y", "dy"],
+                "properties": {
+                    "window_id": { "type": "integer", "description": "Target Poise WindowId" },
+                    "x": { "type": "number", "description": "Window-local X coordinate" },
+                    "y": { "type": "number", "description": "Window-local Y coordinate" },
+                    "dx": { "type": "number", "description": "Optional horizontal scroll delta (default 0.0)" },
+                    "dy": { "type": "number", "description": "Vertical scroll delta" }
                 }
             }
         }),
@@ -902,7 +983,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            24
+            28
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
@@ -995,6 +1076,10 @@ mod tests {
             "poise_create_agent_workspace",
             "poise_destroy_agent_workspace",
             "poise_peek_workspace",
+            "poise_send_key",
+            "poise_type_text",
+            "poise_click_window",
+            "poise_scroll_window",
         ] {
             assert!(
                 tool_names.contains(&required),

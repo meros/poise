@@ -169,6 +169,8 @@ pub enum ProvenanceKind {
     Capture,
     /// An AI agent arranged, moved, resized, or modified this window via a transaction.
     Arrange,
+    /// An AI agent injected capability-scoped virtual pointer or keyboard input into this window.
+    Input,
 }
 
 impl ProvenanceKind {
@@ -177,6 +179,7 @@ impl ProvenanceKind {
         match self {
             Self::Capture => "capture",
             Self::Arrange => "arrange",
+            Self::Input => "input",
         }
     }
 
@@ -185,6 +188,7 @@ impl ProvenanceKind {
         match self {
             Self::Capture => Oklch::new(0.89, 0.16, 200.0, 1.0),
             Self::Arrange => Oklch::new(0.86, 0.17, 155.0, 1.0),
+            Self::Input => Oklch::new(0.87, 0.19, 300.0, 1.0),
         }
     }
 }

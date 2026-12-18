@@ -11,8 +11,8 @@ use poise_ai::{
     EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
     PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, RuntimeDesktopInfo,
     SemanticDesktopSnapshot, SemanticLayerSurface, SessionIdentity, SessionRpcOutcome,
-    TransactionResult, WaitResult, WindowCaptureResult, base64, build_semantic_snapshot,
-    dispatch_session_rpc_with_identity_line,
+    TransactionResult, VirtualInputCommand, VirtualInputResult, WaitResult, WindowCaptureResult,
+    base64, build_semantic_snapshot, dispatch_session_rpc_with_identity_line,
 };
 use poise_input::AgentPeekStyle;
 use poise_scene::ProvenanceKind;
@@ -738,6 +738,14 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             label,
         }
+    }
+
+    fn inject_virtual_input(
+        &mut self,
+        window_id: WindowId,
+        command: VirtualInputCommand,
+    ) -> Result<VirtualInputResult, AiBackendError> {
+        crate::virtual_input::inject_virtual_input(self.state, window_id, command)
     }
 }
 

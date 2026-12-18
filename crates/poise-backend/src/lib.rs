@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod nested;
 pub mod protocols;
 pub mod state;
+pub mod virtual_input;
 
 pub use ai_ipc::{AiIpcServer, default_ai_socket_for_ipc};
 pub use drm::{DrmConfig, run_drm};

@@ -1285,6 +1285,55 @@ impl PoiseState {
         });
     }
 
+    /// Emit a window-scoped structured [`AiEvent`] enriched with window metadata and workspace name
+    /// so `AiIpcServer::broadcast_events` enforces workspace sandbox scoping.
+    pub fn push_window_ai_event(
+        &mut self,
+        topic: EventTopic,
+        kind: impl Into<String>,
+        window: WindowId,
+        payload: serde_json::Value,
+    ) {
+        let seq = self.next_ai_event_seq;
+        self.next_ai_event_seq += 1;
+        let timestamp_ms = self.now_ms();
+        let (app_id, title, workspace, annotation_status) = self
+            .wm
+            .window_to_node
+            .get(&window)
+            .and_then(|nid| self.wm.containers.get(nid))
+            .map(|container| {
+                let ws_name = self
+                    .wm
+                    .workspaces
+                    .get(&container.workspace)
+                    .map(|w| w.name.clone());
+                match container.as_leaf() {
+                    Some(meta) => (
+                        Some(meta.app_id.clone()),
+                        Some(meta.title.clone()),
+                        ws_name,
+                        meta.annotation.status.clone(),
+                    ),
+                    None => (None, None, ws_name, None),
+                }
+            })
+            .unwrap_or((None, None, None, None));
+
+        self.queued_ai_events.push(AiEvent {
+            seq,
+            timestamp_ms,
+            topic,
+            kind: kind.into(),
+            window_id: Some(window.raw()),
+            app_id,
+            title,
+            workspace,
+            annotation_status,
+            payload,
+        });
+    }
+
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
         let now_ms = self.now_ms();

@@ -11,6 +11,7 @@ pub enum Capability {
     ArrangeWindows,
     Spawn,
     Annotate,
+    InjectInput,
 }
 
 impl Capability {
@@ -22,6 +23,7 @@ impl Capability {
             Self::ArrangeWindows => "arrange_windows",
             Self::Spawn => "spawn",
             Self::Annotate => "annotate",
+            Self::InjectInput => "inject_input",
         }
     }
 }
@@ -39,8 +41,18 @@ pub struct AgentCapabilities {
     pub spawn: bool,
     #[serde(default)]
     pub annotate: bool,
-    /// Optional workspace sandbox restriction: when `Some(list)`, mutating RPCs may only target
-    /// workspaces listed here (and windows living inside them). `None` allows all workspaces.
+    /// Explicit opt-in gate for window-targeted virtual keyboard/pointer input injection
+    /// (`ai.send_key`, `ai.type_text`, `ai.click_window`, `ai.scroll_window`).
+    ///
+    /// Defaults to `false` when deserialized or when minting scoped tokens via `ai.mint_token`
+    /// (`AgentCapabilities::scoped_default()`). Local admin Unix socket peers (`poisectl` /
+    /// local operator sessions using `AgentCapabilities::full()`) retain local admin opt-in
+    /// access and may still attenuate `inject_input: false` via `poise.hello`.
+    #[serde(default)]
+    pub inject_input: bool,
+    /// Optional workspace sandbox restriction: when `Some(list)`, mutating and input RPCs may
+    /// only target workspaces listed here (and windows living inside them). `None` allows all
+    /// workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_workspaces: Option<Vec<String>>,
 }
@@ -52,7 +64,8 @@ impl Default for AgentCapabilities {
 }
 
 impl AgentCapabilities {
-    /// Full local-session capabilities (default for authenticated local Unix socket peers).
+    /// Full local-session capabilities for unrestricted local admin Unix socket peers
+    /// (includes local-admin opt-in for `inject_input`).
     #[must_use]
     pub const fn full() -> Self {
         Self {
@@ -61,11 +74,28 @@ impl AgentCapabilities {
             arrange_windows: true,
             spawn: true,
             annotate: true,
+            inject_input: true,
             allowed_workspaces: None,
         }
     }
 
-    /// Read-only inspection + visual capture without layout mutation or command spawning.
+    /// Default capability mask for newly minted scoped agent tokens (`inject_input` is `false`
+    /// by default and must be explicitly opted into via `ai.mint_token` or
+    /// `poisectl ai token mint --inject-input`).
+    #[must_use]
+    pub const fn scoped_default() -> Self {
+        Self {
+            read_tree: true,
+            capture_window: true,
+            arrange_windows: true,
+            spawn: true,
+            annotate: true,
+            inject_input: false,
+            allowed_workspaces: None,
+        }
+    }
+
+    /// Read-only inspection + visual capture without layout mutation, command spawning, or input injection.
     #[must_use]
     pub const fn read_only() -> Self {
         Self {
@@ -74,6 +104,7 @@ impl AgentCapabilities {
             arrange_windows: false,
             spawn: false,
             annotate: false,
+            inject_input: false,
             allowed_workspaces: None,
         }
     }
@@ -87,11 +118,19 @@ impl AgentCapabilities {
             arrange_windows: false,
             spawn: false,
             annotate: false,
+            inject_input: false,
             allowed_workspaces: None,
         }
     }
 
-    /// Restrict mutating operations to the given workspace names.
+    /// Explicitly enable or disable virtual input injection capability.
+    #[must_use]
+    pub const fn with_inject_input(mut self, enabled: bool) -> Self {
+        self.inject_input = enabled;
+        self
+    }
+
+    /// Restrict mutating and input operations to the given workspace names.
     #[must_use]
     pub fn with_allowed_workspaces(mut self, workspaces: Vec<String>) -> Self {
         self.allowed_workspaces = Some(workspaces);
@@ -106,6 +145,7 @@ impl AgentCapabilities {
             Capability::ArrangeWindows => self.arrange_windows,
             Capability::Spawn => self.spawn,
             Capability::Annotate => self.annotate,
+            Capability::InjectInput => self.inject_input,
         }
     }
 
@@ -152,6 +192,7 @@ impl AgentCapabilities {
             arrange_windows: self.arrange_windows && requested.arrange_windows,
             spawn: self.spawn && requested.spawn,
             annotate: self.annotate && requested.annotate,
+            inject_input: self.inject_input && requested.inject_input,
             allowed_workspaces,
         }
     }
@@ -183,6 +224,27 @@ mod tests {
         assert!(attempted.require(Capability::ArrangeWindows).is_err());
         assert!(attempted.require(Capability::Spawn).is_err());
         assert!(attempted.require(Capability::Annotate).is_err());
+        assert!(attempted.require(Capability::InjectInput).is_err());
+    }
+
+    #[test]
+    fn scoped_default_disables_inject_input_unless_explicitly_opted_in() {
+        let scoped = AgentCapabilities::scoped_default();
+        assert!(!scoped.inject_input);
+        assert!(scoped.require(Capability::InjectInput).is_err());
+
+        // Attempting to escalate scoped_default via attenuate(full) cannot enable inject_input.
+        let attempted = scoped.attenuate(AgentCapabilities::full());
+        assert!(!attempted.inject_input);
+
+        let opted_in = scoped.with_inject_input(true);
+        assert!(opted_in.inject_input);
+        assert!(opted_in.require(Capability::InjectInput).is_ok());
+
+        // Deserializing partial capabilities JSON leaves inject_input false by default.
+        let parsed: AgentCapabilities =
+            serde_json::from_str(r#"{"read_tree":true,"arrange_windows":true}"#).unwrap();
+        assert!(!parsed.inject_input);
     }
 
     #[test]

@@ -32,6 +32,11 @@ use crate::session::{
 use crate::snapshot::{
     HistorySummary, SemanticDesktopSnapshot, SemanticWindow, build_history_summary,
 };
+use crate::virtual_input::{
+    ClickWindowParams, KeyAction, KeyStroke, PointerAction, ScrollWindowParams, SendKeyParams,
+    TypeTextParams, VirtualInputCommand, VirtualInputResult, VirtualModifiers,
+    VirtualPointerButton, encode_text_to_keystrokes, parse_key_name,
+};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
@@ -375,6 +380,12 @@ pub trait AiControlBackend {
     fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError>;
 
     fn cancel_preview(&mut self) -> PreviewCancelResult;
+
+    fn inject_virtual_input(
+        &mut self,
+        window_id: WindowId,
+        command: VirtualInputCommand,
+    ) -> Result<VirtualInputResult, AiBackendError>;
 }
 
 #[derive(Debug, Deserialize)]
@@ -525,6 +536,8 @@ struct MintTokenParams {
     allowed_workspaces: Option<Vec<String>>,
     #[serde(default)]
     ttl_ms: Option<u64>,
+    #[serde(default)]
+    inject_input: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1139,7 +1152,12 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             }
             let params: MintTokenParams = parse_params(id, &req.params)?;
             let now_ms = backend.now_ms();
-            let base_caps = params.capabilities.unwrap_or_else(AgentCapabilities::full);
+            let mut base_caps = params
+                .capabilities
+                .unwrap_or_else(AgentCapabilities::scoped_default);
+            if let Some(inject_input) = params.inject_input {
+                base_caps.inject_input = inject_input;
+            }
             let minted = backend
                 .session_registry_mut()
                 .mint_token(
@@ -2017,6 +2035,157 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 }))
             }
         }
+        "ai.send_key" | "poise.send_key" => {
+            require_cap(id, caps, Capability::InjectInput)?;
+            let params: SendKeyParams = parse_params(id, &req.params)?;
+            let evdev_code = parse_key_name(&params.key).map_err(|msg| {
+                Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+            })?;
+            let modifiers = VirtualModifiers::from_names(&params.modifiers).map_err(|msg| {
+                Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+            })?;
+            let win = WindowId(params.window_id);
+            if !backend.wm().window_to_node.contains_key(&win) {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("window {} not found", params.window_id),
+                )));
+            }
+            require_window_in_scope(id, caps, backend.wm(), win)?;
+            let res = backend
+                .inject_virtual_input(
+                    win,
+                    VirtualInputCommand::SendKey {
+                        key: params.key,
+                        stroke: KeyStroke {
+                            evdev_code,
+                            modifiers,
+                            action: params.action,
+                        },
+                    },
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.type_text" | "poise.type_text" => {
+            require_cap(id, caps, Capability::InjectInput)?;
+            let params: TypeTextParams = parse_params(id, &req.params)?;
+            let strokes = encode_text_to_keystrokes(&params.text).map_err(|msg| {
+                Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+            })?;
+            let win = WindowId(params.window_id);
+            if !backend.wm().window_to_node.contains_key(&win) {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("window {} not found", params.window_id),
+                )));
+            }
+            require_window_in_scope(id, caps, backend.wm(), win)?;
+            let res = backend
+                .inject_virtual_input(
+                    win,
+                    VirtualInputCommand::TypeText {
+                        text: params.text,
+                        strokes,
+                    },
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.click_window" | "poise.click_window" => {
+            require_cap(id, caps, Capability::InjectInput)?;
+            let params: ClickWindowParams = parse_params(id, &req.params)?;
+            if !params.x.is_finite() || !params.y.is_finite() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    "click coordinates x and y must be finite numbers",
+                )));
+            }
+            let win = WindowId(params.window_id);
+            if !backend.wm().window_to_node.contains_key(&win) {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("window {} not found", params.window_id),
+                )));
+            }
+            require_window_in_scope(id, caps, backend.wm(), win)?;
+            let res = backend
+                .inject_virtual_input(
+                    win,
+                    VirtualInputCommand::ClickWindow {
+                        x: params.x,
+                        y: params.y,
+                        button: params.button,
+                        action: params.action,
+                    },
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
+        "ai.scroll_window" | "poise.scroll_window" => {
+            require_cap(id, caps, Capability::InjectInput)?;
+            let params: ScrollWindowParams = parse_params(id, &req.params)?;
+            if !params.x.is_finite()
+                || !params.y.is_finite()
+                || !params.dx.is_finite()
+                || !params.dy.is_finite()
+            {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    "scroll coordinates and deltas must be finite numbers",
+                )));
+            }
+            let win = WindowId(params.window_id);
+            if !backend.wm().window_to_node.contains_key(&win) {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("window {} not found", params.window_id),
+                )));
+            }
+            require_window_in_scope(id, caps, backend.wm(), win)?;
+            let res = backend
+                .inject_virtual_input(
+                    win,
+                    VirtualInputCommand::ScrollWindow {
+                        x: params.x,
+                        y: params.y,
+                        dx: params.dx,
+                        dy: params.dy,
+                    },
+                )
+                .map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        e.rpc_code(),
+                        e.to_string(),
+                    ))
+                })?;
+            Ok(json!(res))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -2477,6 +2646,83 @@ impl AiClient {
         let val = self.call_raw("ai.solve_layout", serde_json::to_value(params)?)?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn send_key(
+        &mut self,
+        window_id: u64,
+        key: &str,
+        modifiers: &[&str],
+        action: KeyAction,
+    ) -> Result<VirtualInputResult, AiClientError> {
+        let mods: Vec<&str> = modifiers.to_vec();
+        let val = self.call_raw(
+            "ai.send_key",
+            json!({
+                "window_id": window_id,
+                "key": key,
+                "modifiers": mods,
+                "action": action,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn type_text(
+        &mut self,
+        window_id: u64,
+        text: &str,
+    ) -> Result<VirtualInputResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.type_text",
+            json!({
+                "window_id": window_id,
+                "text": text,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn click_window(
+        &mut self,
+        window_id: u64,
+        x: f64,
+        y: f64,
+        button: VirtualPointerButton,
+        action: PointerAction,
+    ) -> Result<VirtualInputResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.click_window",
+            json!({
+                "window_id": window_id,
+                "x": x,
+                "y": y,
+                "button": button,
+                "action": action,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn scroll_window(
+        &mut self,
+        window_id: u64,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Result<VirtualInputResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.scroll_window",
+            json!({
+                "window_id": window_id,
+                "x": x,
+                "y": y,
+                "dx": dx,
+                "dy": dy,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -2496,6 +2742,7 @@ mod tests {
         peek_workspace: Option<String>,
         peek_style: Option<String>,
         preview: Option<(String, Vec<WmCommand>, LayoutDiff)>,
+        injected_inputs: Vec<(WindowId, VirtualInputCommand)>,
     }
 
     impl MockBackend {
@@ -2514,6 +2761,7 @@ mod tests {
                 peek_workspace: None,
                 peek_style: None,
                 preview: None,
+                injected_inputs: Vec::new(),
             }
         }
     }
@@ -2775,6 +3023,30 @@ mod tests {
                 },
                 label: cancelled.map(|(l, _, _)| l),
             }
+        }
+
+        fn inject_virtual_input(
+            &mut self,
+            window_id: WindowId,
+            command: VirtualInputCommand,
+        ) -> Result<VirtualInputResult, AiBackendError> {
+            let ws = window_workspace_name(&self.wm, window_id);
+            let method = command.method_name().to_string();
+            let delivered_events = match &command {
+                VirtualInputCommand::SendKey { .. } => 1,
+                VirtualInputCommand::TypeText { strokes, .. } => strokes.len(),
+                VirtualInputCommand::ClickWindow { .. } => 1,
+                VirtualInputCommand::ScrollWindow { .. } => 1,
+            };
+            self.injected_inputs.push((window_id, command));
+            Ok(VirtualInputResult {
+                window_id: window_id.raw(),
+                workspace: ws,
+                method,
+                delivered_events,
+                target_resources: 1,
+                focus_stolen: false,
+            })
         }
     }
 
@@ -3229,5 +3501,160 @@ mod tests {
             "expected post-revoke denied get_desktop in audit log: {:?}",
             audit.entries
         );
+    }
+
+    #[test]
+    fn virtual_input_enforces_capability_workspace_scope_and_audit_log() {
+        let mut backend = MockBackend::new();
+        let mut admin = backend.sessions.register_session(backend.clock_ms);
+
+        let (runner_ws, _) = backend
+            .wm
+            .create_agent_workspace("agent:runner", "runner", Size::new(1024.0, 768.0))
+            .unwrap();
+        let (agent_win, _) = backend
+            .wm
+            .open_window_on_workspace(runner_ws, "runner-app", "agent.app")
+            .unwrap();
+
+        // 1. Default minted token has inject_input = false!
+        let default_mint = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.mint_token","params":{"agent_id":"no-input","allowed_workspaces":["agent:runner"]}}"#,
+            &mut admin,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let tok_no_input: MintedTokenResult =
+            serde_json::from_value(default_mint.result.unwrap()).unwrap();
+        assert!(!tok_no_input.capabilities.inject_input);
+
+        // 2. Explicit opt-in token has inject_input = true scoped to agent:runner.
+        let opt_in_mint = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ai.mint_token","params":{"agent_id":"runner","allowed_workspaces":["agent:runner"],"inject_input":true}}"#,
+            &mut admin,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let tok_runner: MintedTokenResult =
+            serde_json::from_value(opt_in_mint.result.unwrap()).unwrap();
+        assert!(tok_runner.capabilities.inject_input);
+
+        // Authenticate both sessions.
+        let mut s_no_input = backend.sessions.register_session(backend.clock_ms);
+        let _ = dispatch_session_rpc_with_identity_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"ai.authenticate","params":{{"token":"{}"}}}}"#,
+                tok_no_input.token
+            ),
+            &mut s_no_input,
+            &mut backend,
+        );
+        let mut s_runner = backend.sessions.register_session(backend.clock_ms);
+        let _ = dispatch_session_rpc_with_identity_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"ai.authenticate","params":{{"token":"{}"}}}}"#,
+                tok_runner.token
+            ),
+            &mut s_runner,
+            &mut backend,
+        );
+
+        // Token without inject_input is DENIED even on its own workspace.
+        let denied_cap = match dispatch_session_rpc_with_identity_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"ai.click_window","params":{{"window_id":{},"x":10.0,"y":20.0}}}}"#,
+                agent_win.raw()
+            ),
+            &mut s_no_input,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert_eq!(denied_cap.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // Token with inject_input targeting human window 1 (workspace "1") is DENIED.
+        let denied_scope = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":6,"method":"ai.click_window","params":{"window_id":1,"x":5.0,"y":5.0}}"#,
+            &mut s_runner,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert_eq!(denied_scope.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // Token with inject_input targeting agent_win on agent:runner SUCCEEDS for all 4 RPCs.
+        for (req_id, line) in [
+            (
+                7,
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":7,"method":"ai.click_window","params":{{"window_id":{},"x":42.5,"y":18.0,"button":"right","action":"click"}}}}"#,
+                    agent_win.raw()
+                ),
+            ),
+            (
+                8,
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":8,"method":"ai.scroll_window","params":{{"window_id":{},"x":42.5,"y":18.0,"dx":0.0,"dy":-15.0}}}}"#,
+                    agent_win.raw()
+                ),
+            ),
+            (
+                9,
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":9,"method":"ai.send_key","params":{{"window_id":{},"key":"Return","modifiers":["ctrl"],"action":"tap"}}}}"#,
+                    agent_win.raw()
+                ),
+            ),
+            (
+                10,
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":10,"method":"ai.type_text","params":{{"window_id":{},"text":"Ok!"}}}}"#,
+                    agent_win.raw()
+                ),
+            ),
+        ] {
+            let resp =
+                match dispatch_session_rpc_with_identity_line(&line, &mut s_runner, &mut backend) {
+                    SessionRpcOutcome::Reply(r) => r,
+                    other => panic!("expected reply for id {req_id}, got {other:?}"),
+                };
+            assert!(
+                resp.error.is_none(),
+                "req {req_id} failed: {:?}",
+                resp.error
+            );
+            let res: VirtualInputResult = serde_json::from_value(resp.result.unwrap()).unwrap();
+            assert_eq!(res.window_id, agent_win.raw());
+            assert_eq!(res.workspace.as_deref(), Some("agent:runner"));
+            assert!(!res.focus_stolen);
+        }
+        assert_eq!(backend.injected_inputs.len(), 4);
+
+        // Audit journal recorded both Denied and Allowed entries with window_id + workspace + method.
+        let denied = backend.audit.query(
+            &AuditQueryParams {
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQueryParams::default()
+            },
+            None,
+        );
+        assert!(denied.entries.iter().any(|e| {
+            e.agent_id == "no-input"
+                && e.method == "ai.click_window"
+                && e.workspace.as_deref() == Some("agent:runner")
+                && e.windows == vec![agent_win.raw()]
+        }));
+        assert!(denied.entries.iter().any(|e| {
+            e.agent_id == "runner"
+                && e.method == "ai.click_window"
+                && e.workspace.as_deref() == Some("1")
+                && e.windows == vec![1]
+        }));
     }
 }

@@ -73,8 +73,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - JSON-RPC 2.0 `ai.preview_layout` (`commands` / `recipe` / `arrange_workspace`), `ai.commit_preview`, `ai.cancel_preview` with live `mode.changed` notifications, 3 new MCP tools (`poise_preview_layout`, `poise_commit_preview`, `poise_cancel_preview` — 19 tools total), and `poisectl ai {preview, commit-preview, cancel-preview}`.
   - Hermetic Mesa `llvmpipe` golden-frame visual regression tests (`agent_halos_and_badges.png`, `ghost_layout_preview_mode.png`) + Tier 3 E2E integration tests.
 
-### `v0.3` M4 — Multi-Agent Spatial Sandboxes, Scoped Capability Tokens, Audit Journal & Constraint Spatial Solver (`feat/v0.3-ai-native-m4`)
-- **Status:** Completed (`feat/v0.3-ai-native-m4` — completes the full `v0.3` AI-Native Compositor cycle)
+### `v0.3` M4 — Multi-Agent Spatial Sandboxes, Scoped Capability Tokens, Audit Journal & Constraint Spatial Solver (`main` `8f98541`)
+- **Status:** Shipped (completes the full `v0.3` AI-Native Compositor cycle)
 - **Scope:**
   - Multi-agent scoped capability tokens and live session registry (`AgentSessionRegistry` + `ScopedAgentToken` in `poise-ai/src/session.rs`): `ai.mint_token`, `ai.authenticate`, `ai.list_sessions`, and immediate live `ai.revoke_token`, preserving backward-compatible local admin connections while strictly enforcing `AgentCapabilities` and `allowed_workspaces` across mutations, `capture_window`, workspace reads, and event streams.
   - Bounded ring-buffer `AuditJournal` (`poise-ai/src/audit.rs`) recording every `POISE_AI_SOCK` control-plane RPC (`seq`, `timestamp_ms`, `agent_id`, `token_id`, `method`, `workspace`, `windows`, `outcome: allowed | denied | dry_run | failed`, `detail`) exposed via `ai.audit_log`, `poisectl ai audit`, MCP tool `poise_get_audit_log`, and MCP resource `poise://desktop/audit`.
@@ -84,9 +84,19 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
-## Next Cycle: `v0.4` — Daily-Driver Dogfood Integration, Virtual Input & Vulkan/HDR
+## Active Cycle: `v0.4` — Virtual Input Injection, Daily-Driver Dogfood Integration & Vulkan/HDR
 
-### `v0.4` M1 — Daily-Driver Dogfood Consolidation
+### `v0.4` M1 — Capability-Scoped Direct Virtual Input Injection & Zero-Focus-Steal Agent Automation (`feat/v0.4-ai-virtual-input`)
+- **Status:** Completed (`feat/v0.4-ai-virtual-input`)
+- **Scope:**
+  - Explicit opt-in `AgentCapabilities::inject_input` capability gate (defaulting to `false` on minted scoped tokens via `AgentCapabilities::scoped_default()`, opt-in via `ai.mint_token` / `poisectl ai token mint --inject-input`, while preserving local-admin opt-in semantics).
+  - Pure-Rust typed virtual input definitions, Linux evdev keycode mapping, US-layout ASCII/printable text keystroke encoding, and pointer button/action parsing in `poise-ai/src/virtual_input.rs` (`ai.send_key`, `ai.type_text`, `ai.click_window`, `ai.scroll_window`).
+  - Zero-focus-steal, window-targeted synthetic Wayland input delivery (`poise-backend/src/virtual_input.rs`) emitting valid `wl_pointer` (`enter` → `motion` → `button`/`axis` → `frame` → `leave`) and `wl_keyboard` (`enter` → `modifiers` → `key` → `leave`) wire events directly to the target window's Wayland client — working seamlessly on offscreen `WorkspaceKind::Agent` sandboxes without moving the human cursor, switching workspaces, or modifying `Seat` focus.
+  - Real-time human transparency via deterministic `ProvenanceKind::Input` `ProvenancePulse` on the target window, structured `EventTopic::Input` (`input.injected`) `AiEvent` notifications, and full `AuditJournal` recording of every allowed and denied injection call.
+  - 4 new MCP tools (`poise_send_key`, `poise_type_text`, `poise_click_window`, `poise_scroll_window` — 28 tools total) + `poisectl ai {key, type, click, scroll}` CLI subcommands.
+  - Tier 3 E2E isolation & delivery verification (`tier3_v04_m1_scoped_virtual_input_without_stealing_human_focus`) driving real `wl_seat` / `wl_pointer` / `wl_keyboard` Wayland clients to assert exact event delivery on offscreen Agent workspaces, zero synthetic events or focus theft on the Human workspace, capability & cross-sandbox denials in `ai.audit_log`, and end-to-end MCP tool round-trips.
+
+### `v0.4` M2 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
   - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
@@ -96,12 +106,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Input & IME (`feat/dogfood-input`):** keyboard layouts, touchpad gestures, pointer acceleration, `text-input-v3` / `input-method-v2` IME support.
     - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
     - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
-
-### `v0.4` M2 — Direct Virtual Input Injection & Multimodal Agent Interaction
-- **Status:** Planned
-- **Scope:**
-  - Capability-gated virtual pointer/keyboard injection scoped strictly to an agent's own sandboxed offscreen Agent Workspace (`wlr-virtual-pointer` / `virtual-keyboard` / synthetic Seat routing without ever injecting into human workspaces).
-  - Accessibility & semantic UI tree correlation alongside per-window visual capture.
 
 ### `v0.4` M3 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
@@ -118,5 +122,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 | `v0.3` M1 AI-Native Control Plane | `main` (`9f5e4fa`) | Shipped |
 | `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `main` (`3634ce7`) | Shipped |
 | `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `main` (`d00b956`) | Shipped |
-| `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `feat/v0.3-ai-native-m4` | Completed (landing into `main`) |
-| `v0.4` M1 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `main` (`8f98541`) | Shipped |
+| `v0.4` M1 Capability-Scoped Direct Virtual Input Injection | `feat/v0.4-ai-virtual-input` | Completed (landing into `main`) |
+| `v0.4` M2 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

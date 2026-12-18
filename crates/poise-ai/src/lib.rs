@@ -12,6 +12,7 @@ pub mod protocol;
 pub mod recipe;
 pub mod session;
 pub mod snapshot;
+pub mod virtual_input;
 
 pub use audit::{
     AuditEntry, AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams,
@@ -55,4 +56,10 @@ pub use snapshot::{
     HistorySummary, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
     SemanticOutput, SemanticWindow, SemanticWorkspace, build_history_summary,
     build_semantic_snapshot,
+};
+pub use virtual_input::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, ClickWindowParams, KeyAction, KeyStroke, PointerAction,
+    ScrollWindowParams, SendKeyParams, TypeTextParams, VirtualInputCommand, VirtualInputResult,
+    VirtualModifiers, VirtualPointerButton, XKB_MOD_ALT, XKB_MOD_CTRL, XKB_MOD_SHIFT,
+    XKB_MOD_SUPER, char_to_keystroke, encode_text_to_keystrokes, parse_key_name,
 };

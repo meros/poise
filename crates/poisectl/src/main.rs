@@ -2,9 +2,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use poise_ai::{
-    AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, PaneConstraint, PaneRole,
-    PinnedEdge, SocketMcpBridge, SolveLayoutParams, WaitForWindowParams, WindowId, base64,
-    run_mcp_stdio,
+    AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, KeyAction, PaneConstraint,
+    PaneRole, PinnedEdge, PointerAction, SocketMcpBridge, SolveLayoutParams, VirtualPointerButton,
+    WaitForWindowParams, WindowId, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 
@@ -18,7 +18,7 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai undo\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai redo\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai recipe <name> [--workspace <ws>] [--target-window <id>] [--dry-run]\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai watch [--topics <window,workspace,focus,layout,annotation,layer,mode>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai watch [--topics <window,workspace,focus,layout,annotation,layer,mode,input>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai wait-window [--app-id <id>] [--title-contains <str>] [--workspace <ws>] [--annotation-status <st>] [--timeout-ms <ms>] [--include-existing]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai workspace destroy <name>\n  \
@@ -26,11 +26,15 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai commit-preview\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai cancel-preview\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--ttl-ms <ms>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--ttl-ms <ms>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token revoke <token_id>\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token list\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai audit [--agent <id>] [--outcome <allowed|denied|dry_run|failed>] [--since-seq <n>] [--limit <n>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai solve [--workspace <ws>] [--constraints <json> | --pane <id:role[:weight[:edge[:min_w:min_h:aspect]]]> ...] [--gap <px>] [--dry-run] [--preview] [--label <label>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai key <window_id> <key> [--modifiers <ctrl,shift,alt,super>] [--action <tap|press|release>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai type <window_id> <text...>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai click <window_id> <x> <y> [--button <left|right|middle>] [--action <click|double_click|press|release|move>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai scroll <window_id> <x> <y> <dy> [--dx <dx>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
@@ -133,6 +137,7 @@ fn parse_capabilities_csv(raw: &str) -> Result<AgentCapabilities, String> {
             "arrange_windows" | "arrange" => caps.arrange_windows = true,
             "spawn" => caps.spawn = true,
             "annotate" => caps.annotate = true,
+            "inject_input" | "inject-input" | "input" => caps.inject_input = true,
             other => return Err(format!("unknown capability `{other}`")),
         }
     }
@@ -670,6 +675,7 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     let mut agent_id: Option<String> = None;
                     let mut allowed_workspaces: Option<Vec<String>> = None;
                     let mut caps: Option<AgentCapabilities> = None;
+                    let mut inject_input = false;
                     let mut ttl_ms: Option<u64> = None;
                     let mut idx = 1;
                     while idx < rest.len() {
@@ -711,6 +717,10 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                                 caps = Some(AgentCapabilities::read_only());
                                 idx += 1;
                             }
+                            "--inject-input" => {
+                                inject_input = true;
+                                idx += 1;
+                            }
                             "--ttl-ms" => {
                                 let Some(raw) = rest.get(idx + 1) else {
                                     eprintln!("missing value for --ttl-ms");
@@ -735,10 +745,15 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     }
                     let Some(agent_id) = agent_id else {
                         eprintln!(
-                            "usage: poisectl ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--ttl-ms <ms>]"
+                            "usage: poisectl ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--ttl-ms <ms>]"
                         );
                         std::process::exit(2);
                     };
+                    if inject_input {
+                        let mut c = caps.unwrap_or_else(AgentCapabilities::scoped_default);
+                        c.inject_input = true;
+                        caps = Some(c);
+                    }
                     let res = client
                         .mint_token(&agent_id, caps, allowed_workspaces, ttl_ms)
                         .unwrap_or_else(|e| {
@@ -906,6 +921,208 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                 eprintln!("poisectl ai solve: {e}");
                 std::process::exit(1);
             });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "key" => {
+            if rest.len() < 2 {
+                eprintln!(
+                    "usage: poisectl ai key <window_id> <key> [--modifiers <ctrl,shift,alt,super>] [--action <tap|press|release>]"
+                );
+                std::process::exit(2);
+            }
+            let window_id: u64 = rest[0].parse().unwrap_or_else(|_| {
+                eprintln!("invalid window_id: {}", rest[0]);
+                std::process::exit(2);
+            });
+            let key = &rest[1];
+            let mut modifiers: Vec<String> = Vec::new();
+            let mut action = KeyAction::Tap;
+            let mut idx = 2;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--modifiers" | "--mods" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --modifiers");
+                            std::process::exit(2);
+                        };
+                        for part in raw.split(',') {
+                            let m = part.trim();
+                            if !m.is_empty() {
+                                modifiers.push(m.to_string());
+                            }
+                        }
+                        idx += 2;
+                    }
+                    "--action" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --action");
+                            std::process::exit(2);
+                        };
+                        action = KeyAction::parse(raw).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai key: {e}");
+                            std::process::exit(2);
+                        });
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for key: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let mod_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
+            let res = client
+                .send_key(window_id, key, &mod_refs, action)
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai key: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "type" => {
+            if rest.len() < 2 {
+                eprintln!("usage: poisectl ai type <window_id> <text...>");
+                std::process::exit(2);
+            }
+            let window_id: u64 = rest[0].parse().unwrap_or_else(|_| {
+                eprintln!("invalid window_id: {}", rest[0]);
+                std::process::exit(2);
+            });
+            let text = rest[1..].join(" ");
+            let res = client.type_text(window_id, &text).unwrap_or_else(|e| {
+                eprintln!("poisectl ai type: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "click" => {
+            if rest.len() < 3 {
+                eprintln!(
+                    "usage: poisectl ai click <window_id> <x> <y> [--button <left|right|middle>] [--action <click|double_click|press|release|move>]"
+                );
+                std::process::exit(2);
+            }
+            let window_id: u64 = rest[0].parse().unwrap_or_else(|_| {
+                eprintln!("invalid window_id: {}", rest[0]);
+                std::process::exit(2);
+            });
+            let x: f64 = rest[1].parse().unwrap_or_else(|_| {
+                eprintln!("invalid x coordinate: {}", rest[1]);
+                std::process::exit(2);
+            });
+            let y: f64 = rest[2].parse().unwrap_or_else(|_| {
+                eprintln!("invalid y coordinate: {}", rest[2]);
+                std::process::exit(2);
+            });
+            let mut button = VirtualPointerButton::Left;
+            let mut action = PointerAction::Click;
+            let mut idx = 3;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--button" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --button");
+                            std::process::exit(2);
+                        };
+                        button = VirtualPointerButton::parse(raw).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai click: {e}");
+                            std::process::exit(2);
+                        });
+                        idx += 2;
+                    }
+                    "--action" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --action");
+                            std::process::exit(2);
+                        };
+                        action = PointerAction::parse(raw).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai click: {e}");
+                            std::process::exit(2);
+                        });
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for click: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client
+                .click_window(window_id, x, y, button, action)
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai click: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "scroll" => {
+            if rest.len() < 4 {
+                eprintln!("usage: poisectl ai scroll <window_id> <x> <y> <dy> [--dx <dx>]");
+                std::process::exit(2);
+            }
+            let window_id: u64 = rest[0].parse().unwrap_or_else(|_| {
+                eprintln!("invalid window_id: {}", rest[0]);
+                std::process::exit(2);
+            });
+            let x: f64 = rest[1].parse().unwrap_or_else(|_| {
+                eprintln!("invalid x coordinate: {}", rest[1]);
+                std::process::exit(2);
+            });
+            let y: f64 = rest[2].parse().unwrap_or_else(|_| {
+                eprintln!("invalid y coordinate: {}", rest[2]);
+                std::process::exit(2);
+            });
+            let mut dx = 0.0_f64;
+            let mut dy: Option<f64> = None;
+            let mut idx = 3;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--dx" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --dx");
+                            std::process::exit(2);
+                        };
+                        dx = raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --dx: {raw}");
+                            std::process::exit(2);
+                        });
+                        idx += 2;
+                    }
+                    "--dy" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --dy");
+                            std::process::exit(2);
+                        };
+                        dy = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --dy: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    other => {
+                        if dy.is_none() {
+                            dy = Some(other.parse().unwrap_or_else(|_| {
+                                eprintln!("invalid dy scroll delta: {other}");
+                                std::process::exit(2);
+                            }));
+                            idx += 1;
+                        } else {
+                            eprintln!("unknown argument for scroll: {other}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+            }
+            let Some(dy) = dy else {
+                eprintln!("usage: poisectl ai scroll <window_id> <x> <y> <dy> [--dx <dx>]");
+                std::process::exit(2);
+            };
+            let res = client
+                .scroll_window(window_id, x, y, dx, dy)
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai scroll: {e}");
+                    std::process::exit(1);
+                });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         other => {
