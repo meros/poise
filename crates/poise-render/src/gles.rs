@@ -93,6 +93,7 @@ struct SolidProgram {
     u_squircle_exp: GLint,
     u_opacity: GLint,
     u_rim_highlight: GLint,
+    u_border_thickness: GLint,
 }
 
 struct SurfaceTexProgram {
@@ -530,6 +531,7 @@ impl GlesRenderBackend {
                         1.0,
                         None,
                         0.0,
+                        0.0,
                         out_w,
                         out_h,
                     );
@@ -637,6 +639,7 @@ impl GlesPipeline {
                 u_squircle_exp: uniform_loc(gl, solid_prog_id, "u_squircle_exp"),
                 u_opacity: uniform_loc(gl, solid_prog_id, "u_opacity"),
                 u_rim_highlight: uniform_loc(gl, solid_prog_id, "u_rim_highlight"),
+                u_border_thickness: uniform_loc(gl, solid_prog_id, "u_border_thickness"),
             },
             tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
             tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
@@ -811,7 +814,32 @@ impl GlesPipeline {
                     0.0
                 };
                 self.draw_solid_squircle(
-                    gl, phys_rect, *color, *opacity, phys_clip, rim, out_w, out_h,
+                    gl, phys_rect, *color, *opacity, phys_clip, rim, 0.0, out_w, out_h,
+                );
+            }
+            DrawOp::HaloOutline {
+                rect,
+                color,
+                thickness,
+                opacity,
+                clip,
+                rim_highlight,
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || *thickness <= 0.001 {
+                    return;
+                }
+                let phys_rect = to_phys(*rect);
+                let phys_clip = scale_clip(*clip);
+                self.draw_solid_squircle(
+                    gl,
+                    phys_rect,
+                    *color,
+                    *opacity,
+                    phys_clip,
+                    *rim_highlight,
+                    (*thickness * scale).max(1.0),
+                    out_w,
+                    out_h,
                 );
             }
             DrawOp::Surface {
@@ -847,6 +875,7 @@ impl GlesPipeline {
                         LinearRgba::new(0.012, 0.016, 0.025, 1.0),
                         *opacity,
                         phys_clip,
+                        0.0,
                         0.0,
                         out_w,
                         out_h,
@@ -935,6 +964,7 @@ impl GlesPipeline {
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
+        border_thickness: f32,
         out_w: i32,
         out_h: i32,
     ) {
@@ -949,6 +979,7 @@ impl GlesPipeline {
             gl.Uniform1f(self.solid_prog.u_squircle_exp, exp);
             gl.Uniform1f(self.solid_prog.u_opacity, opacity);
             gl.Uniform1f(self.solid_prog.u_rim_highlight, rim_highlight);
+            gl.Uniform1f(self.solid_prog.u_border_thickness, border_thickness);
             gl.BindVertexArray(self.vao);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
         }

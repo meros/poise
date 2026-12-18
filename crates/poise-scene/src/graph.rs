@@ -40,9 +40,23 @@ pub enum SceneNodeKind {
     SolidRect {
         color: LinearRgba,
     },
+    /// Hollow $C^2$ squircle outline ring with optional specular rim highlight
+    /// (used for Oklch agent presence rims, provenance pulses, and ghost layout outlines).
+    HaloOutline {
+        color: LinearRgba,
+        thickness: f32,
+        rim_highlight: f32,
+    },
     BackdropBlur {
         radius: f32,
         xray: bool,
+    },
+    /// Self-contained frosted Liquid Glass card/pill rendered via Dual-Kawase blur +
+    /// `liquid_glass` refraction/bezel/specular shaders without requiring a Wayland layer surface.
+    LiquidGlassRect {
+        material: Box<poise_wm::LayerEffects>,
+        radii: [f32; 4],
+        feather: f32,
     },
 }
 
@@ -538,6 +552,36 @@ impl SceneGraph {
                 surf_alpha: 1.0,
                 glass: None,
             },
+            SceneNodeKind::LiquidGlassRect {
+                material,
+                radii,
+                feather,
+            } => {
+                let glass = if node_opacity > 0.001
+                    && !local_rect.is_empty()
+                    && material.has_backdrop_effect()
+                {
+                    Some(ResolvedGlass {
+                        shapes: vec![EffectShape {
+                            rect: Rect::new(0.0, 0.0, local_rect.w, local_rect.h),
+                            radii: *radii,
+                            feather: *feather,
+                        }],
+                        material: (**material).clone(),
+                        effective_alpha: node_opacity,
+                    })
+                } else {
+                    None
+                };
+                ResolvedMedia {
+                    buffer: None,
+                    src_rect: None,
+                    input_region: InputRegion::Infinite,
+                    needs_offscreen: false,
+                    surf_alpha: 1.0,
+                    glass,
+                }
+            }
             _ => ResolvedMedia {
                 buffer: None,
                 src_rect: None,

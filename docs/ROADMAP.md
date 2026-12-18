@@ -53,8 +53,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - `poisectl ai {snapshot, capture, undo, redo, recipe}` and `poisectl mcp` CLI subcommands.
   - End-to-end Tier 3 integration tests verifying off-workspace capture, dry-run diff accuracy, atomic undo/redo restoration, and MCP stdio protocol round-trips.
 
-### `v0.3` M2 — Reactive Event Stream, Watch Triggers, Sandboxed Agent Workspaces & Zero-Copy Agent Peek
-- **Status:** Completed (`feat/v0.3-ai-native-m2`)
+### `v0.3` M2 — Reactive Event Stream, Watch Triggers, Sandboxed Agent Workspaces & Zero-Copy Agent Peek (`main` `3634ce7`)
+- **Status:** Shipped
 - **Scope:**
   - Persistent streaming JSON-RPC 2.0 event subscriptions (`ai.subscribe` / `ai.unsubscribe`) pushing `method: "poise.event"` notifications over `POISE_AI_SOCK` across `window`, `workspace`, `focus`, `layout`, `annotation`, `layer`, and `mode` topics with zero polling.
   - Declarative server-side wait/trigger RPCs (`ai.wait_for_event`, `ai.wait_for_window`) with filter predicates (`app_id`, `title_contains`, `workspace`, `annotation_status`, `event_kind`), `include_existing`, and bounded `timeout_ms`.
@@ -64,15 +64,17 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - MCP `resources/subscribe`, `resources/unsubscribe`, resource update notifications, and 4 new tools (`poise_wait_for_window`, `poise_create_agent_workspace`, `poise_destroy_agent_workspace`, `poise_peek_workspace` — 16 tools total).
   - `poisectl ai {watch, wait-window, workspace create/destroy, peek}` CLI subcommands + Tier 3 E2E integration tests.
 
-### `v0.3` M3 — Visual Agent Feedback, Oklch Halos & Non-Destructive Ghost Previews
-- **Status:** Queued (Next)
+### `v0.3` M3 — Visual Agent Feedback, Living Oklch Halos, Liquid Glass Badges & Ghost Layout Previews
+- **Status:** Completed (`feat/v0.3-ai-native-m3`)
 - **Scope:**
-  - Render `WindowMeta::annotations` as subtle Oklch focus/status halos and Liquid Glass badges in `poise-scene` + `poise-render`.
-  - Non-destructive `DryRunPreviewMode` in `CompositionModeStack` projecting a `LayoutDiff` ghost overlay before an agent commits a rearrangement.
-  - Visual provenance indicator when an agent captures or arranges a workspace.
+  - Living perceptually uniform linear-light Oklch agent presence halos (`working` with deterministic time-phase breathing modulation, `needs_approval` warm amber/gold with high-contrast rim, `done` crisp emerald, `error` coral/crimson, `observing` violet-indigo) + frosted Liquid Glass corner status indicator pills (`SceneNodeKind::LiquidGlassRect` + `SceneNodeKind::HaloOutline`) in `poise-scene` + `poise-render`.
+  - Deterministic bounded-decay Visual Provenance Pulses (`ProvenancePulse` for `capture` and `arrange`) rendering a luminous rim highlight whenever an AI agent observes (`capture_window`) or rearranges a window.
+  - Non-destructive Ghost Layout Preview Mode (`LayoutPreviewMode` in `CompositionModeStack`) dimming the live desktop underneath and projecting translucent zero-copy `CloneNode` ghost tiles + Oklch target outlines + frosted Liquid Glass HUD banner before human sign-off (`Enter`/`ai.commit_preview` commits atomically with undo checkpoint; `Escape`/`ai.cancel_preview` dismisses with zero mutation).
+  - JSON-RPC 2.0 `ai.preview_layout` (`commands` / `recipe` / `arrange_workspace`), `ai.commit_preview`, `ai.cancel_preview` with live `mode.changed` notifications, 3 new MCP tools (`poise_preview_layout`, `poise_commit_preview`, `poise_cancel_preview` — 19 tools total), and `poisectl ai {preview, commit-preview, cancel-preview}`.
+  - Hermetic Mesa `llvmpipe` golden-frame visual regression tests (`agent_halos_and_badges.png`, `ghost_layout_preview_mode.png`) + Tier 3 E2E integration tests.
 
 ### `v0.3` M4 — Multi-Agent Spatial Sandboxes & Constraint-Based Layout Solver
-- **Status:** Planned
+- **Status:** Queued (Next)
 - **Scope:**
   - Per-agent scoped capability tokens with workspace sandboxing and audit journal export.
   - Constraint-based declarative spatial solver (aspect ratios, primary/secondary weights, pinned reference panes).
@@ -86,5 +88,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 | --- | --- | --- |
 | `v0.2` Unified Daily Driver | `main` (`37db949`) | Shipped |
 | `v0.3` M1 AI-Native Control Plane | `main` (`9f5e4fa`) | Shipped |
-| `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `feat/v0.3-ai-native-m2` | Completed (landing into `main`) |
-| `v0.3` M3 Visual Agent Halos & Ghost Previews | *(queued)* | Next up once M2 lands |
+| `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `main` (`3634ce7`) | Shipped |
+| `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `feat/v0.3-ai-native-m3` | Completed (landing into `main`) |
+| `v0.3` M4 Multi-Agent Spatial Sandboxes & Constraint-Based Layout Solver | *(queued)* | Next up once M3 lands |

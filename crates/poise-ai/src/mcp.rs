@@ -281,6 +281,9 @@ impl<B: McpBridge> McpServer<B> {
             "poise_create_agent_workspace" => "ai.create_agent_workspace",
             "poise_destroy_agent_workspace" => "ai.destroy_agent_workspace",
             "poise_peek_workspace" => "ai.peek_workspace",
+            "poise_preview_layout" => "ai.preview_layout",
+            "poise_commit_preview" => "ai.commit_preview",
+            "poise_cancel_preview" => "ai.cancel_preview",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -662,6 +665,46 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_preview_layout",
+            "description": "Enter non-destructive Ghost Layout Preview Mode showing translucent zero-copy CloneNode ghost tiles and Oklch target outlines for proposed commands, a recipe, or an arrange_workspace spec without mutating live WM state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "commands": {
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } }
+                        ],
+                        "description": "Semicolon-separated Sway/Poise command string or list of commands"
+                    },
+                    "recipe": {
+                        "type": "string",
+                        "enum": ["focus-code", "review-pr", "side-by-side", "pip-watch"],
+                        "description": "Built-in semantic workspace recipe to preview"
+                    },
+                    "workspace": { "type": "string" },
+                    "layout": { "type": "string", "enum": ["splith", "splitv", "tabbed", "stacked"] },
+                    "engine": { "type": "string", "enum": ["manual", "master-stack"] },
+                    "windows": { "type": "array", "items": { "type": "integer" } },
+                    "focus_window": { "type": "integer" },
+                    "target_window": { "type": "integer" },
+                    "inner_gap": { "type": "number" },
+                    "outer_gap": { "type": "number" },
+                    "label": { "type": "string", "description": "Optional human-readable label for the preview and undo checkpoint" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_commit_preview",
+            "description": "Commit the active Ghost Layout Preview Mode transaction atomically (recording an undo checkpoint) and return to normal mode.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "poise_cancel_preview",
+            "description": "Dismiss the active Ghost Layout Preview Mode cleanly with zero WM state mutation.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
     ]
 }
 
@@ -757,7 +800,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            16
+            19
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]

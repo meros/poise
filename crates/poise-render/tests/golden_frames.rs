@@ -10,15 +10,15 @@
 
 use std::path::PathBuf;
 
-use poise_input::CompositionModeStack;
+use poise_input::{CompositionModeStack, LayoutPreviewMode};
 use poise_math::{Oklch, Rect, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame};
 use poise_scene::{
-    BufferHandle, EffectShape, ReconcilerConfig, SceneGraph, SceneNodeKind, SceneReconciler,
-    SurfaceEffectShapeState,
+    BufferHandle, EffectShape, ProvenanceKind, ReconcilerConfig, SceneGraph, SceneNodeKind,
+    SceneReconciler, SurfaceEffectShapeState,
 };
-use poise_wm::{LayerEffects, SplitOrientation, WmCommand, WmState};
+use poise_wm::{AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WmCommand, WmState};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -874,4 +874,312 @@ fn golden_wlrfx_liquid_glass_cards() {
             MAX_DIFF_RATIO,
         )
         .expect("wlrfx liquid glass golden match");
+}
+
+#[test]
+fn golden_agent_halos_and_badges() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 10.0;
+    wm.outer_gap = 12.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // 2x2 tiled grid showcasing all 4 canonical agent statuses + provenance pulse.
+    let (w1, _) = wm.open_window("worker-editor", "helix");
+    let (w2, _) = wm.open_window("approval-terminal", "foot");
+    wm.apply(WmCommand::FocusWindow(w1));
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w3, _) = wm.open_window("done-dashboard", "btop");
+    wm.apply(WmCommand::FocusWindow(w2));
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (w4, _) = wm.open_window("error-logs", "foot");
+
+    wm.annotate_window(
+        w1,
+        AgentAnnotation {
+            badge: Some("WORKING".into()),
+            status: Some("working".into()),
+            owner: Some("claude".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+    wm.annotate_window(
+        w2,
+        AgentAnnotation {
+            badge: Some("APPROVE".into()),
+            status: Some("needs_approval".into()),
+            owner: Some("claude".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+    wm.annotate_window(
+        w3,
+        AgentAnnotation {
+            badge: Some("DONE".into()),
+            status: Some("done".into()),
+            owner: Some("codex".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+    wm.annotate_window(
+        w4,
+        AgentAnnotation {
+            badge: Some("ERROR".into()),
+            status: Some("error".into()),
+            owner: Some("ci-bot".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.5,
+        corner_radius: 11.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    let r3 = wm.window_rect(w3).unwrap();
+    let r4 = wm.window_rect(w4).unwrap();
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        50,
+        r1.w.round().max(1.0) as u32,
+        r1.h.round().max(1.0) as u32,
+        &make_editor_buffer(r1.w.round().max(1.0) as u32, r1.h.round().max(1.0) as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        51,
+        r2.w.round().max(1.0) as u32,
+        r2.h.round().max(1.0) as u32,
+        &make_terminal_buffer(
+            r2.w.round().max(1.0) as u32,
+            r2.h.round().max(1.0) as u32,
+            [246, 193, 119],
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w3,
+        52,
+        r3.w.round().max(1.0) as u32,
+        r3.h.round().max(1.0) as u32,
+        &make_dashboard_buffer(
+            r3.w.round().max(1.0) as u32,
+            r3.h.round().max(1.0) as u32,
+            150.0,
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w4,
+        53,
+        r4.w.round().max(1.0) as u32,
+        r4.h.round().max(1.0) as u32,
+        &make_terminal_buffer(
+            r4.w.round().max(1.0) as u32,
+            r4.h.round().max(1.0) as u32,
+            [238, 102, 119],
+        ),
+    );
+
+    // Capture breathing trough at t=1800ms vs peak at t=600ms (without provenance pulse yet).
+    reconciler.reconcile(&wm, &mut scene, 1_800);
+    let (frame_trough, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render breathing trough");
+
+    reconciler.reconcile(&wm, &mut scene, 600);
+    let (frame_peak_no_pulse, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render breathing peak");
+
+    let b1_trough = frame_trough.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 1);
+    let b1_peak = frame_peak_no_pulse.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 1);
+    assert!(
+        b1_peak[1] > b1_trough[1] + 15,
+        "working cyan halo must breathe brighter at peak (t=600) vs trough (t=1800): trough={b1_trough:?} peak={b1_peak:?}"
+    );
+
+    // Trigger a live Visual Provenance Pulse (capture_window observation) on w1 at t=500ms,
+    // and render the final showcase frame at t=600ms!
+    reconciler.trigger_provenance_pulse(w1, ProvenanceKind::Capture, 500);
+    reconciler.reconcile(&wm, &mut scene, 600);
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, stats) = gpu
+        .render_graph(&graph)
+        .expect("render agent halos and badges");
+    assert_eq!(
+        stats.liquid_glass_passes, 4,
+        "expected 4 frosted Liquid Glass corner status pills"
+    );
+
+    // Provenance pulse adds a bright luminous rim around w1 compared to no-pulse frame.
+    let (pulse_diff, _) = frame.diff(&frame_peak_no_pulse, 6).unwrap();
+    assert!(
+        pulse_diff.differing_pixels > 100,
+        "provenance pulse rim should visibly highlight w1 perimeter"
+    );
+
+    // Verify distinct perceptually-uniform Oklch border hues on all 4 windows
+    // (sample inside the 3.5px border just below the 1px top specular highlight rim).
+    let px_working = frame.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 2);
+    let px_approval = frame.pixel((r2.x + r2.w * 0.5) as u32, r2.y as u32 + 2);
+    let px_done = frame.pixel((r3.x + r3.w * 0.5) as u32, r3.y as u32 + 2);
+    let px_error = frame.pixel((r4.x + r4.w * 0.5) as u32, r4.y as u32 + 2);
+    assert!(
+        px_working[2] > 175 && px_working[1] > 175,
+        "working border should be luminous cyan/teal, got {px_working:?}"
+    );
+    assert!(
+        px_approval[0] > 210 && px_approval[1] > 150 && px_approval[0] > px_approval[2] + 60,
+        "needs_approval border should be warm amber/gold, got {px_approval:?}"
+    );
+    assert!(
+        px_done[1] > 175 && px_done[0] < 140,
+        "done border should be crisp emerald, got {px_done:?}"
+    );
+    assert!(
+        px_error[0] > 190 && px_error[1] < 130,
+        "error border should be coral/crimson, got {px_error:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("agent_halos_and_badges"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("agent halos and badges golden match");
+}
+
+#[test]
+fn golden_ghost_layout_preview_mode() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 10.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    // Live desktop: 3 side-by-side SplitH columns.
+    let (w1, _) = wm.open_window("editor", "helix");
+    let (w2, _) = wm.open_window("terminal", "foot");
+    let (w3, _) = wm.open_window("telemetry", "btop");
+
+    let orig_r1 = wm.window_rect(w1).unwrap();
+    let orig_r2 = wm.window_rect(w2).unwrap();
+    let orig_r3 = wm.window_rect(w3).unwrap();
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 3.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        60,
+        orig_r1.w.round() as u32,
+        orig_r1.h.round() as u32,
+        &make_editor_buffer(orig_r1.w.round() as u32, orig_r1.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        61,
+        orig_r2.w.round() as u32,
+        orig_r2.h.round() as u32,
+        &make_terminal_buffer(
+            orig_r2.w.round() as u32,
+            orig_r2.h.round() as u32,
+            [118, 206, 255],
+        ),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w3,
+        62,
+        orig_r3.w.round() as u32,
+        orig_r3.h.round() as u32,
+        &make_dashboard_buffer(orig_r3.w.round() as u32, orig_r3.h.round() as u32, 210.0),
+    );
+
+    let (frame_live, _) = gpu
+        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+        .expect("render live desktop before preview");
+
+    // Enter non-destructive LayoutPreviewMode proposing a stacked SplitV layout + focus shift to w1.
+    let proposed_cmds = vec![
+        WmCommand::SetLayout(LayoutMode::SplitV),
+        WmCommand::FocusWindow(w1),
+    ];
+    let preview = LayoutPreviewMode::from_wm(&wm, "preview:vertical-stack", proposed_cmds);
+    assert!(preview.diff.changed);
+    assert_eq!(preview.diff.window_changes.len(), 3);
+
+    let mut stack = CompositionModeStack::new();
+    stack.enter_layout_preview(preview);
+    assert!(stack.is_layout_preview_active());
+
+    // Live WmState must remain 100% untouched while previewing!
+    assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
+    assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
+    assert_eq!(wm.window_rect(w3).unwrap(), orig_r3);
+
+    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    scene.set_overrides(overrides);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame_preview, stats) = gpu
+        .render_graph(&graph)
+        .expect("render ghost layout preview mode");
+    assert_eq!(stats.unique_surface_sources, 3);
+    assert_eq!(
+        stats.mipmap_passes, 3,
+        "all 3 ghost preview tiles must be zero-copy CloneNodes"
+    );
+    assert!(
+        stats.liquid_glass_passes >= 1,
+        "expected frosted Liquid Glass preview HUD banner"
+    );
+
+    let (diff_vs_live, _) = frame_preview.diff(&frame_live, 6).unwrap();
+    assert!(
+        diff_vs_live.diff_ratio() > 0.40,
+        "ghost preview overlay should clearly transform the frame ({:.2}%)",
+        diff_vs_live.diff_ratio() * 100.0
+    );
+
+    frame_preview
+        .assert_matches_golden(
+            golden_path("ghost_layout_preview_mode"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("ghost layout preview mode golden match");
 }

@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use poise_ai::{
     AgentCapabilities, AiBackendError, AiControlBackend, AiEvent, EventFilter, EventTopic,
-    HistoryStepResult, JsonRpcResponse, ModeToggleResult, PeekWorkspaceResult, RuntimeDesktopInfo,
-    SemanticDesktopSnapshot, SemanticLayerSurface, SessionRpcOutcome, TransactionResult,
-    WaitResult, WindowCaptureResult, base64, build_semantic_snapshot, dispatch_session_rpc_line,
+    HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
+    PreviewCancelResult, PreviewCommitResult, RuntimeDesktopInfo, SemanticDesktopSnapshot,
+    SemanticLayerSurface, SessionRpcOutcome, TransactionResult, WaitResult, WindowCaptureResult,
+    base64, build_semantic_snapshot, dispatch_session_rpc_line,
 };
 use poise_input::AgentPeekStyle;
-use poise_wm::{LayerAnchor, LayerExclusiveZone, WindowId, WmCommand, WmState};
+use poise_scene::ProvenanceKind;
+use poise_wm::{LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmState};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
@@ -386,6 +388,11 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 .mode_stack
                 .peek_style()
                 .map(|s| s.as_str().to_string()),
+            preview_label: self
+                .state
+                .mode_stack
+                .active_layout_preview()
+                .map(|p| p.label.clone()),
             session_locked: self.state.is_session_locked(),
         };
         build_semantic_snapshot(&self.state.wm, &runtime)
@@ -413,6 +420,10 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             _ => frame,
         };
         let png_bytes = scaled.encode_png();
+        // Trigger a deterministic Visual Provenance Pulse so the human sees AI observation in real time.
+        self.state
+            .trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
+        self.state.sync_scene(0.0);
         Ok(WindowCaptureResult {
             window_id: window_id.raw(),
             width: scaled.width,
@@ -430,7 +441,9 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         label: String,
         commands: Vec<WmCommand>,
     ) -> Result<TransactionResult, AiBackendError> {
-        let outcome = self.state.wm.apply_transaction(label, commands);
+        let outcome = self.state.wm.apply_transaction(label, commands.clone());
+        self.state
+            .trigger_arrange_provenance(&outcome.diff, &commands);
         self.state.process_wm_events(outcome.events);
         Ok(TransactionResult {
             label: outcome.label,
@@ -622,6 +635,54 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 );
                 Ok(res)
             }
+        }
+    }
+
+    fn preview_layout(
+        &mut self,
+        label: String,
+        commands: Vec<WmCommand>,
+        diff: LayoutDiff,
+    ) -> Result<LayoutPreviewResult, AiBackendError> {
+        let command_count = commands.len();
+        self.state
+            .enter_layout_preview(label.clone(), commands, diff.clone());
+        Ok(LayoutPreviewResult {
+            active: true,
+            label,
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            command_count,
+            diff,
+        })
+    }
+
+    fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError> {
+        match self.state.commit_layout_preview() {
+            Some(outcome) => Ok(PreviewCommitResult {
+                committed: true,
+                composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+                label: Some(outcome.label),
+                applied_commands: outcome.applied_commands,
+                checkpoint_id: outcome.checkpoint_id,
+                diff: Some(outcome.diff),
+            }),
+            None => Ok(PreviewCommitResult {
+                committed: false,
+                composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+                label: None,
+                applied_commands: 0,
+                checkpoint_id: None,
+                diff: None,
+            }),
+        }
+    }
+
+    fn cancel_preview(&mut self) -> PreviewCancelResult {
+        let label = self.state.cancel_layout_preview();
+        PreviewCancelResult {
+            cancelled: label.is_some(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            label,
         }
     }
 }

@@ -19,6 +19,9 @@ fn print_help() {
            poisectl [--ai-socket PATH] ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]\n  \
            poisectl [--ai-socket PATH] ai workspace destroy <name>\n  \
            poisectl [--ai-socket PATH] ai peek <workspace|off> [--style <pip|split>]\n  \
+           poisectl [--ai-socket PATH] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
+           poisectl [--ai-socket PATH] ai commit-preview\n  \
+           poisectl [--ai-socket PATH] ai cancel-preview\n  \
            poisectl [--ai-socket PATH] mcp"
     );
 }
@@ -422,6 +425,137 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, args: &[String]) {
                     eprintln!("poisectl ai peek: {e}");
                     std::process::exit(1);
                 });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "preview" => {
+            let mut commands: Option<String> = None;
+            let mut recipe: Option<String> = None;
+            let mut workspace: Option<String> = None;
+            let mut layout: Option<String> = None;
+            let mut engine: Option<String> = None;
+            let mut target_window: Option<u64> = None;
+            let mut label: Option<String> = None;
+            let mut positional: Vec<String> = Vec::new();
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--commands" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --commands");
+                            std::process::exit(2);
+                        };
+                        commands = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--recipe" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --recipe");
+                            std::process::exit(2);
+                        };
+                        recipe = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--workspace" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --workspace");
+                            std::process::exit(2);
+                        };
+                        workspace = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--layout" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --layout");
+                            std::process::exit(2);
+                        };
+                        layout = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--engine" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --engine");
+                            std::process::exit(2);
+                        };
+                        engine = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--target-window" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --target-window");
+                            std::process::exit(2);
+                        };
+                        target_window = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --target-window: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    "--label" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --label");
+                            std::process::exit(2);
+                        };
+                        label = Some(v.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        positional.push(other.to_string());
+                        idx += 1;
+                    }
+                }
+            }
+            if commands.is_none() && recipe.is_none() && layout.is_none() && engine.is_none() {
+                if !positional.is_empty() {
+                    commands = Some(positional.join(" "));
+                } else {
+                    eprintln!(
+                        "usage: poisectl ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]"
+                    );
+                    std::process::exit(2);
+                }
+            }
+            let mut params = serde_json::Map::new();
+            if let Some(c) = commands {
+                params.insert("commands".to_string(), serde_json::json!(c));
+            }
+            if let Some(r) = recipe {
+                params.insert("recipe".to_string(), serde_json::json!(r));
+            }
+            if let Some(ws) = workspace {
+                params.insert("workspace".to_string(), serde_json::json!(ws));
+            }
+            if let Some(l) = layout {
+                params.insert("layout".to_string(), serde_json::json!(l));
+            }
+            if let Some(e) = engine {
+                params.insert("engine".to_string(), serde_json::json!(e));
+            }
+            if let Some(tw) = target_window {
+                params.insert("target_window".to_string(), serde_json::json!(tw));
+            }
+            if let Some(lbl) = label {
+                params.insert("label".to_string(), serde_json::json!(lbl));
+            }
+            let res = client
+                .preview_layout_raw(serde_json::Value::Object(params))
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai preview: {e}");
+                    std::process::exit(1);
+                });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "commit-preview" => {
+            let res = client.commit_preview().unwrap_or_else(|e| {
+                eprintln!("poisectl ai commit-preview: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "cancel-preview" => {
+            let res = client.cancel_preview().unwrap_or_else(|e| {
+                eprintln!("poisectl ai cancel-preview: {e}");
+                std::process::exit(1);
+            });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         other => {

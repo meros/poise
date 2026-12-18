@@ -27,9 +27,10 @@ pub use protocol::{
     AnnotateResult, DestroyWorkspaceResult, ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL,
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, ERR_PARSE,
     ERR_PERMISSION_DENIED, HelloResult, HistoryStepResult, JSONRPC_VERSION, JsonRpcError,
-    JsonRpcRequest, JsonRpcResponse, ModeToggleResult, PeekWorkspaceResult, RecipeApplyResult,
-    SessionRpcOutcome, TransactionResult, WindowCaptureResult, dispatch_rpc, dispatch_rpc_line,
-    dispatch_session_rpc, dispatch_session_rpc_line,
+    JsonRpcRequest, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
+    PreviewCancelResult, PreviewCommitResult, RecipeApplyResult, SessionRpcOutcome,
+    TransactionResult, WindowCaptureResult, dispatch_rpc, dispatch_rpc_line, dispatch_session_rpc,
+    dispatch_session_rpc_line,
 };
 pub use recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, RecipePlan, WorkspaceRecipe,

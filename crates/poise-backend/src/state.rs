@@ -8,18 +8,19 @@ use calloop::LoopHandle;
 use poise_ai::{AiEvent, EventTopic, translate_wm_event};
 use poise_config::PoiseConfig;
 use poise_input::{
-    CompositionModeStack, InputAction, InputEvent, Keymap, ModeOutcome, Modifiers, PointerButton,
+    CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode, ModeOutcome,
+    Modifiers, PointerButton,
 };
 use poise_math::{LinearRgba, Mat4, Point, Rect};
-use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_render::gles::ImportedTexture;
+use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    BufferHandle, InputRegion, InputRegionOp, ReconcilerConfig, SceneGraph, SceneNodeId,
-    SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
+    AgentStatus, BufferHandle, InputRegion, InputRegionOp, ProvenanceKind, ReconcilerConfig,
+    SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
 };
 use poise_wm::{
-    LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, WindowId, WmCommand, WmEvent,
-    WmState, arrange_layers,
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, WindowId, WmCommand,
+    WmEvent, WmState, arrange_layers,
 };
 use serde_json::json;
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -1487,9 +1488,109 @@ impl PoiseState {
         set_primary_focus(&self.display_handle, &self.seat, None);
     }
 
+    /// Trigger a visual provenance pulse on `window` in `SceneReconciler`.
+    pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind) {
+        let now = self.now_ms();
+        self.reconciler.trigger_provenance_pulse(window, kind, now);
+    }
+
+    /// Trigger visual provenance pulses on all windows affected by an AI arrangement transaction.
+    pub fn trigger_arrange_provenance(&mut self, diff: &LayoutDiff, commands: &[WmCommand]) {
+        let now = self.now_ms();
+        let mut windows = HashSet::new();
+        for wc in &diff.window_changes {
+            windows.insert(wc.window);
+        }
+        if diff.focus_after != diff.focus_before
+            && let Some(fw) = diff.focus_after
+        {
+            windows.insert(fw);
+        }
+        for cmd in commands {
+            match cmd {
+                WmCommand::AnnotateWindow { window, .. }
+                | WmCommand::FocusWindow(window)
+                | WmCommand::AssignWindowToWorkspace { window, .. } => {
+                    windows.insert(*window);
+                }
+                _ => {}
+            }
+        }
+        for win in windows {
+            self.reconciler
+                .trigger_provenance_pulse(win, ProvenanceKind::Arrange, now);
+        }
+    }
+
+    /// Enter non-destructive Ghost Layout Preview Mode without mutating `poise-wm`.
+    pub fn enter_layout_preview(
+        &mut self,
+        label: String,
+        commands: Vec<WmCommand>,
+        diff: LayoutDiff,
+    ) {
+        self.mode_stack
+            .enter_layout_preview(LayoutPreviewMode::new(label.clone(), commands, diff));
+        self.sync_scene(0.0);
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "action": "enter_preview",
+                "composition_mode": self.mode_stack.active_mode_name(),
+                "preview_active": true,
+                "preview_label": label,
+            }),
+        );
+    }
+
+    /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
+    /// checkpoint) and emit a `mode.changed` notification.
+    pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
+        let preview = self.mode_stack.take_layout_preview()?;
+        let outcome = self
+            .wm
+            .apply_transaction(preview.label.clone(), preview.commands.clone());
+        self.trigger_arrange_provenance(&outcome.diff, &preview.commands);
+        self.process_wm_events(outcome.events.clone());
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "action": "commit_preview",
+                "composition_mode": self.mode_stack.active_mode_name(),
+                "preview_active": false,
+                "preview_label": preview.label,
+                "checkpoint_id": outcome.checkpoint_id,
+            }),
+        );
+        Some(outcome)
+    }
+
+    /// Dismiss the active Ghost Layout Preview Mode cleanly with zero `poise-wm` mutation.
+    pub fn cancel_layout_preview(&mut self) -> Option<String> {
+        let preview = self.mode_stack.cancel_layout_preview()?;
+        self.sync_scene(0.0);
+        self.push_ai_event(
+            EventTopic::Mode,
+            "mode.changed",
+            json!({
+                "action": "cancel_preview",
+                "composition_mode": self.mode_stack.active_mode_name(),
+                "preview_active": false,
+                "preview_label": preview.label,
+            }),
+        );
+        Some(preview.label)
+    }
+
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
         self.sync_scene(0.0);
+        let prev_preview = self
+            .mode_stack
+            .active_layout_preview()
+            .map(|p| p.label.clone());
         let outcome = self
             .mode_stack
             .handle_event(&event, &self.wm, &self.scene, &self.keymap);
@@ -1498,7 +1599,31 @@ impl PoiseState {
             ModeOutcome::Consumed => {
                 self.sync_scene(0.0);
             }
-            ModeOutcome::ForwardToClient { .. } | ModeOutcome::Pop { .. } => {}
+            ModeOutcome::ForwardToClient { .. }
+            | ModeOutcome::Pop { .. }
+            | ModeOutcome::PopTransaction { .. } => {}
+        }
+        if let Some(label) = prev_preview
+            && !self.mode_stack.is_layout_preview_active()
+        {
+            let action = if matches!(
+                outcome,
+                ModeOutcome::Action(InputAction::CommitTransaction { .. })
+            ) {
+                "commit_preview"
+            } else {
+                "cancel_preview"
+            };
+            self.push_ai_event(
+                EventTopic::Mode,
+                "mode.changed",
+                json!({
+                    "action": action,
+                    "composition_mode": self.mode_stack.active_mode_name(),
+                    "preview_active": false,
+                    "preview_label": label,
+                }),
+            );
         }
         outcome
     }
@@ -1515,6 +1640,11 @@ impl PoiseState {
                     all_events.extend(self.wm.apply(cmd));
                 }
                 self.process_wm_events(all_events);
+            }
+            InputAction::CommitTransaction { label, commands } => {
+                let outcome = self.wm.apply_transaction(label, commands.clone());
+                self.trigger_arrange_provenance(&outcome.diff, &commands);
+                self.process_wm_events(outcome.events);
             }
             InputAction::Spawn(cmd) => self.spawn_command(&cmd),
             InputAction::ToggleOverview => {
@@ -1710,6 +1840,71 @@ impl PoiseState {
                 "layer_effects": self.wm.layer_effects,
                 "surfaces": surfaces,
                 "resolved_glass": resolved_glass,
+            })
+            .to_string();
+            return Some((reply, Vec::new()));
+        } else if trimmed == "poise_inspect_visuals" {
+            self.sync_scene(0.0);
+            let now = self.now_ms();
+            let paint = self.scene.collect_paint_order();
+            let mut windows = Vec::new();
+            for (&win, &nid) in &self.wm.window_to_node {
+                let status = self
+                    .wm
+                    .containers
+                    .get(&nid)
+                    .and_then(|c| c.as_leaf())
+                    .and_then(|m| AgentStatus::from_annotation(&m.annotation));
+                let border_color = self
+                    .reconciler
+                    .border_node_for_window(win)
+                    .and_then(|id| self.scene.get(id))
+                    .and_then(|n| match n.kind {
+                        SceneNodeKind::SolidRect { color } => Some(color),
+                        _ => None,
+                    });
+                let halo_visible = self
+                    .reconciler
+                    .halo_node_for_window(win)
+                    .and_then(|id| self.scene.get(id))
+                    .is_some_and(|n| n.visible);
+                let badge_visible = self
+                    .reconciler
+                    .badge_node_for_window(win)
+                    .and_then(|id| self.scene.get(id))
+                    .is_some_and(|n| n.visible);
+                let provenance_node_visible = self
+                    .reconciler
+                    .provenance_node_for_window(win)
+                    .and_then(|id| self.scene.get(id))
+                    .is_some_and(|n| n.visible);
+                let pulse = self.reconciler.active_provenance_pulse(win, now);
+                windows.push(json!({
+                    "window_id": win.raw(),
+                    "status": status.map(AgentStatus::as_str),
+                    "border_color": border_color,
+                    "halo_visible": halo_visible,
+                    "badge_visible": badge_visible,
+                    "provenance_visible": provenance_node_visible,
+                    "provenance_kind": pulse.map(|(p, _)| p.kind.as_str()),
+                    "provenance_intensity": pulse.map(|(_, i)| i),
+                }));
+            }
+            let clone_count = paint.iter().filter(|n| n.is_clone()).count();
+            let outline_count = paint
+                .iter()
+                .filter(|n| matches!(n.kind, SceneNodeKind::HaloOutline { .. }))
+                .count();
+            let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
+            let reply = json!({
+                "mode": self.mode_stack.active_mode_name(),
+                "preview_active": self.mode_stack.is_layout_preview_active(),
+                "preview_label": self.mode_stack.active_layout_preview().map(|p| p.label.clone()),
+                "windows": windows,
+                "clone_count": clone_count,
+                "outline_count": outline_count,
+                "glass_count": glass_count,
+                "paint_node_count": paint.len(),
             })
             .to_string();
             return Some((reply, Vec::new()));
@@ -2427,6 +2622,10 @@ impl PoiseState {
                     return FilterResult::Forward;
                 }
 
+                let prev_preview = poise
+                    .mode_stack
+                    .active_layout_preview()
+                    .map(|p| p.label.clone());
                 let ev = InputEvent::Key {
                     modifiers: poise_mods,
                     key: normalized,
@@ -2436,7 +2635,7 @@ impl PoiseState {
                     poise
                         .mode_stack
                         .handle_event(&ev, &poise.wm, &poise.scene, &poise.keymap);
-                match outcome {
+                let result = match outcome {
                     ModeOutcome::Action(act) => {
                         pending_action = Some(act);
                         FilterResult::Intercept(())
@@ -2448,8 +2647,33 @@ impl PoiseState {
                         }
                         FilterResult::Intercept(())
                     }
+                    ModeOutcome::PopTransaction { label, commands } => {
+                        pending_action = Some(InputAction::CommitTransaction { label, commands });
+                        FilterResult::Intercept(())
+                    }
                     ModeOutcome::ForwardToClient { .. } => FilterResult::Forward,
+                };
+                if let Some(label) = prev_preview
+                    && !poise.mode_stack.is_layout_preview_active()
+                {
+                    let action =
+                        if matches!(pending_action, Some(InputAction::CommitTransaction { .. })) {
+                            "commit_preview"
+                        } else {
+                            "cancel_preview"
+                        };
+                    poise.push_ai_event(
+                        EventTopic::Mode,
+                        "mode.changed",
+                        json!({
+                            "action": action,
+                            "composition_mode": poise.mode_stack.active_mode_name(),
+                            "preview_active": false,
+                            "preview_label": label,
+                        }),
+                    );
                 }
+                result
             },
         );
 

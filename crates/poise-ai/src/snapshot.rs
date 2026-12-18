@@ -115,6 +115,8 @@ pub struct SemanticDesktopSnapshot {
     pub peek_workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peek_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_label: Option<String>,
     pub session_locked: bool,
     pub inner_gap: f32,
     pub outer_gap: f32,
@@ -131,6 +133,7 @@ pub struct RuntimeDesktopInfo {
     pub pip_window: Option<WindowId>,
     pub peek_workspace: Option<String>,
     pub peek_style: Option<String>,
+    pub preview_label: Option<String>,
     pub session_locked: bool,
 }
 
@@ -283,6 +286,7 @@ pub fn build_semantic_snapshot(
         pip_window: runtime.pip_window.map(WindowId::raw),
         peek_workspace: runtime.peek_workspace.clone(),
         peek_style: runtime.peek_style.clone(),
+        preview_label: runtime.preview_label.clone(),
         session_locked: runtime.session_locked,
         inner_gap: wm.inner_gap,
         outer_gap: wm.outer_gap,

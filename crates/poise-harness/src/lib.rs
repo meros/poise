@@ -1792,13 +1792,13 @@ mod tests {
         assert_eq!(responses.len(), 9);
         assert!(responses.iter().all(|r| r.error.is_none()));
 
-        // Verify MCP tools/list has all 16 tools & resources/list has 2 resources.
+        // Verify MCP tools/list has all 19 tools & resources/list has 2 resources.
         assert_eq!(
             responses[2].result.as_ref().unwrap()["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            16
+            19
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
@@ -2101,6 +2101,325 @@ mod tests {
                 .workspaces
                 .iter()
                 .all(|w| w.name != "agent-sandbox")
+        );
+    }
+
+    #[test]
+    fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
+        use std::io::Cursor;
+
+        use poise_ai::{JsonRpcResponse, McpServer, SocketMcpBridge};
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // Subscribe to mode + annotation events over POISE_AI_SOCK.
+        let mut sub = comp.ai();
+        sub.subscribe(&["mode", "annotation", "layout"])
+            .expect("subscribe");
+        sub.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set_read_timeout");
+
+        // Open two real Wayland clients tiled side-by-side on workspace "1" with SHM buffers.
+        let mut client_a = WaylandTestClient::connect(&comp.wayland_socket);
+        client_a.open_toplevel("src/lib.rs - Helix", "helix");
+        let blue = [52u8, 128u8, 224u8, 255u8];
+        let mut pixels_a = Vec::with_capacity(160 * 100 * 4);
+        for _ in 0..(160 * 100) {
+            pixels_a.extend_from_slice(&blue);
+        }
+        client_a.commit_rgba_shm_buffer(160, 100, &pixels_a);
+
+        let mut client_b = WaylandTestClient::connect(&comp.wayland_socket);
+        client_b.open_toplevel("cargo nextest", "foot");
+        let green = [48u8, 196u8, 132u8, 255u8];
+        let mut pixels_b = Vec::with_capacity(160 * 100 * 4);
+        for _ in 0..(160 * 100) {
+            pixels_b.extend_from_slice(&green);
+        }
+        client_b.commit_rgba_shm_buffer(160, 100, &pixels_b);
+
+        assert_eq!(
+            client_a.wait_for_size((640, 720), Duration::from_secs(2)),
+            (640, 720)
+        );
+        assert_eq!(
+            client_b.wait_for_size((640, 720), Duration::from_secs(2)),
+            (640, 720)
+        );
+
+        let mut ai = comp.ai();
+        let snap0 = ai.get_desktop().expect("initial desktop snapshot");
+        let win_a = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "helix")
+            .expect("helix window")
+            .clone();
+        let win_b = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "foot")
+            .expect("foot window")
+            .clone();
+        let orig_a_rect = win_a.rect;
+        let orig_b_rect = win_b.rect;
+        assert_eq!(snap0.history.undo_depth, 0);
+
+        let inspect_visuals = || -> serde_json::Value {
+            let mut ipc = comp.ipc();
+            let reply = ipc
+                .send(poise_ipc::MessageType::RunCommand, b"poise_inspect_visuals")
+                .expect("poise_inspect_visuals");
+            serde_json::from_str(reply.payload_str().unwrap()).expect("valid visuals json")
+        };
+
+        // 1. Annotate windows -> verify Oklch halos & frosted Liquid Glass badges in live SceneGraph.
+        ai.annotate_window(
+            win_a.id,
+            Some("AGENT"),
+            Some("working"),
+            Some("claude"),
+            None,
+            false,
+        )
+        .expect("annotate win_a working");
+        ai.annotate_window(
+            win_b.id,
+            Some("REVIEW"),
+            Some("needs_approval"),
+            Some("claude"),
+            None,
+            false,
+        )
+        .expect("annotate win_b needs_approval");
+
+        let vis_ann = inspect_visuals();
+        let win_a_vis = vis_ann["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["window_id"].as_u64() == Some(win_a.id))
+            .expect("win_a visuals");
+        let win_b_vis = vis_ann["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["window_id"].as_u64() == Some(win_b.id))
+            .expect("win_b visuals");
+        assert_eq!(win_a_vis["status"].as_str(), Some("working"));
+        assert_eq!(win_a_vis["halo_visible"].as_bool(), Some(true));
+        assert_eq!(win_a_vis["badge_visible"].as_bool(), Some(true));
+        assert_eq!(win_b_vis["status"].as_str(), Some("needs_approval"));
+        assert_eq!(win_b_vis["halo_visible"].as_bool(), Some(true));
+        assert_eq!(win_b_vis["badge_visible"].as_bool(), Some(true));
+        assert!(
+            vis_ann["glass_count"].as_u64().unwrap_or(0) >= 2,
+            "expected >= 2 Liquid Glass badge pills in SceneGraph, got {vis_ann}"
+        );
+
+        // 2. Capture win_a -> verify Visual Provenance Pulse triggers on win_a!
+        let _cap = ai
+            .capture_window(win_a.id, None)
+            .expect("capture win_a triggers provenance pulse");
+        let vis_pulse = inspect_visuals();
+        let win_a_pulse = vis_pulse["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["window_id"].as_u64() == Some(win_a.id))
+            .expect("win_a pulse visuals");
+        assert_eq!(win_a_pulse["provenance_visible"].as_bool(), Some(true));
+        assert_eq!(win_a_pulse["provenance_kind"].as_str(), Some("capture"));
+        assert!(
+            win_a_pulse["provenance_intensity"].as_f64().unwrap_or(0.0) > 0.0,
+            "capture provenance pulse should have positive intensity"
+        );
+
+        let undo_before_preview = ai.get_desktop().unwrap().history.undo_depth;
+
+        // 3. ai.preview_layout enters LayoutPreviewMode WITHOUT mutating WmState!
+        let prev = ai
+            .preview_layout_commands("layout splitv", Some("preview-vertical"))
+            .expect("ai.preview_layout");
+        assert!(prev.active);
+        assert_eq!(prev.composition_mode, "layout_preview");
+        assert_eq!(prev.label, "preview-vertical");
+        assert!(prev.diff.changed);
+        assert_eq!(prev.diff.window_changes.len(), 2);
+
+        let snap_during_preview = ai.get_desktop().expect("snapshot during preview");
+        assert_eq!(snap_during_preview.composition_mode, "layout_preview");
+        assert_eq!(
+            snap_during_preview.preview_label.as_deref(),
+            Some("preview-vertical")
+        );
+        assert_eq!(snap_during_preview.history.undo_depth, undo_before_preview);
+        assert_eq!(
+            snap_during_preview
+                .windows
+                .iter()
+                .find(|w| w.id == win_a.id)
+                .unwrap()
+                .rect,
+            orig_a_rect
+        );
+        assert_eq!(
+            snap_during_preview
+                .windows
+                .iter()
+                .find(|w| w.id == win_b.id)
+                .unwrap()
+                .rect,
+            orig_b_rect
+        );
+
+        // Verify SceneGraph holds zero-copy CloneNode ghost tiles + Oklch outlines while previewing.
+        let vis_preview = inspect_visuals();
+        assert_eq!(vis_preview["preview_active"].as_bool(), Some(true));
+        assert_eq!(vis_preview["clone_count"].as_u64(), Some(2));
+        assert!(vis_preview["outline_count"].as_u64().unwrap_or(0) >= 2);
+
+        // 4. ai.cancel_preview pops cleanly with zero WmState mutation!
+        let cancel = ai.cancel_preview().expect("ai.cancel_preview");
+        assert!(cancel.cancelled);
+        assert_eq!(cancel.composition_mode, "normal");
+        assert_eq!(cancel.label.as_deref(), Some("preview-vertical"));
+
+        let snap_after_cancel = ai.get_desktop().expect("snapshot after cancel");
+        assert_eq!(snap_after_cancel.composition_mode, "normal");
+        assert!(snap_after_cancel.preview_label.is_none());
+        assert_eq!(snap_after_cancel.history.undo_depth, undo_before_preview);
+        assert_eq!(
+            snap_after_cancel
+                .windows
+                .iter()
+                .find(|w| w.id == win_a.id)
+                .unwrap()
+                .rect,
+            orig_a_rect
+        );
+
+        // 5. ai.preview_layout followed by ai.commit_preview applies atomically & supports ai.undo!
+        let prev2 = ai
+            .preview_layout_commands("layout splitv", Some("commit-vertical"))
+            .expect("ai.preview_layout #2");
+        assert!(prev2.active);
+        let commit = ai.commit_preview().expect("ai.commit_preview");
+        assert!(commit.committed);
+        assert_eq!(commit.composition_mode, "normal");
+        assert!(commit.checkpoint_id.is_some());
+
+        let snap_after_commit = ai.get_desktop().expect("snapshot after commit");
+        assert_eq!(snap_after_commit.composition_mode, "normal");
+        assert_eq!(
+            snap_after_commit.history.undo_depth,
+            undo_before_preview + 1
+        );
+        let committed_a_rect = snap_after_commit
+            .windows
+            .iter()
+            .find(|w| w.id == win_a.id)
+            .unwrap()
+            .rect;
+        assert_ne!(
+            committed_a_rect, orig_a_rect,
+            "committed SplitV layout must update window rect"
+        );
+        assert!(
+            (committed_a_rect.w - 1280.0).abs() < 2.0 && (committed_a_rect.h - 360.0).abs() < 2.0,
+            "expected SplitV 1280x360 rect, got {committed_a_rect:?}"
+        );
+
+        // Verify mode.changed events arrived on subscriber for enter_preview, cancel_preview, commit_preview.
+        let mut saw_actions = Vec::new();
+        for _ in 0..40 {
+            if saw_actions.iter().any(|a| a == "enter_preview")
+                && saw_actions.iter().any(|a| a == "cancel_preview")
+                && saw_actions.iter().any(|a| a == "commit_preview")
+            {
+                break;
+            }
+            let ev = sub.next_event().expect("expected mode event");
+            if ev.kind == "mode.changed"
+                && let Some(act) = ev.payload.get("action").and_then(|v| v.as_str())
+            {
+                saw_actions.push(act.to_string());
+            }
+        }
+        assert!(
+            saw_actions.iter().any(|a| a == "enter_preview"),
+            "missing enter_preview mode event in {saw_actions:?}"
+        );
+        assert!(
+            saw_actions.iter().any(|a| a == "cancel_preview"),
+            "missing cancel_preview mode event in {saw_actions:?}"
+        );
+        assert!(
+            saw_actions.iter().any(|a| a == "commit_preview"),
+            "missing commit_preview mode event in {saw_actions:?}"
+        );
+
+        // Undo reverts the committed preview atomically!
+        let undo = ai.undo().expect("ai.undo after commit_preview");
+        assert!(undo.applied);
+        let snap_undone = ai.get_desktop().expect("snapshot after undo");
+        assert_eq!(
+            snap_undone
+                .windows
+                .iter()
+                .find(|w| w.id == win_a.id)
+                .unwrap()
+                .rect,
+            orig_a_rect
+        );
+
+        // 6. End-to-end MCP tools: poise_preview_layout, poise_cancel_preview, poise_commit_preview.
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"poise_preview_layout","arguments":{"layout":"splitv","label":"mcp-preview-cancel"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"poise_cancel_preview","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"poise_preview_layout","arguments":{"layout":"splitv","label":"mcp-preview-commit"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"poise_commit_preview","arguments":{}}}"#,
+            "\n",
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 6);
+        assert!(mcp_responses.iter().all(|r| r.error.is_none()));
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            19
+        );
+
+        // Confirm MCP poise_commit_preview applied the SplitV layout!
+        let snap_after_mcp = ai.get_desktop().expect("snapshot after MCP commit");
+        let mcp_a_rect = snap_after_mcp
+            .windows
+            .iter()
+            .find(|w| w.id == win_a.id)
+            .unwrap()
+            .rect;
+        assert!(
+            (mcp_a_rect.w - 1280.0).abs() < 2.0 && (mcp_a_rect.h - 360.0).abs() < 2.0,
+            "MCP poise_commit_preview must apply SplitV layout, got {mcp_a_rect:?}"
         );
     }
 }

@@ -11,7 +11,10 @@ pub use damage::DamageTracker;
 pub use graph::{
     ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride,
 };
-pub use reconciler::{ReconcilerConfig, SceneReconciler};
+pub use reconciler::{
+    AgentStatus, DEFAULT_PROVENANCE_PULSE_MS, ProvenanceKind, ProvenancePulse, ReconcilerConfig,
+    SceneReconciler,
+};
 pub use surface::{
     BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
     MAX_EFFECT_SHAPES, SurfaceEffectShapeState, SurfaceId, SurfaceSource, SurfaceStore,

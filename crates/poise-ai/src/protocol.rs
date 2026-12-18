@@ -198,6 +198,39 @@ pub struct PeekWorkspaceResult {
     pub composition_mode: String,
 }
 
+/// Result of `ai.preview_layout` entering non-destructive Ghost Layout Preview Mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutPreviewResult {
+    pub active: bool,
+    pub label: String,
+    pub composition_mode: String,
+    pub command_count: usize,
+    pub diff: LayoutDiff,
+}
+
+/// Result of `ai.commit_preview` atomically applying the active ghost layout preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewCommitResult {
+    pub committed: bool,
+    pub composition_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub applied_commands: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<LayoutDiff>,
+}
+
+/// Result of `ai.cancel_preview` dismissing the active ghost layout preview without mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewCancelResult {
+    pub cancelled: bool,
+    pub composition_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// Session-aware dispatch outcome returned by [`dispatch_session_rpc_line`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionRpcOutcome {
@@ -282,6 +315,17 @@ pub trait AiControlBackend {
         workspace: Option<String>,
         style: Option<String>,
     ) -> Result<PeekWorkspaceResult, AiBackendError>;
+
+    fn preview_layout(
+        &mut self,
+        label: String,
+        commands: Vec<WmCommand>,
+        diff: LayoutDiff,
+    ) -> Result<LayoutPreviewResult, AiBackendError>;
+
+    fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError>;
+
+    fn cancel_preview(&mut self) -> PreviewCancelResult;
 }
 
 #[derive(Debug, Deserialize)]
@@ -393,6 +437,34 @@ struct PeekWorkspaceParams {
     workspace: Option<String>,
     #[serde(default)]
     style: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PreviewLayoutParams {
+    #[serde(default)]
+    commands: Option<CommandInput>,
+    #[serde(default)]
+    recipe: Option<String>,
+    #[serde(default)]
+    target_window: Option<u64>,
+    #[serde(default)]
+    arrange: Option<ArrangeWorkspaceSpec>,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    layout: Option<String>,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    windows: Vec<u64>,
+    #[serde(default)]
+    focus_window: Option<u64>,
+    #[serde(default)]
+    inner_gap: Option<f32>,
+    #[serde(default)]
+    outer_gap: Option<f32>,
+    #[serde(default)]
+    label: Option<String>,
 }
 
 fn require_cap(
@@ -1245,6 +1317,141 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 })?;
             Ok(json!(res))
         }
+        "ai.preview_layout" | "poise.preview_layout" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: PreviewLayoutParams = parse_params(id, &req.params)?;
+            let (label, commands) = if let Some(cmd_input) = params.commands {
+                let joined = match cmd_input {
+                    CommandInput::Single(s) => s,
+                    CommandInput::List(list) => list.join("; "),
+                };
+                let cmds = parse_sway_commands(&joined).map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!("command parse error: {e}"),
+                    ))
+                })?;
+                check_commands_capabilities(id, caps, &cmds)?;
+                check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
+                let lbl = params
+                    .label
+                    .unwrap_or_else(|| format!("preview:commands:{}", cmds.len()));
+                (lbl, cmds)
+            } else if let Some(recipe_name) = params.recipe {
+                if let Some(ws) = params.workspace.as_deref() {
+                    require_workspace_scope(id, caps, ws)?;
+                }
+                if let Some(tw) = params.target_window {
+                    require_window_in_scope(id, caps, backend.wm(), WindowId(tw))?;
+                }
+                let recipe = WorkspaceRecipe::parse(&recipe_name).map_err(|e| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        e.to_string(),
+                    ))
+                })?;
+                let plan = compile_recipe(
+                    backend.wm(),
+                    recipe,
+                    params.workspace.as_deref(),
+                    params.target_window.map(WindowId),
+                )
+                .map_err(|e| {
+                    let code = match e {
+                        RecipeError::WindowNotFound(_) | RecipeError::NoCandidateWindows(_) => {
+                            ERR_NOT_FOUND
+                        }
+                        _ => ERR_INVALID_PARAMS,
+                    };
+                    Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
+                })?;
+                let cmds: Vec<WmCommand> = if caps.annotate {
+                    plan.commands
+                } else {
+                    plan.commands
+                        .into_iter()
+                        .filter(|c| !matches!(c, WmCommand::AnnotateWindow { .. }))
+                        .collect()
+                };
+                check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
+                let lbl = params.label.unwrap_or(plan.label);
+                (lbl, cmds)
+            } else {
+                let has_inline_arrange = params.workspace.is_some()
+                    || params.layout.is_some()
+                    || params.engine.is_some()
+                    || !params.windows.is_empty()
+                    || params.focus_window.is_some()
+                    || params.inner_gap.is_some()
+                    || params.outer_gap.is_some();
+                let spec = if let Some(spec) = params.arrange {
+                    spec
+                } else if has_inline_arrange {
+                    ArrangeWorkspaceSpec {
+                        workspace: params.workspace,
+                        layout: params.layout,
+                        engine: params.engine,
+                        windows: params.windows,
+                        focus_window: params.focus_window,
+                        inner_gap: params.inner_gap,
+                        outer_gap: params.outer_gap,
+                        dry_run: true,
+                    }
+                } else {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        "preview_layout requires `commands`, `recipe`, or an `arrange` / `arrange_workspace` specification",
+                    )));
+                };
+                if let Some(ws) = spec.workspace.as_deref() {
+                    require_workspace_scope(id, caps, ws)?;
+                }
+                for &wid in &spec.windows {
+                    require_window_in_scope(id, caps, backend.wm(), WindowId(wid))?;
+                }
+                if let Some(fw) = spec.focus_window {
+                    require_window_in_scope(id, caps, backend.wm(), WindowId(fw))?;
+                }
+                let plan = compile_arrange_workspace(backend.wm(), &spec).map_err(|e| {
+                    let code = match e {
+                        RecipeError::WindowNotFound(_) => ERR_NOT_FOUND,
+                        _ => ERR_INVALID_PARAMS,
+                    };
+                    Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
+                })?;
+                check_commands_workspace_scope(id, caps, backend.wm(), &plan.commands)?;
+                let lbl = params.label.unwrap_or(plan.label);
+                (lbl, plan.commands)
+            };
+
+            let diff = backend.wm().dry_run_transaction(&commands);
+            let res = backend.preview_layout(label, commands, diff).map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(res))
+        }
+        "ai.commit_preview" | "poise.commit_preview" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let res = backend.commit_preview().map_err(|e| {
+                Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    e.rpc_code(),
+                    e.to_string(),
+                ))
+            })?;
+            Ok(json!(res))
+        }
+        "ai.cancel_preview" | "poise.cancel_preview" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            Ok(json!(backend.cancel_preview()))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
@@ -1600,6 +1807,61 @@ impl AiClient {
         )?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn preview_layout_raw(
+        &mut self,
+        params: Value,
+    ) -> Result<LayoutPreviewResult, AiClientError> {
+        let val = self.call_raw("ai.preview_layout", params)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn preview_layout_commands(
+        &mut self,
+        commands: &str,
+        label: Option<&str>,
+    ) -> Result<LayoutPreviewResult, AiClientError> {
+        self.preview_layout_raw(json!({
+            "commands": commands,
+            "label": label,
+        }))
+    }
+
+    pub fn preview_layout_recipe(
+        &mut self,
+        recipe: &str,
+        workspace: Option<&str>,
+        target_window: Option<u64>,
+        label: Option<&str>,
+    ) -> Result<LayoutPreviewResult, AiClientError> {
+        self.preview_layout_raw(json!({
+            "recipe": recipe,
+            "workspace": workspace,
+            "target_window": target_window,
+            "label": label,
+        }))
+    }
+
+    pub fn preview_layout_arrange(
+        &mut self,
+        spec: &ArrangeWorkspaceSpec,
+        label: Option<&str>,
+    ) -> Result<LayoutPreviewResult, AiClientError> {
+        self.preview_layout_raw(json!({
+            "arrange": spec,
+            "label": label,
+        }))
+    }
+
+    pub fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiClientError> {
+        let val = self.call_raw("ai.commit_preview", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn cancel_preview(&mut self) -> Result<PreviewCancelResult, AiClientError> {
+        let val = self.call_raw("ai.cancel_preview", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -1615,6 +1877,7 @@ mod tests {
         pip: Option<WindowId>,
         peek_workspace: Option<String>,
         peek_style: Option<String>,
+        preview: Option<(String, Vec<WmCommand>, LayoutDiff)>,
     }
 
     impl MockBackend {
@@ -1629,6 +1892,7 @@ mod tests {
                 pip: None,
                 peek_workspace: None,
                 peek_style: None,
+                preview: None,
             }
         }
     }
@@ -1809,6 +2073,66 @@ mod tests {
                         },
                     })
                 }
+            }
+        }
+
+        fn preview_layout(
+            &mut self,
+            label: String,
+            commands: Vec<WmCommand>,
+            diff: LayoutDiff,
+        ) -> Result<LayoutPreviewResult, AiBackendError> {
+            let command_count = commands.len();
+            self.preview = Some((label.clone(), commands, diff.clone()));
+            Ok(LayoutPreviewResult {
+                active: true,
+                label,
+                composition_mode: "layout_preview".to_string(),
+                command_count,
+                diff,
+            })
+        }
+
+        fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError> {
+            let Some((label, commands, _)) = self.preview.take() else {
+                return Ok(PreviewCommitResult {
+                    committed: false,
+                    composition_mode: if self.overview {
+                        "overview".to_string()
+                    } else {
+                        "normal".to_string()
+                    },
+                    label: None,
+                    applied_commands: 0,
+                    checkpoint_id: None,
+                    diff: None,
+                });
+            };
+            let out = self.wm.apply_transaction(label, commands);
+            Ok(PreviewCommitResult {
+                committed: true,
+                composition_mode: if self.overview {
+                    "overview".to_string()
+                } else {
+                    "normal".to_string()
+                },
+                label: Some(out.label),
+                applied_commands: out.applied_commands,
+                checkpoint_id: out.checkpoint_id,
+                diff: Some(out.diff),
+            })
+        }
+
+        fn cancel_preview(&mut self) -> PreviewCancelResult {
+            let cancelled = self.preview.take();
+            PreviewCancelResult {
+                cancelled: cancelled.is_some(),
+                composition_mode: if self.overview {
+                    "overview".to_string()
+                } else {
+                    "normal".to_string()
+                },
+                label: cancelled.map(|(l, _, _)| l),
             }
         }
     }
@@ -2029,5 +2353,61 @@ mod tests {
             }
             other => panic!("expected ArmWait, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn preview_layout_cancel_and_commit_over_rpc() {
+        let mut backend = MockBackend::new();
+        let mut caps = AgentCapabilities::full();
+        let orig_r1 = backend.wm.window_rect(WindowId(1)).unwrap();
+
+        // Preview via commands: non-destructive!
+        let r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.preview_layout","params":{"commands":"layout splitv","label":"try-vertical"}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let prev: LayoutPreviewResult = serde_json::from_value(r.result.unwrap()).unwrap();
+        assert!(prev.active);
+        assert_eq!(prev.composition_mode, "layout_preview");
+        assert_eq!(prev.label, "try-vertical");
+        assert!(prev.diff.changed);
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_r1);
+        assert_eq!(backend.wm.history.undo_depth(), 0);
+
+        // Cancel preview leaves WM untouched.
+        let r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ai.cancel_preview","params":{}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let cancel: PreviewCancelResult = serde_json::from_value(r.result.unwrap()).unwrap();
+        assert!(cancel.cancelled);
+        assert_eq!(cancel.composition_mode, "normal");
+        assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_r1);
+
+        // Preview via arrange_workspace spec and commit atomically.
+        let r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"ai.preview_layout","params":{"layout":"splitv","label":"commit-vertical"}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        assert!(r.error.is_none());
+
+        let r = dispatch_rpc_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ai.commit_preview","params":{}}"#,
+            &mut caps,
+            &mut backend,
+        )
+        .unwrap();
+        let commit: PreviewCommitResult = serde_json::from_value(r.result.unwrap()).unwrap();
+        assert!(commit.committed);
+        assert_eq!(commit.composition_mode, "normal");
+        assert!(commit.checkpoint_id.is_some());
+        assert_ne!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_r1);
+        assert_eq!(backend.wm.history.undo_depth(), 1);
     }
 }

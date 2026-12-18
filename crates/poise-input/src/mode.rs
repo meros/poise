@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler};
-use poise_wm::{WindowId, WmCommand, WmState};
+use poise_wm::{GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmState};
 use serde::{Deserialize, Serialize};
 
 use crate::hit_test::{HitResult, hit_test};
@@ -79,6 +81,11 @@ pub enum ModeOutcome {
     Consumed,
     /// Pop this mode and optionally commit one atomic WM command.
     Pop { commit: Option<WmCommand> },
+    /// Pop this mode and commit an atomic labeled multi-command transaction with undo checkpoint.
+    PopTransaction {
+        label: String,
+        commands: Vec<WmCommand>,
+    },
 }
 
 /// Non-destructive composition mode trait.
@@ -87,6 +94,10 @@ pub enum ModeOutcome {
 /// mutating `poise-wm` until the user commits an action.
 pub trait CompositionMode {
     fn name(&self) -> &'static str;
+
+    fn as_layout_preview(&self) -> Option<&LayoutPreviewMode> {
+        None
+    }
 
     fn handle_event(
         &mut self,
@@ -519,6 +530,345 @@ impl CompositionMode for OverviewMode {
     }
 }
 
+/// Non-destructive Ghost Layout Preview mode.
+///
+/// Dims the live desktop underneath and projects translucent, zero-copy `CloneNode` ghost tiles
+/// and Oklch target outlines showing where every window will move/resize — without mutating
+/// `poise-wm`. Press `Enter` (or call `ai.commit_preview`) to pop and commit atomically with an
+/// undo checkpoint; press `Escape` (or call `ai.cancel_preview`) to pop cleanly with zero mutation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutPreviewMode {
+    pub label: String,
+    pub commands: Vec<WmCommand>,
+    pub diff: LayoutDiff,
+}
+
+impl LayoutPreviewMode {
+    #[must_use]
+    pub fn new(label: impl Into<String>, commands: Vec<WmCommand>, diff: LayoutDiff) -> Self {
+        Self {
+            label: label.into(),
+            commands,
+            diff,
+        }
+    }
+
+    /// Construct a preview mode by running a side-effect-free `WmState::dry_run_transaction`.
+    #[must_use]
+    pub fn from_wm(wm: &WmState, label: impl Into<String>, commands: Vec<WmCommand>) -> Self {
+        let diff = wm.dry_run_transaction(&commands);
+        Self::new(label, commands, diff)
+    }
+}
+
+impl CompositionMode for LayoutPreviewMode {
+    fn name(&self) -> &'static str {
+        "layout_preview"
+    }
+
+    fn as_layout_preview(&self) -> Option<&LayoutPreviewMode> {
+        Some(self)
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        _wm: &WmState,
+        _scene: &SceneGraph,
+        _keymap: &Keymap,
+    ) -> ModeOutcome {
+        match event {
+            InputEvent::Key {
+                key, pressed: true, ..
+            } => {
+                if key.eq_ignore_ascii_case("return") || key.eq_ignore_ascii_case("kp_enter") {
+                    return ModeOutcome::PopTransaction {
+                        label: self.label.clone(),
+                        commands: self.commands.clone(),
+                    };
+                }
+                if key.eq_ignore_ascii_case("escape") {
+                    return ModeOutcome::Pop { commit: None };
+                }
+                ModeOutcome::Consumed
+            }
+            _ => ModeOutcome::Consumed,
+        }
+    }
+
+    fn scene_overrides(
+        &self,
+        wm: &WmState,
+        reconciler: &SceneReconciler,
+        output_rect: Rect,
+    ) -> Vec<SceneOverride> {
+        // 1. Dim the live desktop underneath without hiding it so the human can compare
+        //    current geometry against the projected ghost target layout.
+        let mut overrides = vec![SceneOverride::InjectNode {
+            id: SceneNodeId(u64::MAX - 40_000),
+            kind: SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.008, 0.012, 0.022, 0.56),
+            },
+            local_rect: output_rect,
+            transform: Mat4::IDENTITY,
+            opacity: 1.0,
+            clip: None,
+            z_index: 600,
+        }];
+
+        // Resolve the active workspace after committing the proposed transaction.
+        let target_ws_name = wm.focused_output.and_then(|oid| {
+            self.diff
+                .workspace_changes
+                .iter()
+                .find(|wc| wc.output == oid)
+                .and_then(|wc| wc.after.as_deref())
+        });
+        let target_ws = target_ws_name
+            .and_then(|name| wm.find_workspace_by_name(name))
+            .or_else(|| {
+                if target_ws_name.is_some() {
+                    None
+                } else {
+                    wm.active_workspace_id()
+                }
+            });
+
+        // Build per-window target rects: changed windows from LayoutDiff + unchanged windows
+        // remaining on the target workspace.
+        let mut tiles: BTreeMap<WindowId, (Rect, bool)> = BTreeMap::new();
+        for wc in &self.diff.window_changes {
+            if wc.after.is_empty() {
+                continue;
+            }
+            if target_ws.is_some() && wc.after_workspace != target_ws {
+                continue;
+            }
+            tiles.insert(wc.window, (wc.after, true));
+        }
+
+        if let Some(ws_id) = target_ws {
+            for (&win, &nid) in &wm.window_to_node {
+                if tiles.contains_key(&win) || self.diff.closed_windows.contains(&win) {
+                    continue;
+                }
+                // Skip windows moved off this workspace by the proposed transaction.
+                if self.diff.window_changes.iter().any(|wc| wc.window == win) {
+                    continue;
+                }
+                let Some(c) = wm.containers.get(&nid) else {
+                    continue;
+                };
+                if c.workspace == ws_id && !wm.scratchpad.contains(&nid) && !c.rect.is_empty() {
+                    tiles.insert(win, (c.rect, false));
+                }
+            }
+        }
+
+        let mut ordered: Vec<(WindowId, Rect, bool, bool)> = tiles
+            .into_iter()
+            .map(|(win, (rect, changed))| {
+                let is_focus = self.diff.focus_after == Some(win);
+                (win, rect, changed, is_focus)
+            })
+            .collect();
+        ordered.sort_by_key(|(win, _, changed, is_focus)| (*is_focus, *changed, win.raw()));
+
+        // 2. Project translucent zero-copy CloneNode ghost tiles + Oklch target outlines.
+        let focus_outline = Oklch::new(0.84, 0.17, 175.0, 0.98).to_linear_rgba();
+        let moved_outline = Oklch::new(0.79, 0.17, 212.0, 0.96).to_linear_rgba();
+        let steady_outline = Oklch::new(0.64, 0.07, 238.0, 0.72).to_linear_rgba();
+        let focus_glow = Oklch::new(0.76, 0.15, 175.0, 0.22).to_linear_rgba();
+        let moved_glow = Oklch::new(0.72, 0.15, 212.0, 0.18).to_linear_rgba();
+        let steady_glow = Oklch::new(0.55, 0.05, 238.0, 0.10).to_linear_rgba();
+
+        for (i, (win, target_rect, changed, is_focus)) in ordered.into_iter().enumerate() {
+            let base_id = u64::MAX - 40_100 - (i as u64) * 5;
+            let z_off = (i as i32) * 4;
+            let outline_color = if is_focus {
+                focus_outline
+            } else if changed {
+                moved_outline
+            } else {
+                steady_outline
+            };
+            let glow_color = if is_focus {
+                focus_glow
+            } else if changed {
+                moved_glow
+            } else {
+                steady_glow
+            };
+
+            // Soft outer Oklch target aura behind ghost tile.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id),
+                kind: SceneNodeKind::SolidRect { color: glow_color },
+                local_rect: target_rect.expand(2.5),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(13.0)),
+                z_index: 620 + z_off,
+            });
+
+            // Translucent zero-copy CloneNode showing live client pixels at the proposed rect.
+            if let Some(surface) = reconciler.surface_for_window(win) {
+                let ghost_rect = target_rect.inset(3.0);
+                if !ghost_rect.is_empty() {
+                    overrides.push(SceneOverride::InjectNode {
+                        id: SceneNodeId(base_id + 1),
+                        kind: SceneNodeKind::CloneNode {
+                            source: surface,
+                            window: Some(win),
+                            prefer_mipmapped: true,
+                        },
+                        local_rect: ghost_rect,
+                        transform: Mat4::IDENTITY,
+                        opacity: if changed || is_focus { 0.78 } else { 0.62 },
+                        clip: Some(Squircle::smooth(9.0)),
+                        z_index: 621 + z_off,
+                    });
+                }
+            }
+
+            // Crisp hollow Oklch C^2 squircle target outline ring.
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(base_id + 2),
+                kind: SceneNodeKind::HaloOutline {
+                    color: outline_color,
+                    thickness: if changed || is_focus { 3.0 } else { 1.8 },
+                    rim_highlight: if is_focus {
+                        0.36
+                    } else if changed {
+                        0.28
+                    } else {
+                        0.12
+                    },
+                },
+                local_rect: target_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::smooth(11.0)),
+                z_index: 622 + z_off,
+            });
+
+            // Subtle target-slot beacon dot inside top-left corner of changed tiles.
+            if changed && target_rect.w >= 80.0 && target_rect.h >= 48.0 {
+                let dot = Rect::new(target_rect.x + 11.0, target_rect.y + 11.0, 8.0, 8.0);
+                overrides.push(SceneOverride::InjectNode {
+                    id: SceneNodeId(base_id + 3),
+                    kind: SceneNodeKind::SolidRect {
+                        color: outline_color,
+                    },
+                    local_rect: dot,
+                    transform: Mat4::IDENTITY,
+                    opacity: 0.96,
+                    clip: Some(Squircle::new(4.0, 2.0)),
+                    z_index: 623 + z_off,
+                });
+            }
+        }
+
+        // 3. Top-center frosted Liquid Glass preview banner pill (visual Enter / Esc sign-off cue).
+        if output_rect.w >= 260.0 && output_rect.h >= 120.0 {
+            let hud_w = (output_rect.w * 0.28).clamp(156.0, 224.0);
+            let hud_h = 26.0_f32;
+            let hud_rect = Rect::new(
+                output_rect.x + (output_rect.w - hud_w) * 0.5,
+                output_rect.y + 10.0,
+                hud_w,
+                hud_h,
+            );
+            let hud_r = hud_h * 0.5;
+            let hud_material = LayerEffects {
+                blur: true,
+                liquid_glass: true,
+                surface: GlassSurfaceKind::ConvexSquircle,
+                refraction: 1.50,
+                dispersion: 0.018,
+                reflection: 0.38,
+                lensing: 1.08,
+                frost_radius: 12.0,
+                frost: 0.55,
+                absorb: 0.16,
+                specular: 0.55,
+                shine: 0.72,
+                bezel: 9.0,
+                thickness: 9.0,
+                fill_color: "#0e1d28".to_string(),
+                fill_alpha: 0.48,
+                ..LayerEffects::default()
+            };
+
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 40_010),
+                kind: SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(hud_material),
+                    radii: [hud_r; 4],
+                    feather: 1.2,
+                },
+                local_rect: hud_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.98,
+                clip: None,
+                z_index: 700,
+            });
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 40_011),
+                kind: SceneNodeKind::HaloOutline {
+                    color: focus_outline,
+                    thickness: 1.5,
+                    rim_highlight: 0.30,
+                },
+                local_rect: hud_rect,
+                transform: Mat4::IDENTITY,
+                opacity: 0.94,
+                clip: Some(Squircle::new(hud_r, 2.2)),
+                z_index: 701,
+            });
+            // Left emerald commit indicator dot (Enter).
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 40_012),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.82, 0.17, 152.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(hud_rect.x + 11.0, hud_rect.y + 9.0, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 702,
+            });
+            // Center translucent label capsule bar.
+            let bar_w = (hud_w - 52.0).max(40.0);
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 40_013),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.93, 0.03, 200.0, 0.90).to_linear_rgba(),
+                },
+                local_rect: Rect::new(hud_rect.x + 26.0, hud_rect.y + 10.5, bar_w, 5.0),
+                transform: Mat4::IDENTITY,
+                opacity: 0.92,
+                clip: Some(Squircle::new(2.5, 2.0)),
+                z_index: 702,
+            });
+            // Right coral cancel indicator dot (Esc).
+            overrides.push(SceneOverride::InjectNode {
+                id: SceneNodeId(u64::MAX - 40_014),
+                kind: SceneNodeKind::SolidRect {
+                    color: Oklch::new(0.72, 0.19, 28.0, 1.0).to_linear_rgba(),
+                },
+                local_rect: Rect::new(hud_rect.right() - 19.0, hud_rect.y + 9.0, 8.0, 8.0),
+                transform: Mat4::IDENTITY,
+                opacity: 1.0,
+                clip: Some(Squircle::new(4.0, 2.0)),
+                z_index: 702,
+            });
+        }
+
+        overrides
+    }
+}
+
 /// Non-destructive Composition Mode Stack (`NormalMode` permanently at bottom).
 pub struct CompositionModeStack {
     base: NormalMode,
@@ -550,6 +900,36 @@ impl CompositionModeStack {
     #[must_use]
     pub fn is_overview_active(&self) -> bool {
         self.active_mode_name() == "overview"
+    }
+
+    #[must_use]
+    pub fn is_layout_preview_active(&self) -> bool {
+        self.active_mode_name() == "layout_preview"
+    }
+
+    #[must_use]
+    pub fn active_layout_preview(&self) -> Option<&LayoutPreviewMode> {
+        self.overlays.last().and_then(|m| m.as_layout_preview())
+    }
+
+    /// Push or replace the active non-destructive `LayoutPreviewMode` on top of the stack.
+    pub fn enter_layout_preview(&mut self, preview: LayoutPreviewMode) {
+        if self.is_layout_preview_active() {
+            self.overlays.pop();
+        }
+        self.overlays.push(Box::new(preview));
+    }
+
+    /// Pop and return the active `LayoutPreviewMode` (for `ai.commit_preview` / `ai.cancel_preview`).
+    pub fn take_layout_preview(&mut self) -> Option<LayoutPreviewMode> {
+        let preview = self.active_layout_preview()?.clone();
+        self.overlays.pop();
+        Some(preview)
+    }
+
+    /// Cancel an active `LayoutPreviewMode`, popping it cleanly without mutating `poise-wm`.
+    pub fn cancel_layout_preview(&mut self) -> Option<LayoutPreviewMode> {
+        self.take_layout_preview()
     }
 
     pub fn push(&mut self, mode: Box<dyn CompositionMode>) {
@@ -627,14 +1007,20 @@ impl CompositionModeStack {
             self.base.handle_event(event, wm, scene, keymap)
         };
 
-        if let ModeOutcome::Pop { commit } = outcome {
-            self.overlays.pop();
-            if let Some(cmd) = commit {
-                return ModeOutcome::Action(InputAction::Wm(cmd));
+        match outcome {
+            ModeOutcome::Pop { commit } => {
+                self.overlays.pop();
+                if let Some(cmd) = commit {
+                    return ModeOutcome::Action(InputAction::Wm(cmd));
+                }
+                ModeOutcome::Consumed
             }
-            return ModeOutcome::Consumed;
+            ModeOutcome::PopTransaction { label, commands } => {
+                self.overlays.pop();
+                ModeOutcome::Action(InputAction::CommitTransaction { label, commands })
+            }
+            other => other,
         }
-        outcome
     }
 
     #[must_use]
@@ -786,6 +1172,104 @@ mod tests {
                 .filter(|n| n.is_clone())
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn layout_preview_mode_projects_ghost_clones_and_supports_enter_commit_or_escape_cancel() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("editor", "helix");
+        let (w2, _) = wm.open_window("terminal", "foot");
+        let orig_r1 = wm.window_rect(w1).unwrap();
+        let orig_r2 = wm.window_rect(w2).unwrap();
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let proposed_cmds = vec![
+            WmCommand::SetLayout(poise_wm::LayoutMode::SplitV),
+            WmCommand::FocusWindow(w1),
+        ];
+        let preview = LayoutPreviewMode::from_wm(&wm, "preview:splitv", proposed_cmds.clone());
+        assert!(preview.diff.changed);
+        assert_eq!(preview.diff.window_changes.len(), 2);
+
+        // Enter LayoutPreviewMode: WM state stays 100% unchanged!
+        let mut stack = CompositionModeStack::new();
+        let keymap = Keymap::default_sway_like("foot");
+        stack.enter_layout_preview(preview);
+        assert!(stack.is_layout_preview_active());
+        assert_eq!(stack.active_mode_name(), "layout_preview");
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
+        assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
+
+        // Apply overrides and verify translucent CloneNode ghost tiles + HaloOutline rings + Liquid Glass HUD.
+        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        scene.set_overrides(overrides);
+        let paint = scene.collect_paint_order();
+        let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
+        let outlines: Vec<_> = paint
+            .iter()
+            .filter(|n| matches!(n.kind, SceneNodeKind::HaloOutline { .. }))
+            .collect();
+        let glass_hud: Vec<_> = paint.iter().filter(|n| n.glass.is_some()).collect();
+        assert_eq!(
+            clones.len(),
+            2,
+            "expected 2 zero-copy ghost CloneNode tiles"
+        );
+        assert!(clones.iter().all(|c| c.opacity < 0.9 && c.opacity > 0.5));
+        assert!(outlines.len() >= 2, "expected Oklch target outlines");
+        assert_eq!(
+            glass_hud.len(),
+            1,
+            "expected Liquid Glass preview HUD banner"
+        );
+
+        // Escape cancels cleanly without mutating WM!
+        let cancel_outcome = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Escape".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(cancel_outcome, ModeOutcome::Consumed);
+        assert!(!stack.is_layout_preview_active());
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_r1);
+        assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
+
+        // Re-enter and press Enter -> pops mode and emits atomic CommitTransaction!
+        stack.enter_layout_preview(LayoutPreviewMode::from_wm(
+            &wm,
+            "preview:splitv",
+            proposed_cmds.clone(),
+        ));
+        let commit_outcome = stack.handle_event(
+            &InputEvent::Key {
+                modifiers: Modifiers::NONE,
+                key: "Return".to_string(),
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert!(!stack.is_layout_preview_active());
+        assert_eq!(
+            commit_outcome,
+            ModeOutcome::Action(InputAction::CommitTransaction {
+                label: "preview:splitv".to_string(),
+                commands: proposed_cmds,
+            })
         );
     }
 }

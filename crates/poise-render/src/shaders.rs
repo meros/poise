@@ -61,7 +61,8 @@ uniform vec2 u_rect_size;     // (w, h) in pixels
 uniform float u_corner_radius;
 uniform float u_squircle_exp; // ~3.2 for C^2 squircle, 2.0 for circular
 uniform float u_opacity;
-uniform float u_rim_highlight; // subtle 1px inner top specular rim on rounded borders
+uniform float u_rim_highlight;    // subtle 1px inner top specular rim on rounded borders
+uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squircle outline ring
 
 out vec4 frag_color;
 
@@ -86,12 +87,16 @@ float sd_squircle(vec2 p, vec2 size, float radius, float n) {
 void main() {
     float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
     float mask = smoothstep(0.65, -0.65, dist);
+    if (u_border_thickness > 0.001) {
+        float inner_mask = smoothstep(-u_border_thickness - 0.65, -u_border_thickness + 0.65, dist);
+        mask *= inner_mask;
+    }
     if (mask <= 0.0005) {
         discard;
     }
 
     vec3 rgb = u_color.rgb;
-    if (u_rim_highlight > 0.001 && u_corner_radius > 0.5) {
+    if (u_rim_highlight > 0.001 && (u_corner_radius > 0.5 || u_border_thickness > 0.001)) {
         // Subtle 1px HiDPI inner specular highlight biased toward the top edge.
         float rim = smoothstep(-2.0, -0.4, dist) * smoothstep(0.4, -0.4, dist);
         float top_bias = mix(1.0, 0.25, clamp(v_uv.y, 0.0, 1.0));

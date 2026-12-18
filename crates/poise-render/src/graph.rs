@@ -146,6 +146,14 @@ pub enum DrawOp {
         opacity: f32,
         clip: Option<Squircle>,
     },
+    HaloOutline {
+        rect: Rect,
+        color: LinearRgba,
+        thickness: f32,
+        opacity: f32,
+        clip: Option<Squircle>,
+        rim_highlight: f32,
+    },
     Surface {
         node_id: SceneNodeId,
         surface: SurfaceId,
@@ -399,6 +407,23 @@ impl RenderGraph {
                         opacity: node.opacity,
                         clip: node.clip,
                     });
+                }
+                SceneNodeKind::HaloOutline {
+                    color,
+                    thickness,
+                    rim_highlight,
+                } => {
+                    ops.push(DrawOp::HaloOutline {
+                        rect: node.world_bounds,
+                        color: *color,
+                        thickness: *thickness,
+                        opacity: node.opacity,
+                        clip: node.clip,
+                        rim_highlight: *rim_highlight,
+                    });
+                }
+                SceneNodeKind::LiquidGlassRect { .. } => {
+                    // Backdrop Liquid Glass pass already emitted via `node.glass`.
                 }
                 SceneNodeKind::BackdropBlur { radius, xray } => {
                     let pass_id = PassId(passes.len());

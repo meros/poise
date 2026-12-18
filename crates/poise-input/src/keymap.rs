@@ -46,6 +46,11 @@ pub enum InputAction {
         commands: Vec<WmCommand>,
         raw_command: String,
     },
+    /// Atomically commit a labeled multi-command transaction (recording one undo checkpoint).
+    CommitTransaction {
+        label: String,
+        commands: Vec<WmCommand>,
+    },
     Spawn(String),
     ToggleOverview,
     ToggleClonePreview,
