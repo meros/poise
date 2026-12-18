@@ -1421,6 +1421,9 @@ impl DrmBackendState {
     }
 
     fn render_single_output(&mut self, dev_id: libc::dev_t, crtc: crtc::Handle) {
+        // A commit drops the surface's previous texture and queues the new buffer. VBlank renders
+        // between two ticks, so without this it drew the window as an empty placeholder.
+        self.upload_pending_textures();
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };

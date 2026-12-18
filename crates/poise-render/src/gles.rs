@@ -525,6 +525,18 @@ impl GlesRenderBackend {
                     PassKind::MainComposite { ops } => {
                         stats.draw_op_count += ops.len();
                         for op in ops {
+                            if let DrawOp::Surface {
+                                buffer,
+                                world_bounds,
+                                opacity,
+                                ..
+                            } = op
+                                && !world_bounds.is_empty()
+                                && *opacity > 0.001
+                                && !textures.contains_key(&buffer.id)
+                            {
+                                stats.missing_textures += 1;
+                            }
                             pipe.execute_op(
                                 gl,
                                 op,

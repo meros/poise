@@ -536,7 +536,7 @@ impl KmsOutputPresenter {
         let wallpaper = state.wallpaper_path.clone();
         gles_backend.ensure_wallpaper(renderer, wallpaper.as_deref());
 
-        let (_stats, sync_point) = gles_backend
+        let (frame_stats, sync_point) = gles_backend
             .render_output_frame(
                 renderer,
                 &mut target,
@@ -549,6 +549,7 @@ impl KmsOutputPresenter {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 
         // Export explicit GLES render finish fence if supported, otherwise wait synchronously.

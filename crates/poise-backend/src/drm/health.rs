@@ -25,6 +25,9 @@ pub struct OutputStats {
     pub flip_timeouts: u64,
     /// `render_and_present` errors (failed commits, failed renders).
     pub present_errors: u64,
+    /// Surfaces composited as a dark placeholder because their texture was not uploaded yet.
+    /// Must stay 0: each one is a window that flashed for a frame.
+    pub missing_textures: u64,
     /// CPU time spent in the last `render_and_present`, in milliseconds.
     pub last_frame_ms: f32,
     /// Exponential moving average of the frame CPU time.

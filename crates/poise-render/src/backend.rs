@@ -19,6 +19,8 @@ pub struct FrameStats {
     pub liquid_glass_passes: usize,
     pub blur_passes: usize,
     pub unique_surface_sources: usize,
+    /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.
+    pub missing_textures: usize,
 }
 
 /// Two-stage RenderBackend trait (Noop/Recording for Tier 2, GLES3 for Stage 1, Vulkan for Stage 2).
