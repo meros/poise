@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use poise_math::Size;
 use poise_wm::{
-    AgentAnnotation, HistoryEntrySummary, LayoutDiff, WindowId, WmCommand, WmState,
-    parse_sway_commands,
+    AgentAnnotation, HistoryEntrySummary, LayoutDiff, PaneConstraint, PaneRole, SolvedLayout,
+    WindowId, WmCommand, WmState, parse_sway_commands, solve_spatial_constraints,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::audit::{AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams};
 use crate::capabilities::{AgentCapabilities, Capability};
 use crate::events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
@@ -23,6 +24,10 @@ use crate::events::{
 use crate::recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, WorkspaceRecipe, compile_arrange_workspace,
     compile_recipe,
+};
+use crate::session::{
+    AgentSessionRegistry, AuthenticateResult, ListSessionsResult, MintedTokenResult,
+    RevokeTokenResult, SessionIdentity,
 };
 use crate::snapshot::{
     HistorySummary, SemanticDesktopSnapshot, SemanticWindow, build_history_summary,
@@ -231,6 +236,38 @@ pub struct PreviewCancelResult {
     pub label: Option<String>,
 }
 
+/// Request parameters for `ai.solve_layout`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SolveLayoutParams {
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub constraints: Vec<PaneConstraint>,
+    #[serde(default)]
+    pub gap: Option<f32>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub preview: bool,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Result of `ai.solve_layout`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SolveLayoutResult {
+    pub workspace: String,
+    pub label: String,
+    pub dry_run: bool,
+    pub preview: bool,
+    pub solved: SolvedLayout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<u64>,
+    pub diff: LayoutDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_mode: Option<String>,
+}
+
 /// Session-aware dispatch outcome returned by [`dispatch_session_rpc_line`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionRpcOutcome {
@@ -284,6 +321,18 @@ impl AiBackendError {
 /// Live compositor adapter implemented by `poise-backend` (and mocked in pure unit tests).
 pub trait AiControlBackend {
     fn wm(&self) -> &WmState;
+
+    fn now_ms(&self) -> u64 {
+        0
+    }
+
+    fn session_registry(&self) -> &AgentSessionRegistry;
+
+    fn session_registry_mut(&mut self) -> &mut AgentSessionRegistry;
+
+    fn audit_journal(&self) -> &AuditJournal;
+
+    fn audit_journal_mut(&mut self) -> &mut AuditJournal;
 
     fn snapshot(&mut self) -> SemanticDesktopSnapshot;
 
@@ -467,6 +516,27 @@ struct PreviewLayoutParams {
     label: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct MintTokenParams {
+    agent_id: String,
+    #[serde(default)]
+    capabilities: Option<AgentCapabilities>,
+    #[serde(default)]
+    allowed_workspaces: Option<Vec<String>>,
+    #[serde(default)]
+    ttl_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthenticateParams {
+    token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RevokeTokenParams {
+    token_id: String,
+}
+
 fn require_cap(
     id: &Value,
     caps: &AgentCapabilities,
@@ -527,6 +597,12 @@ fn check_commands_workspace_scope(
             WmCommand::AssignWindowToWorkspace { window, workspace } => {
                 require_window_in_scope(id, caps, wm, *window)?;
                 require_workspace_scope(id, caps, workspace)?;
+            }
+            WmCommand::ApplySolvedLayout { workspace, layout } => {
+                require_workspace_scope(id, caps, workspace)?;
+                for pane in &layout.placements {
+                    require_window_in_scope(id, caps, wm, pane.window_id)?;
+                }
             }
             WmCommand::FocusWindow(win) | WmCommand::AnnotateWindow { window: win, .. } => {
                 require_window_in_scope(id, caps, wm, *win)?;
@@ -623,32 +699,112 @@ fn check_commands_capabilities(
     Ok(())
 }
 
-/// Dispatch one JSON-RPC 2.0 request line with session-level support for `ai.subscribe`,
-/// `ai.unsubscribe`, `ai.wait_for_event`, and `ai.wait_for_window`.
+fn extract_audit_context(
+    method: &str,
+    params: &Value,
+    wm: &WmState,
+) -> (Option<String>, Vec<u64>, bool) {
+    let mut windows = Vec::new();
+    if let Some(wid) = params.get("window_id").and_then(Value::as_u64) {
+        windows.push(wid);
+    }
+    if let Some(tw) = params.get("target_window").and_then(Value::as_u64) {
+        windows.push(tw);
+    }
+    if let Some(fw) = params.get("focus_window").and_then(Value::as_u64) {
+        windows.push(fw);
+    }
+    if let Some(arr) = params.get("windows").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(w) = item.as_u64() {
+                windows.push(w);
+            }
+        }
+    }
+    if let Some(arr) = params.get("constraints").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(w) = item.get("window_id").and_then(Value::as_u64) {
+                windows.push(w);
+            }
+        }
+    }
+
+    let workspace = params
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            if matches!(
+                method,
+                "ai.create_agent_workspace"
+                    | "poise.create_agent_workspace"
+                    | "ai.destroy_agent_workspace"
+                    | "poise.destroy_agent_workspace"
+            ) {
+                params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            params
+                .get("filter")
+                .and_then(|f| f.get("workspace"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| {
+            windows
+                .first()
+                .and_then(|&w| window_workspace_name(wm, WindowId(w)))
+        });
+
+    let dry_run = params
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    (workspace, windows, dry_run)
+}
+
+/// Dispatch one JSON-RPC 2.0 request line with full [`SessionIdentity`] enforcement, live token
+/// revocation checks, and structured [`AuditJournal`] recording.
 #[must_use]
-pub fn dispatch_session_rpc_line<B: AiControlBackend>(
+pub fn dispatch_session_rpc_with_identity_line<B: AiControlBackend>(
     line: &str,
-    caps: &mut AgentCapabilities,
+    session: &mut SessionIdentity,
     backend: &mut B,
 ) -> SessionRpcOutcome {
     let req: JsonRpcRequest = match serde_json::from_str(line) {
         Ok(r) => r,
         Err(err) => {
-            return SessionRpcOutcome::Reply(JsonRpcResponse::err(
-                Value::Null,
-                ERR_PARSE,
-                format!("JSON parse error: {err}"),
-            ));
+            let msg = format!("JSON parse error: {err}");
+            let now = backend.now_ms();
+            backend.audit_journal_mut().record(
+                now,
+                session.agent_id.clone(),
+                session.token_id.clone(),
+                "<parse_error>",
+                None,
+                Vec::new(),
+                AuditOutcome::Failed,
+                Some(msg.clone()),
+            );
+            return SessionRpcOutcome::Reply(JsonRpcResponse::err(Value::Null, ERR_PARSE, msg));
         }
     };
-    dispatch_session_rpc(&req, caps, backend)
+    dispatch_session_rpc_with_identity(&req, session, backend)
 }
 
-/// Dispatch one parsed [`JsonRpcRequest`] with session-level support for subscriptions and waits.
+/// Dispatch one parsed [`JsonRpcRequest`] with full [`SessionIdentity`] enforcement, live token
+/// revocation checks, and structured [`AuditJournal`] recording.
 #[must_use]
-pub fn dispatch_session_rpc<B: AiControlBackend>(
+pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
     req: &JsonRpcRequest,
-    caps: &mut AgentCapabilities,
+    session: &mut SessionIdentity,
     backend: &mut B,
 ) -> SessionRpcOutcome {
     let Some(id) = req.id.clone() else {
@@ -662,134 +818,263 @@ pub fn dispatch_session_rpc<B: AiControlBackend>(
         ));
     }
 
-    match req.method.as_str() {
+    let now_ms = backend.now_ms();
+    let (workspace, windows, is_dry_run) =
+        extract_audit_context(&req.method, &req.params, backend.wm());
+
+    // Live token revocation / expiry check on every RPC for authenticated sessions.
+    let is_auth_call = matches!(
+        req.method.as_str(),
+        "ai.authenticate" | "poise.authenticate"
+    );
+    if !is_auth_call
+        && let Some(token_id) = session.token_id.as_deref()
+        && let Err(msg) = backend
+            .session_registry()
+            .check_token_active(token_id, now_ms)
+    {
+        backend.audit_journal_mut().record(
+            now_ms,
+            session.agent_id.clone(),
+            session.token_id.clone(),
+            req.method.clone(),
+            workspace,
+            windows,
+            AuditOutcome::Denied,
+            Some(msg.clone()),
+        );
+        return SessionRpcOutcome::Reply(JsonRpcResponse::err(id, ERR_PERMISSION_DENIED, msg));
+    }
+
+    let outcome = match req.method.as_str() {
         "ai.subscribe" | "poise.subscribe" => {
-            if let Err(err) = require_cap(&id, caps, Capability::ReadTree) {
-                return SessionRpcOutcome::Reply(*err);
-            }
-            let params: SubscribeParams = match parse_params(&id, &req.params) {
-                Ok(p) => p,
-                Err(err) => return SessionRpcOutcome::Reply(*err),
-            };
-            let topics = match EventTopic::parse_list(&params.topics) {
-                Ok(t) => t,
-                Err(msg) => {
-                    return SessionRpcOutcome::Reply(JsonRpcResponse::err(
-                        id,
-                        ERR_INVALID_PARAMS,
-                        msg,
-                    ));
-                }
-            };
-            let list: Vec<EventTopic> = topics.iter().copied().collect();
-            let reply = JsonRpcResponse::ok(id, json!(SubscribeResult { topics: list }));
-            SessionRpcOutcome::Subscribed { topics, reply }
-        }
-        "ai.unsubscribe" | "poise.unsubscribe" => {
-            if let Err(err) = require_cap(&id, caps, Capability::ReadTree) {
-                return SessionRpcOutcome::Reply(*err);
-            }
-            let params: SubscribeParams = match parse_params(&id, &req.params) {
-                Ok(p) => p,
-                Err(err) => return SessionRpcOutcome::Reply(*err),
-            };
-            if params.topics.is_empty() {
-                let reply = JsonRpcResponse::ok(id, json!(SubscribeResult { topics: Vec::new() }));
-                SessionRpcOutcome::Unsubscribed {
-                    topics: None,
-                    reply,
-                }
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::ReadTree) {
+                SessionRpcOutcome::Reply(*err)
             } else {
-                let topics = match EventTopic::parse_list(&params.topics) {
-                    Ok(t) => t,
-                    Err(msg) => {
-                        return SessionRpcOutcome::Reply(JsonRpcResponse::err(
+                match parse_params::<SubscribeParams>(&id, &req.params) {
+                    Err(err) => SessionRpcOutcome::Reply(*err),
+                    Ok(params) => match EventTopic::parse_list(&params.topics) {
+                        Err(msg) => SessionRpcOutcome::Reply(JsonRpcResponse::err(
                             id,
                             ERR_INVALID_PARAMS,
                             msg,
-                        ));
+                        )),
+                        Ok(topics) => {
+                            let list: Vec<EventTopic> = topics.iter().copied().collect();
+                            let reply =
+                                JsonRpcResponse::ok(id, json!(SubscribeResult { topics: list }));
+                            SessionRpcOutcome::Subscribed { topics, reply }
+                        }
+                    },
+                }
+            }
+        }
+        "ai.unsubscribe" | "poise.unsubscribe" => {
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::ReadTree) {
+                SessionRpcOutcome::Reply(*err)
+            } else {
+                match parse_params::<SubscribeParams>(&id, &req.params) {
+                    Err(err) => SessionRpcOutcome::Reply(*err),
+                    Ok(params) if params.topics.is_empty() => {
+                        let reply =
+                            JsonRpcResponse::ok(id, json!(SubscribeResult { topics: Vec::new() }));
+                        SessionRpcOutcome::Unsubscribed {
+                            topics: None,
+                            reply,
+                        }
                     }
-                };
-                let list: Vec<EventTopic> = topics.iter().copied().collect();
-                let reply = JsonRpcResponse::ok(id, json!(SubscribeResult { topics: list }));
-                SessionRpcOutcome::Unsubscribed {
-                    topics: Some(topics),
-                    reply,
+                    Ok(params) => match EventTopic::parse_list(&params.topics) {
+                        Err(msg) => SessionRpcOutcome::Reply(JsonRpcResponse::err(
+                            id,
+                            ERR_INVALID_PARAMS,
+                            msg,
+                        )),
+                        Ok(topics) => {
+                            let list: Vec<EventTopic> = topics.iter().copied().collect();
+                            let reply =
+                                JsonRpcResponse::ok(id, json!(SubscribeResult { topics: list }));
+                            SessionRpcOutcome::Unsubscribed {
+                                topics: Some(topics),
+                                reply,
+                            }
+                        }
+                    },
                 }
             }
         }
         "ai.wait_for_event" | "poise.wait_for_event" => {
-            if let Err(err) = require_cap(&id, caps, Capability::ReadTree) {
-                return SessionRpcOutcome::Reply(*err);
-            }
-            let params: WaitForEventParams = match parse_params(&id, &req.params) {
-                Ok(p) => p,
-                Err(err) => return SessionRpcOutcome::Reply(*err),
-            };
-            if params.include_existing {
-                let snap = backend.snapshot();
-                if let Some(win) = snap
-                    .windows
-                    .into_iter()
-                    .find(|w| params.filter.matches_window(w))
-                {
-                    return SessionRpcOutcome::Reply(JsonRpcResponse::ok(
-                        id,
-                        json!(WaitResult {
-                            matched: true,
-                            timed_out: false,
-                            from_existing: true,
-                            event: None,
-                            window: Some(win),
-                        }),
-                    ));
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::ReadTree) {
+                SessionRpcOutcome::Reply(*err)
+            } else {
+                match parse_params::<WaitForEventParams>(&id, &req.params) {
+                    Err(err) => SessionRpcOutcome::Reply(*err),
+                    Ok(params) => {
+                        if let Some(ws) = params.filter.workspace.as_deref()
+                            && let Err(err) =
+                                require_workspace_scope(&id, &session.capabilities, ws)
+                        {
+                            SessionRpcOutcome::Reply(*err)
+                        } else if params.include_existing {
+                            let snap = backend.snapshot();
+                            if let Some(win) = snap
+                                .windows
+                                .into_iter()
+                                .filter(|w| session.capabilities.allows_workspace(&w.workspace))
+                                .find(|w| params.filter.matches_window(w))
+                            {
+                                SessionRpcOutcome::Reply(JsonRpcResponse::ok(
+                                    id,
+                                    json!(WaitResult {
+                                        matched: true,
+                                        timed_out: false,
+                                        from_existing: true,
+                                        event: None,
+                                        window: Some(win),
+                                    }),
+                                ))
+                            } else {
+                                let timeout_ms =
+                                    params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
+                                SessionRpcOutcome::ArmWait {
+                                    id,
+                                    is_window_wait: false,
+                                    filter: params.filter,
+                                    timeout_ms,
+                                }
+                            }
+                        } else {
+                            let timeout_ms = params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
+                            SessionRpcOutcome::ArmWait {
+                                id,
+                                is_window_wait: false,
+                                filter: params.filter,
+                                timeout_ms,
+                            }
+                        }
+                    }
                 }
-            }
-            let timeout_ms = params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
-            SessionRpcOutcome::ArmWait {
-                id,
-                is_window_wait: false,
-                filter: params.filter,
-                timeout_ms,
             }
         }
         "ai.wait_for_window" | "poise.wait_for_window" => {
-            if let Err(err) = require_cap(&id, caps, Capability::ReadTree) {
-                return SessionRpcOutcome::Reply(*err);
-            }
-            let params: WaitForWindowParams = match parse_params(&id, &req.params) {
-                Ok(p) => p,
-                Err(err) => return SessionRpcOutcome::Reply(*err),
-            };
-            let filter = params.to_filter();
-            if params.include_existing {
-                let snap = backend.snapshot();
-                if let Some(win) = snap.windows.into_iter().find(|w| filter.matches_window(w)) {
-                    return SessionRpcOutcome::Reply(JsonRpcResponse::ok(
-                        id,
-                        json!(WaitResult {
-                            matched: true,
-                            timed_out: false,
-                            from_existing: true,
-                            event: None,
-                            window: Some(win),
-                        }),
-                    ));
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::ReadTree) {
+                SessionRpcOutcome::Reply(*err)
+            } else {
+                match parse_params::<WaitForWindowParams>(&id, &req.params) {
+                    Err(err) => SessionRpcOutcome::Reply(*err),
+                    Ok(params) => {
+                        if let Some(ws) = params.workspace.as_deref()
+                            && let Err(err) =
+                                require_workspace_scope(&id, &session.capabilities, ws)
+                        {
+                            SessionRpcOutcome::Reply(*err)
+                        } else {
+                            let filter = params.to_filter();
+                            if params.include_existing {
+                                let snap = backend.snapshot();
+                                if let Some(win) = snap
+                                    .windows
+                                    .into_iter()
+                                    .filter(|w| session.capabilities.allows_workspace(&w.workspace))
+                                    .find(|w| filter.matches_window(w))
+                                {
+                                    SessionRpcOutcome::Reply(JsonRpcResponse::ok(
+                                        id,
+                                        json!(WaitResult {
+                                            matched: true,
+                                            timed_out: false,
+                                            from_existing: true,
+                                            event: None,
+                                            window: Some(win),
+                                        }),
+                                    ))
+                                } else {
+                                    let timeout_ms =
+                                        params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
+                                    SessionRpcOutcome::ArmWait {
+                                        id,
+                                        is_window_wait: true,
+                                        filter,
+                                        timeout_ms,
+                                    }
+                                }
+                            } else {
+                                let timeout_ms =
+                                    params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
+                                SessionRpcOutcome::ArmWait {
+                                    id,
+                                    is_window_wait: true,
+                                    filter,
+                                    timeout_ms,
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            let timeout_ms = params.timeout_ms.unwrap_or(5_000).clamp(1, 300_000);
-            SessionRpcOutcome::ArmWait {
-                id,
-                is_window_wait: true,
-                filter,
-                timeout_ms,
-            }
         }
-        _ => match dispatch_rpc_inner(&id, req, caps, backend) {
+        _ => match dispatch_rpc_inner(&id, req, session, backend) {
             Ok(val) => SessionRpcOutcome::Reply(JsonRpcResponse::ok(id, val)),
             Err(err_resp) => SessionRpcOutcome::Reply(*err_resp),
         },
-    }
+    };
+
+    // Record structured audit journal entry for every dispatched RPC.
+    let (audit_outcome, detail) = match &outcome {
+        SessionRpcOutcome::Reply(resp) => match &resp.error {
+            Some(err) if err.code == ERR_PERMISSION_DENIED => {
+                (AuditOutcome::Denied, Some(err.message.clone()))
+            }
+            Some(err) => (AuditOutcome::Failed, Some(err.message.clone())),
+            None if is_dry_run => (AuditOutcome::DryRun, None),
+            None => (AuditOutcome::Allowed, None),
+        },
+        SessionRpcOutcome::Subscribed { .. }
+        | SessionRpcOutcome::Unsubscribed { .. }
+        | SessionRpcOutcome::ArmWait { .. } => (AuditOutcome::Allowed, None),
+        SessionRpcOutcome::NoReply => return outcome,
+    };
+
+    backend.audit_journal_mut().record(
+        now_ms,
+        session.agent_id.clone(),
+        session.token_id.clone(),
+        req.method.clone(),
+        workspace,
+        windows,
+        audit_outcome,
+        detail,
+    );
+
+    outcome
+}
+
+/// Dispatch one JSON-RPC 2.0 request line with session-level support for `ai.subscribe`,
+/// `ai.unsubscribe`, `ai.wait_for_event`, and `ai.wait_for_window`.
+#[must_use]
+pub fn dispatch_session_rpc_line<B: AiControlBackend>(
+    line: &str,
+    caps: &mut AgentCapabilities,
+    backend: &mut B,
+) -> SessionRpcOutcome {
+    let mut session = SessionIdentity::local_admin(0, backend.now_ms());
+    session.capabilities = caps.clone();
+    let outcome = dispatch_session_rpc_with_identity_line(line, &mut session, backend);
+    *caps = session.capabilities;
+    outcome
+}
+
+/// Dispatch one parsed [`JsonRpcRequest`] with session-level support for subscriptions and waits.
+#[must_use]
+pub fn dispatch_session_rpc<B: AiControlBackend>(
+    req: &JsonRpcRequest,
+    caps: &mut AgentCapabilities,
+    backend: &mut B,
+) -> SessionRpcOutcome {
+    let mut session = SessionIdentity::local_admin(0, backend.now_ms());
+    session.capabilities = caps.clone();
+    let outcome = dispatch_session_rpc_with_identity(req, &mut session, backend);
+    *caps = session.capabilities;
+    outcome
 }
 
 /// Dispatch one JSON-RPC 2.0 request line against `backend` with per-session `caps` enforcement.
@@ -801,17 +1086,12 @@ pub fn dispatch_rpc_line<B: AiControlBackend>(
     caps: &mut AgentCapabilities,
     backend: &mut B,
 ) -> Option<JsonRpcResponse> {
-    let req: JsonRpcRequest = match serde_json::from_str(line) {
-        Ok(r) => r,
-        Err(err) => {
-            return Some(JsonRpcResponse::err(
-                Value::Null,
-                ERR_PARSE,
-                format!("JSON parse error: {err}"),
-            ));
-        }
-    };
-    dispatch_rpc(&req, caps, backend)
+    match dispatch_session_rpc_line(line, caps, backend) {
+        SessionRpcOutcome::Reply(resp)
+        | SessionRpcOutcome::Subscribed { reply: resp, .. }
+        | SessionRpcOutcome::Unsubscribed { reply: resp, .. } => Some(resp),
+        SessionRpcOutcome::NoReply | SessionRpcOutcome::ArmWait { .. } => None,
+    }
 }
 
 /// Dispatch one parsed [`JsonRpcRequest`] against `backend` enforcing `caps`.
@@ -821,51 +1101,151 @@ pub fn dispatch_rpc<B: AiControlBackend>(
     caps: &mut AgentCapabilities,
     backend: &mut B,
 ) -> Option<JsonRpcResponse> {
-    let id = req.id.clone()?;
-    if req.jsonrpc != JSONRPC_VERSION {
-        return Some(JsonRpcResponse::err(
-            id,
-            ERR_INVALID_REQUEST,
-            "jsonrpc must be \"2.0\"",
-        ));
+    match dispatch_session_rpc(req, caps, backend) {
+        SessionRpcOutcome::Reply(resp)
+        | SessionRpcOutcome::Subscribed { reply: resp, .. }
+        | SessionRpcOutcome::Unsubscribed { reply: resp, .. } => Some(resp),
+        SessionRpcOutcome::NoReply | SessionRpcOutcome::ArmWait { .. } => None,
     }
-
-    let resp = match dispatch_rpc_inner(&id, req, caps, backend) {
-        Ok(val) => JsonRpcResponse::ok(id, val),
-        Err(err_resp) => *err_resp,
-    };
-    Some(resp)
 }
 
 fn dispatch_rpc_inner<B: AiControlBackend>(
     id: &Value,
     req: &JsonRpcRequest,
-    caps: &mut AgentCapabilities,
+    session: &mut SessionIdentity,
     backend: &mut B,
 ) -> Result<Value, Box<JsonRpcResponse>> {
+    let caps = &mut session.capabilities;
     match req.method.as_str() {
         "poise.hello" | "ai.hello" => {
             let params: HelloParams = parse_params(id, &req.params)?;
             if let Some(requested) = params.capabilities {
                 *caps = caps.attenuate(requested);
             }
+            let updated_caps = caps.clone();
+            backend.session_registry_mut().update_session(session);
             Ok(json!(HelloResult {
                 protocol_version: "0.3.0".to_string(),
-                capabilities: caps.clone(),
+                capabilities: updated_caps,
             }))
+        }
+        "ai.mint_token" | "poise.mint_token" => {
+            if !session.can_administer_tokens() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "only unrestricted local admin sessions may mint agent tokens",
+                )));
+            }
+            let params: MintTokenParams = parse_params(id, &req.params)?;
+            let now_ms = backend.now_ms();
+            let base_caps = params.capabilities.unwrap_or_else(AgentCapabilities::full);
+            let minted = backend
+                .session_registry_mut()
+                .mint_token(
+                    params.agent_id,
+                    base_caps,
+                    params.allowed_workspaces,
+                    params.ttl_ms,
+                    now_ms,
+                )
+                .map_err(|msg| {
+                    Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
+                })?;
+            Ok(json!(minted))
+        }
+        "ai.authenticate" | "poise.authenticate" => {
+            let params: AuthenticateParams = parse_params(id, &req.params)?;
+            let now_ms = backend.now_ms();
+            let (agent_id, token_id, tok_caps, expires_at_ms) = {
+                let tok = backend
+                    .session_registry()
+                    .authenticate(&params.token, now_ms)
+                    .map_err(|msg| {
+                        Box::new(JsonRpcResponse::err(id.clone(), ERR_PERMISSION_DENIED, msg))
+                    })?;
+                (
+                    tok.agent_id.clone(),
+                    tok.token_id.clone(),
+                    tok.capabilities.clone(),
+                    tok.expires_at_ms,
+                )
+            };
+            session.agent_id = agent_id.clone();
+            session.token_id = Some(token_id.clone());
+            session.is_admin = false;
+            session.capabilities = tok_caps.clone();
+            backend.session_registry_mut().update_session(session);
+            Ok(json!(AuthenticateResult {
+                authenticated: true,
+                agent_id,
+                token_id,
+                capabilities: tok_caps,
+                expires_at_ms,
+            }))
+        }
+        "ai.revoke_token" | "poise.revoke_token" => {
+            if !session.can_administer_tokens() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "only unrestricted local admin sessions may revoke agent tokens",
+                )));
+            }
+            let params: RevokeTokenParams = parse_params(id, &req.params)?;
+            let now_ms = backend.now_ms();
+            let res = backend
+                .session_registry_mut()
+                .revoke_token(&params.token_id, now_ms);
+            Ok(json!(res))
+        }
+        "ai.list_sessions" | "poise.list_sessions" => {
+            require_cap(id, &session.capabilities, Capability::ReadTree)?;
+            let now_ms = backend.now_ms();
+            let res = backend.session_registry().list_sessions(session, now_ms);
+            Ok(json!(res))
+        }
+        "ai.audit_log" | "poise.audit_log" => {
+            require_cap(id, &session.capabilities, Capability::ReadTree)?;
+            let params: AuditQueryParams = parse_params(id, &req.params)?;
+            let restrict = if session.can_administer_tokens() {
+                None
+            } else {
+                Some(session.agent_id.as_str())
+            };
+            let res = backend.audit_journal().query(&params, restrict);
+            Ok(json!(res))
         }
         "poise.get_desktop" => {
             require_cap(id, caps, Capability::ReadTree)?;
-            let snap = backend.snapshot();
+            let mut snap = backend.snapshot();
+            if caps.allowed_workspaces.is_some() {
+                snap.workspaces.retain(|w| caps.allows_workspace(&w.name));
+                snap.windows.retain(|w| caps.allows_workspace(&w.workspace));
+                if let Some(active) = &snap.active_workspace
+                    && !caps.allows_workspace(active)
+                {
+                    snap.active_workspace = None;
+                }
+                if let Some(fw) = snap.focused_window
+                    && !snap.windows.iter().any(|w| w.id == fw)
+                {
+                    snap.focused_window = None;
+                }
+            }
             Ok(json!(snap))
         }
         "poise.list_windows" => {
             require_cap(id, caps, Capability::ReadTree)?;
             let params: ListWindowsParams = parse_params(id, &req.params)?;
+            if let Some(ws) = params.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
             let snap = backend.snapshot();
             let filtered: Vec<SemanticWindow> = snap
                 .windows
                 .into_iter()
+                .filter(|w| caps.allows_workspace(&w.workspace))
                 .filter(|w| {
                     params
                         .workspace
@@ -889,6 +1269,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         "poise.capture_window" => {
             require_cap(id, caps, Capability::CaptureWindow)?;
             let params: CaptureWindowParams = parse_params(id, &req.params)?;
+            require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
             let cap = backend
                 .capture_window(WindowId(params.window_id), params.max_width)
                 .map_err(|e| {
@@ -1162,12 +1543,31 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         }
         "poise.toggle_overview" => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
+            if caps.allowed_workspaces.is_some() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "global overview is disabled for workspace-scoped sessions",
+                )));
+            }
             let params: ToggleOverviewParams = parse_params(id, &req.params)?;
             Ok(json!(backend.toggle_overview(params.enabled)))
         }
         "poise.toggle_pip" | "ai.toggle_pip" => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
             let params: TogglePipParams = parse_params(id, &req.params)?;
+            if caps.allowed_workspaces.is_some() {
+                match params.window_id {
+                    Some(wid) => require_window_in_scope(id, caps, backend.wm(), WindowId(wid))?,
+                    None => {
+                        return Err(Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            ERR_PERMISSION_DENIED,
+                            "global PiP toggle requires an in-scope window_id for workspace-scoped sessions",
+                        )));
+                    }
+                }
+            }
             let res = backend
                 .toggle_pip(params.window_id.map(WindowId))
                 .map_err(|e| {
@@ -1306,6 +1706,9 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         "ai.peek_workspace" | "poise.peek_workspace" => {
             require_cap(id, caps, Capability::ReadTree)?;
             let params: PeekWorkspaceParams = parse_params(id, &req.params)?;
+            if let Some(ws) = params.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
             let res = backend
                 .peek_workspace(params.workspace, params.style)
                 .map_err(|e| {
@@ -1451,6 +1854,168 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         "ai.cancel_preview" | "poise.cancel_preview" => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
             Ok(json!(backend.cancel_preview()))
+        }
+        "ai.solve_layout" | "poise.solve_layout" => {
+            require_cap(id, caps, Capability::ArrangeWindows)?;
+            let params: SolveLayoutParams = parse_params(id, &req.params)?;
+
+            // Resolve target workspace name: explicit > first constraint window's workspace >
+            // single allowed workspace > active workspace.
+            let ws_name = if let Some(explicit) = params.workspace.clone() {
+                explicit
+            } else if let Some(first) = params.constraints.first()
+                && let Some(ws) = window_workspace_name(backend.wm(), first.window_id)
+            {
+                ws
+            } else if let Some(allowed) = caps.allowed_workspaces.as_ref()
+                && allowed.len() == 1
+            {
+                allowed[0].clone()
+            } else if let Some(active_id) = backend.wm().active_workspace_id()
+                && let Some(ws) = backend.wm().workspaces.get(&active_id)
+            {
+                ws.name.clone()
+            } else {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    "no active workspace found for solve_layout",
+                )));
+            };
+
+            require_workspace_scope(id, caps, &ws_name)?;
+            let Some(ws_id) = backend.wm().find_workspace_by_name(&ws_name) else {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_NOT_FOUND,
+                    format!("workspace `{ws_name}` not found"),
+                )));
+            };
+
+            // Verify every explicit constraint window exists and lies within workspace scope.
+            for c in &params.constraints {
+                if !backend.wm().window_to_node.contains_key(&c.window_id) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", c.window_id.raw()),
+                    )));
+                }
+                require_window_in_scope(id, caps, backend.wm(), c.window_id)?;
+            }
+
+            // Collect existing tiled windows on `ws_id` so auto-constraints and subset solves
+            // cover every tiled window cleanly without leaving orphans.
+            let mut ws_tiled_windows: Vec<WindowId> = backend
+                .wm()
+                .window_to_node
+                .iter()
+                .filter_map(|(&win, &nid)| {
+                    let c = backend.wm().containers.get(&nid)?;
+                    if c.workspace != ws_id || backend.wm().scratchpad.contains(&nid) {
+                        return None;
+                    }
+                    if c.as_leaf().is_some_and(|m| m.floating) {
+                        return None;
+                    }
+                    Some(win)
+                })
+                .collect();
+            ws_tiled_windows.sort_by_key(|w| w.raw());
+
+            let mut effective_constraints = params.constraints.clone();
+            if effective_constraints.is_empty() {
+                for (idx, win) in ws_tiled_windows.into_iter().enumerate() {
+                    let role = if idx == 0 {
+                        PaneRole::Primary
+                    } else {
+                        PaneRole::Secondary
+                    };
+                    effective_constraints.push(PaneConstraint::new(win, role));
+                }
+            } else {
+                let explicit_ids: BTreeSet<WindowId> =
+                    effective_constraints.iter().map(|c| c.window_id).collect();
+                for win in ws_tiled_windows {
+                    if !explicit_ids.contains(&win) {
+                        effective_constraints.push(PaneConstraint::new(win, PaneRole::Utility));
+                    }
+                }
+            }
+
+            if effective_constraints.is_empty() {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_INVALID_PARAMS,
+                    format!("workspace `{ws_name}` has no windows to solve"),
+                )));
+            }
+
+            let bounds = backend.wm().workspace_area(ws_id);
+            let gap = params.gap.unwrap_or(backend.wm().inner_gap);
+            let solved = solve_spatial_constraints(bounds, gap, &effective_constraints);
+            let label = params
+                .label
+                .unwrap_or_else(|| format!("solve_layout:{ws_name}"));
+            let cmd = WmCommand::ApplySolvedLayout {
+                workspace: ws_name.clone(),
+                layout: solved.clone(),
+            };
+
+            if params.preview {
+                let diff = backend.wm().dry_run_solved_layout(&ws_name, &solved);
+                let prev = backend
+                    .preview_layout(label.clone(), vec![cmd], diff.clone())
+                    .map_err(|e| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            e.rpc_code(),
+                            e.to_string(),
+                        ))
+                    })?;
+                Ok(json!(SolveLayoutResult {
+                    workspace: ws_name,
+                    label,
+                    dry_run: false,
+                    preview: true,
+                    solved,
+                    checkpoint_id: None,
+                    diff,
+                    composition_mode: Some(prev.composition_mode),
+                }))
+            } else if params.dry_run {
+                let diff = backend.wm().dry_run_solved_layout(&ws_name, &solved);
+                Ok(json!(SolveLayoutResult {
+                    workspace: ws_name,
+                    label,
+                    dry_run: true,
+                    preview: false,
+                    solved,
+                    checkpoint_id: None,
+                    diff,
+                    composition_mode: None,
+                }))
+            } else {
+                let tx = backend
+                    .apply_transaction(label.clone(), vec![cmd])
+                    .map_err(|e| {
+                        Box::new(JsonRpcResponse::err(
+                            id.clone(),
+                            e.rpc_code(),
+                            e.to_string(),
+                        ))
+                    })?;
+                Ok(json!(SolveLayoutResult {
+                    workspace: ws_name,
+                    label,
+                    dry_run: false,
+                    preview: false,
+                    solved,
+                    checkpoint_id: tx.checkpoint_id,
+                    diff: tx.diff,
+                    composition_mode: None,
+                }))
+            }
         }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
@@ -1862,6 +2427,56 @@ impl AiClient {
         let val = self.call_raw("ai.cancel_preview", json!({}))?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn mint_token(
+        &mut self,
+        agent_id: &str,
+        capabilities: Option<AgentCapabilities>,
+        allowed_workspaces: Option<Vec<String>>,
+        ttl_ms: Option<u64>,
+    ) -> Result<MintedTokenResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.mint_token",
+            json!({
+                "agent_id": agent_id,
+                "capabilities": capabilities,
+                "allowed_workspaces": allowed_workspaces,
+                "ttl_ms": ttl_ms,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn authenticate(&mut self, token: &str) -> Result<AuthenticateResult, AiClientError> {
+        let val = self.call_raw("ai.authenticate", json!({ "token": token }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn revoke_token(&mut self, token_id: &str) -> Result<RevokeTokenResult, AiClientError> {
+        let val = self.call_raw("ai.revoke_token", json!({ "token_id": token_id }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn list_sessions(&mut self) -> Result<ListSessionsResult, AiClientError> {
+        let val = self.call_raw("ai.list_sessions", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn audit_log(
+        &mut self,
+        params: &AuditQueryParams,
+    ) -> Result<AuditLogResult, AiClientError> {
+        let val = self.call_raw("ai.audit_log", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn solve_layout(
+        &mut self,
+        params: &SolveLayoutParams,
+    ) -> Result<SolveLayoutResult, AiClientError> {
+        let val = self.call_raw("ai.solve_layout", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -1873,6 +2488,9 @@ mod tests {
 
     struct MockBackend {
         wm: WmState,
+        clock_ms: u64,
+        sessions: AgentSessionRegistry,
+        audit: AuditJournal,
         overview: bool,
         pip: Option<WindowId>,
         peek_workspace: Option<String>,
@@ -1888,6 +2506,9 @@ mod tests {
             let _ = wm.open_window("terminal", "foot");
             Self {
                 wm,
+                clock_ms: 1_000,
+                sessions: AgentSessionRegistry::new(),
+                audit: AuditJournal::default(),
                 overview: false,
                 pip: None,
                 peek_workspace: None,
@@ -1900,6 +2521,26 @@ mod tests {
     impl AiControlBackend for MockBackend {
         fn wm(&self) -> &WmState {
             &self.wm
+        }
+
+        fn now_ms(&self) -> u64 {
+            self.clock_ms
+        }
+
+        fn session_registry(&self) -> &AgentSessionRegistry {
+            &self.sessions
+        }
+
+        fn session_registry_mut(&mut self) -> &mut AgentSessionRegistry {
+            &mut self.sessions
+        }
+
+        fn audit_journal(&self) -> &AuditJournal {
+            &self.audit
+        }
+
+        fn audit_journal_mut(&mut self) -> &mut AuditJournal {
+            &mut self.audit
         }
 
         fn snapshot(&mut self) -> SemanticDesktopSnapshot {
@@ -2409,5 +3050,184 @@ mod tests {
         assert!(commit.checkpoint_id.is_some());
         assert_ne!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_r1);
         assert_eq!(backend.wm.history.undo_depth(), 1);
+    }
+
+    #[test]
+    fn scoped_tokens_audit_journal_revocation_and_solve_layout_over_rpc() {
+        let mut backend = MockBackend::new();
+        let mut admin = backend.sessions.register_session(backend.clock_ms);
+
+        // Create an agent workspace with 2 windows while human windows 1 & 2 stay on workspace "1".
+        let (alpha_ws, _) = backend
+            .wm
+            .create_agent_workspace("agent:alpha", "alpha", Size::new(1000.0, 600.0))
+            .unwrap();
+        let (a1, _) = backend
+            .wm
+            .open_window_on_workspace(alpha_ws, "alpha-main", "code")
+            .unwrap();
+        let (a2, _) = backend
+            .wm
+            .open_window_on_workspace(alpha_ws, "alpha-ref", "docs")
+            .unwrap();
+
+        // Admin mints scoped token for alpha locked to `agent:alpha`.
+        let mint_resp = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ai.mint_token","params":{"agent_id":"alpha","allowed_workspaces":["agent:alpha"],"ttl_ms":60000}}"#,
+            &mut admin,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let minted: MintedTokenResult = serde_json::from_value(mint_resp.result.unwrap()).unwrap();
+        assert_eq!(minted.agent_id, "alpha");
+
+        // Second connection authenticates with alpha's token.
+        let mut alpha = backend.sessions.register_session(backend.clock_ms);
+        let auth_line = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"ai.authenticate","params":{{"token":"{}"}}}}"#,
+            minted.token
+        );
+        let auth_resp =
+            match dispatch_session_rpc_with_identity_line(&auth_line, &mut alpha, &mut backend) {
+                SessionRpcOutcome::Reply(r) => r,
+                other => panic!("expected reply, got {other:?}"),
+            };
+        assert!(auth_resp.error.is_none());
+        assert_eq!(alpha.agent_id, "alpha");
+        assert!(!alpha.is_admin);
+
+        // Alpha can capture its own window a1, and get_desktop only reveals agent:alpha.
+        let cap_ok = match dispatch_session_rpc_with_identity_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"poise.capture_window","params":{{"window_id":{}}}}}"#,
+                a1.raw()
+            ),
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert!(cap_ok.error.is_none());
+
+        let desk_alpha = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"poise.get_desktop","params":{}}"#,
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let snap: SemanticDesktopSnapshot =
+            serde_json::from_value(desk_alpha.result.unwrap()).unwrap();
+        assert!(snap.windows.iter().all(|w| w.workspace == "agent:alpha"));
+        assert!(snap.workspaces.iter().all(|w| w.name == "agent:alpha"));
+
+        // Alpha attempting to capture human window 1 (workspace "1") is DENIED!
+        let cap_denied = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"poise.capture_window","params":{"window_id":1}}"#,
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert_eq!(cap_denied.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // Alpha runs ai.solve_layout (dry_run then live) inside agent:alpha!
+        let solve_dry_line = format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"ai.solve_layout","params":{{"workspace":"agent:alpha","dry_run":true,"constraints":[{{"window_id":{},"role":"primary","weight":2.0}},{{"window_id":{},"role":"reference","weight":0.7,"pinned_edge":"right"}}]}}}}"#,
+            a1.raw(),
+            a2.raw()
+        );
+        let dry_resp = match dispatch_session_rpc_with_identity_line(
+            &solve_dry_line,
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let dry_res: SolveLayoutResult = serde_json::from_value(dry_resp.result.unwrap()).unwrap();
+        assert!(dry_res.dry_run);
+        assert_eq!(dry_res.solved.placements.len(), 2);
+
+        let solve_live_line = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"ai.solve_layout","params":{{"workspace":"agent:alpha","constraints":[{{"window_id":{},"role":"primary","weight":2.0}},{{"window_id":{},"role":"reference","weight":0.7,"pinned_edge":"right"}}]}}}}"#,
+            a1.raw(),
+            a2.raw()
+        );
+        let live_resp = match dispatch_session_rpc_with_identity_line(
+            &solve_live_line,
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let live_res: SolveLayoutResult =
+            serde_json::from_value(live_resp.result.unwrap()).unwrap();
+        assert!(!live_res.dry_run);
+        assert!(live_res.checkpoint_id.is_some());
+
+        // Admin revokes alpha's token live -> alpha's very next RPC is rejected immediately!
+        let rev_line = format!(
+            r#"{{"jsonrpc":"2.0","id":8,"method":"ai.revoke_token","params":{{"token_id":"{}"}}}}"#,
+            minted.token_id
+        );
+        let rev_resp =
+            match dispatch_session_rpc_with_identity_line(&rev_line, &mut admin, &mut backend) {
+                SessionRpcOutcome::Reply(r) => r,
+                other => panic!("expected reply, got {other:?}"),
+            };
+        let rev_res: RevokeTokenResult = serde_json::from_value(rev_resp.result.unwrap()).unwrap();
+        assert!(rev_res.revoked);
+
+        let after_revoke = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":9,"method":"poise.get_desktop","params":{}}"#,
+            &mut alpha,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        assert_eq!(after_revoke.error.unwrap().code, ERR_PERMISSION_DENIED);
+
+        // Admin inspects ai.audit_log and verifies Allowed, DryRun, and Denied entries!
+        let audit_resp = match dispatch_session_rpc_with_identity_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"ai.audit_log","params":{"agent_id":"alpha"}}"#,
+            &mut admin,
+            &mut backend,
+        ) {
+            SessionRpcOutcome::Reply(r) => r,
+            other => panic!("expected reply, got {other:?}"),
+        };
+        let audit: AuditLogResult = serde_json::from_value(audit_resp.result.unwrap()).unwrap();
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "poise.capture_window" && e.outcome == AuditOutcome::Denied),
+            "expected denied capture_window in audit log: {:?}",
+            audit.entries
+        );
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.solve_layout" && e.outcome == AuditOutcome::DryRun),
+            "expected dry_run solve_layout in audit log: {:?}",
+            audit.entries
+        );
+        assert!(
+            audit
+                .entries
+                .iter()
+                .any(|e| e.method == "poise.get_desktop" && e.outcome == AuditOutcome::Denied),
+            "expected post-revoke denied get_desktop in audit log: {:?}",
+            audit.entries
+        );
     }
 }

@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use calloop::LoopHandle;
-use poise_ai::{AiEvent, EventTopic, translate_wm_event};
+use poise_ai::{AgentSessionRegistry, AiEvent, AuditJournal, EventTopic, translate_wm_event};
 use poise_config::PoiseConfig;
 use poise_input::{
     CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode, ModeOutcome,
@@ -338,6 +338,10 @@ pub struct PoiseState {
     /// Live AI-plane event stream queued for `POISE_AI_SOCK` subscribers and wait triggers.
     pub queued_ai_events: Vec<AiEvent>,
     next_ai_event_seq: u64,
+    /// Multi-agent scoped capability token and active session registry (`POISE_AI_SOCK`).
+    pub session_registry: AgentSessionRegistry,
+    /// Bounded ring-buffer audit journal recording every AI control-plane RPC.
+    pub audit_journal: AuditJournal,
     pub pending_screenshot_path: Option<PathBuf>,
 }
 
@@ -533,6 +537,8 @@ impl PoiseState {
             queued_ipc_events: Vec::new(),
             queued_ai_events: Vec::new(),
             next_ai_event_seq: 1,
+            session_registry: AgentSessionRegistry::new(),
+            audit_journal: AuditJournal::default(),
             pending_screenshot_path: None,
         }
     }
@@ -1512,6 +1518,11 @@ impl PoiseState {
                 | WmCommand::FocusWindow(window)
                 | WmCommand::AssignWindowToWorkspace { window, .. } => {
                     windows.insert(*window);
+                }
+                WmCommand::ApplySolvedLayout { layout, .. } => {
+                    for pane in &layout.placements {
+                        windows.insert(pane.window_id);
+                    }
                 }
                 _ => {}
             }

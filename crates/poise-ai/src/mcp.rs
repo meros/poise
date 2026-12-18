@@ -22,6 +22,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub const RESOURCE_DESKTOP_SNAPSHOT: &str = "poise://desktop/snapshot";
 pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
+pub const RESOURCE_DESKTOP_AUDIT: &str = "poise://desktop/audit";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -284,6 +285,11 @@ impl<B: McpBridge> McpServer<B> {
             "poise_preview_layout" => "ai.preview_layout",
             "poise_commit_preview" => "ai.commit_preview",
             "poise_cancel_preview" => "ai.cancel_preview",
+            "poise_mint_token" => "ai.mint_token",
+            "poise_revoke_token" => "ai.revoke_token",
+            "poise_list_sessions" => "ai.list_sessions",
+            "poise_get_audit_log" => "ai.audit_log",
+            "poise_solve_layout" => "ai.solve_layout",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -356,6 +362,7 @@ impl<B: McpBridge> McpServer<B> {
         let rpc_method = match uri {
             RESOURCE_DESKTOP_SNAPSHOT => "poise.get_desktop",
             RESOURCE_DESKTOP_HISTORY => "poise.get_history",
+            RESOURCE_DESKTOP_AUDIT => "ai.audit_log",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -392,7 +399,10 @@ impl<B: McpBridge> McpServer<B> {
                 "resources/subscribe requires `uri`",
             );
         };
-        if !matches!(uri, RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY) {
+        if !matches!(
+            uri,
+            RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY | RESOURCE_DESKTOP_AUDIT
+        ) {
             return JsonRpcResponse::err(
                 id,
                 ERR_INVALID_PARAMS,
@@ -414,7 +424,10 @@ impl<B: McpBridge> McpServer<B> {
                 "resources/unsubscribe requires `uri`",
             );
         };
-        if !matches!(uri, RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY) {
+        if !matches!(
+            uri,
+            RESOURCE_DESKTOP_SNAPSHOT | RESOURCE_DESKTOP_HISTORY | RESOURCE_DESKTOP_AUDIT
+        ) {
             return JsonRpcResponse::err(
                 id,
                 ERR_INVALID_PARAMS,
@@ -705,6 +718,86 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "description": "Dismiss the active Ghost Layout Preview Mode cleanly with zero WM state mutation.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
+        json!({
+            "name": "poise_mint_token",
+            "description": "Mint a scoped multi-agent capability token optionally locked to specific workspaces and bounded TTL (admin only).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent_id"],
+                "properties": {
+                    "agent_id": { "type": "string", "description": "Logical agent identifier (e.g. 'agent-alpha')" },
+                    "capabilities": {
+                        "type": "object",
+                        "description": "Optional AgentCapabilities mask (defaults to full capabilities within allowed_workspaces)"
+                    },
+                    "allowed_workspaces": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace allowlist enforced across mutations, captures, and reads"
+                    },
+                    "ttl_ms": { "type": "integer", "description": "Optional token lifetime in milliseconds" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_revoke_token",
+            "description": "Immediately live-revoke a minted agent capability token by token_id so subsequent RPCs from that session are denied (admin only).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["token_id"],
+                "properties": {
+                    "token_id": { "type": "string", "description": "Token ID returned by poise_mint_token (e.g. 'tok-1')" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_list_sessions",
+            "description": "List active POISE_AI_SOCK sessions and minted capability token summaries (never exposes raw bearer secrets).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "poise_get_audit_log",
+            "description": "Query the bounded structured AI control-plane audit journal with optional agent_id, outcome, since_seq, and limit filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "Filter by agent_id" },
+                    "outcome": { "type": "string", "enum": ["allowed", "denied", "dry_run", "failed"] },
+                    "since_seq": { "type": "integer", "description": "Return only entries with seq > since_seq" },
+                    "limit": { "type": "integer", "description": "Maximum number of most recent matching entries to return" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_solve_layout",
+            "description": "Run Poise's deterministic constraint-based spatial layout solver (roles, weights, min sizes, preferred aspect ratios, pinned edges) with optional dry_run or Ghost Layout Preview Mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Target workspace name (defaults to inferred window workspace or active workspace)" },
+                    "constraints": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["window_id"],
+                            "properties": {
+                                "window_id": { "type": "integer" },
+                                "role": { "type": "string", "enum": ["primary", "secondary", "reference", "utility"] },
+                                "weight": { "type": "number" },
+                                "min_width": { "type": "number" },
+                                "min_height": { "type": "number" },
+                                "preferred_aspect": { "type": "number" },
+                                "pinned_edge": { "type": "string", "enum": ["left", "right", "top", "bottom"] }
+                            }
+                        }
+                    },
+                    "gap": { "type": "number", "description": "Optional inner gap override in logical pixels" },
+                    "dry_run": { "type": "boolean", "description": "Compute solved layout and LayoutDiff without mutating live WM state" },
+                    "preview": { "type": "boolean", "description": "Enter non-destructive Ghost Layout Preview Mode with the solved layout" },
+                    "label": { "type": "string", "description": "Optional label for the undo checkpoint or preview banner" }
+                }
+            }
+        }),
     ]
 }
 
@@ -724,6 +817,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "description": "Bounded undo/redo checkpoint stack metadata.",
             "mimeType": "application/json",
         }),
+        json!({
+            "uri": RESOURCE_DESKTOP_AUDIT,
+            "name": "Poise AI Audit Journal",
+            "description": "Bounded structured audit journal recording every POISE_AI_SOCK control-plane RPC and authorization outcome.",
+            "mimeType": "application/json",
+        }),
     ]
 }
 
@@ -741,6 +840,9 @@ mod tests {
             match method {
                 "poise.get_desktop" => Ok(json!({ "composition_mode": "normal", "windows": [] })),
                 "poise.get_history" => Ok(json!({ "undo_depth": 1, "redo_depth": 0 })),
+                "ai.audit_log" => {
+                    Ok(json!({ "total_recorded": 0, "capacity": 1024, "entries": [] }))
+                }
                 "poise.capture_window" => Ok(json!(WindowCaptureResult {
                     window_id: params["window_id"].as_u64().unwrap_or(1),
                     width: 64,
@@ -800,14 +902,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            19
+            24
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            3
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],

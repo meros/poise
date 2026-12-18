@@ -3,14 +3,20 @@
 //!
 //! Strict dependency quarantine: ZERO Smithay, Wayland, DRM, or GPU dependencies.
 
+pub mod audit;
 pub mod base64;
 pub mod capabilities;
 pub mod events;
 pub mod mcp;
 pub mod protocol;
 pub mod recipe;
+pub mod session;
 pub mod snapshot;
 
+pub use audit::{
+    AuditEntry, AuditJournal, AuditLogResult, AuditOutcome, AuditQueryParams,
+    DEFAULT_AUDIT_CAPACITY,
+};
 pub use capabilities::{AgentCapabilities, Capability};
 pub use events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
@@ -18,9 +24,13 @@ pub use events::{
     translate_wm_event,
 };
 pub use mcp::{
-    MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_HISTORY,
+    MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_AUDIT, RESOURCE_DESKTOP_HISTORY,
     RESOURCE_DESKTOP_SNAPSHOT, SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions,
     run_mcp_stdio,
+};
+pub use poise_wm::{
+    PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane, WindowId,
+    solve_spatial_constraints,
 };
 pub use protocol::{
     AgentWorkspaceResult, AiBackendError, AiClient, AiClientError, AiControlBackend,
@@ -29,12 +39,17 @@ pub use protocol::{
     ERR_PERMISSION_DENIED, HelloResult, HistoryStepResult, JSONRPC_VERSION, JsonRpcError,
     JsonRpcRequest, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
     PreviewCancelResult, PreviewCommitResult, RecipeApplyResult, SessionRpcOutcome,
-    TransactionResult, WindowCaptureResult, dispatch_rpc, dispatch_rpc_line, dispatch_session_rpc,
-    dispatch_session_rpc_line,
+    SolveLayoutParams, SolveLayoutResult, TransactionResult, WindowCaptureResult, dispatch_rpc,
+    dispatch_rpc_line, dispatch_session_rpc, dispatch_session_rpc_line,
+    dispatch_session_rpc_with_identity, dispatch_session_rpc_with_identity_line,
 };
 pub use recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, RecipePlan, WorkspaceRecipe,
     compile_arrange_workspace, compile_recipe,
+};
+pub use session::{
+    AgentSessionRegistry, AgentTokenSummary, AuthenticateResult, LOCAL_ADMIN_AGENT_ID,
+    ListSessionsResult, MintedTokenResult, RevokeTokenResult, ScopedAgentToken, SessionIdentity,
 };
 pub use snapshot::{
     HistorySummary, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,

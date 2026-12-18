@@ -1,7 +1,11 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use poise_ai::{AiClient, SocketMcpBridge, WaitForWindowParams, base64, run_mcp_stdio};
+use poise_ai::{
+    AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, PaneConstraint, PaneRole,
+    PinnedEdge, SocketMcpBridge, SolveLayoutParams, WaitForWindowParams, WindowId, base64,
+    run_mcp_stdio,
+};
 use poise_ipc::{IpcClient, MessageType};
 
 fn print_help() {
@@ -9,41 +13,139 @@ fn print_help() {
         "poisectl — Sway-compatible IPC, AI control plane, and MCP client for Poise\n\n\
          USAGE:\n  \
            poisectl [-s SOCKET] [-t TYPE] [-r] [PAYLOAD...]\n  \
-           poisectl [--ai-socket PATH] ai snapshot\n  \
-           poisectl [--ai-socket PATH] ai capture <window_id> <out.png> [--max-width <px>]\n  \
-           poisectl [--ai-socket PATH] ai undo\n  \
-           poisectl [--ai-socket PATH] ai redo\n  \
-           poisectl [--ai-socket PATH] ai recipe <name> [--workspace <ws>] [--target-window <id>] [--dry-run]\n  \
-           poisectl [--ai-socket PATH] ai watch [--topics <window,workspace,focus,layout,annotation,layer,mode>]\n  \
-           poisectl [--ai-socket PATH] ai wait-window [--app-id <id>] [--title-contains <str>] [--workspace <ws>] [--annotation-status <st>] [--timeout-ms <ms>] [--include-existing]\n  \
-           poisectl [--ai-socket PATH] ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]\n  \
-           poisectl [--ai-socket PATH] ai workspace destroy <name>\n  \
-           poisectl [--ai-socket PATH] ai peek <workspace|off> [--style <pip|split>]\n  \
-           poisectl [--ai-socket PATH] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
-           poisectl [--ai-socket PATH] ai commit-preview\n  \
-           poisectl [--ai-socket PATH] ai cancel-preview\n  \
-           poisectl [--ai-socket PATH] mcp"
+           poisectl [--ai-socket PATH] [--token TOKEN] ai snapshot\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai capture <window_id> <out.png> [--max-width <px>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai undo\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai redo\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai recipe <name> [--workspace <ws>] [--target-window <id>] [--dry-run]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai watch [--topics <window,workspace,focus,layout,annotation,layer,mode>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai wait-window [--app-id <id>] [--title-contains <str>] [--workspace <ws>] [--annotation-status <st>] [--timeout-ms <ms>] [--include-existing]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai workspace create <name> [--owner <owner>] [--width <px>] [--height <px>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai workspace destroy <name>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai peek <workspace|off> [--style <pip|split>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai commit-preview\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai cancel-preview\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--ttl-ms <ms>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token revoke <token_id>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token list\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai audit [--agent <id>] [--outcome <allowed|denied|dry_run|failed>] [--since-seq <n>] [--limit <n>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai solve [--workspace <ws>] [--constraints <json> | --pane <id:role[:weight[:edge[:min_w:min_h:aspect]]]> ...] [--gap <px>] [--dry-run] [--preview] [--label <label>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
 
-fn connect_ai(ai_socket: Option<PathBuf>) -> AiClient {
-    match ai_socket {
+fn connect_ai(ai_socket: Option<PathBuf>, token: Option<&str>) -> AiClient {
+    let mut client = match ai_socket {
         Some(path) => AiClient::connect(path),
         None => AiClient::connect_env(),
     }
     .unwrap_or_else(|e| {
         eprintln!("poisectl ai: {e}");
         std::process::exit(1);
+    });
+    if let Some(tok) = token
+        && let Err(e) = client.authenticate(tok)
+    {
+        eprintln!("poisectl ai authenticate: {e}");
+        std::process::exit(1);
+    }
+    client
+}
+
+fn parse_pane_spec(raw: &str) -> Result<PaneConstraint, String> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.is_empty() || parts[0].is_empty() {
+        return Err(format!("invalid --pane spec `{raw}`"));
+    }
+    let window_id: u64 = parts[0]
+        .parse()
+        .map_err(|_| format!("invalid window_id in --pane `{raw}`"))?;
+    let role = match parts.get(1).copied().filter(|s| !s.is_empty()) {
+        Some(r) => {
+            PaneRole::parse(r).ok_or_else(|| format!("invalid role `{r}` in --pane `{raw}`"))?
+        }
+        None => PaneRole::Secondary,
+    };
+    let weight = match parts.get(2).copied().filter(|s| !s.is_empty()) {
+        Some(w) => w
+            .parse::<f32>()
+            .map_err(|_| format!("invalid weight `{w}` in --pane `{raw}`"))?,
+        None => role.default_weight(),
+    };
+    let pinned_edge = match parts
+        .get(3)
+        .copied()
+        .filter(|s| !s.is_empty() && *s != "none")
+    {
+        Some(e) => Some(
+            PinnedEdge::parse(e)
+                .ok_or_else(|| format!("invalid pinned_edge `{e}` in --pane `{raw}`"))?,
+        ),
+        None => None,
+    };
+    let min_width = match parts.get(4).copied().filter(|s| !s.is_empty()) {
+        Some(v) => Some(
+            v.parse::<f32>()
+                .map_err(|_| format!("invalid min_width `{v}` in --pane `{raw}`"))?,
+        ),
+        None => None,
+    };
+    let min_height = match parts.get(5).copied().filter(|s| !s.is_empty()) {
+        Some(v) => Some(
+            v.parse::<f32>()
+                .map_err(|_| format!("invalid min_height `{v}` in --pane `{raw}`"))?,
+        ),
+        None => None,
+    };
+    let preferred_aspect = match parts.get(6).copied().filter(|s| !s.is_empty()) {
+        Some(v) => Some(
+            v.parse::<f32>()
+                .map_err(|_| format!("invalid preferred_aspect `{v}` in --pane `{raw}`"))?,
+        ),
+        None => None,
+    };
+    Ok(PaneConstraint {
+        window_id: WindowId(window_id),
+        role,
+        weight,
+        min_width,
+        min_height,
+        preferred_aspect,
+        pinned_edge,
     })
 }
 
-fn run_ai_subcommand(ai_socket: Option<PathBuf>, args: &[String]) {
+fn parse_capabilities_csv(raw: &str) -> Result<AgentCapabilities, String> {
+    let mut caps = AgentCapabilities::none();
+    for part in raw.split(',') {
+        match part.trim().to_ascii_lowercase().as_str() {
+            "" => {}
+            "all" | "full" => {
+                caps.read_tree = true;
+                caps.capture_window = true;
+                caps.arrange_windows = true;
+                caps.spawn = true;
+                caps.annotate = true;
+            }
+            "read_tree" | "read" => caps.read_tree = true,
+            "capture_window" | "capture" => caps.capture_window = true,
+            "arrange_windows" | "arrange" => caps.arrange_windows = true,
+            "spawn" => caps.spawn = true,
+            "annotate" => caps.annotate = true,
+            other => return Err(format!("unknown capability `{other}`")),
+        }
+    }
+    Ok(caps)
+}
+
+fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[String]) {
     let Some(sub) = args.first().map(String::as_str) else {
         print_help();
         std::process::exit(2);
     };
     let rest = &args[1..];
-    let mut client = connect_ai(ai_socket);
+    let mut client = connect_ai(ai_socket, token);
 
     match sub {
         "snapshot" => {
@@ -558,6 +660,254 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, args: &[String]) {
             });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
+        "token" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai token <mint|revoke|list> ...");
+                std::process::exit(2);
+            };
+            match action {
+                "mint" => {
+                    let mut agent_id: Option<String> = None;
+                    let mut allowed_workspaces: Option<Vec<String>> = None;
+                    let mut caps: Option<AgentCapabilities> = None;
+                    let mut ttl_ms: Option<u64> = None;
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--agent" | "--agent-id" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --agent");
+                                    std::process::exit(2);
+                                };
+                                agent_id = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--workspaces" | "--allowed-workspaces" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --workspaces");
+                                    std::process::exit(2);
+                                };
+                                let list: Vec<String> = raw
+                                    .split(',')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect();
+                                allowed_workspaces = Some(list);
+                                idx += 2;
+                            }
+                            "--caps" | "--capabilities" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --caps");
+                                    std::process::exit(2);
+                                };
+                                caps = Some(parse_capabilities_csv(raw).unwrap_or_else(|e| {
+                                    eprintln!("poisectl ai token mint: {e}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            "--read-only" => {
+                                caps = Some(AgentCapabilities::read_only());
+                                idx += 1;
+                            }
+                            "--ttl-ms" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --ttl-ms");
+                                    std::process::exit(2);
+                                };
+                                ttl_ms = Some(raw.parse().unwrap_or_else(|_| {
+                                    eprintln!("invalid --ttl-ms: {raw}");
+                                    std::process::exit(2);
+                                }));
+                                idx += 2;
+                            }
+                            other => {
+                                if agent_id.is_none() && !other.starts_with('-') {
+                                    agent_id = Some(other.to_string());
+                                    idx += 1;
+                                } else {
+                                    eprintln!("unknown argument for token mint: {other}");
+                                    std::process::exit(2);
+                                }
+                            }
+                        }
+                    }
+                    let Some(agent_id) = agent_id else {
+                        eprintln!(
+                            "usage: poisectl ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--ttl-ms <ms>]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let res = client
+                        .mint_token(&agent_id, caps, allowed_workspaces, ttl_ms)
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai token mint: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "revoke" => {
+                    let Some(token_id) = rest.get(1) else {
+                        eprintln!("usage: poisectl ai token revoke <token_id>");
+                        std::process::exit(2);
+                    };
+                    let res = client.revoke_token(token_id).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai token revoke: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "list" => {
+                    let res = client.list_sessions().unwrap_or_else(|e| {
+                        eprintln!("poisectl ai token list: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!("unknown ai token action: {other} (expected mint, revoke, or list)");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "audit" => {
+            let mut params = AuditQueryParams::default();
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--agent" | "--agent-id" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --agent");
+                            std::process::exit(2);
+                        };
+                        params.agent_id = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--outcome" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --outcome");
+                            std::process::exit(2);
+                        };
+                        params.outcome = Some(AuditOutcome::parse(raw).unwrap_or_else(|| {
+                            eprintln!(
+                                "invalid --outcome `{raw}` (expected allowed, denied, dry_run, or failed)"
+                            );
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    "--since-seq" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --since-seq");
+                            std::process::exit(2);
+                        };
+                        params.since_seq = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --since-seq: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    "--limit" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --limit");
+                            std::process::exit(2);
+                        };
+                        params.limit = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --limit: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for audit: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client.audit_log(&params).unwrap_or_else(|e| {
+                eprintln!("poisectl ai audit: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "solve" => {
+            let mut params = SolveLayoutParams::default();
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--workspace" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --workspace");
+                            std::process::exit(2);
+                        };
+                        params.workspace = Some(v.clone());
+                        idx += 2;
+                    }
+                    "--constraints" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --constraints");
+                            std::process::exit(2);
+                        };
+                        let parsed: Vec<PaneConstraint> =
+                            serde_json::from_str(raw).unwrap_or_else(|e| {
+                                eprintln!("invalid --constraints JSON: {e}");
+                                std::process::exit(2);
+                            });
+                        params.constraints.extend(parsed);
+                        idx += 2;
+                    }
+                    "--pane" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --pane");
+                            std::process::exit(2);
+                        };
+                        let pane = parse_pane_spec(raw).unwrap_or_else(|e| {
+                            eprintln!("poisectl ai solve: {e}");
+                            std::process::exit(2);
+                        });
+                        params.constraints.push(pane);
+                        idx += 2;
+                    }
+                    "--gap" => {
+                        let Some(raw) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --gap");
+                            std::process::exit(2);
+                        };
+                        params.gap = Some(raw.parse().unwrap_or_else(|_| {
+                            eprintln!("invalid --gap: {raw}");
+                            std::process::exit(2);
+                        }));
+                        idx += 2;
+                    }
+                    "--dry-run" => {
+                        params.dry_run = true;
+                        idx += 1;
+                    }
+                    "--preview" => {
+                        params.preview = true;
+                        idx += 1;
+                    }
+                    "--label" => {
+                        let Some(v) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --label");
+                            std::process::exit(2);
+                        };
+                        params.label = Some(v.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!("unknown argument for solve: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let res = client.solve_layout(&params).unwrap_or_else(|e| {
+                eprintln!("poisectl ai solve: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
         other => {
             eprintln!("unknown ai subcommand: {other}");
             print_help();
@@ -566,8 +916,8 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, args: &[String]) {
     }
 }
 
-fn run_mcp_subcommand(ai_socket: Option<PathBuf>) {
-    let client = connect_ai(ai_socket);
+fn run_mcp_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>) {
+    let client = connect_ai(ai_socket, token);
     let bridge = SocketMcpBridge::from_client(client);
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -580,25 +930,39 @@ fn run_mcp_subcommand(ai_socket: Option<PathBuf>) {
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
 
-    // Check for `--ai-socket <path>` prefix followed by `ai ...` or `mcp`.
+    // Check for `--ai-socket <path>` / `--token <tok>` prefix followed by `ai ...` or `mcp`.
     let mut ai_socket: Option<PathBuf> = None;
+    let mut ai_token: Option<String> = None;
     let mut idx = 0;
-    if raw_args.get(idx).map(String::as_str) == Some("--ai-socket") {
-        let Some(p) = raw_args.get(idx + 1) else {
-            eprintln!("missing argument for --ai-socket");
-            std::process::exit(2);
-        };
-        ai_socket = Some(PathBuf::from(p));
-        idx += 2;
+    loop {
+        match raw_args.get(idx).map(String::as_str) {
+            Some("--ai-socket") => {
+                let Some(p) = raw_args.get(idx + 1) else {
+                    eprintln!("missing argument for --ai-socket");
+                    std::process::exit(2);
+                };
+                ai_socket = Some(PathBuf::from(p));
+                idx += 2;
+            }
+            Some("--token") => {
+                let Some(t) = raw_args.get(idx + 1) else {
+                    eprintln!("missing argument for --token");
+                    std::process::exit(2);
+                };
+                ai_token = Some(t.clone());
+                idx += 2;
+            }
+            _ => break,
+        }
     }
 
     match raw_args.get(idx).map(String::as_str) {
         Some("ai") => {
-            run_ai_subcommand(ai_socket, &raw_args[idx + 1..]);
+            run_ai_subcommand(ai_socket, ai_token.as_deref(), &raw_args[idx + 1..]);
             return;
         }
         Some("mcp") => {
-            run_mcp_subcommand(ai_socket);
+            run_mcp_subcommand(ai_socket, ai_token.as_deref());
             return;
         }
         _ => {}

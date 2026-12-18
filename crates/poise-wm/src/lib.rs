@@ -8,6 +8,7 @@ pub mod history;
 pub mod id;
 pub mod layer;
 pub mod layout;
+pub mod solver;
 pub mod state;
 pub mod transaction;
 pub mod tree;
@@ -27,6 +28,10 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
+pub use solver::{
+    PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
+    solve_spatial_constraints,
+};
 pub use state::{WmEvent, WmState};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{

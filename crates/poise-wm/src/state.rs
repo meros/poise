@@ -11,6 +11,7 @@ use crate::history::{
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{LayoutEngineKind, arrange_workspace};
+use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
@@ -1053,6 +1054,33 @@ impl WmState {
         before.diff_against(&after, &events)
     }
 
+    /// Evaluate a constraint-solved [`SolvedLayout`] on `workspace` without mutating live state,
+    /// returning a structured [`LayoutDiff`].
+    #[must_use]
+    pub fn dry_run_solved_layout(&self, workspace: &str, layout: &SolvedLayout) -> LayoutDiff {
+        self.dry_run_transaction(&[WmCommand::ApplySolvedLayout {
+            workspace: workspace.to_string(),
+            layout: layout.clone(),
+        }])
+    }
+
+    /// Apply a constraint-solved [`SolvedLayout`] onto `workspace` atomically with an undo
+    /// checkpoint in `self.history`.
+    pub fn apply_solved_layout(
+        &mut self,
+        workspace: &str,
+        label: impl Into<String>,
+        layout: &SolvedLayout,
+    ) -> TransactionOutcome {
+        self.apply_transaction(
+            label,
+            vec![WmCommand::ApplySolvedLayout {
+                workspace: workspace.to_string(),
+                layout: layout.clone(),
+            }],
+        )
+    }
+
     /// Execute a batch of commands atomically and record a single undo checkpoint in `self.history`
     /// whenever state changed.
     pub fn apply_transaction(
@@ -1747,8 +1775,264 @@ impl WmState {
             WmCommand::AssignWindowToWorkspace { window, workspace } => {
                 events.extend(self.assign_window_to_workspace(window, &workspace, false));
             }
+            WmCommand::ApplySolvedLayout { workspace, layout } => {
+                events.extend(self.materialize_solved_layout(&workspace, &layout));
+            }
         }
         events
+    }
+
+    /// Materialize a [`SolvedLayout`] container tree onto `workspace_name`, moving referenced
+    /// windows onto the workspace if needed, preserving any unreferenced tiled windows so zero
+    /// containers are ever orphaned, and preserving human focus when targeting an offscreen or
+    /// inactive workspace.
+    fn materialize_solved_layout(
+        &mut self,
+        workspace_name: &str,
+        solved: &SolvedLayout,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(ws_id) = self.find_workspace_by_name(workspace_name) else {
+            return events;
+        };
+        let Some(root_solved) = &solved.root else {
+            return events;
+        };
+
+        // 1. Ensure every existing window referenced by `solved` lives on `ws_id` as a tiled leaf.
+        let mut solved_windows: Vec<WindowId> = Vec::with_capacity(solved.placements.len());
+        for pane in &solved.placements {
+            let win = pane.window_id;
+            let Some(&node_id) = self.window_to_node.get(&win) else {
+                continue;
+            };
+            solved_windows.push(win);
+
+            // Pull out of scratchpad if needed.
+            if let Some(pos) = self.scratchpad.iter().position(|&id| id == node_id) {
+                self.scratchpad.remove(pos);
+                if let Some(c) = self.containers.get_mut(&node_id) {
+                    c.workspace = ws_id;
+                    c.parent = None;
+                    if let Some(meta) = c.as_leaf_mut() {
+                        meta.floating = false;
+                        meta.fullscreen = false;
+                    }
+                }
+            } else if self.window_workspace(win) != Some(ws_id) {
+                events.extend(self.assign_window_to_workspace(win, workspace_name, false));
+            }
+
+            // Ensure tiled (not floating / not fullscreen).
+            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                ws.floating.retain(|&id| id != node_id);
+            }
+            if let Some(c) = self.containers.get_mut(&node_id)
+                && let Some(meta) = c.as_leaf_mut()
+            {
+                meta.floating = false;
+                meta.fullscreen = false;
+            }
+        }
+
+        if solved_windows.is_empty() {
+            return events;
+        }
+
+        let root_id = self.workspaces[&ws_id].root;
+
+        // 2. Collect existing tiled leaves and non-root branches under `root_id`.
+        let mut existing_leaves = Vec::new();
+        let mut old_branches = Vec::new();
+        self.collect_subtree_nodes(root_id, true, &mut existing_leaves, &mut old_branches);
+
+        let solved_node_set: BTreeSet<NodeId> = solved_windows
+            .iter()
+            .filter_map(|w| self.window_to_node.get(w).copied())
+            .collect();
+        let leftover_leaves: Vec<NodeId> = existing_leaves
+            .into_iter()
+            .filter(|nid| !solved_node_set.contains(nid))
+            .collect();
+
+        // 3. Remove old intermediate branch containers belonging to `ws_id`.
+        let old_branch_set: BTreeSet<NodeId> = old_branches.iter().copied().collect();
+        for branch_id in old_branches {
+            self.containers.remove(&branch_id);
+        }
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.focus_history.retain(|id| !old_branch_set.contains(id));
+            ws.layout_engine = LayoutEngineKind::ManualTree;
+        }
+        if let Some(focused) = self.focused_node
+            && old_branch_set.contains(&focused)
+        {
+            self.focused_node = solved_windows
+                .first()
+                .and_then(|w| self.window_to_node.get(w).copied());
+        }
+
+        // 4. Materialize `root_solved` directly under `root_id`.
+        match root_solved {
+            SolvedNode::Leaf {
+                window_id, weight, ..
+            } => {
+                let mut children = Vec::new();
+                if let Some(&leaf_id) = self.window_to_node.get(window_id) {
+                    if let Some(c) = self.containers.get_mut(&leaf_id) {
+                        c.parent = Some(root_id);
+                        c.workspace = ws_id;
+                        c.weight = weight.max(0.01);
+                    }
+                    children.push(leaf_id);
+                }
+                for leaf_id in leftover_leaves {
+                    if let Some(c) = self.containers.get_mut(&leaf_id) {
+                        c.parent = Some(root_id);
+                        c.workspace = ws_id;
+                        c.weight = 1.0;
+                    }
+                    children.push(leaf_id);
+                }
+                let active_child = children.first().copied();
+                if let Some(root) = self.containers.get_mut(&root_id) {
+                    root.kind = ContainerKind::Branch {
+                        layout: LayoutMode::SplitH,
+                        children,
+                        active_child,
+                    };
+                }
+            }
+            SolvedNode::Branch {
+                layout, children, ..
+            } => {
+                let mut root_children = Vec::with_capacity(children.len() + leftover_leaves.len());
+                for child in children {
+                    if let Some(child_id) = self.materialize_solved_node(ws_id, root_id, child) {
+                        root_children.push(child_id);
+                    }
+                }
+                for leaf_id in leftover_leaves {
+                    if let Some(c) = self.containers.get_mut(&leaf_id) {
+                        c.parent = Some(root_id);
+                        c.workspace = ws_id;
+                        c.weight = 1.0;
+                    }
+                    root_children.push(leaf_id);
+                }
+                let active_child = root_children.first().copied();
+                if let Some(root) = self.containers.get_mut(&root_id) {
+                    root.kind = ContainerKind::Branch {
+                        layout: *layout,
+                        children: root_children,
+                        active_child,
+                    };
+                }
+            }
+        }
+
+        // 5. Recompute workspace geometry, emit Wayland configures, and keep active focus valid.
+        self.relayout_workspace(ws_id, &mut events);
+        if self.active_workspace_id() == Some(ws_id) && self.focused_node.is_none() {
+            self.focused_node = self.first_leaf_in_workspace(ws_id);
+        }
+        events
+    }
+
+    fn collect_subtree_nodes(
+        &self,
+        node_id: NodeId,
+        is_root: bool,
+        leaves: &mut Vec<NodeId>,
+        branches: &mut Vec<NodeId>,
+    ) {
+        let Some(node) = self.containers.get(&node_id) else {
+            return;
+        };
+        match &node.kind {
+            ContainerKind::Leaf(_) => leaves.push(node_id),
+            ContainerKind::Branch { children, .. } => {
+                if !is_root {
+                    branches.push(node_id);
+                }
+                for &child in children {
+                    self.collect_subtree_nodes(child, false, leaves, branches);
+                }
+            }
+        }
+    }
+
+    fn materialize_solved_node(
+        &mut self,
+        ws_id: WorkspaceId,
+        parent_id: NodeId,
+        node: &SolvedNode,
+    ) -> Option<NodeId> {
+        match node {
+            SolvedNode::Leaf {
+                window_id, weight, ..
+            } => {
+                let leaf_id = *self.window_to_node.get(window_id)?;
+                if let Some(c) = self.containers.get_mut(&leaf_id) {
+                    c.parent = Some(parent_id);
+                    c.workspace = ws_id;
+                    c.weight = weight.max(0.01);
+                }
+                Some(leaf_id)
+            }
+            SolvedNode::Branch {
+                layout,
+                weight,
+                children,
+                ..
+            } => {
+                let branch_id = self.alloc_node_id();
+                self.containers.insert(
+                    branch_id,
+                    Container {
+                        id: branch_id,
+                        parent: Some(parent_id),
+                        workspace: ws_id,
+                        kind: ContainerKind::Branch {
+                            layout: *layout,
+                            children: Vec::new(),
+                            active_child: None,
+                        },
+                        weight: weight.max(0.01),
+                        rect: Rect::ZERO,
+                        marks: Vec::new(),
+                    },
+                );
+                let mut child_ids = Vec::with_capacity(children.len());
+                for child in children {
+                    if let Some(cid) = self.materialize_solved_node(ws_id, branch_id, child) {
+                        child_ids.push(cid);
+                    }
+                }
+                if child_ids.is_empty() {
+                    self.containers.remove(&branch_id);
+                    return None;
+                }
+                if child_ids.len() == 1 {
+                    let only = child_ids[0];
+                    self.containers.remove(&branch_id);
+                    if let Some(c) = self.containers.get_mut(&only) {
+                        c.parent = Some(parent_id);
+                        c.weight = weight.max(0.01);
+                    }
+                    return Some(only);
+                }
+                let active_child = child_ids.first().copied();
+                if let Some(b) = self.containers.get_mut(&branch_id) {
+                    b.kind = ContainerKind::Branch {
+                        layout: *layout,
+                        children: child_ids,
+                        active_child,
+                    };
+                }
+                Some(branch_id)
+            }
+        }
     }
 
     fn match_criteria(&self, c: &WindowCriteria) -> Option<NodeId> {
@@ -3222,5 +3506,94 @@ mod tests {
                 prop_assert_eq!(wm.focused_window(), Some(user_win));
             }
         }
+    }
+
+    #[test]
+    fn apply_and_dry_run_solved_layout_with_undo_and_offscreen_isolation() {
+        use crate::solver::{PaneConstraint, PaneRole, PinnedEdge, solve_spatial_constraints};
+
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1600.0, 900.0), 1.0);
+        let (human_win, _) = wm.open_window("human-editor", "nvim");
+        let human_ws = wm.active_workspace_id().unwrap();
+
+        let (agent_ws, _) = wm
+            .create_agent_workspace("agent:alpha", "alpha", Size::new(1200.0, 800.0))
+            .unwrap();
+        let (w1, _) = wm
+            .open_window_on_workspace(agent_ws, "primary", "code")
+            .unwrap();
+        let (w2, _) = wm
+            .open_window_on_workspace(agent_ws, "secondary", "term")
+            .unwrap();
+        let (w3, _) = wm
+            .open_window_on_workspace(agent_ws, "ref-docs", "docs")
+            .unwrap();
+
+        let orig_w1 = wm.window_rect(w1).unwrap();
+        let constraints = vec![
+            PaneConstraint {
+                window_id: w1,
+                role: PaneRole::Primary,
+                weight: 2.0,
+                min_width: Some(500.0),
+                min_height: None,
+                preferred_aspect: Some(1.5),
+                pinned_edge: None,
+            },
+            PaneConstraint {
+                window_id: w2,
+                role: PaneRole::Secondary,
+                weight: 1.0,
+                min_width: None,
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: None,
+            },
+            PaneConstraint {
+                window_id: w3,
+                role: PaneRole::Reference,
+                weight: 0.6,
+                min_width: Some(260.0),
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: Some(PinnedEdge::Right),
+            },
+        ];
+
+        let bounds = wm.workspace_area(agent_ws);
+        let solved = solve_spatial_constraints(bounds, wm.inner_gap, &constraints);
+
+        // Dry-run returns non-empty diff with zero live mutation.
+        let diff = wm.dry_run_solved_layout("agent:alpha", &solved);
+        assert!(diff.changed);
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_w1);
+        assert_eq!(wm.history.undo_depth(), 0);
+
+        // Apply solved layout atomically with undo checkpoint; human focus stays untouched!
+        let outcome = wm.apply_solved_layout("agent:alpha", "solve:alpha", &solved);
+        assert!(outcome.checkpoint_id.is_some());
+        assert!(outcome.diff.changed);
+        assert!(wm.check_invariants().is_ok());
+        assert_eq!(wm.active_workspace_id(), Some(human_ws));
+        assert_eq!(wm.focused_window(), Some(human_win));
+
+        // Materialized window rects match the solver's exact placements!
+        for pane in &solved.placements {
+            let live = wm.window_rect(pane.window_id).unwrap();
+            assert!(
+                live.approx_eq(pane.rect, 1.5),
+                "window {} live rect {:?} != solved {:?}",
+                pane.window_id,
+                live,
+                pane.rect
+            );
+        }
+
+        // Undo reverts cleanly to exact prior geometry.
+        let undone = wm.undo().expect("undo solved layout");
+        assert!(undone.diff.changed);
+        assert!(wm.check_invariants().is_ok());
+        assert!(wm.window_rect(w1).unwrap().approx_eq(orig_w1, 1.0));
     }
 }

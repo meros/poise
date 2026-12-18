@@ -64,8 +64,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - MCP `resources/subscribe`, `resources/unsubscribe`, resource update notifications, and 4 new tools (`poise_wait_for_window`, `poise_create_agent_workspace`, `poise_destroy_agent_workspace`, `poise_peek_workspace` — 16 tools total).
   - `poisectl ai {watch, wait-window, workspace create/destroy, peek}` CLI subcommands + Tier 3 E2E integration tests.
 
-### `v0.3` M3 — Visual Agent Feedback, Living Oklch Halos, Liquid Glass Badges & Ghost Layout Previews
-- **Status:** Completed (`feat/v0.3-ai-native-m3`)
+### `v0.3` M3 — Visual Agent Feedback, Living Oklch Halos, Liquid Glass Badges & Ghost Layout Previews (`main` `d00b956`)
+- **Status:** Shipped
 - **Scope:**
   - Living perceptually uniform linear-light Oklch agent presence halos (`working` with deterministic time-phase breathing modulation, `needs_approval` warm amber/gold with high-contrast rim, `done` crisp emerald, `error` coral/crimson, `observing` violet-indigo) + frosted Liquid Glass corner status indicator pills (`SceneNodeKind::LiquidGlassRect` + `SceneNodeKind::HaloOutline`) in `poise-scene` + `poise-render`.
   - Deterministic bounded-decay Visual Provenance Pulses (`ProvenancePulse` for `capture` and `arrange`) rendering a luminous rim highlight whenever an AI agent observes (`capture_window`) or rearranges a window.
@@ -73,12 +73,40 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - JSON-RPC 2.0 `ai.preview_layout` (`commands` / `recipe` / `arrange_workspace`), `ai.commit_preview`, `ai.cancel_preview` with live `mode.changed` notifications, 3 new MCP tools (`poise_preview_layout`, `poise_commit_preview`, `poise_cancel_preview` — 19 tools total), and `poisectl ai {preview, commit-preview, cancel-preview}`.
   - Hermetic Mesa `llvmpipe` golden-frame visual regression tests (`agent_halos_and_badges.png`, `ghost_layout_preview_mode.png`) + Tier 3 E2E integration tests.
 
-### `v0.3` M4 — Multi-Agent Spatial Sandboxes & Constraint-Based Layout Solver
+### `v0.3` M4 — Multi-Agent Spatial Sandboxes, Scoped Capability Tokens, Audit Journal & Constraint Spatial Solver (`feat/v0.3-ai-native-m4`)
+- **Status:** Completed (`feat/v0.3-ai-native-m4` — completes the full `v0.3` AI-Native Compositor cycle)
+- **Scope:**
+  - Multi-agent scoped capability tokens and live session registry (`AgentSessionRegistry` + `ScopedAgentToken` in `poise-ai/src/session.rs`): `ai.mint_token`, `ai.authenticate`, `ai.list_sessions`, and immediate live `ai.revoke_token`, preserving backward-compatible local admin connections while strictly enforcing `AgentCapabilities` and `allowed_workspaces` across mutations, `capture_window`, workspace reads, and event streams.
+  - Bounded ring-buffer `AuditJournal` (`poise-ai/src/audit.rs`) recording every `POISE_AI_SOCK` control-plane RPC (`seq`, `timestamp_ms`, `agent_id`, `token_id`, `method`, `workspace`, `windows`, `outcome: allowed | denied | dry_run | failed`, `detail`) exposed via `ai.audit_log`, `poisectl ai audit`, MCP tool `poise_get_audit_log`, and MCP resource `poise://desktop/audit`.
+  - Pure-Rust deterministic Constraint-Based Spatial Layout Solver (`poise-wm/src/solver.rs`) supporting `PaneRole::{Primary, Secondary, Reference, Utility}`, `PinnedEdge::{Left, Right, Top, Bottom}`, weights, `min_width`/`min_height`, and aspect-ratio-aware split orientation selection with `proptest`-verified non-overlapping, in-bounds, permutation-stable geometric invariants, wired into `WmState` (`apply_solved_layout`, `dry_run_solved_layout`, undo checkpoints, and Ghost Layout Preview Mode) and `ai.solve_layout`.
+  - 5 new MCP tools (`poise_mint_token`, `poise_revoke_token`, `poise_list_sessions`, `poise_get_audit_log`, `poise_solve_layout` — 24 tools total) + 3rd MCP resource (`poise://desktop/audit`), plus `poisectl ai {token, audit, solve}`.
+  - Multi-agent Tier 3 E2E isolation & reliability test (`tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver`) booting headless Poise + real Wayland clients + concurrent scoped Agent Alpha & Agent Beta sandboxes + human workspace verifying zero cross-sandbox leakage, live revocation, audit logging, and end-to-end MCP round-trips.
+
+---
+
+## Next Cycle: `v0.4` — Daily-Driver Dogfood Integration, Virtual Input & Vulkan/HDR
+
+### `v0.4` M1 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
-  - Per-agent scoped capability tokens with workspace sandboxing and audit journal export.
-  - Constraint-based declarative spatial solver (aspect ratios, primary/secondary weights, pinned reference panes).
-  - Multi-agent Tier 3 reliability & isolation benchmark suite.
+  - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
+    - **XWayland (`feat/dogfood-xwayland`):** seamless legacy X11 app support via `xwayland-satellite`.
+    - **Screencopy & Portals (`feat/dogfood-screencopy`):** `wlr-screencopy-unstable-v1`, `ext-image-copy-capture-v1`, and `xdg-desktop-portal` screen-sharing/recording sessions.
+    - **Output Management (`feat/dogfood-outputs`):** `wlr-output-management-unstable-v1`, dynamic multi-monitor hotplug/mode/scale/position configuration (`kanshi`/`wdisplays`).
+    - **Input & IME (`feat/dogfood-input`):** keyboard layouts, touchpad gestures, pointer acceleration, `text-input-v3` / `input-method-v2` IME support.
+    - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
+    - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
+
+### `v0.4` M2 — Direct Virtual Input Injection & Multimodal Agent Interaction
+- **Status:** Planned
+- **Scope:**
+  - Capability-gated virtual pointer/keyboard injection scoped strictly to an agent's own sandboxed offscreen Agent Workspace (`wlr-virtual-pointer` / `virtual-keyboard` / synthetic Seat routing without ever injecting into human workspaces).
+  - Accessibility & semantic UI tree correlation alongside per-window visual capture.
+
+### `v0.4` M3 — Vulkan / HDR Linear Compositor Backend
+- **Status:** Planned
+- **Scope:**
+  - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
 
 ---
 
@@ -89,5 +117,6 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 | `v0.2` Unified Daily Driver | `main` (`37db949`) | Shipped |
 | `v0.3` M1 AI-Native Control Plane | `main` (`9f5e4fa`) | Shipped |
 | `v0.3` M2 Reactive Events, Agent Workspaces & Peek | `main` (`3634ce7`) | Shipped |
-| `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `feat/v0.3-ai-native-m3` | Completed (landing into `main`) |
-| `v0.3` M4 Multi-Agent Spatial Sandboxes & Constraint-Based Layout Solver | *(queued)* | Next up once M3 lands |
+| `v0.3` M3 Visual Agent Halos, Liquid Glass Badges & Ghost Previews | `main` (`d00b956`) | Shipped |
+| `v0.3` M4 Multi-Agent Spatial Sandboxes, Tokens, Audit & Spatial Solver | `feat/v0.3-ai-native-m4` | Completed (landing into `main`) |
+| `v0.4` M1 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

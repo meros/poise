@@ -1792,20 +1792,20 @@ mod tests {
         assert_eq!(responses.len(), 9);
         assert!(responses.iter().all(|r| r.error.is_none()));
 
-        // Verify MCP tools/list has all 19 tools & resources/list has 2 resources.
+        // Verify MCP tools/list has all 24 tools & resources/list has 3 resources.
         assert_eq!(
             responses[2].result.as_ref().unwrap()["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            19
+            24
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            3
         );
 
         // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
@@ -2406,7 +2406,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            19
+            24
         );
 
         // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -2420,6 +2420,503 @@ mod tests {
         assert!(
             (mcp_a_rect.w - 1280.0).abs() < 2.0 && (mcp_a_rect.h - 360.0).abs() < 2.0,
             "MCP poise_commit_preview must apply SplitV layout, got {mcp_a_rect:?}"
+        );
+    }
+
+    #[test]
+    fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
+        use std::io::Cursor;
+        use std::thread;
+
+        use poise_ai::{
+            AiClient, AiClientError, AuditLogResult, AuditOutcome, AuditQueryParams,
+            ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer, PaneConstraint, PaneRole,
+            PinnedEdge, RESOURCE_DESKTOP_AUDIT, SocketMcpBridge, SolveLayoutParams, WindowId,
+            base64,
+        };
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let solid_buf = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for _ in 0..(w * h) {
+                out.extend_from_slice(&rgba);
+            }
+            out
+        };
+
+        // 1. Human workspace "1" with real Wayland client.
+        let sapphire = [36u8, 92, 218, 255];
+        let mut human_client = WaylandTestClient::connect(&comp.wayland_socket);
+        human_client.open_toplevel("human-notes.md - Neovim", "human-nvim");
+        human_client.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, sapphire));
+        assert_eq!(
+            human_client.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut admin = comp.ai();
+        let snap0 = admin.get_desktop().expect("initial snapshot");
+        let human_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "human-nvim")
+            .expect("human window")
+            .id;
+        assert_eq!(snap0.active_workspace.as_deref(), Some("1"));
+        assert_eq!(snap0.focused_window, Some(human_win));
+
+        // 2. Create two isolated offscreen Agent Workspaces: agent:alpha (1200x800) & agent:beta (1000x700).
+        let ws_alpha = admin
+            .create_agent_workspace("agent:alpha", "alpha", 1200.0, 800.0)
+            .expect("create agent:alpha");
+        assert_eq!(ws_alpha.kind, "agent");
+        let ws_beta = admin
+            .create_agent_workspace("agent:beta", "beta", 1000.0, 700.0)
+            .expect("create agent:beta");
+        assert_eq!(ws_beta.kind, "agent");
+
+        // 3. Spawn real Wayland clients for Agent Alpha (3 windows) and Agent Beta (2 windows)
+        //    and route them to their offscreen Agent Workspaces.
+        let alpha_color = [28u8, 198, 168, 255];
+        let beta_color = [214u8, 86, 48, 255];
+
+        let mut a_c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        a_c1.open_toplevel("alpha-primary", "alpha.editor");
+        a_c1.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, alpha_color));
+
+        let mut a_c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        a_c2.open_toplevel("alpha-secondary", "alpha.term");
+        a_c2.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, alpha_color));
+
+        let mut a_c3 = WaylandTestClient::connect(&comp.wayland_socket);
+        a_c3.open_toplevel("alpha-docs", "alpha.docs");
+        a_c3.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, alpha_color));
+
+        let mut b_c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        b_c1.open_toplevel("beta-browser", "beta.browser");
+        b_c1.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, beta_color));
+
+        let mut b_c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        b_c2.open_toplevel("beta-logs", "beta.logs");
+        b_c2.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, beta_color));
+
+        let snap_all = admin.get_desktop().expect("snapshot with all clients");
+        let find_win = |app: &str| -> u64 {
+            snap_all
+                .windows
+                .iter()
+                .find(|w| w.app_id == app)
+                .unwrap_or_else(|| panic!("missing window {app}"))
+                .id
+        };
+        let a_w1 = find_win("alpha.editor");
+        let a_w2 = find_win("alpha.term");
+        let a_w3 = find_win("alpha.docs");
+        let b_w1 = find_win("beta.browser");
+        let b_w2 = find_win("beta.logs");
+
+        for wid in [a_w1, a_w2, a_w3] {
+            admin
+                .move_window_to_workspace(wid, "agent:alpha")
+                .expect("move alpha window");
+        }
+        for wid in [b_w1, b_w2] {
+            admin
+                .move_window_to_workspace(wid, "agent:beta")
+                .expect("move beta window");
+        }
+
+        // Restore human focus cleanly on workspace "1" before concurrent agent runs.
+        admin.focus_window(human_win).expect("focus human window");
+        let pre_snap = admin.get_desktop().expect("pre-concurrent snapshot");
+        assert_eq!(pre_snap.active_workspace.as_deref(), Some("1"));
+        assert_eq!(pre_snap.focused_window, Some(human_win));
+
+        // 4. Mint scoped capability tokens locked to agent:alpha and agent:beta respectively.
+        let tok_alpha = admin
+            .mint_token(
+                "alpha",
+                None,
+                Some(vec!["agent:alpha".to_string()]),
+                Some(60_000),
+            )
+            .expect("mint alpha token");
+        let tok_beta = admin
+            .mint_token(
+                "beta",
+                None,
+                Some(vec!["agent:beta".to_string()]),
+                Some(60_000),
+            )
+            .expect("mint beta token");
+
+        let sessions = admin.list_sessions().expect("list_sessions");
+        assert_eq!(sessions.tokens.len(), 2);
+        let serialized_sessions = serde_json::to_string(&sessions).unwrap();
+        assert!(!serialized_sessions.contains(&tok_alpha.token));
+        assert!(!serialized_sessions.contains(&tok_beta.token));
+
+        // 5. Run two concurrent scoped agent sessions in parallel threads!
+        let sock_alpha = comp.ai_socket.clone();
+        let sock_beta = comp.ai_socket.clone();
+        let alpha_secret = tok_alpha.token.clone();
+        let beta_secret = tok_beta.token.clone();
+
+        let alpha_thread = thread::spawn(move || -> AiClient {
+            let mut client = AiClient::connect(&sock_alpha).expect("alpha connect");
+            let auth = client.authenticate(&alpha_secret).expect("alpha auth");
+            assert!(auth.authenticated);
+            assert_eq!(auth.agent_id, "alpha");
+
+            // Scoped desktop view only reveals agent:alpha.
+            let desk = client.get_desktop().expect("alpha get_desktop");
+            assert_eq!(desk.workspaces.len(), 1);
+            assert_eq!(desk.workspaces[0].name, "agent:alpha");
+            assert_eq!(desk.windows.len(), 3);
+            assert!(desk.windows.iter().all(|w| w.workspace == "agent:alpha"));
+
+            // Dry-run then live constraint-based spatial layout solve inside agent:alpha.
+            let constraints = vec![
+                PaneConstraint {
+                    window_id: WindowId(a_w1),
+                    role: PaneRole::Primary,
+                    weight: 2.0,
+                    min_width: Some(500.0),
+                    min_height: None,
+                    preferred_aspect: Some(1.5),
+                    pinned_edge: None,
+                },
+                PaneConstraint {
+                    window_id: WindowId(a_w2),
+                    role: PaneRole::Secondary,
+                    weight: 1.0,
+                    min_width: None,
+                    min_height: None,
+                    preferred_aspect: None,
+                    pinned_edge: None,
+                },
+                PaneConstraint {
+                    window_id: WindowId(a_w3),
+                    role: PaneRole::Reference,
+                    weight: 0.6,
+                    min_width: Some(260.0),
+                    min_height: None,
+                    preferred_aspect: None,
+                    pinned_edge: Some(PinnedEdge::Right),
+                },
+            ];
+            let dry = client
+                .solve_layout(&SolveLayoutParams {
+                    workspace: Some("agent:alpha".to_string()),
+                    constraints: constraints.clone(),
+                    dry_run: true,
+                    ..SolveLayoutParams::default()
+                })
+                .expect("alpha solve dry_run");
+            assert!(dry.dry_run);
+            assert_eq!(dry.solved.placements.len(), 3);
+
+            let live = client
+                .solve_layout(&SolveLayoutParams {
+                    workspace: Some("agent:alpha".to_string()),
+                    constraints,
+                    ..SolveLayoutParams::default()
+                })
+                .expect("alpha solve live");
+            assert!(!live.dry_run);
+            assert!(live.checkpoint_id.is_some());
+
+            // Annotate & capture own offscreen window!
+            let ann = client
+                .annotate_window(
+                    a_w1,
+                    Some("ALPHA"),
+                    Some("working"),
+                    Some("alpha"),
+                    None,
+                    false,
+                )
+                .expect("alpha annotate own window");
+            assert_eq!(ann.annotations.badge.as_deref(), Some("ALPHA"));
+
+            let cap = client
+                .capture_window(a_w1, None)
+                .expect("alpha capture own window");
+            let frame =
+                RgbaFrame::decode_png(&base64::decode(&cap.png_base64).unwrap()).expect("png");
+            assert_eq!(frame.pixel(50, 30), alpha_color);
+
+            // Cross-sandbox isolation attacks MUST ALL BE DENIED!
+            match client.capture_window(b_w1, None) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied cross-sandbox capture of beta, got {other:?}"),
+            }
+            match client.annotate_window(human_win, Some("INTRUDE"), None, None, None, false) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied cross-sandbox annotate of human, got {other:?}"),
+            }
+            match client.solve_layout(&SolveLayoutParams {
+                workspace: Some("agent:beta".to_string()),
+                constraints: vec![PaneConstraint::new(WindowId(b_w1), PaneRole::Primary)],
+                ..SolveLayoutParams::default()
+            }) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied cross-sandbox solve on beta, got {other:?}"),
+            }
+            match client.mint_token("escalated", None, None, None) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied token mint from scoped session, got {other:?}"),
+            }
+
+            client
+        });
+
+        let beta_thread = thread::spawn(move || -> AiClient {
+            let mut client = AiClient::connect(&sock_beta).expect("beta connect");
+            let auth = client.authenticate(&beta_secret).expect("beta auth");
+            assert!(auth.authenticated);
+            assert_eq!(auth.agent_id, "beta");
+
+            // Scoped desktop view only reveals agent:beta.
+            let desk = client.get_desktop().expect("beta get_desktop");
+            assert_eq!(desk.workspaces.len(), 1);
+            assert_eq!(desk.workspaces[0].name, "agent:beta");
+            assert_eq!(desk.windows.len(), 2);
+            assert!(desk.windows.iter().all(|w| w.workspace == "agent:beta"));
+
+            // Solve layout with bottom-pinned utility pane inside agent:beta.
+            let live = client
+                .solve_layout(&SolveLayoutParams {
+                    workspace: Some("agent:beta".to_string()),
+                    constraints: vec![
+                        PaneConstraint {
+                            window_id: WindowId(b_w1),
+                            role: PaneRole::Primary,
+                            weight: 2.0,
+                            min_width: None,
+                            min_height: None,
+                            preferred_aspect: None,
+                            pinned_edge: None,
+                        },
+                        PaneConstraint {
+                            window_id: WindowId(b_w2),
+                            role: PaneRole::Utility,
+                            weight: 0.5,
+                            min_width: None,
+                            min_height: Some(180.0),
+                            preferred_aspect: None,
+                            pinned_edge: Some(PinnedEdge::Bottom),
+                        },
+                    ],
+                    ..SolveLayoutParams::default()
+                })
+                .expect("beta solve live");
+            assert!(live.checkpoint_id.is_some());
+
+            // Annotate & capture own offscreen window!
+            let ann = client
+                .annotate_window(b_w1, Some("BETA"), Some("done"), Some("beta"), None, false)
+                .expect("beta annotate own window");
+            assert_eq!(ann.annotations.status.as_deref(), Some("done"));
+
+            let cap = client
+                .capture_window(b_w1, None)
+                .expect("beta capture own window");
+            let frame =
+                RgbaFrame::decode_png(&base64::decode(&cap.png_base64).unwrap()).expect("png");
+            assert_eq!(frame.pixel(50, 30), beta_color);
+
+            // Cross-sandbox attacks against Alpha & Human MUST BE DENIED!
+            match client.capture_window(a_w1, None) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied cross-sandbox capture of alpha, got {other:?}"),
+            }
+            match client.focus_window(human_win) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected denied cross-sandbox focus of human, got {other:?}"),
+            }
+
+            client
+        });
+
+        let mut alpha_client = alpha_thread.join().expect("alpha thread");
+        let mut beta_client = beta_thread.join().expect("beta thread");
+
+        // 6. Verify human focus was NEVER stolen and both sandboxes hold valid solved geometry!
+        let post_snap = admin.get_desktop().expect("post-concurrent snapshot");
+        assert_eq!(post_snap.active_workspace.as_deref(), Some("1"));
+        assert_eq!(post_snap.focused_window, Some(human_win));
+        let docs_win = post_snap.windows.iter().find(|w| w.id == a_w3).unwrap();
+        assert!(
+            (docs_win.rect.right() - 1200.0).abs() < 2.0 && docs_win.rect.w >= 259.0,
+            "alpha right-pinned docs expected at right edge of 1200x800, got {:?}",
+            docs_win.rect
+        );
+        let logs_win = post_snap.windows.iter().find(|w| w.id == b_w2).unwrap();
+        assert!(
+            (logs_win.rect.bottom() - 700.0).abs() < 2.0 && logs_win.rect.h >= 179.0,
+            "beta bottom-pinned logs expected at bottom edge of 1000x700, got {:?}",
+            logs_win.rect
+        );
+
+        // 7. Live-revoke Agent Beta's token -> Beta is immediately rejected while Alpha stays active!
+        let rev = admin
+            .revoke_token(&tok_beta.token_id)
+            .expect("revoke beta token");
+        assert!(rev.revoked);
+        assert_eq!(rev.agent_id.as_deref(), Some("beta"));
+
+        match beta_client.get_desktop() {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected revoked beta get_desktop denied, got {other:?}"),
+        }
+        match beta_client.capture_window(b_w1, None) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("expected revoked beta capture denied, got {other:?}"),
+        }
+        // Alpha's non-revoked session still works!
+        assert!(alpha_client.get_desktop().is_ok());
+
+        // 8. Verify structured AI audit journal recorded all Allowed, DryRun, and Denied events!
+        let denied_log = admin
+            .audit_log(&AuditQueryParams {
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQueryParams::default()
+            })
+            .expect("query denied audit log");
+        assert!(
+            denied_log
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "alpha" && e.method == "poise.capture_window"),
+            "missing alpha denied capture_window in {:?}",
+            denied_log.entries
+        );
+        assert!(
+            denied_log
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "alpha" && e.method == "poise.annotate_window"),
+            "missing alpha denied annotate_window in {:?}",
+            denied_log.entries
+        );
+        assert!(
+            denied_log
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "beta" && e.method == "poise.capture_window"),
+            "missing beta denied capture_window in {:?}",
+            denied_log.entries
+        );
+        assert!(
+            denied_log
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "beta" && e.method == "poise.get_desktop"),
+            "missing post-revoke beta denied get_desktop in {:?}",
+            denied_log.entries
+        );
+
+        let dry_log = admin
+            .audit_log(&AuditQueryParams {
+                agent_id: Some("alpha".to_string()),
+                outcome: Some(AuditOutcome::DryRun),
+                ..AuditQueryParams::default()
+            })
+            .expect("query dry_run audit log");
+        assert!(
+            dry_log
+                .entries
+                .iter()
+                .any(|e| e.method == "ai.solve_layout"),
+            "missing alpha dry_run solve_layout in {:?}",
+            dry_log.entries
+        );
+
+        // 9. Verify poise_solve_layout (including Ghost Layout Preview), poise_get_audit_log,
+        //    and poise://desktop/audit end-to-end through poise_ai::mcp!
+        let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
+        let mut mcp = McpServer::new(bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_solve_layout","arguments":{{"workspace":"agent:alpha","preview":true,"label":"mcp-solve-preview","constraints":[{{"window_id":{a_w1},"role":"primary","weight":3.0}},{{"window_id":{a_w2},"role":"secondary","weight":1.0}},{{"window_id":{a_w3},"role":"reference","weight":0.5,"pinned_edge":"left"}}]}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_cancel_preview","arguments":{{}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"poise_get_audit_log","arguments":{{"outcome":"denied","limit":20}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{{"uri":"{audit_uri}"}}}}"#,
+                "\n",
+            ),
+            a_w1 = a_w1,
+            a_w2 = a_w2,
+            a_w3 = a_w3,
+            audit_uri = RESOURCE_DESKTOP_AUDIT,
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 7);
+        assert!(mcp_responses.iter().all(|r| r.error.is_none()));
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            24
+        );
+        assert_eq!(
+            mcp_responses[2].result.as_ref().unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // Verify poise_solve_layout preview returned active LayoutPreviewMode result.
+        let solve_text = mcp_responses[3].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let solve_val: serde_json::Value = serde_json::from_str(solve_text).unwrap();
+        assert_eq!(solve_val["preview"], true);
+        assert_eq!(solve_val["composition_mode"], "layout_preview");
+
+        // Verify poise_get_audit_log tool returned the denied cross-sandbox entries.
+        let audit_tool_text = mcp_responses[5].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let audit_tool_res: AuditLogResult = serde_json::from_str(audit_tool_text).unwrap();
+        assert!(
+            audit_tool_res
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "alpha" && e.outcome == AuditOutcome::Denied)
+        );
+
+        // Verify poise://desktop/audit MCP resource returns full JSON audit journal.
+        let audit_res_contents = &mcp_responses[6].result.as_ref().unwrap()["contents"][0];
+        assert_eq!(audit_res_contents["uri"], RESOURCE_DESKTOP_AUDIT);
+        let audit_resource: AuditLogResult =
+            serde_json::from_str(audit_res_contents["text"].as_str().unwrap()).unwrap();
+        assert!(audit_resource.total_recorded >= 10);
+        assert!(
+            audit_resource
+                .entries
+                .iter()
+                .any(|e| e.agent_id == "beta" && e.outcome == AuditOutcome::Denied)
         );
     }
 }

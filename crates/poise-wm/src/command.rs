@@ -3,6 +3,7 @@ use thiserror::Error;
 
 use crate::id::{OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
+use crate::solver::SolvedLayout;
 use crate::tree::{AgentAnnotation, LayoutMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +132,12 @@ pub enum WmCommand {
     AssignWindowToWorkspace {
         window: WindowId,
         workspace: String,
+    },
+    /// Materialize a constraint-solved spatial layout tree onto `workspace` without stealing
+    /// human focus when targeting an inactive or offscreen Agent Workspace.
+    ApplySolvedLayout {
+        workspace: String,
+        layout: SolvedLayout,
     },
 }
 

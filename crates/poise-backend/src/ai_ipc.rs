@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use poise_ai::{
-    AgentCapabilities, AiBackendError, AiControlBackend, AiEvent, EventFilter, EventTopic,
-    HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
-    PreviewCancelResult, PreviewCommitResult, RuntimeDesktopInfo, SemanticDesktopSnapshot,
-    SemanticLayerSurface, SessionRpcOutcome, TransactionResult, WaitResult, WindowCaptureResult,
-    base64, build_semantic_snapshot, dispatch_session_rpc_line,
+    AgentSessionRegistry, AiBackendError, AiControlBackend, AiEvent, AuditJournal, EventFilter,
+    EventTopic, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
+    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, RuntimeDesktopInfo,
+    SemanticDesktopSnapshot, SemanticLayerSurface, SessionIdentity, SessionRpcOutcome,
+    TransactionResult, WaitResult, WindowCaptureResult, base64, build_semantic_snapshot,
+    dispatch_session_rpc_with_identity_line,
 };
 use poise_input::AgentPeekStyle;
 use poise_scene::ProvenanceKind;
@@ -41,23 +42,23 @@ pub struct PendingWait {
     pub deadline: Instant,
 }
 
-/// Persistent connected `POISE_AI_SOCK` peer with its own capability mask, subscriptions,
-/// pending wait triggers, and line read buffer.
+/// Persistent connected `POISE_AI_SOCK` peer with its own session identity, capability mask,
+/// subscriptions, pending wait triggers, and line read buffer.
 pub struct AiIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
-    pub capabilities: AgentCapabilities,
+    pub session: SessionIdentity,
     pub subscriptions: BTreeSet<EventTopic>,
     pub pending_waits: Vec<PendingWait>,
 }
 
 impl AiIpcClient {
-    fn new(stream: UnixStream) -> Self {
+    fn new(stream: UnixStream, session: SessionIdentity) -> Self {
         let _ = stream.set_nonblocking(true);
         Self {
             stream,
             buf: Vec::new(),
-            capabilities: AgentCapabilities::full(),
+            session,
             subscriptions: BTreeSet::new(),
             pending_waits: Vec::new(),
         }
@@ -132,10 +133,13 @@ impl AiIpcServer {
         &self.socket_path
     }
 
-    pub fn drain_requests(&mut self) -> Vec<(AiIpcClient, Vec<String>)> {
+    pub fn drain_requests(&mut self, state: &mut PoiseState) -> Vec<(AiIpcClient, Vec<String>)> {
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => self.clients.push(AiIpcClient::new(stream)),
+                Ok((stream, _)) => {
+                    let session = state.session_registry.register_session(state.now_ms());
+                    self.clients.push(AiIpcClient::new(stream, session));
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(err) => {
                     warn!("ai ipc accept error: {err}");
@@ -158,6 +162,10 @@ impl AiIpcServer {
                 ready.push((client, lines));
             } else if alive {
                 idle.push(client);
+            } else {
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
             }
         }
         self.clients = idle;
@@ -173,79 +181,101 @@ impl AiIpcServer {
         if events.is_empty() || self.clients.is_empty() {
             return;
         }
+        let now_ms = state.now_ms();
         let mut cached_snapshot: Option<SemanticDesktopSnapshot> = None;
         let mut alive_clients = Vec::with_capacity(self.clients.len());
 
         for mut client in std::mem::take(&mut self.clients) {
             let mut keep_alive = true;
 
-            for ev in events {
-                // 1. Push structured JSON-RPC 2.0 notification to subscribed topics.
-                if client.subscriptions.contains(&ev.topic) {
-                    let notif = ev.to_notification();
-                    if let Ok(encoded) = serde_json::to_string(&notif)
-                        && let Err(err) = client.write_line(&encoded)
-                    {
-                        debug!("ai ipc notification write failed: {err}");
-                        keep_alive = false;
-                        break;
-                    }
-                }
+            // Do not deliver live events or wait resolutions to revoked/expired token sessions.
+            let token_active = client.session.token_id.as_deref().is_none_or(|tid| {
+                state
+                    .session_registry
+                    .check_token_active(tid, now_ms)
+                    .is_ok()
+            });
 
-                // 2. Evaluate any armed server-side wait triggers.
-                if !client.pending_waits.is_empty() {
-                    let mut remaining = Vec::with_capacity(client.pending_waits.len());
-                    for wait in std::mem::take(&mut client.pending_waits) {
-                        let matched = if wait.is_window_wait {
-                            wait.filter.matches_window_wait_event(ev)
-                        } else {
-                            wait.filter.matches_event(ev)
-                        };
-                        if matched {
-                            let window = ev.window_id.and_then(|wid| {
-                                let snap = cached_snapshot.get_or_insert_with(|| {
-                                    let mut adapter = PoiseAiAdapter::new(state);
-                                    adapter.snapshot()
-                                });
-                                snap.windows.iter().find(|w| w.id == wid).cloned()
-                            });
-                            let resp = JsonRpcResponse::ok(
-                                wait.id,
-                                json!(WaitResult {
-                                    matched: true,
-                                    timed_out: false,
-                                    from_existing: false,
-                                    event: Some(ev.clone()),
-                                    window,
-                                }),
-                            );
-                            if let Ok(encoded) = serde_json::to_string(&resp)
-                                && let Err(err) = client.write_line(&encoded)
-                            {
-                                debug!("ai ipc wait resolution write failed: {err}");
-                                keep_alive = false;
-                                break;
-                            }
-                        } else {
-                            remaining.push(wait);
+            if token_active {
+                for ev in events {
+                    // Enforce workspace sandbox scoping on pushed events.
+                    if let Some(ws) = ev.workspace.as_deref()
+                        && !client.session.capabilities.allows_workspace(ws)
+                    {
+                        continue;
+                    }
+
+                    // 1. Push structured JSON-RPC 2.0 notification to subscribed topics.
+                    if client.subscriptions.contains(&ev.topic) {
+                        let notif = ev.to_notification();
+                        if let Ok(encoded) = serde_json::to_string(&notif)
+                            && let Err(err) = client.write_line(&encoded)
+                        {
+                            debug!("ai ipc notification write failed: {err}");
+                            keep_alive = false;
+                            break;
                         }
                     }
-                    client.pending_waits = remaining;
-                    if !keep_alive {
-                        break;
+
+                    // 2. Evaluate any armed server-side wait triggers.
+                    if !client.pending_waits.is_empty() {
+                        let mut remaining = Vec::with_capacity(client.pending_waits.len());
+                        for wait in std::mem::take(&mut client.pending_waits) {
+                            let matched = if wait.is_window_wait {
+                                wait.filter.matches_window_wait_event(ev)
+                            } else {
+                                wait.filter.matches_event(ev)
+                            };
+                            if matched {
+                                let window = ev.window_id.and_then(|wid| {
+                                    let snap = cached_snapshot.get_or_insert_with(|| {
+                                        let mut adapter = PoiseAiAdapter::new(state);
+                                        adapter.snapshot()
+                                    });
+                                    snap.windows.iter().find(|w| w.id == wid).cloned()
+                                });
+                                let resp = JsonRpcResponse::ok(
+                                    wait.id,
+                                    json!(WaitResult {
+                                        matched: true,
+                                        timed_out: false,
+                                        from_existing: false,
+                                        event: Some(ev.clone()),
+                                        window,
+                                    }),
+                                );
+                                if let Ok(encoded) = serde_json::to_string(&resp)
+                                    && let Err(err) = client.write_line(&encoded)
+                                {
+                                    debug!("ai ipc wait resolution write failed: {err}");
+                                    keep_alive = false;
+                                    break;
+                                }
+                            } else {
+                                remaining.push(wait);
+                            }
+                        }
+                        client.pending_waits = remaining;
+                        if !keep_alive {
+                            break;
+                        }
                     }
                 }
             }
 
             if keep_alive {
                 alive_clients.push(client);
+            } else {
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
             }
         }
         self.clients = alive_clients;
     }
 
     /// Resolve any server-side wait triggers whose deadline has expired.
-    pub fn expire_waits(&mut self) {
+    pub fn expire_waits(&mut self, state: &mut PoiseState) {
         if self.clients.is_empty() {
             return;
         }
@@ -282,6 +312,10 @@ impl AiIpcServer {
             }
             if keep_alive {
                 alive_clients.push(client);
+            } else {
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -333,6 +367,26 @@ impl<'a> PoiseAiAdapter<'a> {
 impl AiControlBackend for PoiseAiAdapter<'_> {
     fn wm(&self) -> &WmState {
         &self.state.wm
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.state.now_ms()
+    }
+
+    fn session_registry(&self) -> &AgentSessionRegistry {
+        &self.state.session_registry
+    }
+
+    fn session_registry_mut(&mut self) -> &mut AgentSessionRegistry {
+        &mut self.state.session_registry
+    }
+
+    fn audit_journal(&self) -> &AuditJournal {
+        &self.state.audit_journal
+    }
+
+    fn audit_journal_mut(&mut self) -> &mut AuditJournal {
+        &mut self.state.audit_journal
     }
 
     fn snapshot(&mut self) -> SemanticDesktopSnapshot {
@@ -710,12 +764,12 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
     }
 
     // 2. Dispatch newly arrived JSON-RPC 2.0 requests.
-    for (mut client, lines) in ai_server.drain_requests() {
+    for (mut client, lines) in ai_server.drain_requests(state) {
         let mut keep_alive = true;
         for line in lines {
             let outcome = {
                 let mut adapter = PoiseAiAdapter::new(state);
-                dispatch_session_rpc_line(&line, &mut client.capabilities, &mut adapter)
+                dispatch_session_rpc_with_identity_line(&line, &mut client.session, &mut adapter)
             };
             match outcome {
                 SessionRpcOutcome::NoReply => {}
@@ -763,6 +817,10 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
         }
         if keep_alive {
             ai_server.return_client(client);
+        } else {
+            state
+                .session_registry
+                .unregister_session(client.session.session_id);
         }
     }
 
@@ -773,5 +831,5 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
     }
 
     // 4. Expire any server-side wait triggers that passed their timeout deadline.
-    ai_server.expire_waits();
+    ai_server.expire_waits(state);
 }
