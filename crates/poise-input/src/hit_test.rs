@@ -8,7 +8,7 @@ pub struct HitResult {
     pub node_id: SceneNodeId,
     pub surface_id: SurfaceId,
     pub window_id: Option<WindowId>,
-    /// Coordinates in the hit node's local surface space `(0..w, 0..h)`.
+    /// Surface-local coordinates of the hit (including any client-side shadow margin).
     pub local_pos: Point,
     pub is_clone: bool,
     pub is_layer: bool,
@@ -44,7 +44,14 @@ pub fn hit_test(scene: &SceneGraph, world_point: Point) -> Option<HitResult> {
         {
             continue;
         }
-        let surface_local = Point::new(local.x - node.local_rect.x, local.y - node.local_rect.y);
+        let offset = scene
+            .surfaces
+            .get(surface_id)
+            .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset);
+        let surface_local = Point::new(
+            local.x - node.local_rect.x + offset.x,
+            local.y - node.local_rect.y + offset.y,
+        );
         if !node.input_region.contains(surface_local) {
             continue;
         }

@@ -197,6 +197,9 @@ pub struct SurfaceSource {
     pub viewport_dst: Option<(f32, f32)>,
     /// Integer `wl_surface.set_buffer_scale` (default `1`).
     pub buffer_scale: i32,
+    /// `xdg_surface.set_window_geometry` of a toplevel in surface-local logical coordinates: the
+    /// window without the shadow margins a client draws around itself. Only this part is shown.
+    pub window_geometry: Option<Rect>,
 }
 
 impl SurfaceSource {
@@ -215,7 +218,47 @@ impl SurfaceSource {
             viewport_src: None,
             viewport_dst: None,
             buffer_scale: 1,
+            window_geometry: None,
         }
+    }
+
+    /// Surface-local position shown at the top-left corner of the surface's scene node.
+    #[must_use]
+    pub fn content_offset(&self) -> Point {
+        self.window_geometry.map_or(Point::ZERO, |g| g.origin())
+    }
+
+    /// Part of `buffer` to sample, in buffer pixels: the viewport source cropped to the window
+    /// geometry. `None` means the whole buffer.
+    #[must_use]
+    pub fn sample_rect(&self, buffer: BufferHandle) -> Option<Rect> {
+        let scale = self.buffer_scale.max(1) as f32;
+        let viewport = self
+            .viewport_src
+            .map(|v| Rect::new(v.x * scale, v.y * scale, v.w * scale, v.h * scale));
+        let Some(geo) = self.window_geometry else {
+            return viewport;
+        };
+        let full = viewport
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32));
+        // Logical surface size, which the geometry is relative to.
+        let (w, h) = self
+            .viewport_dst
+            .unwrap_or((full.w / scale, full.h / scale));
+        let x0 = geo.x.clamp(0.0, w);
+        let y0 = geo.y.clamp(0.0, h);
+        let x1 = geo.right().clamp(0.0, w);
+        let y1 = geo.bottom().clamp(0.0, h);
+        if x1 <= x0 || y1 <= y0 {
+            return viewport;
+        }
+        let (sx, sy) = (full.w / w, full.h / h);
+        Some(Rect::new(
+            full.x + x0 * sx,
+            full.y + y0 * sy,
+            (x1 - x0) * sx,
+            (y1 - y0) * sy,
+        ))
     }
 
     /// Resolve which buffer should be sampled.
@@ -380,6 +423,14 @@ impl SurfaceStore {
         entry.viewport_dst = dst;
     }
 
+    pub fn set_window_geometry(&mut self, id: SurfaceId, geometry: Option<Rect>) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.window_geometry = geometry;
+    }
+
     pub fn set_buffer_scale(&mut self, id: SurfaceId, scale: i32) {
         let entry = self
             .sources
@@ -418,6 +469,48 @@ impl SurfaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_geometry_crops_the_sampled_buffer() {
+        // Chrome on a scale-1 output: 1050x980 surface, shadow margins 16/10/16/32.
+        let buffer = |width, height| BufferHandle {
+            id: 1,
+            width,
+            height,
+            opaque: false,
+            generation: 1,
+        };
+        let mut s = SurfaceSource::new(SurfaceId(1));
+        assert_eq!(s.sample_rect(buffer(1050, 980)), None);
+
+        let geo = Rect::new(16.0, 10.0, 1018.0, 938.0);
+        s.window_geometry = Some(geo);
+        assert_eq!(s.sample_rect(buffer(1050, 980)), Some(geo));
+        assert_eq!(s.content_offset(), Point::new(16.0, 10.0));
+
+        // Integer buffer scale.
+        s.buffer_scale = 2;
+        assert_eq!(
+            s.sample_rect(buffer(2100, 1960)),
+            Some(Rect::new(32.0, 20.0, 2036.0, 1876.0))
+        );
+
+        // Fractional scale: the viewport destination is the logical size.
+        s.buffer_scale = 1;
+        s.viewport_dst = Some((1050.0, 980.0));
+        assert_eq!(
+            s.sample_rect(buffer(1575, 1470)),
+            Some(Rect::new(24.0, 15.0, 1527.0, 1407.0))
+        );
+
+        // Geometry reaching past the surface is clamped to it.
+        s.viewport_dst = None;
+        s.window_geometry = Some(Rect::new(-5.0, 0.0, 500.0, 100.0));
+        assert_eq!(
+            s.sample_rect(buffer(200, 100)),
+            Some(Rect::new(0.0, 0.0, 200.0, 100.0))
+        );
+    }
 
     #[test]
     fn frozen_last_good_frame_prevents_blank_clones() {

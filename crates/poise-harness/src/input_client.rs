@@ -174,11 +174,37 @@ impl InputTestClient {
 
     fn commit_buffer(&mut self) {
         let (w, h) = self.state.configure_size.unwrap_or((256, 256));
-        let (w, h) = (w.max(1), h.max(1));
+        self.commit_buffer_with_margin(w, h, 0);
+    }
+
+    /// Redraw like a client with its own shadow: `margin` see-through pixels around an opaque
+    /// white window of the configured size, declared with `xdg_surface.set_window_geometry`.
+    pub fn redraw_with_shadow_margin(&mut self, margin: i32) {
+        let (w, h) = self.state.configure_size.expect("configured");
+        self.state
+            .xdg_surface
+            .as_ref()
+            .expect("xdg_surface")
+            .set_window_geometry(margin, margin, w, h);
+        self.commit_buffer_with_margin(w, h, margin);
+    }
+
+    fn commit_buffer_with_margin(&mut self, w: i32, h: i32, margin: i32) {
+        let (w, h) = (w.max(1) + 2 * margin, h.max(1) + 2 * margin);
         let stride = w * 4;
         let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let row = vec![0x80u8; stride as usize];
-        for _ in 0..h {
+        for y in 0..h {
+            let row: Vec<u8> = (0..w)
+                .flat_map(|x| {
+                    let inside =
+                        (margin..w - margin).contains(&x) && (margin..h - margin).contains(&y);
+                    match (margin, inside) {
+                        (0, _) => [0x80; 4],
+                        (_, true) => [0xff; 4],
+                        (_, false) => [0; 4],
+                    }
+                })
+                .collect();
             file.write_all(&row).expect("write shm");
         }
         file.flush().expect("flush shm");
@@ -796,6 +822,39 @@ mod tests {
         assert!(game.wait_until(T, |s| {
             s.constraint_events == ["locked", "unlocked", "locked"]
         }));
+    }
+
+    /// Chrome draws an invisible shadow margin around its window and declares the real window with
+    /// `set_window_geometry`. The margin must not show, and pointer coordinates must include it.
+    #[test]
+    fn client_shadow_margin_is_cropped_and_pointer_coordinates_include_it() {
+        let mut config = test_config();
+        config.appearance.corner_radius = 0.0;
+        let comp = HeadlessCompositor::start_with_gles(1280, 720, config, false);
+        let mut chrome = InputTestClient::connect(&comp.wayland_socket);
+        chrome.open_toplevel("chrome");
+        assert!(chrome.wait_until(T, |s| s.configure_size == Some((1280, 720))));
+        chrome.redraw_with_shadow_margin(16);
+        chrome.bind_pointer();
+
+        let mut capture = crate::capture::CaptureClient::connect(&comp.wayland_socket);
+        let frame = capture.capture_wlr(None).expect("screencopy");
+        for (x, y) in [(1, 1), (1278, 1), (1, 718), (1278, 718), (640, 360)] {
+            let px = frame.pixel(x, y);
+            assert!(
+                px[0] > 240 && px[1] > 240 && px[2] > 240,
+                "window must reach ({x},{y}), got {px:?}"
+            );
+        }
+
+        let _ = comp.run_command("poise_motion_abs 100 50");
+        assert!(chrome.wait_until(T, |s| s.pointer_inside));
+        let _ = comp.run_command("poise_motion_abs 200 80");
+        assert!(
+            chrome.wait_until(T, |s| s.pointer_motions.last() == Some(&(216.0, 96.0))),
+            "{:?}",
+            chrome.state.pointer_motions
+        );
     }
 
     #[test]

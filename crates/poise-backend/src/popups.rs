@@ -66,16 +66,21 @@ fn to_rect(r: Rectangle<i32, Logical>) -> Rect {
     )
 }
 
-/// `xdg_surface.set_window_geometry` offset of a surface (0,0 when unset).
-fn window_geometry_offset(surface: &WlSurface) -> Point {
+/// Committed `xdg_surface.set_window_geometry` of a surface (`None` when unset).
+pub(crate) fn window_geometry(surface: &WlSurface) -> Option<Rect> {
     with_states(surface, |states| {
         states
             .cached_state
             .get::<SurfaceCachedState>()
             .current()
             .geometry
-            .map_or(Point::ZERO, |g| Point::new(g.loc.x as f32, g.loc.y as f32))
+            .map(to_rect)
     })
+}
+
+/// Window geometry offset of a surface (0,0 when unset).
+fn window_geometry_offset(surface: &WlSurface) -> Point {
+    window_geometry(surface).map_or(Point::ZERO, |g| g.origin())
 }
 
 impl PoiseState {
@@ -91,10 +96,7 @@ impl PoiseState {
             self.layer_surfaces.get(&key).map(|l| l.scene_node)?
         };
         let node = self.scene.get(node_id)?;
-        Some((
-            Point::new(node.local_rect.x, node.local_rect.y),
-            node.visible,
-        ))
+        Some((self.scene.surface_origin(node_id)?, node.visible))
     }
 
     /// Unconstrain a popup against the output under its parent and store the result as the

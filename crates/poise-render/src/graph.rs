@@ -651,7 +651,9 @@ fn analyze_direct_scanout(
     }
 
     let scale = caps.scale.clamp(0.25, 8.0);
-    let src_rect = Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32);
+    let src_rect = candidate
+        .src_rect
+        .unwrap_or_else(|| Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32));
     let dst_rect = Rect::new(
         0.0,
         0.0,

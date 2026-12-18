@@ -1443,6 +1443,7 @@ impl PoiseState {
             .filter_map(|sub| {
                 let parent_node = self.scene.get(sub.scene_node)?.parent?;
                 let p = self.scene.get(parent_node)?;
+                let origin = self.scene.surface_origin(parent_node)?;
                 let src = self.scene.surfaces.get(sub.surface_id);
                 let (w, h) = src
                     .and_then(|s| {
@@ -1454,12 +1455,7 @@ impl PoiseState {
                         })
                     })
                     .unwrap_or((0.0, 0.0));
-                let rect = Rect::new(
-                    p.local_rect.x + sub.offset.x,
-                    p.local_rect.y + sub.offset.y,
-                    w,
-                    h,
-                );
+                let rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
                 let vis = p.visible && w > 0.0 && h > 0.0;
                 Some((sub.scene_node, rect, p.z_index + sub.z_order, vis))
             })
@@ -3324,10 +3320,7 @@ impl PoiseState {
                     if !wl_surf.is_alive() {
                         return None;
                     }
-                    let origin = self
-                        .scene
-                        .get(h.node_id)
-                        .map_or(Point::ZERO, |n| Point::new(n.local_rect.x, n.local_rect.y));
+                    let origin = self.scene.surface_origin(h.node_id).unwrap_or(Point::ZERO);
                     Some((
                         wl_surf,
                         SmithayPoint::<f64, Logical>::from((
@@ -3816,6 +3809,9 @@ impl CompositorHandler for PoiseState {
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+            self.scene
+                .surfaces
+                .set_window_geometry(sid, crate::popups::window_geometry(surface));
             if !just_materialized {
                 let (title, app_id, initial_sent) = with_states(surface, |states| {
                     let guard = states

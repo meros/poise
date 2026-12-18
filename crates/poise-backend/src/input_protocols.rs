@@ -242,10 +242,10 @@ impl PoiseState {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let focus = self.pointer_focus_geometry().map(|(s, r)| {
+        let focus = self.pointer_focus_geometry().map(|(s, _, o)| {
             (
                 s,
-                SmithayPoint::<f64, Logical>::from((f64::from(r.x), f64::from(r.y))),
+                SmithayPoint::<f64, Logical>::from((f64::from(o.x), f64::from(o.y))),
             )
         });
         pointer.relative_motion(
@@ -260,8 +260,9 @@ impl PoiseState {
         pointer.frame(self);
     }
 
-    /// The pointer-focused surface and its global rectangle (from the scene hit-test).
-    fn pointer_focus_geometry(&self) -> Option<(WlSurface, Rect)> {
+    /// The pointer-focused surface, its visible global rectangle, and the global position of its
+    /// surface-local (0,0) (from the scene hit-test).
+    fn pointer_focus_geometry(&self) -> Option<(WlSurface, Rect, Point)> {
         let focus = self.seat.get_pointer()?.current_focus()?;
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos)?;
         let hit_surface = self.surface_id_to_wl.get(&hit.surface_id)?;
@@ -269,14 +270,14 @@ impl PoiseState {
             return None;
         }
         let rect = self.scene.get(hit.node_id)?.local_rect;
-        Some((focus, rect))
+        Some((focus, rect, self.scene.surface_origin(hit.node_id)?))
     }
 
     /// The constraint currently locking/confining the pointer, if any.
     pub fn active_pointer_constraint(&self) -> Option<ActiveConstraint> {
         let surface = self.input_protocols.constrained_surface.clone()?;
         let pointer = self.seat.get_pointer()?;
-        let (focus, bounds) = self.pointer_focus_geometry()?;
+        let (focus, bounds, origin) = self.pointer_focus_geometry()?;
         if focus != surface {
             return None;
         }
@@ -293,7 +294,7 @@ impl PoiseState {
                 surface: surface.clone(),
                 kind,
                 bounds,
-                region: region_ops(c.region(), bounds.origin()),
+                region: region_ops(c.region(), origin),
             })
         })
     }
@@ -323,8 +324,8 @@ impl PoiseState {
             self.input_protocols.constrained_surface = None;
             let origin = self
                 .pointer_focus_geometry()
-                .filter(|(s, _)| *s == prev)
-                .map(|(_, r)| r.origin());
+                .filter(|(s, ..)| *s == prev)
+                .map(|(.., o)| o);
             let hint = with_pointer_constraint(&prev, &pointer, |c| {
                 let c = c?;
                 if !c.is_active() {
@@ -353,7 +354,7 @@ impl PoiseState {
         if kb_root.as_ref() != Some(&root_surface(&surface)) {
             return;
         }
-        let Some((_, bounds)) = self.pointer_focus_geometry() else {
+        let Some((_, bounds, origin)) = self.pointer_focus_geometry() else {
             return;
         };
         let pos = self.pointer_pos;
@@ -364,7 +365,7 @@ impl PoiseState {
             if c.is_active() {
                 return true;
             }
-            let ops = region_ops(c.region(), bounds.origin());
+            let ops = region_ops(c.region(), origin);
             if !region_contains(&ops, bounds, pos) {
                 return false;
             }

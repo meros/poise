@@ -175,6 +175,24 @@ impl Default for SceneGraph {
 }
 
 impl SceneGraph {
+    /// Where a node's surface-local (0,0) lies in the node's coordinates. It is the node's corner,
+    /// except for a window that draws shadow margins: those hang outside the node.
+    #[must_use]
+    pub fn surface_origin(&self, id: SceneNodeId) -> Option<Point> {
+        let node = self.nodes.get(&id)?;
+        let offset = match node.kind {
+            SceneNodeKind::SurfaceInstance { surface, .. } => self
+                .surfaces
+                .get(surface)
+                .map_or(Point::ZERO, crate::surface::SurfaceSource::content_offset),
+            _ => Point::ZERO,
+        };
+        Some(Point::new(
+            node.local_rect.x - offset.x,
+            node.local_rect.y - offset.y,
+        ))
+    }
+
     #[must_use]
     pub fn new() -> Self {
         let root = SceneNodeId(1);
@@ -491,7 +509,7 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(resolve_src_rect);
+                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
@@ -510,7 +528,7 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(resolve_src_rect);
+                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(
@@ -534,7 +552,7 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(resolve_src_rect);
+                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
                 ResolvedMedia {
                     buffer,
                     src_rect,
@@ -643,17 +661,6 @@ struct ResolvedMedia {
     needs_offscreen: bool,
     surf_alpha: f32,
     glass: Option<ResolvedGlass>,
-}
-
-fn resolve_src_rect(src: &crate::surface::SurfaceSource) -> Option<Rect> {
-    let vp = src.viewport_src?;
-    let scale = src.buffer_scale.max(1) as f32;
-    Some(Rect::new(
-        vp.x * scale,
-        vp.y * scale,
-        vp.w * scale,
-        vp.h * scale,
-    ))
 }
 
 #[must_use]
