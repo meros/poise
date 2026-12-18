@@ -12,7 +12,132 @@ use std::hash::{BuildHasher, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::AgentCapabilities;
+use crate::capabilities::{AgentCapabilities, Capability};
+
+/// Audited least-privilege role presets for minted `POISE_AI_SOCK` agent tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRolePreset {
+    /// Read-only inspection and window capture (`read_tree`, `capture_window`).
+    Observer,
+    /// Visual inspection, layout arrangement, previews, and spatial annotations — no `spawn` or
+    /// `inject_input`.
+    LayoutCopilot,
+    /// Full automation including `inject_input` strictly scoped to explicit `allowed_workspaces`.
+    SandboxedRunner,
+    /// Full capabilities with compositor-native human approval gates on `inject_input` and
+    /// `arrange_windows`.
+    SupervisedOperator,
+    /// Unrestricted operator/admin capabilities.
+    Admin,
+}
+
+impl AgentRolePreset {
+    pub const ALL: [Self; 5] = [
+        Self::Observer,
+        Self::LayoutCopilot,
+        Self::SandboxedRunner,
+        Self::SupervisedOperator,
+        Self::Admin,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observer => "observer",
+            Self::LayoutCopilot => "layout_copilot",
+            Self::SandboxedRunner => "sandboxed_runner",
+            Self::SupervisedOperator => "supervised_operator",
+            Self::Admin => "admin",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match normalized.as_str() {
+            "observer" | "read_only" | "readonly" => Some(Self::Observer),
+            "layout_copilot" | "layoutcopilot" | "copilot" => Some(Self::LayoutCopilot),
+            "sandboxed_runner" | "sandboxedrunner" | "runner" => Some(Self::SandboxedRunner),
+            "supervised_operator" | "supervisedoperator" | "supervised" | "operator" => {
+                Some(Self::SupervisedOperator)
+            }
+            "admin" | "administrator" => Some(Self::Admin),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Observer => {
+                "Read-only desktop inspection and per-window capture with zero mutation or input injection"
+            }
+            Self::LayoutCopilot => {
+                "Read, capture, arrange windows, ghost previews, spatial callouts, and handoffs; no spawn or virtual input"
+            }
+            Self::SandboxedRunner => {
+                "Full automation including virtual input injection strictly isolated to explicit allowed_workspaces"
+            }
+            Self::SupervisedOperator => {
+                "Full capabilities with human-in-the-loop approval required for inject_input and arrange_windows"
+            }
+            Self::Admin => "Full unrestricted local operator capabilities",
+        }
+    }
+
+    /// Whether minting a token with this preset requires a non-empty `allowed_workspaces` list.
+    #[must_use]
+    pub const fn requires_allowed_workspaces(self) -> bool {
+        matches!(self, Self::SandboxedRunner)
+    }
+
+    /// Default least-privilege [`AgentCapabilities`] granted by this preset.
+    #[must_use]
+    pub fn capabilities(self) -> AgentCapabilities {
+        match self {
+            Self::Observer => AgentCapabilities::read_only(),
+            Self::LayoutCopilot => AgentCapabilities {
+                read_tree: true,
+                capture_window: true,
+                arrange_windows: true,
+                spawn: false,
+                annotate: true,
+                inject_input: false,
+                allowed_workspaces: None,
+                require_approval_for: Vec::new(),
+            },
+            Self::SandboxedRunner => AgentCapabilities::full(),
+            Self::SupervisedOperator => AgentCapabilities::full().with_require_approval_for(vec![
+                Capability::InjectInput,
+                Capability::ArrangeWindows,
+            ]),
+            Self::Admin => AgentCapabilities::full(),
+        }
+    }
+
+    /// Structured summary returned in `ai.describe_capabilities`.
+    #[must_use]
+    pub fn summary(self) -> RolePresetSummary {
+        RolePresetSummary {
+            preset: self,
+            name: self.as_str().to_string(),
+            description: self.description().to_string(),
+            requires_allowed_workspaces: self.requires_allowed_workspaces(),
+            capabilities: self.capabilities(),
+        }
+    }
+}
+
+/// Public description of an [`AgentRolePreset`] returned by `ai.describe_capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolePresetSummary {
+    pub preset: AgentRolePreset,
+    pub name: String,
+    pub description: String,
+    pub requires_allowed_workspaces: bool,
+    pub capabilities: AgentCapabilities,
+}
 
 /// Default agent identifier for unauthenticated local Unix socket peers (e.g. `poisectl`).
 pub const LOCAL_ADMIN_AGENT_ID: &str = "local-admin";
@@ -23,6 +148,8 @@ pub struct ScopedAgentToken {
     pub token_id: String,
     pub secret: String,
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
     pub capabilities: AgentCapabilities,
     pub issued_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +179,7 @@ impl ScopedAgentToken {
         AgentTokenSummary {
             token_id: self.token_id.clone(),
             agent_id: self.agent_id.clone(),
+            preset: self.preset,
             capabilities: self.capabilities.clone(),
             issued_at_ms: self.issued_at_ms,
             expires_at_ms: self.expires_at_ms,
@@ -67,6 +195,8 @@ impl ScopedAgentToken {
 pub struct AgentTokenSummary {
     pub token_id: String,
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
     pub capabilities: AgentCapabilities,
     pub issued_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +213,8 @@ pub struct SessionIdentity {
     pub agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
     pub is_admin: bool,
     pub capabilities: AgentCapabilities,
     pub connected_at_ms: u64,
@@ -97,6 +229,7 @@ impl SessionIdentity {
             session_id,
             agent_id: LOCAL_ADMIN_AGENT_ID.to_string(),
             token_id: None,
+            preset: Some(AgentRolePreset::Admin),
             is_admin: true,
             capabilities: AgentCapabilities::full(),
             connected_at_ms,
@@ -117,6 +250,8 @@ pub struct MintedTokenResult {
     pub token_id: String,
     pub token: String,
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
     pub capabilities: AgentCapabilities,
     pub issued_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +264,8 @@ pub struct AuthenticateResult {
     pub authenticated: bool,
     pub agent_id: String,
     pub token_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
     pub capabilities: AgentCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
@@ -199,6 +336,27 @@ impl AgentSessionRegistry {
     pub fn mint_token(
         &mut self,
         agent_id: impl Into<String>,
+        capabilities: AgentCapabilities,
+        allowed_workspaces: Option<Vec<String>>,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Result<MintedTokenResult, String> {
+        self.mint_token_with_preset(
+            agent_id,
+            None,
+            capabilities,
+            allowed_workspaces,
+            ttl_ms,
+            now_ms,
+        )
+    }
+
+    /// Mint a new scoped capability token for `agent_id`, optionally recording an audited
+    /// [`AgentRolePreset`].
+    pub fn mint_token_with_preset(
+        &mut self,
+        agent_id: impl Into<String>,
+        preset: Option<AgentRolePreset>,
         mut capabilities: AgentCapabilities,
         allowed_workspaces: Option<Vec<String>>,
         ttl_ms: Option<u64>,
@@ -211,6 +369,18 @@ impl AgentSessionRegistry {
         if let Some(ws_list) = allowed_workspaces {
             capabilities =
                 capabilities.attenuate(AgentCapabilities::full().with_allowed_workspaces(ws_list));
+        }
+        if let Some(p) = preset
+            && p.requires_allowed_workspaces()
+            && capabilities
+                .allowed_workspaces
+                .as_deref()
+                .is_none_or(<[String]>::is_empty)
+        {
+            return Err(format!(
+                "role preset `{}` requires explicit non-empty `allowed_workspaces`",
+                p.as_str()
+            ));
         }
 
         if self.next_token_seq == 0 {
@@ -227,6 +397,7 @@ impl AgentSessionRegistry {
             token_id: token_id.clone(),
             secret: secret.clone(),
             agent_id: agent_id.clone(),
+            preset,
             capabilities: capabilities.clone(),
             issued_at_ms: now_ms,
             expires_at_ms,
@@ -240,6 +411,7 @@ impl AgentSessionRegistry {
             token_id,
             token: secret,
             agent_id,
+            preset,
             capabilities,
             issued_at_ms: now_ms,
             expires_at_ms,
@@ -447,5 +619,79 @@ mod tests {
         assert_eq!(alpha_list.sessions[0].agent_id, "alpha");
         assert_eq!(alpha_list.tokens.len(), 1);
         assert_eq!(alpha_list.tokens[0].agent_id, "alpha");
+    }
+
+    #[test]
+    fn role_presets_enforce_least_privilege_and_sandbox_requirements() {
+        let obs = AgentRolePreset::Observer.capabilities();
+        assert!(obs.read_tree && obs.capture_window);
+        assert!(!obs.arrange_windows && !obs.spawn && !obs.annotate && !obs.inject_input);
+        assert!(obs.require_approval_for.is_empty());
+
+        let copilot = AgentRolePreset::LayoutCopilot.capabilities();
+        assert!(
+            copilot.read_tree
+                && copilot.capture_window
+                && copilot.arrange_windows
+                && copilot.annotate
+        );
+        assert!(!copilot.spawn && !copilot.inject_input);
+
+        let supervised = AgentRolePreset::SupervisedOperator.capabilities();
+        assert!(supervised.inject_input && supervised.arrange_windows);
+        assert!(supervised.requires_approval(Capability::InjectInput));
+        assert!(supervised.requires_approval(Capability::ArrangeWindows));
+        assert!(!supervised.requires_approval(Capability::Annotate));
+
+        let mut reg = AgentSessionRegistry::new();
+        // SandboxedRunner MUST reject missing or empty allowed_workspaces.
+        assert!(
+            reg.mint_token_with_preset(
+                "runner",
+                Some(AgentRolePreset::SandboxedRunner),
+                AgentRolePreset::SandboxedRunner.capabilities(),
+                None,
+                None,
+                100,
+            )
+            .is_err()
+        );
+        assert!(
+            reg.mint_token_with_preset(
+                "runner",
+                Some(AgentRolePreset::SandboxedRunner),
+                AgentRolePreset::SandboxedRunner.capabilities(),
+                Some(vec![]),
+                None,
+                100,
+            )
+            .is_err()
+        );
+
+        let ok = reg
+            .mint_token_with_preset(
+                "runner",
+                Some(AgentRolePreset::SandboxedRunner),
+                AgentRolePreset::SandboxedRunner.capabilities(),
+                Some(vec!["agent:runner".into()]),
+                None,
+                100,
+            )
+            .expect("mint sandboxed runner");
+        assert_eq!(ok.preset, Some(AgentRolePreset::SandboxedRunner));
+        assert!(ok.capabilities.inject_input);
+        assert_eq!(
+            ok.capabilities.allowed_workspaces.as_deref(),
+            Some(&["agent:runner".to_string()][..])
+        );
+
+        assert_eq!(
+            AgentRolePreset::parse("layout-copilot"),
+            Some(AgentRolePreset::LayoutCopilot)
+        );
+        assert_eq!(
+            AgentRolePreset::parse("supervised_operator"),
+            Some(AgentRolePreset::SupervisedOperator)
+        );
     }
 }

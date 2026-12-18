@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use poise_ai::{
-    AgentAnnotation, AgentCapabilities, AiClient, AuditOutcome, AuditQueryParams, CalloutAccent,
-    CalloutKind, Capability, ClearCalloutsParams, CompileIntentParams, ConfigFormat, FocusPolicy,
-    KeyAction, PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction, RuleMatcher,
-    SemanticRule, SetCalloutsParams, SetFocusGuardParams, SetSpotlightParams, SocketMcpBridge,
-    SolveLayoutParams, SpatialCallout, StartWalkthroughParams, StepWalkthroughParams,
-    TimelineListParams, VirtualPointerButton, WaitForWindowParams, WalkthroughDirection, WindowId,
-    WorkflowPlan, base64, run_mcp_stdio,
+    AgentAnnotation, AgentCapabilities, AgentRolePreset, AiClient, AuditOutcome, AuditQueryParams,
+    CalloutAccent, CalloutKind, Capability, ClearCalloutsParams, CompileIntentParams,
+    CompleteHandoffParams, ConfigFormat, CreateHandoffParams, FocusPolicy, HandoffItem, KeyAction,
+    ListHandoffsParams, PaneConstraint, PaneRole, PinnedEdge, PointerAction, RuleAction,
+    RuleMatcher, SemanticRule, SetCalloutsParams, SetFocusGuardParams, SetSpotlightParams,
+    SocketMcpBridge, SolveLayoutParams, SpatialCallout, StartWalkthroughParams,
+    StepWalkthroughParams, TimelineListParams, VirtualPointerButton, WaitForWindowParams,
+    WalkthroughDirection, WindowId, WorkflowPlan, base64, run_mcp_stdio,
 };
 use poise_ipc::{IpcClient, MessageType};
 use poise_math::Rect;
@@ -35,7 +36,7 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai preview [--commands <cmds> | --recipe <name> | --layout <mode>] [--workspace <ws>] [--target-window <id>] [--label <label>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai commit-preview\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai cancel-preview\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--require-approval <c1,c2>] [--ttl-ms <ms>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai token mint --agent <id> [--preset <observer|layout_copilot|sandboxed_runner|supervised_operator|admin>] [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--require-approval <c1,c2>] [--ttl-ms <ms>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token revoke <token_id>\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai token list\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai audit [--agent <id>] [--outcome <allowed|denied|dry_run|failed>] [--since-seq <n>] [--limit <n>]\n  \
@@ -76,11 +77,23 @@ fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai approve <approval_id>\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai reject <approval_id> [--reason <text>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai focus-guard [status | enable | disable] [--cooldown-ms <ms>] [--protect-focused <true|false>] [--protect-workspace <ws> ...]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai describe\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai doctor\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai mcp-config [--token <tok>] [--preset <name>] [--agent <id>] [--workspaces <w1,w2>] [--ttl-ms <ms>] [--server-name <name>] [--bin <path>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai handoff create --workspace <ws> --summary <text> [--to <agent>] [--windows <id1,id2>] [--item <label> ...]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai handoff list [--to <agent>] [--workspace <ws>] [--state <open|claimed|completed|cancelled>]\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai handoff claim <handoff_id>\n  \
+           poisectl [--ai-socket PATH] [--token TOKEN] ai handoff complete <handoff_id> [--resolution <text>] [--cancel]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] mcp"
     );
 }
 
 fn connect_ai(ai_socket: Option<PathBuf>, token: Option<&str>) -> AiClient {
+    let effective_token = token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(AiClient::env_token);
     let mut client = match ai_socket {
         Some(path) => AiClient::connect(path),
         None => AiClient::connect_env(),
@@ -89,7 +102,7 @@ fn connect_ai(ai_socket: Option<PathBuf>, token: Option<&str>) -> AiClient {
         eprintln!("poisectl ai: {e}");
         std::process::exit(1);
     });
-    if let Some(tok) = token
+    if let Some(tok) = effective_token.as_deref()
         && let Err(e) = client.authenticate(tok)
     {
         eprintln!("poisectl ai authenticate: {e}");
@@ -185,12 +198,158 @@ fn parse_capabilities_csv(raw: &str) -> Result<AgentCapabilities, String> {
     Ok(caps)
 }
 
+fn run_mcp_config_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, rest: &[String]) {
+    let mut explicit_token: Option<String> = token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned);
+    let mut preset: Option<AgentRolePreset> = None;
+    let mut agent_id: Option<String> = None;
+    let mut allowed_workspaces: Option<Vec<String>> = None;
+    let mut ttl_ms: Option<u64> = None;
+    let mut server_name = "poise".to_string();
+    let mut bin_path = "poisectl".to_string();
+
+    let mut idx = 0;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--token" => {
+                let Some(v) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --token");
+                    std::process::exit(2);
+                };
+                explicit_token = Some(v.clone());
+                idx += 2;
+            }
+            "--preset" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --preset");
+                    std::process::exit(2);
+                };
+                preset = Some(AgentRolePreset::parse(raw).unwrap_or_else(|| {
+                    eprintln!(
+                        "invalid --preset `{raw}` (expected observer, layout_copilot, sandboxed_runner, supervised_operator, or admin)"
+                    );
+                    std::process::exit(2);
+                }));
+                idx += 2;
+            }
+            "--agent" | "--agent-id" => {
+                let Some(v) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --agent");
+                    std::process::exit(2);
+                };
+                agent_id = Some(v.clone());
+                idx += 2;
+            }
+            "--workspaces" | "--allowed-workspaces" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --workspaces");
+                    std::process::exit(2);
+                };
+                let list: Vec<String> = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                allowed_workspaces = Some(list);
+                idx += 2;
+            }
+            "--ttl-ms" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --ttl-ms");
+                    std::process::exit(2);
+                };
+                ttl_ms = Some(raw.parse().unwrap_or_else(|_| {
+                    eprintln!("invalid --ttl-ms: {raw}");
+                    std::process::exit(2);
+                }));
+                idx += 2;
+            }
+            "--server-name" => {
+                let Some(v) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --server-name");
+                    std::process::exit(2);
+                };
+                server_name = v.clone();
+                idx += 2;
+            }
+            "--bin" | "--command" => {
+                let Some(v) = rest.get(idx + 1) else {
+                    eprintln!("missing value for --bin");
+                    std::process::exit(2);
+                };
+                bin_path = v.clone();
+                idx += 2;
+            }
+            other => {
+                eprintln!("unknown argument for mcp-config: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let resolved_token = if let Some(tok) = explicit_token {
+        Some(tok)
+    } else if let Some(p) = preset {
+        let mut client = connect_ai(ai_socket.clone(), None);
+        let agent = agent_id.unwrap_or_else(|| format!("mcp-{}", p.as_str()));
+        let minted = client
+            .mint_token_with_preset(&agent, p, None, allowed_workspaces, ttl_ms)
+            .unwrap_or_else(|e| {
+                eprintln!("poisectl ai mcp-config: failed to mint preset token: {e}");
+                std::process::exit(1);
+            });
+        Some(minted.token)
+    } else {
+        AiClient::env_token()
+    };
+
+    let mut env_map = serde_json::Map::new();
+    if let Some(sock) = ai_socket
+        .map(|p| p.display().to_string())
+        .or_else(|| std::env::var("POISE_AI_SOCK").ok())
+        .filter(|s| !s.trim().is_empty())
+    {
+        env_map.insert("POISE_AI_SOCK".to_string(), serde_json::Value::String(sock));
+    }
+    if let Some(tok) = resolved_token {
+        env_map.insert("POISE_AI_TOKEN".to_string(), serde_json::Value::String(tok));
+    }
+
+    let mut server_obj = serde_json::Map::new();
+    server_obj.insert("command".to_string(), serde_json::Value::String(bin_path));
+    server_obj.insert("args".to_string(), serde_json::json!(["mcp"]));
+    if !env_map.is_empty() {
+        server_obj.insert("env".to_string(), serde_json::Value::Object(env_map));
+    }
+
+    let mut servers = serde_json::Map::new();
+    servers.insert(server_name, serde_json::Value::Object(server_obj));
+    let snippet = serde_json::json!({
+        "mcpServers": servers
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&snippet).unwrap_or_default()
+    );
+}
+
 fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[String]) {
     let Some(sub) = args.first().map(String::as_str) else {
         print_help();
         std::process::exit(2);
     };
     let rest = &args[1..];
+    if matches!(sub, "mcp-config" | "mcp_config") {
+        run_mcp_config_subcommand(ai_socket, token, rest);
+        return;
+    }
+    let socket_label = ai_socket
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| std::env::var("POISE_AI_SOCK").ok());
     let mut client = connect_ai(ai_socket, token);
 
     match sub {
@@ -716,6 +875,7 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
             match action {
                 "mint" => {
                     let mut agent_id: Option<String> = None;
+                    let mut preset: Option<AgentRolePreset> = None;
                     let mut allowed_workspaces: Option<Vec<String>> = None;
                     let mut caps: Option<AgentCapabilities> = None;
                     let mut inject_input = false;
@@ -730,6 +890,19 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                                     std::process::exit(2);
                                 };
                                 agent_id = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--preset" | "--role" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --preset");
+                                    std::process::exit(2);
+                                };
+                                preset = Some(AgentRolePreset::parse(raw).unwrap_or_else(|| {
+                                    eprintln!(
+                                        "invalid --preset `{raw}` (expected observer, layout_copilot, sandboxed_runner, supervised_operator, or admin)"
+                                    );
+                                    std::process::exit(2);
+                                }));
                                 idx += 2;
                             }
                             "--workspaces" | "--allowed-workspaces" => {
@@ -808,12 +981,17 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                     }
                     let Some(agent_id) = agent_id else {
                         eprintln!(
-                            "usage: poisectl ai token mint --agent <id> [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--ttl-ms <ms>]"
+                            "usage: poisectl ai token mint --agent <id> [--preset <name>] [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--require-approval <c1,c2>] [--ttl-ms <ms>]"
                         );
                         std::process::exit(2);
                     };
                     if inject_input || !require_approval.is_empty() {
-                        let mut c = caps.unwrap_or_else(AgentCapabilities::scoped_default);
+                        let mut c = caps.unwrap_or_else(|| {
+                            preset.map_or_else(
+                                AgentCapabilities::scoped_default,
+                                AgentRolePreset::capabilities,
+                            )
+                        });
                         if inject_input {
                             c.inject_input = true;
                         }
@@ -822,12 +1000,20 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                         }
                         caps = Some(c);
                     }
-                    let res = client
-                        .mint_token(&agent_id, caps, allowed_workspaces, ttl_ms)
-                        .unwrap_or_else(|e| {
-                            eprintln!("poisectl ai token mint: {e}");
-                            std::process::exit(1);
-                        });
+                    let res = match preset {
+                        Some(p) => client.mint_token_with_preset(
+                            &agent_id,
+                            p,
+                            caps,
+                            allowed_workspaces,
+                            ttl_ms,
+                        ),
+                        None => client.mint_token(&agent_id, caps, allowed_workspaces, ttl_ms),
+                    }
+                    .unwrap_or_else(|e| {
+                        eprintln!("poisectl ai token mint: {e}");
+                        std::process::exit(1);
+                    });
                     println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                 }
                 "revoke" => {
@@ -2566,6 +2752,272 @@ fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[St
                 other => {
                     eprintln!(
                         "unknown focus-guard subcommand `{other}` (expected status|enable|disable)"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+        "describe" | "capabilities" => {
+            let res = client.describe_capabilities().unwrap_or_else(|e| {
+                eprintln!("poisectl ai describe: {e}");
+                std::process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "doctor" => {
+            let caps = client.describe_capabilities().unwrap_or_else(|e| {
+                eprintln!("poisectl ai doctor (describe_capabilities): {e}");
+                std::process::exit(1);
+            });
+            let desktop = client.get_desktop().ok();
+            let approvals = client.list_approvals(Some("pending"), None).ok();
+            let handoffs = client.list_handoffs(&ListHandoffsParams::default()).ok();
+            let telemetry = client.get_telemetry().ok();
+            let agent_workspaces: Vec<serde_json::Value> = desktop
+                .as_ref()
+                .map(|snap| {
+                    snap.workspaces
+                        .iter()
+                        .filter(|ws| ws.kind == "agent")
+                        .map(|ws| {
+                            serde_json::json!({
+                                "name": ws.name,
+                                "owner": ws.owner,
+                                "window_count": ws.window_ids.len(),
+                                "window_ids": ws.window_ids,
+                                "logical_size": ws.logical_size,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let report = serde_json::json!({
+                "ok": true,
+                "socket": socket_label,
+                "protocol_version": caps.protocol_version,
+                "mcp_protocol_version": caps.mcp_protocol_version,
+                "server_version": caps.server_version,
+                "session": {
+                    "agent_id": caps.agent_id,
+                    "token_id": caps.token_id,
+                    "preset": caps.preset,
+                    "is_admin": caps.is_admin,
+                    "capabilities": caps.capabilities,
+                    "allowed_workspaces": caps.allowed_workspaces,
+                    "require_approval_for": caps.require_approval_for,
+                },
+                "focus_guard": caps.focus_guard,
+                "pending_approvals": approvals.as_ref().map_or(caps.pending_approvals, |a| a.pending_count),
+                "approvals": approvals.map(|a| a.approvals).unwrap_or_default(),
+                "open_handoffs": handoffs.as_ref().map_or(caps.open_handoffs, |h| h.open_count),
+                "claimed_handoffs": handoffs.as_ref().map_or(caps.claimed_handoffs, |h| h.claimed_count),
+                "agent_workspaces": agent_workspaces,
+                "desktop_summary": desktop.as_ref().map(|d| serde_json::json!({
+                    "composition_mode": d.composition_mode,
+                    "outputs": d.outputs.len(),
+                    "workspaces": d.workspaces.len(),
+                    "windows": d.windows.len(),
+                    "undo_depth": d.history.undo_depth,
+                    "redo_depth": d.history.redo_depth,
+                })),
+                "telemetry": telemetry,
+                "mcp": {
+                    "tool_count": caps.mcp_tool_count,
+                    "resource_count": caps.mcp_resource_count,
+                },
+                "profiles": caps.profiles,
+                "recipes": caps.recipes,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+        }
+        "handoff" | "handoffs" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                eprintln!("usage: poisectl ai handoff <create|list|claim|complete> ...");
+                std::process::exit(2);
+            };
+            match action {
+                "create" => {
+                    let mut to_agent: Option<String> = None;
+                    let mut workspace: Option<String> = None;
+                    let mut windows: Vec<WindowId> = Vec::new();
+                    let mut summary: Option<String> = None;
+                    let mut checklist: Vec<HandoffItem> = Vec::new();
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--to" | "--to-agent" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --to");
+                                    std::process::exit(2);
+                                };
+                                to_agent = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--workspace" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --workspace");
+                                    std::process::exit(2);
+                                };
+                                workspace = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--windows" => {
+                                let Some(raw) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --windows");
+                                    std::process::exit(2);
+                                };
+                                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty())
+                                {
+                                    let wid: u64 = part.parse().unwrap_or_else(|_| {
+                                        eprintln!("invalid window id in --windows: {part}");
+                                        std::process::exit(2);
+                                    });
+                                    windows.push(WindowId(wid));
+                                }
+                                idx += 2;
+                            }
+                            "--summary" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --summary");
+                                    std::process::exit(2);
+                                };
+                                summary = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--item" | "--checklist" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --item");
+                                    std::process::exit(2);
+                                };
+                                checklist.push(HandoffItem::new(v.clone()));
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for handoff create: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let (Some(workspace), Some(summary)) = (workspace, summary) else {
+                        eprintln!(
+                            "usage: poisectl ai handoff create --workspace <ws> --summary <text> [--to <agent>] [--windows <id1,id2>] [--item <label> ...]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let res = client
+                        .create_handoff(&CreateHandoffParams {
+                            to_agent,
+                            workspace,
+                            windows,
+                            summary,
+                            checklist,
+                        })
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai handoff create: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "list" => {
+                    let mut params = ListHandoffsParams::default();
+                    let mut idx = 1;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--to" | "--to-agent" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --to");
+                                    std::process::exit(2);
+                                };
+                                params.to_agent = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--workspace" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --workspace");
+                                    std::process::exit(2);
+                                };
+                                params.workspace = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--state" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --state");
+                                    std::process::exit(2);
+                                };
+                                params.state = Some(v.clone());
+                                idx += 2;
+                            }
+                            other => {
+                                eprintln!("unknown argument for handoff list: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client.list_handoffs(&params).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai handoff list: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "claim" => {
+                    let Some(id) = rest.get(1) else {
+                        eprintln!("usage: poisectl ai handoff claim <handoff_id>");
+                        std::process::exit(2);
+                    };
+                    let res = client.claim_handoff(id).unwrap_or_else(|e| {
+                        eprintln!("poisectl ai handoff claim: {e}");
+                        std::process::exit(1);
+                    });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                "complete" => {
+                    let Some(id) = rest.get(1) else {
+                        eprintln!(
+                            "usage: poisectl ai handoff complete <handoff_id> [--resolution <text>] [--cancel]"
+                        );
+                        std::process::exit(2);
+                    };
+                    let mut resolution: Option<String> = None;
+                    let mut cancel = false;
+                    let mut idx = 2;
+                    while idx < rest.len() {
+                        match rest[idx].as_str() {
+                            "--resolution" => {
+                                let Some(v) = rest.get(idx + 1) else {
+                                    eprintln!("missing value for --resolution");
+                                    std::process::exit(2);
+                                };
+                                resolution = Some(v.clone());
+                                idx += 2;
+                            }
+                            "--cancel" => {
+                                cancel = true;
+                                idx += 1;
+                            }
+                            other => {
+                                eprintln!("unknown argument for handoff complete: {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let res = client
+                        .complete_handoff(&CompleteHandoffParams {
+                            id: id.clone(),
+                            resolution,
+                            cancel,
+                        })
+                        .unwrap_or_else(|e| {
+                            eprintln!("poisectl ai handoff complete: {e}");
+                            std::process::exit(1);
+                        });
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                }
+                other => {
+                    eprintln!(
+                        "unknown handoff subcommand `{other}` (expected create, list, claim, or complete)"
                     );
                     std::process::exit(2);
                 }

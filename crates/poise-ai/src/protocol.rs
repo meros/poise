@@ -29,6 +29,10 @@ use crate::events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
 };
+use crate::handoff::{
+    AgentHandoffStore, ClaimHandoffParams, CompleteHandoffParams, CreateHandoffParams,
+    HandoffError, HandoffListResult, HandoffPacket, HandoffState, ListHandoffsParams,
+};
 use crate::intent::{
     CommandPaletteResult, CompileIntentParams, CompileIntentResult, IntentAction,
     IntentCompileError, compile_intent_with_profiles,
@@ -44,8 +48,8 @@ use crate::recipe::{
     compile_recipe,
 };
 use crate::session::{
-    AgentSessionRegistry, AuthenticateResult, ListSessionsResult, MintedTokenResult,
-    RevokeTokenResult, SessionIdentity,
+    AgentRolePreset, AgentSessionRegistry, AuthenticateResult, ListSessionsResult,
+    MintedTokenResult, RevokeTokenResult, RolePresetSummary, SessionIdentity,
 };
 use crate::snapshot::{
     HistorySummary, SemanticDesktopSnapshot, SemanticWindow, build_history_summary,
@@ -70,6 +74,9 @@ use crate::workflow::{
 };
 
 pub const JSONRPC_VERSION: &str = "2.0";
+
+/// Live `POISE_AI_SOCK` protocol version reported by `poise.hello` and `ai.describe_capabilities`.
+pub const AI_PROTOCOL_VERSION: &str = "0.5.0";
 
 pub const ERR_PARSE: i32 = -32700;
 pub const ERR_INVALID_REQUEST: i32 = -32600;
@@ -289,6 +296,34 @@ pub struct ModeToggleResult {
 pub struct HelloResult {
     pub protocol_version: String,
     pub capabilities: AgentCapabilities,
+}
+
+/// Result of `ai.describe_capabilities` for live agent self-discovery and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeCapabilitiesResult {
+    pub protocol_version: String,
+    pub mcp_protocol_version: String,
+    pub server_version: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AgentRolePreset>,
+    pub is_admin: bool,
+    pub capabilities: AgentCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_workspaces: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require_approval_for: Vec<Capability>,
+    pub focus_guard: FocusGuardStatus,
+    pub pending_approvals: usize,
+    pub open_handoffs: usize,
+    pub claimed_handoffs: usize,
+    pub role_presets: Vec<RolePresetSummary>,
+    pub profiles: Vec<String>,
+    pub recipes: Vec<String>,
+    pub mcp_tool_count: usize,
+    pub mcp_resource_count: usize,
 }
 
 /// Result of `ai.create_agent_workspace`.
@@ -749,6 +784,16 @@ pub trait AiControlBackend {
 
     /// Emit a structured `approval.requested` or `approval.resolved` event on `POISE_AI_SOCK`.
     fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest);
+
+    /// Read-only access to the bounded multi-agent [`AgentHandoffStore`].
+    fn handoff_store(&self) -> &AgentHandoffStore;
+
+    /// Mutable access to the bounded multi-agent [`AgentHandoffStore`].
+    fn handoff_store_mut(&mut self) -> &mut AgentHandoffStore;
+
+    /// Emit a structured `handoff.created`, `handoff.claimed`, `handoff.completed`, or
+    /// `handoff.cancelled` event on `POISE_AI_SOCK`.
+    fn emit_handoff_event(&mut self, kind: &str, packet: &HandoffPacket);
 }
 
 #[derive(Debug, Deserialize)]
@@ -1006,6 +1051,8 @@ struct PreviewLayoutParams {
 #[derive(Debug, Deserialize)]
 struct MintTokenParams {
     agent_id: String,
+    #[serde(default)]
+    preset: Option<String>,
     #[serde(default)]
     capabilities: Option<AgentCapabilities>,
     #[serde(default)]
@@ -1425,7 +1472,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
     }
 
     let now_ms = backend.now_ms();
-    let (workspace, mut windows, is_dry_run) =
+    let (mut workspace, mut windows, is_dry_run) =
         extract_audit_context(&req.method, &req.params, backend.wm());
 
     // Live token revocation / expiry check on every RPC for authenticated sessions.
@@ -1778,19 +1825,43 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         SessionRpcOutcome::NoReply => return outcome,
     };
 
-    // Enrich audit window list with windows resolved by `ai.compile_intent`.
-    if windows.is_empty()
-        && let SessionRpcOutcome::Reply(resp) = &outcome
-        && let Some(arr) = resp
-            .result
-            .as_ref()
-            .and_then(|v| v.get("compiled"))
-            .and_then(|c| c.get("matched_windows"))
-            .and_then(Value::as_array)
+    // Enrich audit window list with windows resolved by `ai.compile_intent` or handoff RPCs.
+    if let SessionRpcOutcome::Reply(resp) = &outcome
+        && let Some(result) = resp.result.as_ref()
     {
-        for item in arr {
-            if let Some(w) = item.as_u64() {
-                windows.push(w);
+        if windows.is_empty()
+            && let Some(arr) = result
+                .get("compiled")
+                .and_then(|c| c.get("matched_windows"))
+                .and_then(Value::as_array)
+        {
+            for item in arr {
+                if let Some(w) = item.as_u64() {
+                    windows.push(w);
+                }
+            }
+        }
+        if matches!(
+            req.method.as_str(),
+            "ai.claim_handoff"
+                | "poise.claim_handoff"
+                | "ai.complete_handoff"
+                | "poise.complete_handoff"
+        ) {
+            if workspace.is_none() {
+                workspace = result
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+            }
+            if windows.is_empty()
+                && let Some(arr) = result.get("windows").and_then(Value::as_array)
+            {
+                for item in arr {
+                    if let Some(w) = item.as_u64() {
+                        windows.push(w);
+                    }
+                }
             }
         }
     }
@@ -2091,7 +2162,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             let updated_caps = session.capabilities.clone();
             backend.session_registry_mut().update_session(session);
             Ok(json!(HelloResult {
-                protocol_version: "0.3.0".to_string(),
+                protocol_version: AI_PROTOCOL_VERSION.to_string(),
                 capabilities: updated_caps,
             }))
         }
@@ -2105,19 +2176,41 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             }
             let params: MintTokenParams = parse_params(id, &req.params)?;
             let now_ms = backend.now_ms();
-            let mut base_caps = params
-                .capabilities
-                .unwrap_or_else(AgentCapabilities::scoped_default);
+            let parsed_preset = match params.preset.as_deref() {
+                None => None,
+                Some(raw) => Some(AgentRolePreset::parse(raw).ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!(
+                            "unknown role preset `{raw}` (expected one of: observer, layout_copilot, sandboxed_runner, supervised_operator, admin)"
+                        ),
+                    ))
+                })?),
+            };
+            let mut base_caps = match (parsed_preset, params.capabilities) {
+                (Some(preset), Some(explicit)) => preset.capabilities().attenuate(explicit),
+                (Some(preset), None) => preset.capabilities(),
+                (None, Some(explicit)) => explicit,
+                (None, None) => AgentCapabilities::scoped_default(),
+            };
             if let Some(inject_input) = params.inject_input {
-                base_caps.inject_input = inject_input;
+                if parsed_preset.is_some() {
+                    if !inject_input {
+                        base_caps.inject_input = false;
+                    }
+                } else {
+                    base_caps.inject_input = inject_input;
+                }
             }
             if let Some(require_approval_for) = params.require_approval_for {
                 base_caps = base_caps.with_require_approval_for(require_approval_for);
             }
             let minted = backend
                 .session_registry_mut()
-                .mint_token(
+                .mint_token_with_preset(
                     params.agent_id,
+                    parsed_preset,
                     base_caps,
                     params.allowed_workspaces,
                     params.ttl_ms,
@@ -2131,7 +2224,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
         "ai.authenticate" | "poise.authenticate" => {
             let params: AuthenticateParams = parse_params(id, &req.params)?;
             let now_ms = backend.now_ms();
-            let (agent_id, token_id, tok_caps, expires_at_ms) = {
+            let (agent_id, token_id, preset, tok_caps, expires_at_ms) = {
                 let tok = backend
                     .session_registry()
                     .authenticate(&params.token, now_ms)
@@ -2141,19 +2234,23 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 (
                     tok.agent_id.clone(),
                     tok.token_id.clone(),
+                    tok.preset,
                     tok.capabilities.clone(),
                     tok.expires_at_ms,
                 )
             };
             session.agent_id = agent_id.clone();
             session.token_id = Some(token_id.clone());
-            session.is_admin = false;
+            session.preset = preset;
+            session.is_admin =
+                preset == Some(AgentRolePreset::Admin) && tok_caps.allowed_workspaces.is_none();
             session.capabilities = tok_caps.clone();
             backend.session_registry_mut().update_session(session);
             Ok(json!(AuthenticateResult {
                 authenticated: true,
                 agent_id,
                 token_id,
+                preset,
                 capabilities: tok_caps,
                 expires_at_ms,
             }))
@@ -3880,11 +3977,15 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             let now = backend.now_ms();
             let active_scoped = backend.session_registry().active_scoped_session_count(now);
             let pending_approvals = backend.approval_queue().pending_count();
-            let snap = backend.telemetry().snapshot_with_approvals(
+            let open_handoffs = backend.handoff_store().open_count();
+            let claimed_handoffs = backend.handoff_store().claimed_count();
+            let snap = backend.telemetry().snapshot_full(
                 now,
                 backend.wm(),
                 active_scoped,
                 pending_approvals,
+                open_handoffs,
+                claimed_handoffs,
             );
             Ok(json!(snap))
         }
@@ -4241,6 +4342,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 session_id: session.session_id,
                 agent_id: pending_req.agent_id.clone(),
                 token_id: pending_req.token_id.clone(),
+                preset: None,
                 is_admin: pending_req.token_id.is_none(),
                 capabilities: replay_caps,
                 connected_at_ms: session.connected_at_ms,
@@ -4376,12 +4478,182 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
             let status = backend.wm().focus_guard.status(backend.now_ms());
             Ok(json!(status))
         }
+        "ai.describe_capabilities" | "poise.describe_capabilities" => {
+            expire_stale_approvals(backend);
+            let now_ms = backend.now_ms();
+            let focus_guard = backend.wm().focus_guard.status(now_ms);
+            let pending_approvals = backend.approval_queue().pending_count();
+            let open_handoffs = backend
+                .handoff_store()
+                .list(None, None, None, caps.allowed_workspaces.as_deref())
+                .open_count;
+            let claimed_handoffs = backend
+                .handoff_store()
+                .list(None, None, None, caps.allowed_workspaces.as_deref())
+                .claimed_count;
+            let profiles: Vec<String> = backend
+                .wm()
+                .list_profiles()
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+            let recipes: Vec<String> = WorkspaceRecipe::all()
+                .iter()
+                .map(|r| r.name().to_string())
+                .collect();
+            let role_presets: Vec<RolePresetSummary> = AgentRolePreset::ALL
+                .into_iter()
+                .map(AgentRolePreset::summary)
+                .collect();
+            let mcp_tool_count = crate::mcp::mcp_tool_definitions().len();
+            let mcp_resource_count = crate::mcp::mcp_resource_definitions().len();
+            Ok(json!(DescribeCapabilitiesResult {
+                protocol_version: AI_PROTOCOL_VERSION.to_string(),
+                mcp_protocol_version: crate::mcp::MCP_PROTOCOL_VERSION.to_string(),
+                server_version: env!("CARGO_PKG_VERSION").to_string(),
+                agent_id: session.agent_id.clone(),
+                token_id: session.token_id.clone(),
+                preset: session.preset,
+                is_admin: session.is_admin,
+                capabilities: session.capabilities.clone(),
+                allowed_workspaces: session.capabilities.allowed_workspaces.clone(),
+                require_approval_for: session.capabilities.require_approval_for.clone(),
+                focus_guard,
+                pending_approvals,
+                open_handoffs,
+                claimed_handoffs,
+                role_presets,
+                profiles,
+                recipes,
+                mcp_tool_count,
+                mcp_resource_count,
+            }))
+        }
+        "ai.create_handoff" | "poise.create_handoff" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: CreateHandoffParams = parse_params(id, &req.params)?;
+            require_workspace_scope(id, caps, &params.workspace)?;
+            for &win in &params.windows {
+                require_window_in_scope(id, caps, backend.wm(), win)?;
+            }
+            let now_ms = backend.now_ms();
+            let packet = backend
+                .handoff_store_mut()
+                .create(
+                    session.agent_id.clone(),
+                    params.to_agent,
+                    params.workspace,
+                    params.windows,
+                    params.summary,
+                    params.checklist,
+                    now_ms,
+                )
+                .map_err(|err| handoff_err_to_rpc(id, err))?;
+            backend.telemetry_mut().record_handoff_created();
+            backend.emit_handoff_event("handoff.created", &packet);
+            Ok(json!(packet))
+        }
+        "ai.list_handoffs" | "poise.list_handoffs" => {
+            require_cap(id, caps, Capability::ReadTree)?;
+            let params: ListHandoffsParams = parse_params(id, &req.params)?;
+            if let Some(ws) = params.workspace.as_deref() {
+                require_workspace_scope(id, caps, ws)?;
+            }
+            let state_filter = match params.state.as_deref() {
+                None => None,
+                Some(raw) => Some(HandoffState::parse(raw).ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_INVALID_PARAMS,
+                        format!(
+                            "invalid handoff state `{raw}` (expected open, claimed, completed, or cancelled)"
+                        ),
+                    ))
+                })?),
+            };
+            let res = backend.handoff_store().list(
+                params.to_agent.as_deref(),
+                params.workspace.as_deref(),
+                state_filter,
+                caps.allowed_workspaces.as_deref(),
+            );
+            Ok(json!(res))
+        }
+        "ai.claim_handoff" | "poise.claim_handoff" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: ClaimHandoffParams = parse_params(id, &req.params)?;
+            let workspace = backend
+                .handoff_store()
+                .get(&params.id)
+                .map(|p| p.workspace.clone())
+                .ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("handoff packet `{}` not found", params.id),
+                    ))
+                })?;
+            require_workspace_scope(id, caps, &workspace)?;
+            let now_ms = backend.now_ms();
+            let packet = backend
+                .handoff_store_mut()
+                .claim(&params.id, &session.agent_id, session.is_admin, now_ms)
+                .map_err(|err| handoff_err_to_rpc(id, err))?;
+            backend.telemetry_mut().record_handoff_claimed();
+            backend.emit_handoff_event("handoff.claimed", &packet);
+            Ok(json!(packet))
+        }
+        "ai.complete_handoff" | "poise.complete_handoff" => {
+            require_cap(id, caps, Capability::Annotate)?;
+            let params: CompleteHandoffParams = parse_params(id, &req.params)?;
+            let workspace = backend
+                .handoff_store()
+                .get(&params.id)
+                .map(|p| p.workspace.clone())
+                .ok_or_else(|| {
+                    Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("handoff packet `{}` not found", params.id),
+                    ))
+                })?;
+            require_workspace_scope(id, caps, &workspace)?;
+            let now_ms = backend.now_ms();
+            let packet = backend
+                .handoff_store_mut()
+                .complete(
+                    &params.id,
+                    &session.agent_id,
+                    session.is_admin,
+                    params.resolution,
+                    params.cancel,
+                    now_ms,
+                )
+                .map_err(|err| handoff_err_to_rpc(id, err))?;
+            backend.telemetry_mut().record_handoff_completed();
+            let kind = if packet.state == HandoffState::Cancelled {
+                "handoff.cancelled"
+            } else {
+                "handoff.completed"
+            };
+            backend.emit_handoff_event(kind, &packet);
+            Ok(json!(packet))
+        }
         other => Err(Box::new(JsonRpcResponse::err(
             id.clone(),
             ERR_METHOD_NOT_FOUND,
             format!("method not found: `{other}`"),
         ))),
     }
+}
+
+fn handoff_err_to_rpc(id: &Value, err: HandoffError) -> Box<JsonRpcResponse> {
+    let code = match err {
+        HandoffError::InvalidParams(_) => ERR_INVALID_PARAMS,
+        HandoffError::NotFound(_) => ERR_NOT_FOUND,
+        HandoffError::PermissionDenied(_) => ERR_PERMISSION_DENIED,
+    };
+    Box::new(JsonRpcResponse::err(id.clone(), code, err.to_string()))
 }
 
 fn dispatch_compile_intent<B: AiControlBackend>(
@@ -5024,6 +5296,34 @@ impl AiClient {
     pub fn connect_env() -> Result<Self, AiClientError> {
         let sock = std::env::var("POISE_AI_SOCK").map_err(|_| AiClientError::MissingSocketEnv)?;
         Self::connect(sock)
+    }
+
+    /// Connect to `path` and immediately authenticate with `token` when provided and non-empty.
+    pub fn connect_with_token(
+        path: impl AsRef<Path>,
+        token: Option<&str>,
+    ) -> Result<Self, AiClientError> {
+        let mut client = Self::connect(path)?;
+        if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
+            client.authenticate(tok)?;
+        }
+        Ok(client)
+    }
+
+    /// Read the optional `POISE_AI_TOKEN` bearer token from the process environment.
+    #[must_use]
+    pub fn env_token() -> Option<String> {
+        std::env::var("POISE_AI_TOKEN")
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    }
+
+    /// Connect using `POISE_AI_SOCK` and automatically authenticate if `POISE_AI_TOKEN` is set.
+    pub fn connect_env_with_token() -> Result<Self, AiClientError> {
+        let sock = std::env::var("POISE_AI_SOCK").map_err(|_| AiClientError::MissingSocketEnv)?;
+        let token = Self::env_token();
+        Self::connect_with_token(sock, token.as_deref())
     }
 
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
@@ -5878,6 +6178,61 @@ impl AiClient {
         let val = self.call_raw("ai.get_focus_guard", json!({}))?;
         Ok(serde_json::from_value(val)?)
     }
+
+    pub fn mint_token_with_preset(
+        &mut self,
+        agent_id: &str,
+        preset: AgentRolePreset,
+        capabilities: Option<AgentCapabilities>,
+        allowed_workspaces: Option<Vec<String>>,
+        ttl_ms: Option<u64>,
+    ) -> Result<MintedTokenResult, AiClientError> {
+        let val = self.call_raw(
+            "ai.mint_token",
+            json!({
+                "agent_id": agent_id,
+                "preset": preset.as_str(),
+                "capabilities": capabilities,
+                "allowed_workspaces": allowed_workspaces,
+                "ttl_ms": ttl_ms,
+            }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn describe_capabilities(&mut self) -> Result<DescribeCapabilitiesResult, AiClientError> {
+        let val = self.call_raw("ai.describe_capabilities", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn create_handoff(
+        &mut self,
+        params: &CreateHandoffParams,
+    ) -> Result<HandoffPacket, AiClientError> {
+        let val = self.call_raw("ai.create_handoff", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn list_handoffs(
+        &mut self,
+        params: &ListHandoffsParams,
+    ) -> Result<HandoffListResult, AiClientError> {
+        let val = self.call_raw("ai.list_handoffs", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn claim_handoff(&mut self, id: &str) -> Result<HandoffPacket, AiClientError> {
+        let val = self.call_raw("ai.claim_handoff", json!({ "id": id }))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn complete_handoff(
+        &mut self,
+        params: &CompleteHandoffParams,
+    ) -> Result<HandoffPacket, AiClientError> {
+        let val = self.call_raw("ai.complete_handoff", serde_json::to_value(params)?)?;
+        Ok(serde_json::from_value(val)?)
+    }
 }
 
 #[cfg(test)]
@@ -5911,6 +6266,8 @@ mod tests {
         overlays: OverlayState,
         approvals: ApprovalQueue,
         approval_events: Vec<(String, ApprovalRequest)>,
+        handoffs: AgentHandoffStore,
+        handoff_events: Vec<(String, HandoffPacket)>,
     }
 
     impl MockBackend {
@@ -5943,6 +6300,8 @@ mod tests {
                 overlays: OverlayState::default(),
                 approvals: ApprovalQueue::default(),
                 approval_events: Vec::new(),
+                handoffs: AgentHandoffStore::default(),
+                handoff_events: Vec::new(),
             }
         }
     }
@@ -6637,6 +6996,18 @@ mod tests {
         fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest) {
             self.approval_events.push((kind.to_string(), req.clone()));
         }
+
+        fn handoff_store(&self) -> &AgentHandoffStore {
+            &self.handoffs
+        }
+
+        fn handoff_store_mut(&mut self) -> &mut AgentHandoffStore {
+            &mut self.handoffs
+        }
+
+        fn emit_handoff_event(&mut self, kind: &str, packet: &HandoffPacket) {
+            self.handoff_events.push((kind.to_string(), packet.clone()));
+        }
     }
 
     #[test]
@@ -7269,6 +7640,7 @@ mod tests {
             session_id: 42,
             agent_id: "limited-bot".to_string(),
             token_id: None,
+            preset: None,
             is_admin: false,
             capabilities: AgentCapabilities::scoped_default()
                 .with_allowed_workspaces(vec!["agent:wf".into(), "agent:new".into()]),

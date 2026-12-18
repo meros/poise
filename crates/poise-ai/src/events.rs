@@ -28,10 +28,11 @@ pub enum EventTopic {
     Input,
     Overlay,
     Approval,
+    Handoff,
 }
 
 impl EventTopic {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Window,
         Self::Workspace,
         Self::Focus,
@@ -42,6 +43,7 @@ impl EventTopic {
         Self::Input,
         Self::Overlay,
         Self::Approval,
+        Self::Handoff,
     ];
 
     #[must_use]
@@ -57,6 +59,7 @@ impl EventTopic {
             Self::Input => "input",
             Self::Overlay => "overlay",
             Self::Approval => "approval",
+            Self::Handoff => "handoff",
         }
     }
 
@@ -75,6 +78,7 @@ impl EventTopic {
                 Some(Self::Overlay)
             }
             "approval" | "approvals" | "focus_guard" | "focus-guard" => Some(Self::Approval),
+            "handoff" | "handoffs" => Some(Self::Handoff),
             _ => None,
         }
     }
@@ -93,7 +97,7 @@ impl EventTopic {
             }
             let Some(topic) = Self::parse(trimmed) else {
                 return Err(format!(
-                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, overlay, approval, all)"
+                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, overlay, approval, handoff, all)"
                 ));
             };
             out.insert(topic);
@@ -711,10 +715,11 @@ mod tests {
     #[test]
     fn topic_parsing_supports_all_and_rejects_unknown() {
         let all = EventTopic::parse_list(&[]).unwrap();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 11);
         assert!(all.contains(&EventTopic::Input));
         assert!(all.contains(&EventTopic::Overlay));
         assert!(all.contains(&EventTopic::Approval));
+        assert!(all.contains(&EventTopic::Handoff));
 
         let subset = EventTopic::parse_list(&["window".into(), "annotation".into()]).unwrap();
         assert!(subset.contains(&EventTopic::Window));

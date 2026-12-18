@@ -70,6 +70,16 @@ pub struct AiControlPlaneTelemetry {
     pub focus_guard_deferrals: u64,
     #[serde(default)]
     pub focus_guard: FocusGuardStatus,
+    #[serde(default)]
+    pub handoffs_created: u64,
+    #[serde(default)]
+    pub handoffs_claimed: u64,
+    #[serde(default)]
+    pub handoffs_completed: u64,
+    #[serde(default)]
+    pub open_handoffs: usize,
+    #[serde(default)]
+    pub claimed_handoffs: usize,
 }
 
 /// Complete real-time telemetry payload returned by `ai.get_telemetry` and
@@ -111,6 +121,9 @@ pub struct TelemetryCollector {
     approvals_rejected: u64,
     focus_guard_blocks: u64,
     focus_guard_deferrals: u64,
+    handoffs_created: u64,
+    handoffs_claimed: u64,
+    handoffs_completed: u64,
 }
 
 impl Default for TelemetryCollector {
@@ -149,6 +162,9 @@ impl TelemetryCollector {
             approvals_rejected: 0,
             focus_guard_blocks: 0,
             focus_guard_deferrals: 0,
+            handoffs_created: 0,
+            handoffs_claimed: 0,
+            handoffs_completed: 0,
         }
     }
 
@@ -265,6 +281,21 @@ impl TelemetryCollector {
         self.focus_guard_deferrals = self.focus_guard_deferrals.saturating_add(1);
     }
 
+    /// Record one multi-agent handoff packet creation (`ai.create_handoff`).
+    pub fn record_handoff_created(&mut self) {
+        self.handoffs_created = self.handoffs_created.saturating_add(1);
+    }
+
+    /// Record one multi-agent handoff claim (`ai.claim_handoff`).
+    pub fn record_handoff_claimed(&mut self) {
+        self.handoffs_claimed = self.handoffs_claimed.saturating_add(1);
+    }
+
+    /// Record one multi-agent handoff completion/cancellation (`ai.complete_handoff`).
+    pub fn record_handoff_completed(&mut self) {
+        self.handoffs_completed = self.handoffs_completed.saturating_add(1);
+    }
+
     #[must_use]
     pub fn avg_frame_time_us(&self) -> f64 {
         if self.frame_times_us.is_empty() {
@@ -310,6 +341,28 @@ impl TelemetryCollector {
         active_scoped_sessions: usize,
         pending_approvals: usize,
     ) -> DesktopTelemetrySnapshot {
+        self.snapshot_full(
+            uptime_ms,
+            wm,
+            active_scoped_sessions,
+            pending_approvals,
+            0,
+            0,
+        )
+    }
+
+    /// Build a complete [`DesktopTelemetrySnapshot`] including live pending approvals,
+    /// [`FocusGuardStatus`], and multi-agent handoff counts.
+    #[must_use]
+    pub fn snapshot_full(
+        &self,
+        uptime_ms: u64,
+        wm: &WmState,
+        active_scoped_sessions: usize,
+        pending_approvals: usize,
+        open_handoffs: usize,
+        claimed_handoffs: usize,
+    ) -> DesktopTelemetrySnapshot {
         let active_agent_workspaces = wm
             .workspaces
             .values()
@@ -353,6 +406,11 @@ impl TelemetryCollector {
                 focus_guard_blocks: self.focus_guard_blocks,
                 focus_guard_deferrals: self.focus_guard_deferrals,
                 focus_guard: wm.focus_guard.status(uptime_ms),
+                handoffs_created: self.handoffs_created,
+                handoffs_claimed: self.handoffs_claimed,
+                handoffs_completed: self.handoffs_completed,
+                open_handoffs,
+                claimed_handoffs,
             },
         }
     }

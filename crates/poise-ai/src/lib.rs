@@ -9,6 +9,7 @@ pub mod base64;
 pub mod capabilities;
 pub mod config_bundle;
 pub mod events;
+pub mod handoff;
 pub mod intent;
 pub mod mcp;
 pub mod overlay;
@@ -38,6 +39,11 @@ pub use events::{
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
     translate_wm_event,
 };
+pub use handoff::{
+    AgentHandoffStore, ClaimHandoffParams, CompleteHandoffParams, CreateHandoffParams,
+    DEFAULT_HANDOFF_CAPACITY, HandoffError, HandoffItem, HandoffListResult, HandoffPacket,
+    HandoffState, ListHandoffsParams,
+};
 pub use intent::{
     CommandPaletteResult, CompileIntentParams, CompileIntentResult, CompiledIntent,
     ConstraintLayoutSpec, IntentAction, IntentCompileError, compile_intent,
@@ -45,10 +51,10 @@ pub use intent::{
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_APPROVALS, RESOURCE_DESKTOP_AUDIT,
-    RESOURCE_DESKTOP_HISTORY, RESOURCE_DESKTOP_OVERLAYS, RESOURCE_DESKTOP_PROFILES,
-    RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT, RESOURCE_DESKTOP_TELEMETRY,
-    RESOURCE_DESKTOP_TIMELINE, SocketMcpBridge, mcp_resource_definitions, mcp_tool_definitions,
-    run_mcp_stdio,
+    RESOURCE_DESKTOP_HANDOFFS, RESOURCE_DESKTOP_HISTORY, RESOURCE_DESKTOP_OVERLAYS,
+    RESOURCE_DESKTOP_PROFILES, RESOURCE_DESKTOP_RULES, RESOURCE_DESKTOP_SNAPSHOT,
+    RESOURCE_DESKTOP_TELEMETRY, RESOURCE_DESKTOP_TIMELINE, SocketMcpBridge,
+    mcp_resource_definitions, mcp_tool_definitions, run_mcp_stdio,
 };
 pub use overlay::{
     CalloutAccent, CalloutKind, ClearCalloutsParams, ClearCalloutsResult,
@@ -67,11 +73,12 @@ pub use poise_wm::{
     WindowProfileSlot, glob_match, solve_spatial_constraints,
 };
 pub use protocol::{
-    AgentHudCardSummary, AgentHudResult, AgentWorkspaceResult, AiBackendError, AiClient,
-    AiClientError, AiControlBackend, AnnotateResult, ConfigExportResult, ConfigImportResult,
-    DestroyWorkspaceResult, ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS,
-    ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, ERR_PARSE, ERR_PERMISSION_DENIED,
-    HelloResult, HistoryStepResult, JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    AI_PROTOCOL_VERSION, AgentHudCardSummary, AgentHudResult, AgentWorkspaceResult, AiBackendError,
+    AiClient, AiClientError, AiControlBackend, AnnotateResult, ConfigExportResult,
+    ConfigImportResult, DescribeCapabilitiesResult, DestroyWorkspaceResult,
+    ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
+    ERR_METHOD_NOT_FOUND, ERR_NOT_FOUND, ERR_PARSE, ERR_PERMISSION_DENIED, HelloResult,
+    HistoryStepResult, JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult, PreviewCancelResult,
     PreviewCommitResult, ProfileApplyResult, ProfileDeleteResult, ProfileListResult,
     ProfileSaveResult, RecipeApplyResult, RuleAddResult, RuleListResult, RuleRemoveResult,
@@ -85,8 +92,9 @@ pub use recipe::{
     compile_arrange_workspace, compile_recipe,
 };
 pub use session::{
-    AgentSessionRegistry, AgentTokenSummary, AuthenticateResult, LOCAL_ADMIN_AGENT_ID,
-    ListSessionsResult, MintedTokenResult, RevokeTokenResult, ScopedAgentToken, SessionIdentity,
+    AgentRolePreset, AgentSessionRegistry, AgentTokenSummary, AuthenticateResult,
+    LOCAL_ADMIN_AGENT_ID, ListSessionsResult, MintedTokenResult, RevokeTokenResult,
+    RolePresetSummary, ScopedAgentToken, SessionIdentity,
 };
 pub use snapshot::{
     HistorySummary, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,

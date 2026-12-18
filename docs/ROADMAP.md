@@ -143,26 +143,34 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - Extended `poise-ai/src/intent.rs` with natural-language spotlight/callout intents (`"spotlight focused"`, `"spotlight terminal"`, `"clear spotlight"`, `"clear callouts"`, `"highlight ..."`, `"stop walkthrough"`), exposed 6 new MCP tools (`poise_set_callouts`, `poise_clear_callouts`, `poise_set_spotlight`, `poise_start_walkthrough`, `poise_step_walkthrough`, `poise_stop_walkthrough` — 53 tools total) + 8th MCP resource (`poise://desktop/overlays`), and added `poisectl ai {callout, spotlight, walkthrough}`.
   - 11th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/spatial_callouts_and_spotlight.png`) + Tier 3 E2E integration test (`tier3_v05_m2_spatial_callouts_spotlight_and_walkthrough`).
 
-### `v0.5` M3 — Human-in-the-Loop Agent Approval Queue & Human-Priority Focus Guard (`feat/v0.5-ai-approval-queue-and-focus-guard`)
-- **Status:** Completed
+### `v0.5` M3 — Human-in-the-Loop Agent Approval Queue & Human-Priority Focus Guard (`main` `066216d`)
+- **Status:** Shipped
 - **Scope:**
   - Extended `AgentCapabilities` / `ScopedAgentToken` with optional `require_approval_for: Vec<Capability>` (default empty for backward compatibility; configurable via `ai.mint_token` and `poisectl ai token mint --require-approval ...`) and added bounded pure-Rust `ApprovalQueue` (`poise-ai/src/approval.rs`) gating mutating & input-injection RPCs into `Pending` approval requests that activate Poise's warm amber Oklch `NeedsApproval` halo, emit `approval.requested` / `approval.resolved` on `EventTopic::Approval`, record `AuditOutcome::PendingApproval` / `Denied` / `Allowed` in `AuditJournal`, and execute atomically on `ai.approve_request` (or drop with zero side effects on `ai.reject_request`).
   - Added pure-Rust Human-Priority `FocusGuard` (`poise-wm/src/focus_guard.rs`) tracking real human keyboard & pointer activity timestamps (`record_human_input(now_ms)`) and evaluating `check_agent_action` (`Allow | DeferToApproval | Block`) to shield the human's focused window during interaction cooldowns and protect configured workspaces while leaving offscreen `WorkspaceKind::Agent` sandboxes unrestricted.
   - Wired `ai.list_approvals`, `ai.approve_request`, `ai.reject_request`, `ai.set_focus_guard`, and `ai.get_focus_guard`, exposed `focus_guard` & `pending_approvals` in `SemanticDesktopSnapshot` and `DesktopTelemetrySnapshot`, extended `poise-ai/src/intent.rs` (`"enable focus guard"`, `"disable focus guard"`, `"list approvals"`, `"approve pending"`, `"reject pending"`), exposed 4 new MCP tools (`poise_list_approvals`, `poise_approve_request`, `poise_reject_request`, `poise_set_focus_guard` — 57 tools total) + 9th MCP resource (`poise://desktop/approvals`), and added `poisectl ai {approvals, approve, reject, focus-guard}`.
   - Integrated pending approval count badge, active Focus Guard indicator pill, Liquid Glass approval action bar, and `a`/`x` keyboard shortcuts into `AgentHudMode` (`poise-input/src/mode.rs`), checked in the 12th hermetic Mesa `llvmpipe` golden-frame visual showcase (`crates/poise-render/tests/goldens/approval_queue_hud_overlay.png`), and added Tier 3 E2E verification (`tier3_v05_m3_approval_queue_and_focus_guard`).
 
-### `v0.5` M4 — Daily-Driver Dogfood Consolidation
+### `v0.5` M4 — Multi-Agent Handoff Protocol, Audited Role Presets, Automatic MCP Token Auth, Self-Discovery Diagnostics & AI-Native Guide (`feat/v0.5-ai-handoff-presets-and-guide`)
+- **Status:** Shipped (completes `v0.5` M1–M4 AI-Native Spatial Intelligence & Multi-Agent Collaboration cycle)
+- **Scope:**
+  - Pure-Rust bounded `AgentHandoffStore` & `HandoffPacket` (`poise-ai/src/handoff.rs`) with `Open | Claimed | Completed | Cancelled` lifecycle, checklist items, target-agent routing, and workspace-sandboxed RPCs (`ai.create_handoff`, `ai.list_handoffs`, `ai.claim_handoff`, `ai.complete_handoff`) wired to `AuditJournal`, `TelemetryCollector`, and live `EventTopic::Handoff` (`handoff.created`, `handoff.claimed`, `handoff.completed`, `handoff.cancelled`) notifications.
+  - Audited least-privilege `AgentRolePreset::{Observer, LayoutCopilot, SandboxedRunner, SupervisedOperator, Admin}` (`poise-ai/src/session.rs`) integrated into `ai.mint_token` and `poisectl ai token mint --preset <name>`, enforcing explicit non-empty `allowed_workspaces` on `SandboxedRunner` and approval gates on `SupervisedOperator`.
+  - Live self-discovery RPC `ai.describe_capabilities`, automatic `POISE_AI_TOKEN` authentication in `poisectl mcp` and `SocketMcpBridge::connect_env`, plus `poisectl ai {mcp-config, doctor, describe, handoff {create, list, claim, complete}}`.
+  - Exposed 5 new MCP tools (`poise_create_handoff`, `poise_list_handoffs`, `poise_claim_handoff`, `poise_complete_handoff`, `poise_describe_capabilities` — **62 tools total**) and 10th MCP resource (`poise://desktop/handoffs`), authored [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md), and added Tier 3 E2E verification (`tier3_v05_m4_agent_presets_handoff_and_self_discovery`).
+
+### `v0.6` M1 — Daily-Driver Dogfood Consolidation
 - **Status:** Queued (Next)
 - **Scope:**
-  - Integrate and stabilize the parallel daily-driver dogfood branches onto `main`:
+  - Integrate and stabilize the remaining daily-driver dogfood branches onto `main`:
     - **XWayland (`feat/dogfood-xwayland`):** seamless legacy X11 app support via `xwayland-satellite`.
-    - **Screencopy & Portals (`feat/dogfood-screencopy`):** `wlr-screencopy-unstable-v1`, `ext-image-copy-capture-v1`, and `xdg-desktop-portal` screen-sharing/recording sessions.
+    - **Screencopy & Portals (`feat/dogfood-screencopy`, landed `795fe0c`):** `wlr-screencopy-unstable-v1`, `ext-image-copy-capture-v1`, and `xdg-desktop-portal` screen-sharing/recording sessions.
     - **Output Management (`feat/dogfood-outputs`):** `wlr-output-management-unstable-v1`, dynamic multi-monitor hotplug/mode/scale/position configuration (`kanshi`/`wdisplays`).
-    - **Input & IME (`feat/dogfood-input`):** keyboard layouts, touchpad gestures, pointer acceleration, `text-input-v3` / `input-method-v2` IME support.
-    - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
-    - **Hardware Crash-Safety (`feat/dogfood-hardware`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
+    - **Input & IME (`feat/dogfood-input`, landed `5362b83`):** keyboard layouts, touchpad gestures, pointer acceleration, `text-input-v3` / `input-method-v2` IME support.
+    - **Desktop Compat & Sway Parity (`feat/dogfood-desktop-compat`, landed `dd11e77`):** full Sway IPC parity, systemd/D-Bus session activation, and desktop integration protocols.
+    - **Hardware Crash-Safety (`feat/dogfood-hardware`, landed `ed9b53e`):** DRM/KMS device reset resilience, panic-safe VT restoration, and graceful GPU recovery.
 
-### `v0.5` M5 — Vulkan / HDR Linear Compositor Backend
+### `v0.6` M2 — Vulkan / HDR Linear Compositor Backend
 - **Status:** Planned
 - **Scope:**
   - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
@@ -196,5 +204,6 @@ Gaps to close before Poise runs as the owner's daily session on real hardware (f
 | `v0.4` M4 Deterministic Time-Travel Session Timeline, Scrubbing Mode & Live Telemetry | `main` (`d4be89b`) | Shipped |
 | `v0.5` M1 Natural-Language Spatial Intent Compiler & Liquid Glass Command Palette | `main` (`a1fe55b`) | Shipped |
 | `v0.5` M2 Spatial Visual Callouts, Spotlight Focus Dimming & Guided Walkthroughs | `main` (`b19a06d`) | Shipped |
-| `v0.5` M3 Human-in-the-Loop Approval Queue & Human-Priority Focus Guard | `feat/v0.5-ai-approval-queue-and-focus-guard` | Completed |
-| `v0.5` M4 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |
+| `v0.5` M3 Human-in-the-Loop Approval Queue & Human-Priority Focus Guard | `main` (`066216d`) | Shipped |
+| `v0.5` M4 Multi-Agent Handoff Protocol, Role Presets, MCP Auto-Auth & AI-Native Guide | `feat/v0.5-ai-handoff-presets-and-guide` | Shipped |
+| `v0.6` M1 Daily-Driver Dogfood Consolidation | `feat/dogfood-*` | Queued (Next) |

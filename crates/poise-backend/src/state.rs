@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_ai::{
-    AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
+    AgentHandoffStore, AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
     CommandPaletteResult, EventTopic, IntentAction, RgbaBuffer, RuntimeDesktopInfo,
     TelemetryCollector, TimelineError, TimelineKeyframe, TimelineRecorder, TimelineScrubResult,
     WorkspaceRecipe, build_semantic_snapshot, compile_intent_with_profiles, compile_recipe,
@@ -368,6 +368,8 @@ pub struct PoiseState {
     pub telemetry: TelemetryCollector,
     /// Compositor-native human-in-the-loop approval queue for gated AI RPCs.
     pub approval_queue: ApprovalQueue,
+    /// Bounded multi-agent handoff packet store (`ai.create_handoff` / `claim` / `complete`).
+    pub handoff_store: AgentHandoffStore,
     /// Active AI session `agent_id` attributed to WM transitions triggered inside an AI RPC.
     pub active_ai_actor: Option<String>,
     /// Per-(session_id, window_id) last captured RGBA8 framebuffer used by `ai.capture_window_diff`.
@@ -593,6 +595,7 @@ impl PoiseState {
             timeline: TimelineRecorder::default(),
             telemetry: TelemetryCollector::default(),
             approval_queue: ApprovalQueue::default(),
+            handoff_store: AgentHandoffStore::default(),
             active_ai_actor: None,
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
@@ -1345,6 +1348,50 @@ impl PoiseState {
             title: None,
             workspace: None,
             annotation_status: None,
+            payload,
+        });
+    }
+
+    /// Emit a workspace-scoped structured [`AiEvent`] (optionally enriched with a window) so
+    /// `AiIpcServer::broadcast_events` enforces workspace sandbox scoping.
+    pub fn push_workspace_ai_event(
+        &mut self,
+        topic: EventTopic,
+        kind: impl Into<String>,
+        workspace: String,
+        window: Option<WindowId>,
+        payload: serde_json::Value,
+    ) {
+        let seq = self.next_ai_event_seq;
+        self.next_ai_event_seq += 1;
+        let timestamp_ms = self.now_ms();
+        let (window_id, app_id, title, annotation_status) = match window {
+            Some(win) => {
+                let meta = self
+                    .wm
+                    .window_to_node
+                    .get(&win)
+                    .and_then(|nid| self.wm.containers.get(nid))
+                    .and_then(|c| c.as_leaf());
+                (
+                    Some(win.raw()),
+                    meta.map(|m| m.app_id.clone()),
+                    meta.map(|m| m.title.clone()),
+                    meta.and_then(|m| m.annotation.status.clone()),
+                )
+            }
+            None => (None, None, None, None),
+        };
+        self.queued_ai_events.push(AiEvent {
+            seq,
+            timestamp_ms,
+            topic,
+            kind: kind.into(),
+            window_id,
+            app_id,
+            title,
+            workspace: Some(workspace),
+            annotation_status,
             payload,
         });
     }

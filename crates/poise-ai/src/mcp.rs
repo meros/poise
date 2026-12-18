@@ -29,6 +29,7 @@ pub const RESOURCE_DESKTOP_TIMELINE: &str = "poise://desktop/timeline";
 pub const RESOURCE_DESKTOP_TELEMETRY: &str = "poise://desktop/telemetry";
 pub const RESOURCE_DESKTOP_OVERLAYS: &str = "poise://desktop/overlays";
 pub const RESOURCE_DESKTOP_APPROVALS: &str = "poise://desktop/approvals";
+pub const RESOURCE_DESKTOP_HANDOFFS: &str = "poise://desktop/handoffs";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -64,9 +65,21 @@ impl SocketMcpBridge {
         })
     }
 
+    /// Connect to `path` and authenticate with `token` if provided and non-empty.
+    pub fn connect_with_token(
+        path: impl AsRef<Path>,
+        token: Option<&str>,
+    ) -> Result<Self, AiClientError> {
+        Ok(Self {
+            client: AiClient::connect_with_token(path, token)?,
+            subscribed_stream: false,
+        })
+    }
+
+    /// Connect via `POISE_AI_SOCK` and automatically authenticate if `POISE_AI_TOKEN` is set.
     pub fn connect_env() -> Result<Self, AiClientError> {
         Ok(Self {
-            client: AiClient::connect_env()?,
+            client: AiClient::connect_env_with_token()?,
             subscribed_stream: false,
         })
     }
@@ -101,6 +114,7 @@ impl McpBridge for SocketMcpBridge {
                     "input",
                     "overlay",
                     "approval",
+                    "handoff",
                 ])
                 .map_err(|e| e.to_string())?;
             self.subscribed_stream = true;
@@ -197,6 +211,20 @@ impl<B: McpBridge> McpServer<B> {
                 method: "notifications/resources/updated".to_string(),
                 params: json!({
                     "uri": RESOURCE_DESKTOP_APPROVALS,
+                    "event": event,
+                }),
+            });
+        }
+        if event.topic == EventTopic::Handoff
+            && self
+                .subscribed_resources
+                .contains(RESOURCE_DESKTOP_HANDOFFS)
+        {
+            out.push(JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: "notifications/resources/updated".to_string(),
+                params: json!({
+                    "uri": RESOURCE_DESKTOP_HANDOFFS,
                     "event": event,
                 }),
             });
@@ -360,6 +388,11 @@ impl<B: McpBridge> McpServer<B> {
             "poise_approve_request" => "ai.approve_request",
             "poise_reject_request" => "ai.reject_request",
             "poise_set_focus_guard" => "ai.set_focus_guard",
+            "poise_create_handoff" => "ai.create_handoff",
+            "poise_list_handoffs" => "ai.list_handoffs",
+            "poise_claim_handoff" => "ai.claim_handoff",
+            "poise_complete_handoff" => "ai.complete_handoff",
+            "poise_describe_capabilities" => "ai.describe_capabilities",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -481,6 +514,7 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_TELEMETRY => "ai.get_telemetry",
             RESOURCE_DESKTOP_OVERLAYS => "ai.list_overlays",
             RESOURCE_DESKTOP_APPROVALS => "ai.list_approvals",
+            RESOURCE_DESKTOP_HANDOFFS => "ai.list_handoffs",
             other => {
                 return JsonRpcResponse::err(
                     id,
@@ -528,6 +562,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_TELEMETRY
                 | RESOURCE_DESKTOP_OVERLAYS
                 | RESOURCE_DESKTOP_APPROVALS
+                | RESOURCE_DESKTOP_HANDOFFS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -561,6 +596,7 @@ impl<B: McpBridge> McpServer<B> {
                 | RESOURCE_DESKTOP_TELEMETRY
                 | RESOURCE_DESKTOP_OVERLAYS
                 | RESOURCE_DESKTOP_APPROVALS
+                | RESOURCE_DESKTOP_HANDOFFS
         ) {
             return JsonRpcResponse::err(
                 id,
@@ -861,6 +897,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "required": ["agent_id"],
                 "properties": {
                     "agent_id": { "type": "string", "description": "Logical agent identifier (e.g. 'agent-alpha')" },
+                    "preset": {
+                        "type": "string",
+                        "enum": ["observer", "layout_copilot", "sandboxed_runner", "supervised_operator", "admin"],
+                        "description": "Optional audited least-privilege role preset (e.g. 'observer', 'layout_copilot', 'sandboxed_runner', 'supervised_operator', 'admin')"
+                    },
                     "capabilities": {
                         "type": "object",
                         "description": "Optional AgentCapabilities mask (defaults to scoped capabilities with inject_input=false)"
@@ -868,6 +909,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "inject_input": {
                         "type": "boolean",
                         "description": "Explicit opt-in granting virtual input injection (default false)"
+                    },
+                    "require_approval_for": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Capabilities that pause in the human-in-the-loop approval queue"
                     },
                     "allowed_workspaces": {
                         "type": "array",
@@ -1399,6 +1445,73 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "poise_create_handoff",
+            "description": "Create a structured multi-agent handoff packet transferring workspace context, window IDs, summary, and checklist to another agent or human operator.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["workspace", "summary"],
+                "properties": {
+                    "to_agent": { "type": "string", "description": "Optional target agent ID (omit for any eligible agent)" },
+                    "workspace": { "type": "string", "description": "Workspace name owning the handed-off context" },
+                    "windows": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of relevant Poise WindowIds" },
+                    "summary": { "type": "string", "description": "Concise handoff summary" },
+                    "checklist": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["label"],
+                            "properties": {
+                                "label": { "type": "string" },
+                                "done": { "type": "boolean" }
+                            }
+                        },
+                        "description": "Optional checklist of follow-up items"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_list_handoffs",
+            "description": "List structured multi-agent handoff packets within the caller's allowed workspaces with optional to_agent, workspace, and state filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to_agent": { "type": "string", "description": "Filter by target or claiming agent ID" },
+                    "workspace": { "type": "string", "description": "Filter by workspace name" },
+                    "state": { "type": "string", "enum": ["open", "claimed", "completed", "cancelled"] }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_claim_handoff",
+            "description": "Claim an open multi-agent handoff packet on behalf of the calling agent.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Handoff packet ID (e.g. 'hof-1')" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_complete_handoff",
+            "description": "Mark an open or claimed multi-agent handoff packet as completed (or cancelled) with an optional resolution summary.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Handoff packet ID (e.g. 'hof-1')" },
+                    "resolution": { "type": "string", "description": "Optional summary of how the handoff was resolved" },
+                    "cancel": { "type": "boolean", "description": "Cancel instead of completing (default false)" }
+                }
+            }
+        }),
+        json!({
+            "name": "poise_describe_capabilities",
+            "description": "Self-discover live Poise AI protocol version, caller's effective capabilities, workspace sandbox, approval requirements, Focus Guard status, audited role presets, profiles, recipes, and MCP catalog counts.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
     ]
 }
 
@@ -1458,6 +1571,12 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "uri": RESOURCE_DESKTOP_APPROVALS,
             "name": "Poise Human-in-the-Loop Approval Queue",
             "description": "Bounded queue of pending and resolved human-in-the-loop AI agent approval requests.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_DESKTOP_HANDOFFS,
+            "name": "Poise Multi-Agent Handoffs",
+            "description": "Bounded queue of structured multi-agent handoff packets (open, claimed, completed, cancelled) scoped to the caller's allowed workspaces.",
             "mimeType": "application/json",
         }),
     ]
@@ -1551,14 +1670,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1677,6 +1796,11 @@ mod tests {
             "poise_approve_request",
             "poise_reject_request",
             "poise_set_focus_guard",
+            "poise_create_handoff",
+            "poise_list_handoffs",
+            "poise_claim_handoff",
+            "poise_complete_handoff",
+            "poise_describe_capabilities",
         ] {
             assert!(
                 tool_names.contains(&required),

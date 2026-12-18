@@ -1984,14 +1984,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             responses[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
@@ -2592,7 +2592,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
 
         // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -3062,14 +3062,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         // Verify poise_solve_layout preview returned active LayoutPreviewMode result.
@@ -3521,7 +3521,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(mcp_responses[2].result.as_ref().unwrap()["isError"], false);
         assert_eq!(mcp_responses[3].result.as_ref().unwrap()["isError"], false);
@@ -3892,14 +3892,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         let prof_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4254,14 +4254,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         let rules_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4644,14 +4644,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         let tl_res = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -4944,7 +4944,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
 
         let dry_intent_text = mcp_responses[2].result.as_ref().unwrap()["content"][0]["text"]
@@ -5395,14 +5395,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         let ov_res = &mcp_responses[5].result.as_ref().unwrap()["contents"][0];
@@ -5845,14 +5845,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            57
+            62
         );
         assert_eq!(
             mcp_responses[2].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            9
+            10
         );
 
         let res_contents = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -5901,5 +5901,526 @@ mod tests {
         drop(agent_client);
         drop(human_term);
         drop(human_editor);
+    }
+
+    #[test]
+    fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
+        use std::io::Cursor;
+
+        use poise_ai::{
+            AI_PROTOCOL_VERSION, AgentRolePreset, AiClientError, ApprovalQueuedResult,
+            ApprovalStatus, AuditQueryParams, BTN_LEFT, Capability, CompleteHandoffParams,
+            CreateHandoffParams, DescribeCapabilitiesResult, ERR_INVALID_PARAMS,
+            ERR_PERMISSION_DENIED, EventTopic, HandoffItem, HandoffListResult, HandoffPacket,
+            HandoffState, JsonRpcResponse, ListHandoffsParams, McpServer,
+            RESOURCE_DESKTOP_HANDOFFS, SocketMcpBridge, WindowId,
+        };
+        use serde_json::json;
+
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        // 1. Boot real Human Wayland client on Workspace 1 + two offscreen Agent Wayland clients
+        //    on `agent:shared` and `agent:isolated`.
+        let mut human_client = WaylandTestClient::connect(&comp.wayland_socket);
+        human_client.open_toplevel("notes.md - Helix", "human.helix");
+        assert_eq!(
+            human_client.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut admin = comp.ai();
+        admin
+            .create_agent_workspace("agent:shared", "agent-alpha", 1024.0, 768.0)
+            .expect("create agent:shared");
+        admin
+            .create_agent_workspace("agent:isolated", "agent-gamma", 1024.0, 768.0)
+            .expect("create agent:isolated");
+
+        let mut shared_client = WaylandTestClient::connect(&comp.wayland_socket);
+        shared_client.open_toplevel("ci-runner", "agent.terminal");
+        let mut isolated_client = WaylandTestClient::connect(&comp.wayland_socket);
+        isolated_client.open_toplevel("secret-vault", "agent.vault");
+
+        human_client.pump(Duration::from_millis(60));
+        shared_client.pump(Duration::from_millis(60));
+        isolated_client.pump(Duration::from_millis(60));
+
+        let snap0 = admin.get_desktop().expect("initial snapshot");
+        let human_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "human.helix")
+            .expect("human window")
+            .id;
+        let shared_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "agent.terminal")
+            .expect("shared agent window")
+            .id;
+        let isolated_win = snap0
+            .windows
+            .iter()
+            .find(|w| w.app_id == "agent.vault")
+            .expect("isolated agent window")
+            .id;
+
+        admin
+            .move_window_to_workspace(shared_win, "agent:shared")
+            .expect("move shared_win");
+        admin
+            .move_window_to_workspace(isolated_win, "agent:isolated")
+            .expect("move isolated_win");
+        admin.focus_window(human_win).expect("focus human_win");
+
+        human_client.pump(Duration::from_millis(40));
+        shared_client.pump(Duration::from_millis(40));
+        isolated_client.pump(Duration::from_millis(40));
+        human_client.clear_input_events();
+        shared_client.clear_input_events();
+        isolated_client.clear_input_events();
+
+        // 2. Mint audited role preset tokens & verify exact capability, workspace-sandbox, and
+        //    approval-queue boundaries!
+
+        // 2a. Observer: read + capture only; cannot arrange, inject input, or create handoffs.
+        let obs_tok = admin
+            .mint_token_with_preset("observer-1", AgentRolePreset::Observer, None, None, None)
+            .expect("mint observer preset");
+        assert_eq!(obs_tok.preset, Some(AgentRolePreset::Observer));
+        assert!(obs_tok.capabilities.read_tree && obs_tok.capabilities.capture_window);
+        assert!(!obs_tok.capabilities.arrange_windows);
+        assert!(!obs_tok.capabilities.annotate);
+        assert!(!obs_tok.capabilities.inject_input);
+
+        let mut observer = comp.ai();
+        observer
+            .authenticate(&obs_tok.token)
+            .expect("auth observer");
+        assert!(observer.get_desktop().is_ok());
+        assert!(
+            observer
+                .list_handoffs(&ListHandoffsParams::default())
+                .is_ok()
+        );
+        match observer.run_commands("split v", None, false) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("observer must not arrange windows, got {other:?}"),
+        }
+        match observer.create_handoff(&CreateHandoffParams {
+            to_agent: None,
+            workspace: "agent:shared".into(),
+            windows: vec![WindowId(shared_win)],
+            summary: "unauthorized handoff".into(),
+            checklist: vec![],
+        }) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("observer must not create handoffs, got {other:?}"),
+        }
+
+        // 2b. SandboxedRunner: MUST require explicit allowed_workspaces!
+        match admin.mint_token_with_preset(
+            "bad-runner",
+            AgentRolePreset::SandboxedRunner,
+            None,
+            None,
+            None,
+        ) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_INVALID_PARAMS),
+            other => panic!("SandboxedRunner without workspaces must fail, got {other:?}"),
+        }
+        let runner_tok = admin
+            .mint_token_with_preset(
+                "agent-alpha",
+                AgentRolePreset::SandboxedRunner,
+                None,
+                Some(vec!["agent:shared".into()]),
+                None,
+            )
+            .expect("mint sandboxed_runner");
+        assert_eq!(runner_tok.preset, Some(AgentRolePreset::SandboxedRunner));
+        assert!(runner_tok.capabilities.inject_input);
+        assert_eq!(
+            runner_tok.capabilities.allowed_workspaces.as_deref(),
+            Some(&["agent:shared".to_string()][..])
+        );
+
+        let mut alpha = comp.ai();
+        alpha.authenticate(&runner_tok.token).expect("auth alpha");
+
+        // Alpha CAN click inside `agent:shared` (delivers real Wayland pointer events!).
+        let _ = alpha
+            .call_raw(
+                "ai.click_window",
+                json!({
+                    "window_id": shared_win,
+                    "x": 64.0,
+                    "y": 48.0,
+                    "button": "left",
+                    "action": "click",
+                }),
+            )
+            .expect("sandboxed runner click inside allowed workspace");
+        shared_client.pump(Duration::from_millis(60));
+        assert!(
+            shared_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Button {
+                    button: BTN_LEFT,
+                    pressed: true,
+                }),
+            "expected BTN_LEFT press on shared_client"
+        );
+        assert!(human_client.state.pointer_events.is_empty());
+
+        // Alpha CANNOT click or handoff on human workspace `1` or `agent:isolated`.
+        match alpha.call_raw(
+            "ai.click_window",
+            json!({ "window_id": human_win, "x": 10.0, "y": 10.0 }),
+        ) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("sandboxed runner must not click human window, got {other:?}"),
+        }
+        match alpha.create_handoff(&CreateHandoffParams {
+            to_agent: None,
+            workspace: "agent:isolated".into(),
+            windows: vec![WindowId(isolated_win)],
+            summary: "escape attempt".into(),
+            checklist: vec![],
+        }) {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("sandboxed runner must not handoff isolated ws, got {other:?}"),
+        }
+
+        // 2c. SupervisedOperator: `inject_input` and `arrange_windows` pause in ApprovalQueue!
+        let sup_tok = admin
+            .mint_token_with_preset(
+                "supervisor-bot",
+                AgentRolePreset::SupervisedOperator,
+                None,
+                None,
+                None,
+            )
+            .expect("mint supervised_operator");
+        assert_eq!(sup_tok.preset, Some(AgentRolePreset::SupervisedOperator));
+        assert!(
+            sup_tok
+                .capabilities
+                .requires_approval(Capability::InjectInput)
+        );
+        assert!(
+            sup_tok
+                .capabilities
+                .requires_approval(Capability::ArrangeWindows)
+        );
+
+        let mut supervised = comp.ai();
+        supervised
+            .authenticate(&sup_tok.token)
+            .expect("auth supervised");
+
+        shared_client.clear_input_events();
+        let queued_click_val = supervised
+            .call_raw(
+                "ai.click_window",
+                json!({
+                    "window_id": shared_win,
+                    "x": 90.0,
+                    "y": 70.0,
+                }),
+            )
+            .expect("supervised click returns queued");
+        let queued_click: ApprovalQueuedResult =
+            serde_json::from_value(queued_click_val).expect("parse queued click");
+        assert!(queued_click.queued);
+        assert_eq!(queued_click.status, "pending");
+
+        shared_client.pump(Duration::from_millis(40));
+        assert!(
+            shared_client.state.pointer_events.is_empty(),
+            "supervised operator click must wait for approval"
+        );
+        let approved = admin
+            .approve_request(&queued_click.approval_id)
+            .expect("admin approves supervised click");
+        assert_eq!(approved.status, ApprovalStatus::Approved);
+        shared_client.pump(Duration::from_millis(60));
+        assert!(
+            shared_client
+                .state
+                .pointer_events
+                .contains(&RecordedPointerEvent::Enter { x: 90.0, y: 70.0 }),
+            "approved supervised click must execute cleanly"
+        );
+
+        // 3. Multi-agent Handoff Protocol lifecycle + live events + AuditJournal + workspace isolation!
+        let mut handoff_watcher = comp.ai();
+        let sub = handoff_watcher
+            .subscribe(&["handoff"])
+            .expect("subscribe handoff topic");
+        assert_eq!(sub.topics, vec![EventTopic::Handoff]);
+
+        // Also seed an isolated handoff as admin so we verify alpha/beta cannot see it.
+        let iso_pkt = admin
+            .create_handoff(&CreateHandoffParams {
+                to_agent: Some("agent-gamma".into()),
+                workspace: "agent:isolated".into(),
+                windows: vec![WindowId(isolated_win)],
+                summary: "Isolated secret task".into(),
+                checklist: vec![],
+            })
+            .expect("create isolated handoff");
+        assert_eq!(iso_pkt.id, "hof-1");
+        let iso_ev = handoff_watcher.next_event().expect("iso handoff.created");
+        assert_eq!(iso_ev.kind, "handoff.created");
+        assert_eq!(iso_ev.workspace.as_deref(), Some("agent:isolated"));
+
+        // Agent Alpha creates a targeted handoff for Agent Beta on `agent:shared`.
+        let created = alpha
+            .create_handoff(&CreateHandoffParams {
+                to_agent: Some("agent-beta".into()),
+                workspace: "agent:shared".into(),
+                windows: vec![WindowId(shared_win)],
+                summary: "Investigate test failure in ci-runner".into(),
+                checklist: vec![
+                    HandoffItem::new("Read test output"),
+                    HandoffItem::new("Apply patch"),
+                ],
+            })
+            .expect("alpha create_handoff");
+        assert_eq!(created.id, "hof-2");
+        assert_eq!(created.from_agent, "agent-alpha");
+        assert_eq!(created.to_agent.as_deref(), Some("agent-beta"));
+        assert_eq!(created.state, HandoffState::Open);
+        assert_eq!(created.windows, vec![WindowId(shared_win)]);
+
+        let ev_created = handoff_watcher.next_event().expect("handoff.created event");
+        assert_eq!(ev_created.topic, EventTopic::Handoff);
+        assert_eq!(ev_created.kind, "handoff.created");
+        assert_eq!(ev_created.workspace.as_deref(), Some("agent:shared"));
+        assert_eq!(ev_created.payload["handoff_id"], "hof-2");
+
+        // Mint LayoutCopilot token for Agent Beta scoped to `agent:shared`.
+        let beta_tok = admin
+            .mint_token_with_preset(
+                "agent-beta",
+                AgentRolePreset::LayoutCopilot,
+                None,
+                Some(vec!["agent:shared".into()]),
+                None,
+            )
+            .expect("mint beta layout_copilot");
+        assert_eq!(beta_tok.preset, Some(AgentRolePreset::LayoutCopilot));
+        assert!(beta_tok.capabilities.arrange_windows && beta_tok.capabilities.annotate);
+        assert!(!beta_tok.capabilities.inject_input && !beta_tok.capabilities.spawn);
+
+        let mut beta = comp.ai();
+        beta.authenticate(&beta_tok.token).expect("auth beta");
+
+        // Beta only sees `agent:shared` handoffs (NOT `agent:isolated`!).
+        let beta_list = beta
+            .list_handoffs(&ListHandoffsParams::default())
+            .expect("beta list_handoffs");
+        assert_eq!(beta_list.total_count, 1);
+        assert_eq!(beta_list.open_count, 1);
+        assert_eq!(beta_list.handoffs[0].id, "hof-2");
+
+        // Alpha cannot claim a handoff targeted specifically to `agent-beta`.
+        match alpha.claim_handoff("hof-2") {
+            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+            other => panic!("wrong agent must not claim targeted handoff, got {other:?}"),
+        }
+
+        // Beta claims and completes `hof-2`, emitting live `handoff.claimed` & `handoff.completed`.
+        let claimed = beta.claim_handoff("hof-2").expect("beta claim hof-2");
+        assert_eq!(claimed.state, HandoffState::Claimed);
+        assert_eq!(claimed.claimed_by.as_deref(), Some("agent-beta"));
+        let ev_claimed = handoff_watcher.next_event().expect("handoff.claimed event");
+        assert_eq!(ev_claimed.kind, "handoff.claimed");
+        assert_eq!(ev_claimed.payload["claimed_by"], "agent-beta");
+
+        let completed = beta
+            .complete_handoff(&CompleteHandoffParams {
+                id: "hof-2".into(),
+                resolution: Some("Fixed flaky assertion and verified green".into()),
+                cancel: false,
+            })
+            .expect("beta complete hof-2");
+        assert_eq!(completed.state, HandoffState::Completed);
+        assert_eq!(
+            completed.resolution.as_deref(),
+            Some("Fixed flaky assertion and verified green")
+        );
+        assert!(completed.checklist.iter().all(|item| item.done));
+
+        let ev_completed = handoff_watcher
+            .next_event()
+            .expect("handoff.completed event");
+        assert_eq!(ev_completed.kind, "handoff.completed");
+        assert_eq!(ev_completed.payload["state"], "completed");
+
+        // Verify AuditJournal recorded create/claim/complete with workspace & window attribution!
+        let audit = admin
+            .audit_log(&AuditQueryParams::default())
+            .expect("query audit_log");
+        for method in [
+            "ai.create_handoff",
+            "ai.claim_handoff",
+            "ai.complete_handoff",
+        ] {
+            assert!(
+                audit.entries.iter().any(|e| {
+                    e.method == method
+                        && e.workspace.as_deref() == Some("agent:shared")
+                        && e.windows.contains(&shared_win)
+                }),
+                "missing audit entry for {method} on agent:shared: {:?}",
+                audit.entries
+            );
+        }
+
+        // Verify Telemetry reflects handoff counts.
+        let tel = admin.get_telemetry().expect("get_telemetry");
+        assert_eq!(tel.ai.handoffs_created, 2);
+        assert_eq!(tel.ai.handoffs_claimed, 1);
+        assert_eq!(tel.ai.handoffs_completed, 1);
+        assert_eq!(tel.ai.open_handoffs, 1); // hof-1 on agent:isolated
+        assert_eq!(tel.ai.claimed_handoffs, 0);
+
+        // 4. Verify `ai.describe_capabilities` returns accurate effective session capabilities & counts!
+        let desc_obs = observer
+            .describe_capabilities()
+            .expect("observer describe_capabilities");
+        assert_eq!(desc_obs.protocol_version, AI_PROTOCOL_VERSION);
+        assert_eq!(desc_obs.agent_id, "observer-1");
+        assert_eq!(desc_obs.preset, Some(AgentRolePreset::Observer));
+        assert!(!desc_obs.is_admin);
+        assert!(desc_obs.capabilities.read_tree && !desc_obs.capabilities.arrange_windows);
+        assert_eq!(desc_obs.role_presets.len(), 5);
+        assert!(desc_obs.profiles.iter().any(|p| p == "deep-code"));
+        assert!(desc_obs.recipes.iter().any(|r| r == "focus-code"));
+        assert_eq!(desc_obs.mcp_tool_count, 62);
+        assert_eq!(desc_obs.mcp_resource_count, 10);
+
+        let desc_sup = supervised
+            .describe_capabilities()
+            .expect("supervised describe_capabilities");
+        assert_eq!(desc_sup.preset, Some(AgentRolePreset::SupervisedOperator));
+        assert_eq!(
+            desc_sup.require_approval_for,
+            vec![Capability::InjectInput, Capability::ArrangeWindows]
+        );
+
+        let desc_alpha = alpha
+            .describe_capabilities()
+            .expect("alpha describe_capabilities");
+        assert_eq!(
+            desc_alpha.allowed_workspaces.as_deref(),
+            Some(&["agent:shared".to_string()][..])
+        );
+
+        // 5. Verify MCP server with token authentication (`SocketMcpBridge::connect_with_token`)
+        //    and all 5 new MCP tools + `poise://desktop/handoffs` resource!
+        let beta_bridge =
+            SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&beta_tok.token))
+                .expect("connect authenticated MCP bridge");
+        let mut mcp = McpServer::new(beta_bridge);
+        let mcp_script = format!(
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{{}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_describe_capabilities","arguments":{{}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_create_handoff","arguments":{{"workspace":"agent:shared","windows":[{shared_win}],"summary":"MCP follow-up handoff","checklist":[{{"label":"Verify via MCP"}}]}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{{"uri":"{handoffs_uri}"}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"poise_list_handoffs","arguments":{{"state":"open"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"poise_claim_handoff","arguments":{{"id":"hof-3"}}}}}}"#,
+                "\n",
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"poise_complete_handoff","arguments":{{"id":"hof-3","resolution":"Closed via MCP"}}}}}}"#,
+                "\n",
+            ),
+            shared_win = shared_win,
+            handoffs_uri = RESOURCE_DESKTOP_HANDOFFS,
+        );
+        let mut mcp_out = Vec::new();
+        mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
+            .expect("mcp serve_stdio");
+
+        let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
+            .collect();
+        assert_eq!(mcp_responses.len(), 9);
+        assert!(
+            mcp_responses.iter().all(|r| r.error.is_none()),
+            "unexpected MCP error: {mcp_responses:?}"
+        );
+        assert_eq!(
+            mcp_responses[1].result.as_ref().unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            62
+        );
+        assert_eq!(
+            mcp_responses[2].result.as_ref().unwrap()["resources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+
+        let mcp_desc_text = mcp_responses[3].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let mcp_desc: DescribeCapabilitiesResult =
+            serde_json::from_str(mcp_desc_text).expect("parse MCP describe_capabilities");
+        assert_eq!(mcp_desc.agent_id, "agent-beta");
+        assert_eq!(mcp_desc.preset, Some(AgentRolePreset::LayoutCopilot));
+
+        let mcp_created_text = mcp_responses[4].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let mcp_created: HandoffPacket =
+            serde_json::from_str(mcp_created_text).expect("parse MCP create_handoff");
+        assert_eq!(mcp_created.id, "hof-3");
+
+        let res_contents = &mcp_responses[5].result.as_ref().unwrap()["contents"][0];
+        assert_eq!(res_contents["uri"], RESOURCE_DESKTOP_HANDOFFS);
+        let res_handoffs: HandoffListResult =
+            serde_json::from_str(res_contents["text"].as_str().unwrap())
+                .expect("parse handoffs resource");
+        assert_eq!(res_handoffs.open_count, 1);
+        assert!(res_handoffs.handoffs.iter().any(|h| h.id == "hof-3"));
+
+        let mcp_completed_text = mcp_responses[8].result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let mcp_completed: HandoffPacket =
+            serde_json::from_str(mcp_completed_text).expect("parse MCP complete_handoff");
+        assert_eq!(mcp_completed.state, HandoffState::Completed);
+        assert_eq!(mcp_completed.resolution.as_deref(), Some("Closed via MCP"));
+
+        // Verify Observer-authenticated MCP bridge is denied on mutating handoff tool!
+        let obs_bridge = SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&obs_tok.token))
+            .expect("connect observer MCP bridge");
+        let mut obs_mcp = McpServer::new(obs_bridge);
+        let obs_resp = obs_mcp
+            .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"poise_create_handoff","arguments":{"workspace":"agent:shared","summary":"denied"}}}"#)
+            .expect("observer MCP response");
+        assert_eq!(obs_resp.result.as_ref().unwrap()["isError"], true);
+
+        drop(isolated_client);
+        drop(shared_client);
+        drop(human_client);
     }
 }

@@ -7,18 +7,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use poise_ai::{
-    AgentAnnotation, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry, AiBackendError,
-    AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest, AuditJournal,
-    ClearCalloutsResult, CommandPaletteResult, ConfigImportResult, DesktopProfile, EventFilter,
-    EventTopic, FocusGuardStatus, HistoryStepResult, JsonRpcResponse, LayoutPreviewResult,
-    ModeToggleResult, OverlaySnapshot, OverlayState, PeekWorkspaceResult, PreviewCancelResult,
-    PreviewCommitResult, ProfileError, RgbaBuffer, RuleError, RuntimeDesktopInfo,
-    SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule, SessionIdentity,
-    SessionRpcOutcome, SetCalloutsResult, SetFocusGuardParams, SetSpotlightResult, SpatialCallout,
-    SpotlightConfig, TelemetryCollector, TimelineError, TimelineRecorder, TimelineRestoreResult,
-    TimelineScrubResult, TransactionResult, VirtualInputCommand, VirtualInputResult,
-    VisualChangeWaitResult, VisualDiff, WaitResult, WalkthroughDirection, WalkthroughGuide,
-    WalkthroughResult, WindowCaptureDiffResult, WindowCaptureResult, base64,
+    AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
+    AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
+    AuditJournal, ClearCalloutsResult, CommandPaletteResult, ConfigImportResult, DesktopProfile,
+    EventFilter, EventTopic, FocusGuardStatus, HandoffPacket, HistoryStepResult, JsonRpcResponse,
+    LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState, PeekWorkspaceResult,
+    PreviewCancelResult, PreviewCommitResult, ProfileError, RgbaBuffer, RuleError,
+    RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
+    SessionIdentity, SessionRpcOutcome, SetCalloutsResult, SetFocusGuardParams, SetSpotlightResult,
+    SpatialCallout, SpotlightConfig, TelemetryCollector, TimelineError, TimelineRecorder,
+    TimelineRestoreResult, TimelineScrubResult, TransactionResult, VirtualInputCommand,
+    VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult, WalkthroughDirection,
+    WalkthroughGuide, WalkthroughResult, WindowCaptureDiffResult, WindowCaptureResult, base64,
     build_overlay_snapshot, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance,
     diff_rgba_frames, dispatch_session_rpc_with_identity, dispatch_session_rpc_with_identity_line,
     format_dhash64,
@@ -1671,6 +1671,37 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             self.state
                 .push_ai_event(EventTopic::Approval, kind, payload);
         }
+    }
+
+    fn handoff_store(&self) -> &AgentHandoffStore {
+        &self.state.handoff_store
+    }
+
+    fn handoff_store_mut(&mut self) -> &mut AgentHandoffStore {
+        &mut self.state.handoff_store
+    }
+
+    fn emit_handoff_event(&mut self, kind: &str, packet: &HandoffPacket) {
+        let payload = json!({
+            "handoff_id": packet.id,
+            "from_agent": packet.from_agent,
+            "to_agent": packet.to_agent,
+            "claimed_by": packet.claimed_by,
+            "workspace": packet.workspace,
+            "windows": packet.windows,
+            "summary": packet.summary,
+            "state": packet.state.as_str(),
+            "resolution": packet.resolution,
+            "open_handoffs": self.state.handoff_store.open_count(),
+            "claimed_handoffs": self.state.handoff_store.claimed_count(),
+        });
+        self.state.push_workspace_ai_event(
+            EventTopic::Handoff,
+            kind,
+            packet.workspace.clone(),
+            packet.windows.first().copied(),
+            payload,
+        );
     }
 }
 
