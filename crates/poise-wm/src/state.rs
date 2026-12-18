@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_math::{Rect, Size};
 
 use crate::command::{
-    Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand, parse_workspace_num,
+    CursorWarp, Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand,
+    parse_workspace_num,
 };
 use crate::focus_guard::FocusGuard;
 use crate::glass::LayerEffects;
@@ -80,6 +81,8 @@ pub enum WmEvent {
         workspace: String,
     },
     ReloadRequested,
+    /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
+    CursorWarpRequested(CursorWarp),
     LayerEffectsUpdated {
         namespace: String,
     },
@@ -1789,6 +1792,7 @@ impl WmState {
             WmCommand::ToggleTimelineScrub => events.push(WmEvent::TimelineScrubToggled),
             WmCommand::ToggleCommandPalette => events.push(WmEvent::CommandPaletteToggled),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
+            WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
             WmCommand::SetBindingMode(mode) => {
                 if self.active_binding_mode != mode {
                     self.active_binding_mode = mode.clone();

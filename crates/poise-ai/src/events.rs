@@ -701,7 +701,8 @@ pub fn translate_wm_event(
         | WmEvent::ConfigureRequested { .. }
         | WmEvent::NopTriggered { .. }
         | WmEvent::SpawnRequested(_)
-        | WmEvent::ReloadRequested => None,
+        | WmEvent::ReloadRequested
+        | WmEvent::CursorWarpRequested(_) => None,
     }
 }
 

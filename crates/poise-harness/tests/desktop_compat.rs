@@ -633,3 +633,29 @@ fn find_focused(node: &serde_json::Value) -> Option<&serde_json::Value> {
     }
     None
 }
+
+#[test]
+fn sway_seat_cursor_move_and_set_move_the_pointer() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let pointer = || -> (f64, f64) {
+        let input: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_input")).expect("inspect json");
+        (
+            input["pointer"]["x"].as_f64().expect("x"),
+            input["pointer"]["y"].as_f64().expect("y"),
+        )
+    };
+
+    let reply = comp.run_command("seat - cursor set 100 200");
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert_eq!(pointer(), (100.0, 200.0));
+
+    let reply = comp.run_command("seat seat0 cursor move 15 -20");
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert_eq!(pointer(), (115.0, 180.0));
+
+    // Clamped to the output layout, like real motion.
+    let _ = comp.run_command("seat - cursor move 100000 0");
+    let (x, y) = pointer();
+    assert!(x < 1280.0 && y == 180.0, "({x}, {y})");
+}

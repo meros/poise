@@ -47,6 +47,60 @@ risking a black-screen lockup, and how to get logs back out when something break
 
 Check a config without starting anything: `poise --check-config [--config <path>]` (exit 0 = OK).
 
+## Recipe: test the DRM backend on virtual KMS (agents, no screen)
+
+`dev/run-vkms.sh` runs the real `poise --drm` path (udev, libseat, DRM/KMS atomic commits, GBM,
+EGL/GLES, page flips, vblank) against the kernel's virtual KMS driver. It needs no VT, no screen,
+no root, and never touches the real GPU or the running sway session. Run it before handing a
+bare-metal change to the owner.
+
+One-time setup (root), either:
+
+- persistent: import the flake's NixOS module and rebuild:
+  ```nix
+  imports = [ poise.nixosModules.vkms ];
+  services.poise-vkms = { enable = true; owner = "meros"; };
+  ```
+- until reboot: `sudo dev/vkms-setup.sh` (`--teardown` removes it).
+
+Both create one vkms card (`/dev/dri/cardN`, 2 connected virtual connectors, 2 CRTCs that both
+encoders can drive, cursor planes, a writeback connector on CRTC 0). A udev rule written *before*
+the card exists puts it on its own udev seat (`ID_SEAT=seat-vkms`, no `seat`/`master-of-seat`
+tags), so logind makes no seat of it and sway (seat0) ignores the hotplug; access is by group
+`video`, mode 0660. The setup tears the card down again if it ever lands on seat0.
+
+Run:
+
+```sh
+dev/run-vkms.sh              # build (debug), start, check, screenshot, stop; exit 0 = pass
+dev/run-vkms.sh --keep       # keep it running; prints WAYLAND_DISPLAY / SWAYSOCK for clients
+dev/run-vkms.sh -- --exec alacritty
+```
+
+What keeps it away from the owner's session: only the card on `seat-vkms` is passed, as
+`--seat seat-vkms --drm-device /dev/dri/cardN` (Poise opens no other DRM node);
+`LIBSEAT_BACKEND=noop` (no logind session, no VT, no DRM master taken from anyone); `--no-libinput`
+(the owner is in group `input`; libinput on seat0 would read the real keyboard); `--no-startup`,
+`POISE_SYSTEMD_SESSION=0`, a private `XDG_RUNTIME_DIR`, an empty config and `setsid` (no
+controlling terminal, so no VT handling).
+
+Checks (from `poisectl debug dump`), artifacts (log, dumps, PNGs) in the printed directory:
+
+- the only GPU is the vkms card;
+- one output per connected connector, each on its own CRTC (shakedown bug: two connectors in one
+  scan took the same CRTC, the second replaced the first and an output went missing);
+- every output presented a frame and its primary plane scans out a framebuffer;
+- on an idle desktop, pointer motion alone presents new frames (shakedown bug: motion marked the
+  output dirty but nothing rendered an idle output). Motion comes from the Sway command
+  `seat - cursor move <dx> <dy>` (also `cursor set <x> <y>`), which on `--drm` takes the same
+  path as libinput motion;
+- no flip timeouts, present errors or DRM errors; no panic in the log;
+- a screenshot of each output through screencopy (`grim -o <output>`).
+
+Not covered by vkms: real hardware quirks (Intel Xe modifiers and CCS, eDP panel timing, the
+actual GPU driver), VT switching, suspend, libinput devices. Rendering is llvmpipe (Mesa
+`kms_swrast`, vkms has no render node). Those stay in the owner's shakedown below.
+
 ## Adding Poise to the greeter (this host)
 
 This host logs in through **greetd + `swaypplet greet`** (`/etc/nixos/modules/nixos/desktop/wayland.nix`),

@@ -77,6 +77,15 @@ pub struct DrmConfig {
     /// another session: a sway config's startup lines typically re-point the systemd user
     /// environment and start `sway-session.target`, which would hijack the running session.
     pub run_startup: bool,
+    /// udev seat whose DRM devices Poise drives, instead of the libseat session's seat. A test
+    /// card on its own seat (`seat-vkms`, see `dev/vkms-setup.sh`) is invisible to seat0.
+    pub seat: Option<String>,
+    /// Only these DRM nodes (`/dev/dri/cardN`, symlinks resolved) are opened. Empty: every card
+    /// on the seat. A test run names its virtual card so the real GPU is never touched.
+    pub devices: Vec<PathBuf>,
+    /// Read input devices with libinput. Off for a test run beside a real session: libinput on
+    /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
+    pub libinput: bool,
 }
 
 impl Default for DrmConfig {
@@ -93,6 +102,9 @@ impl Default for DrmConfig {
             config_path: None,
             exec_on_start: None,
             run_startup: true,
+            seat: None,
+            devices: Vec::new(),
+            libinput: true,
         }
     }
 }
@@ -134,23 +146,34 @@ struct DrmBackendState {
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<libinput_rs::Device>,
     applied_input_generation: u64,
+    /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
+    device_allowlist: Vec<PathBuf>,
 }
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
 pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let (session, session_notifier) = LibSeatSession::new()
         .map_err(|e| format!("failed to open libseat session (is seatd/logind running?): {e}"))?;
-    let seat_name = session.seat();
-    info!(seat = %seat_name, "opened libseat session");
+    let session_seat = session.seat();
+    let seat_name = cfg.seat.clone().unwrap_or_else(|| session_seat.clone());
+    info!(seat = %session_seat, udev_seat = %seat_name, "opened libseat session");
+    let device_allowlist = canonical_device_list(&cfg.devices)?;
 
     let udev_backend = UdevBackend::new(&seat_name)
         .map_err(|e| format!("failed to initialize udev DRM monitor: {e}"))?;
 
-    let mut libinput =
-        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
-    libinput
-        .udev_assign_seat(&seat_name)
-        .map_err(|()| format!("failed to assign libinput seat '{seat_name}'"))?;
+    let interface: LibinputSessionInterface<LibSeatSession> = session.clone().into();
+    let libinput = if cfg.libinput {
+        let mut libinput = Libinput::new_with_udev(interface);
+        libinput
+            .udev_assign_seat(&seat_name)
+            .map_err(|()| format!("failed to assign libinput seat '{seat_name}'"))?;
+        libinput
+    } else {
+        // A path context with no devices: the event source exists but never fires.
+        info!("libinput disabled (--no-libinput): no input devices are opened");
+        Libinput::new_from_path(interface)
+    };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
     let mut display: Display<PoiseState> = Display::new()?;
@@ -182,6 +205,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.config.appearance.animate_layout,
     );
     poise.ai_socket_path = ai_socket_path.clone();
+    // `seat - cursor move|set` goes through the same redraw path as libinput motion.
+    poise.defer_pointer_warps = true;
 
     let mut event_loop: EventLoop<'static, DrmBackendState> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
@@ -211,6 +236,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
         applied_input_generation: 0,
+        device_allowlist,
     };
 
     // 1. Register Wayland client listener.
@@ -278,6 +304,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if backend.gpus.is_empty() {
+        if !backend.device_allowlist.is_empty() {
+            return Err(format!(
+                "none of the DRM devices {:?} could be opened on udev seat '{seat_name}'",
+                backend.device_allowlist
+            )
+            .into());
+        }
         warn!("no DRM/KMS GPU devices opened on seat '{seat_name}'; waiting for udev hotplug");
     }
 
@@ -352,6 +385,26 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
+fn canonical_device_list(devices: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    devices
+        .iter()
+        .map(|p| {
+            p.canonicalize()
+                .map_err(|e| format!("--drm-device {}: {e}", p.display()))
+        })
+        .collect()
+}
+
+/// Whether `path` may be opened: always with an empty allowlist, else only a listed node.
+fn device_allowed(allowlist: &[PathBuf], path: &Path) -> bool {
+    if allowlist.is_empty() {
+        return true;
+    }
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    allowlist.contains(&resolved)
+}
+
 /// JSON snapshot of every GPU, output presenter and KMS plane for `poisectl debug dump`.
 fn drm_debug_snapshot(
     gpus: &HashMap<libc::dev_t, GpuDevice>,
@@ -406,6 +459,10 @@ fn drm_debug_snapshot(
 
 impl DrmBackendState {
     fn add_gpu_device(&mut self, dev_id: libc::dev_t, path: &Path, is_primary: bool) {
+        if !device_allowed(&self.device_allowlist, path) {
+            info!(path = %path.display(), "skipping DRM device not in --drm-device list");
+            return;
+        }
         let node = match DrmNode::from_path(path) {
             Ok(n) => n,
             Err(err) => {
@@ -1097,6 +1154,17 @@ impl DrmBackendState {
                 devices = self.input_devices.len(),
                 "libinput devices re-configured"
             );
+        }
+
+        // Scripted pointer motion (`seat - cursor move|set`), handled exactly like libinput motion:
+        // outputs are marked dirty directly, without scene damage or `cursor_dirty`.
+        for target in std::mem::take(&mut self.poise.pending_pointer_warps) {
+            let before = self.poise.pointer_pos;
+            let now = self.poise.now_ms() as u32;
+            self.poise.forward_pointer_motion_unconstrained(target, now);
+            if self.poise.pointer_pos != before {
+                self.mark_all_outputs_dirty();
+            }
         }
 
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);

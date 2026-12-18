@@ -145,6 +145,9 @@ EOF
         }
       );
 
+      # A vkms card on its own seat for dev/run-vkms.sh (see docs/DOGFOODING.md).
+      nixosModules.vkms = ./nix/vkms.nix;
+
       checks = forAllSystems (
         system:
         let
@@ -163,6 +166,24 @@ EOF
         in
         {
           build = self.packages.${system}.poise;
+
+          # The vkms NixOS module evaluates, and its setup script passes shellcheck.
+          vkms-module =
+            (nixpkgs.lib.nixosSystem {
+              inherit system;
+              modules = [
+                self.nixosModules.vkms
+                {
+                  services.poise-vkms = {
+                    enable = true;
+                    owner = "nobody";
+                  };
+                  boot.loader.grub.enable = false;
+                  fileSystems."/".device = "none";
+                  system.stateVersion = "25.11";
+                }
+              ];
+            }).config.systemd.units."poise-vkms.service".unit;
 
           fmt = craneLib.cargoFmt {
             inherit src;

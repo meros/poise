@@ -30,6 +30,13 @@ pub enum OutputPowerAction {
     Toggle,
 }
 
+/// Pointer warp from `seat <name> cursor move|set` (logical layout coordinates).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum CursorWarp {
+    Relative { dx: f32, dy: f32 },
+    Absolute { x: f32, y: f32 },
+}
+
 /// Optional Sway command target criteria prefix (`[con_id=100002]`, `[app_id="foot"]`, `[title="..."]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowCriteria {
@@ -95,6 +102,9 @@ pub enum WmCommand {
         path: String,
         mode: String,
     },
+    /// `seat <name> cursor move <dx> <dy>` / `seat <name> cursor set <x> <y>` (Sway): move the
+    /// pointer like real input, for scripted tests.
+    SeatCursor(CursorWarp),
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
@@ -473,8 +483,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "client.urgent"
         | "client.placeholder"
         | "client.background"
-        | "input"
-        | "seat" => Ok(WmCommand::Nop(None)),
+        | "input" => Ok(WmCommand::Nop(None)),
+        "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }
 }
@@ -568,6 +578,22 @@ fn parse_gaps_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseComma
     }
 }
 
+/// `seat <name> cursor move|set <x> <y>`; other seat subcommands (config-time) are no-ops.
+fn parse_seat_cursor(rest: &[&str]) -> Option<CursorWarp> {
+    let [_seat, "cursor", verb, x, y] = rest else {
+        return None;
+    };
+    let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    match *verb {
+        "move" => Some(CursorWarp::Relative { dx: x, dy: y }),
+        "set" => Some(CursorWarp::Absolute { x, y }),
+        _ => None,
+    }
+}
+
 fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
     match rest {
         [target, "power", "on"] | [target, "dpms", "on"] => Ok(WmCommand::OutputPower {
@@ -594,6 +620,26 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_seat_cursor_commands() {
+        assert_eq!(
+            parse_sway_commands("seat seat0 cursor move 10 -5; seat - cursor set 100 200.5")
+                .expect("valid commands"),
+            vec![
+                WmCommand::SeatCursor(CursorWarp::Relative { dx: 10.0, dy: -5.0 }),
+                WmCommand::SeatCursor(CursorWarp::Absolute { x: 100.0, y: 200.5 }),
+            ]
+        );
+        assert_eq!(
+            parse_sway_commands("seat seat0 xcursor_theme Adwaita 24").expect("valid"),
+            vec![WmCommand::Nop(None)]
+        );
+        assert_eq!(
+            parse_sway_commands("seat seat0 cursor move nan 1").expect("valid"),
+            vec![WmCommand::Nop(None)]
+        );
+    }
 
     #[test]
     fn parses_sway_commands() {

@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Run `poise --drm` on the virtual KMS card (vkms) and check the real DRM/KMS backend: no screen,
+# no VT, no root, never the real GPU. Agents run this before handing a bare-metal run to the owner.
+#
+#   dev/run-vkms.sh            start, run the checks, save screenshots, stop (exit 0 = pass)
+#   dev/run-vkms.sh --keep     start and keep running (Ctrl+C / SIGTERM stops it); prints the
+#                              WAYLAND_DISPLAY / SWAYSOCK to point clients and poisectl at
+#   dev/run-vkms.sh -- ARGS    extra poise arguments after --
+#
+# Needs the vkms card from dev/vkms-setup.sh (as root once, or the NixOS module nix/vkms.nix).
+#
+# Safety, all enforced here and in poise:
+#   - only a card whose udev ID_SEAT is $VKMS_SEAT (seat-vkms, never seat0) is used, and poise
+#     gets it as its only --drm-device on --seat $VKMS_SEAT: card0 is never opened;
+#   - LIBSEAT_BACKEND=noop: no logind/seatd session, no VT, no DRM master taken from anyone;
+#   - --no-libinput: the owner's keyboard and mouse are never read (the user is in group input);
+#   - --no-startup, POISE_SYSTEMD_SESSION=0, a private XDG_RUNTIME_DIR and a minimal config: the
+#     running sway session, its systemd environment and its sockets are left alone.
+#
+# Environment:
+#   POISE_BIN=<path>     use this binary (and poisectl next to it) instead of building
+#   POISE_PROFILE=debug  cargo profile to build (default debug; release is slower to build)
+#   VKMS_SEAT=seat-vkms  udev seat of the vkms card
+#   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
+#   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SEAT="${VKMS_SEAT:-seat-vkms}"
+PROFILE="${POISE_PROFILE:-debug}"
+LIMIT="${VKMS_TIMEOUT:-600}"
+KEEP=0
+EXTRA=()
+while (($#)); do
+    case "$1" in
+        --keep) KEEP=1 ;;
+        --) shift; EXTRA=("$@"); break ;;
+        *) echo "run-vkms: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+say() { echo "run-vkms: $*"; }
+die() { echo "run-vkms: FAIL: $*" >&2; exit 1; }
+
+# 1. The card: a faux/vkms DRM node on our seat. Never anything on seat0.
+CARD=""
+for c in /sys/class/drm/card*; do
+    [[ "$(basename "$c")" =~ ^card[0-9]+$ ]] || continue
+    realpath "$c/device" | grep -qE '/faux/|vkms' || continue
+    node="/dev/dri/$(basename "$c")"
+    seat="$(udevadm info --query=property --property=ID_SEAT --value "$node" 2>/dev/null || true)"
+    if [[ "$seat" == "$SEAT" ]]; then
+        CARD="$node"
+        break
+    fi
+    say "skipping $node: ID_SEAT='${seat}', not $SEAT"
+done
+if [[ -z "$CARD" ]]; then
+    echo "run-vkms: no vkms card on udev seat $SEAT." >&2
+    echo "run-vkms: create it once as root: $ROOT/dev/vkms-setup.sh (or import nixosModules.vkms)." >&2
+    exit 3
+fi
+[[ -r "$CARD" && -w "$CARD" ]] || die "$CARD is not read/writable by $(id -un) (group $(stat -c %G "$CARD"))"
+CONNECTED=0
+for st in /sys/class/drm/"$(basename "$CARD")"-*/status; do
+    [[ "$st" == *Writeback* ]] && continue
+    [[ "$(cat "$st")" == connected ]] && CONNECTED=$((CONNECTED + 1))
+done
+say "card $CARD ($CONNECTED connected connectors)"
+
+# 2. Binaries.
+if [[ -n "${POISE_BIN:-}" ]]; then
+    BIN="$POISE_BIN"
+    CTL="${POISECTL_BIN:-$(dirname "$BIN")/poisectl}"
+else
+    say "building poise + poisectl ($PROFILE)..."
+    if [[ "$PROFILE" == release ]]; then
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl)
+    else
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl)
+    fi
+    BIN="$ROOT/target/$PROFILE/poise"
+    CTL="$ROOT/target/$PROFILE/poisectl"
+fi
+
+# 3. A private world: runtime dir, config, state, output dir.
+OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
+mkdir -p "$OUT"
+RUNTIME="$(mktemp -d -t poise-vkms-run.XXXXXX)"
+chmod 700 "$RUNTIME"
+CONFIG="$OUT/config.toml"
+[[ -e "$CONFIG" ]] || : >"$CONFIG"
+IPC_SOCK="$RUNTIME/sway-ipc.sock"
+AI_SOCK="$RUNTIME/poise-ai.sock"
+LOG="$OUT/poise.log"
+
+export XDG_RUNTIME_DIR="$RUNTIME"
+export XDG_STATE_HOME="$OUT/state"
+export XDG_SESSION_TYPE=wayland
+export LIBSEAT_BACKEND=noop
+export POISE_SYSTEMD_SESSION=0
+export POISE_LOG_JOURNAL=0
+export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK I3SOCK POISE_AI_SOCK
+
+# GL: the system Mesa like run-tty.sh. vkms has no render node: Mesa's GBM falls back to
+# kms_swrast (llvmpipe) on the card node.
+if [[ -d /run/opengl-driver/lib ]]; then
+    GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
+    if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
+        export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    else
+        export LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    vendor=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
+    [[ -e "$vendor" ]] && export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
+    [[ -d /run/opengl-driver/lib/gbm ]] && export GBM_BACKENDS_PATH=/run/opengl-driver/lib/gbm
+    [[ -d /run/opengl-driver/lib/dri ]] && export LIBGL_DRIVERS_PATH=/run/opengl-driver/lib/dri
+fi
+
+POISE_PID=""
+cleanup() {
+    if [[ -n "$POISE_PID" ]] && kill -0 "$POISE_PID" 2>/dev/null; then
+        kill -TERM "$POISE_PID" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$POISE_PID" 2>/dev/null || break; sleep 0.5; done
+        kill -KILL "$POISE_PID" 2>/dev/null || true
+    fi
+    rm -rf "$RUNTIME"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+say "starting poise on $CARD (log: $LOG)"
+# setsid: no controlling terminal, so poise never treats a VT as its own.
+setsid timeout --kill-after=10 "$LIMIT" "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" \
+    --no-libinput --no-startup --config "$CONFIG" \
+    --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" "${EXTRA[@]}" \
+    >"$LOG" 2>&1 </dev/null &
+POISE_PID=$!
+
+for _ in $(seq 1 120); do
+    kill -0 "$POISE_PID" 2>/dev/null || { tail -n 40 "$LOG" >&2; die "poise exited during startup"; }
+    [[ -S "$IPC_SOCK" ]] && timeout 3 "$CTL" -s "$IPC_SOCK" ping >/dev/null 2>&1 && break
+    sleep 0.5
+done
+[[ -S "$IPC_SOCK" ]] || die "IPC socket never appeared"
+WAYLAND_NAME="$(grep -o 'POISE_READY WAYLAND_DISPLAY=[^ ]*' "$LOG" | head -n1 | cut -d= -f2)"
+
+dump() { timeout 5 "$CTL" -s "$IPC_SOCK" debug dump; }
+ipc() { timeout 5 "$CTL" -s "$IPC_SOCK" "$@" >/dev/null; }
+
+if ((KEEP)); then
+    say "running. WAYLAND_DISPLAY=$WAYLAND_NAME XDG_RUNTIME_DIR=$RUNTIME"
+    say "          SWAYSOCK=$IPC_SOCK POISE_AI_SOCK=$AI_SOCK"
+    say "          $CTL -s $IPC_SOCK debug dump | seat - cursor move 10 10"
+    wait "$POISE_PID" || true
+    exit 0
+fi
+
+# 4. Checks. Wait for the first frames (llvmpipe is slow on the first shader compile).
+FAILS=0
+check() { # check <description> <jq expression on the dump that must be true>
+    if jq -e "$2" "$OUT/dump.json" >/dev/null; then
+        say "ok   $1"
+    else
+        say "FAIL $1"
+        FAILS=$((FAILS + 1))
+    fi
+}
+outputs='[.backend.gpus[].outputs[]]'
+for _ in $(seq 1 60); do
+    dump >"$OUT/dump.json" || true
+    jq -e "$outputs | length > 0 and all(.stats.frames_presented > 0)" "$OUT/dump.json" >/dev/null 2>&1 && break
+    sleep 0.5
+done
+cp "$OUT/dump.json" "$OUT/dump-start.json"
+
+check "exactly one GPU, the vkms card" "(.backend.gpus | length) == 1 and .backend.gpus[0].node == \"$CARD\""
+# Outputs are keyed by CRTC, so two connectors on one CRTC show up here as a missing output.
+check "one output per connected connector ($CONNECTED; bare-metal bug: eDP-1 + DP-3 shared a CRTC)" "$outputs | length == $CONNECTED"
+check "every output on its own CRTC" \
+    "$outputs | (map(.crtc) | unique | length) == length"
+check "every output presented a frame" "$outputs | all(.stats.frames_presented > 0)"
+check "every output's primary plane scans out a framebuffer" \
+    ".backend.gpus[0].planes as \$planes | $outputs | all(.crtc as \$c
+     | any(\$planes[]; .type == \"primary\" and .bound_crtc == \$c and .fb != null))"
+
+# Idle: no client, no animation. Then pointer motion alone must produce new frames (bare-metal
+# bug: motion marked the output dirty but nothing rendered an idle output; the screen froze).
+sleep 1.5
+dump >"$OUT/dump-idle.json"
+for i in $(seq 1 10); do
+    ipc seat - cursor move 7 5
+    sleep 0.05
+done
+sleep 0.5
+dump >"$OUT/dump.json"
+cp "$OUT/dump.json" "$OUT/dump-after-motion.json"
+idle_frames="$(jq "[.backend.gpus[].outputs[].stats.frames_presented] | add" "$OUT/dump-idle.json")"
+check "pointer motion on an idle desktop presents new frames (idle: $idle_frames)" \
+    "[.backend.gpus[].outputs[].stats.frames_presented] | add > $idle_frames"
+check "no flip timeouts" "$outputs | all(.stats.flip_timeouts == 0)"
+check "no present errors" "$outputs | all(.stats.present_errors == 0)"
+check "no DRM errors, session active" ".backend.state.drm_errors == 0 and .backend.state.session_active == true"
+
+# 5. Screenshots through the compositor's capture path (wlr-screencopy / ext-image-copy-capture).
+if [[ -n "$WAYLAND_NAME" ]]; then
+    GRIM="$(command -v grim || true)"
+    if [[ -z "$GRIM" ]]; then
+        GRIM="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#grim 2>/dev/null || true)"
+        [[ -n "$GRIM" ]] && GRIM="$GRIM/bin/grim"
+    fi
+    if [[ -x "$GRIM" ]]; then
+        for name in $(jq -r "$outputs[].name" "$OUT/dump.json"); do
+            if WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -o "$name" "$OUT/screen-$name.png" 2>>"$OUT/grim.log"; then
+                say "ok   screenshot $OUT/screen-$name.png"
+            else
+                say "FAIL screenshot of $name (see $OUT/grim.log)"
+                FAILS=$((FAILS + 1))
+            fi
+        done
+    else
+        say "skip screenshots: grim not available"
+    fi
+fi
+
+kill -0 "$POISE_PID" 2>/dev/null || { FAILS=$((FAILS + 1)); say "FAIL poise died during the checks"; }
+grep -qE 'panicked|SIGSEGV' "$LOG" && { FAILS=$((FAILS + 1)); say "FAIL panic/crash in $LOG"; }
+
+say "artifacts in $OUT"
+if ((FAILS)); then
+    tail -n 30 "$LOG" >&2
+    die "$FAILS check(s) failed"
+fi
+say "PASS"

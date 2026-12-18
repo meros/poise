@@ -315,6 +315,10 @@ pub struct PoiseState {
     pub session_lock: SessionLockStatus,
     pub pending_vt_switch: Option<i32>,
     pub pending_output_power: Vec<(OutputId, bool)>,
+    /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
+    /// the backend applies them like libinput motion; otherwise they apply at once.
+    pub pending_pointer_warps: Vec<Point>,
+    pub defer_pointer_warps: bool,
     pub wallpaper_path: Option<PathBuf>,
 
     // Poise 4-plane state
@@ -557,6 +561,8 @@ impl PoiseState {
             session_lock: SessionLockStatus::Unlocked,
             pending_vt_switch: None,
             pending_output_power: Vec::new(),
+            pending_pointer_warps: Vec::new(),
+            defer_pointer_warps: false,
             wallpaper_path,
             config,
             config_raw,
@@ -1519,6 +1525,23 @@ impl PoiseState {
                 }
                 WmEvent::OutputPowerChanged { output, power } => {
                     self.pending_output_power.push((*output, *power));
+                }
+                WmEvent::CursorWarpRequested(warp) => {
+                    let target = match *warp {
+                        poise_wm::CursorWarp::Relative { dx, dy } => {
+                            let base = self.pending_pointer_warps.last().copied();
+                            let base = base.unwrap_or(self.pointer_pos);
+                            Point::new(base.x + dx, base.y + dy)
+                        }
+                        poise_wm::CursorWarp::Absolute { x, y } => Point::new(x, y),
+                    };
+                    if self.defer_pointer_warps {
+                        self.pending_pointer_warps.push(target);
+                    } else {
+                        let now = self.now_ms() as u32;
+                        self.forward_pointer_motion_unconstrained(target, now);
+                        self.cursor_dirty = true;
+                    }
                 }
                 WmEvent::BackgroundChanged { path, .. } => {
                     self.wallpaper_path = Some(PathBuf::from(path));

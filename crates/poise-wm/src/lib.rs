@@ -17,8 +17,8 @@ pub mod transaction;
 pub mod tree;
 
 pub use command::{
-    Direction, OutputPowerAction, ParseCommandError, SplitOrientation, WindowCriteria, WmCommand,
-    parse_sway_commands, parse_workspace_num,
+    CursorWarp, Direction, OutputPowerAction, ParseCommandError, SplitOrientation, WindowCriteria,
+    WmCommand, parse_sway_commands, parse_workspace_num,
 };
 pub use focus_guard::{
     DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,

@@ -80,6 +80,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut exec_on_start: Option<String> = None;
     let mut run_config_exec = false;
     let mut no_startup = false;
+    let mut seat: Option<String> = None;
+    let mut drm_devices: Vec<PathBuf> = Vec::new();
+    let mut libinput = true;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -89,6 +92,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--headless" => mode = BackendMode::Headless,
             "--run-startup" => run_config_exec = true,
             "--no-startup" => no_startup = true,
+            "--no-libinput" => libinput = false,
+            "--seat" => seat = args.next(),
+            "--drm-device" => drm_devices.extend(args.next().map(PathBuf::from)),
             "--width" => {
                 if let Some(v) = args.next() {
                     width = v.parse()?;
@@ -115,6 +121,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --headless                    Run headlessly (isolated Wayland + SWAYSOCK)\n  \
                        --run-startup                 Also execute config exec/exec_always in nested/offscreen mode\n  \
                        --no-startup                  Skip config exec/exec_always on --drm (test runs beside another session)\n  \
+                       --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
+                       --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
+                       --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
                        --width <px>                  Output width (default: 1280)\n  \
                        --height <px>                 Output height (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
@@ -173,6 +182,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 config_path: loaded_config_path,
                 exec_on_start,
                 run_startup: !no_startup,
+                seat,
+                devices: drm_devices,
+                libinput,
             };
             run_drm(cfg)
         }
