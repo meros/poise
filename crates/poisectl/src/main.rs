@@ -13,6 +13,8 @@ fn print_help() {
         "poisectl — Sway-compatible IPC, AI control plane, and MCP client for Poise\n\n\
          USAGE:\n  \
            poisectl [-s SOCKET] [-t TYPE] [-r] [PAYLOAD...]\n  \
+           poisectl [-s SOCKET] debug dump    Tree, outputs, DRM planes and frame stats\n  \
+           poisectl [-s SOCKET] ping          Exit 0 when the compositor answers IPC\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai snapshot\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai capture <window_id> <out.png> [--max-width <px>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai undo\n  \
@@ -1424,7 +1426,16 @@ fn main() {
         std::process::exit(1);
     });
 
-    let payload = payload_parts.join(" ");
+    let words: Vec<&str> = payload_parts.iter().map(String::as_str).collect();
+    let (msg_type, payload, ping) = match (msg_type, words.as_slice()) {
+        (MessageType::RunCommand, ["debug", "dump"]) => (
+            MessageType::RunCommand,
+            "poise_debug_dump".to_string(),
+            false,
+        ),
+        (MessageType::RunCommand, ["ping"]) => (MessageType::GetVersion, String::new(), true),
+        (ty, _) => (ty, payload_parts.join(" "), false),
+    };
     let reply = client
         .send(msg_type, payload.as_bytes())
         .unwrap_or_else(|e| {
@@ -1432,6 +1443,10 @@ fn main() {
             std::process::exit(1);
         });
 
+    if ping {
+        println!("pong");
+        return;
+    }
     let text = reply.payload_str().unwrap_or("");
     if raw {
         println!("{text}");

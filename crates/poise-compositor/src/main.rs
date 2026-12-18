@@ -1,10 +1,14 @@
+mod check_config;
+mod logging;
+
 use std::path::PathBuf;
 
+use poise_backend::safety;
 use poise_backend::{
     DrmConfig, HeadlessConfig, NestedConfig, run_drm, run_headless, run_nested, run_offscreen_gles,
 };
 use poise_config::PoiseConfig;
-use tracing_subscriber::EnvFilter;
+use tracing::{error, info};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackendMode {
@@ -15,15 +19,57 @@ enum BackendMode {
     Headless,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,smithay=warn")),
-        )
-        .init();
+fn main() {
+    let state_dir = safety::state_dir();
+    // `--check-config` and `--version` must not touch logging sinks or the VT.
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.iter().any(|a| a == "--check-config") {
+        let explicit = raw_args
+            .iter()
+            .position(|a| a == "--config")
+            .and_then(|i| raw_args.get(i + 1))
+            .map(PathBuf::from);
+        std::process::exit(check_config::run(explicit.as_deref()));
+    }
+    if raw_args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("poise {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
 
-    let mut args = std::env::args().skip(1);
+    let sinks = logging::init(&state_dir);
+    safety::install_signal_handlers();
+    let on_vt = safety::remember_controlling_vt();
+    safety::install_panic_hook(state_dir.clone());
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        filter = %sinks.filter,
+        log_dir = ?sinks.file_dir,
+        journald = sinks.journald,
+        on_vt,
+        "poise starting"
+    );
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(raw_args)));
+    match result {
+        Ok(Ok(())) => info!("poise exited cleanly"),
+        Ok(Err(err)) => {
+            error!("poise exited with error: {err}");
+            safety::restore_vt();
+            eprintln!("poise: {err}");
+            std::process::exit(1);
+        }
+        Err(_) => {
+            // The panic hook already logged, wrote the crash report and restored the VT;
+            // unwinding dropped the DRM devices and the libseat session.
+            safety::restore_vt();
+            std::process::exit(101);
+        }
+    }
+}
+
+fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = raw_args.into_iter();
     let mut mode = BackendMode::Auto;
     let mut width: u32 = 1280;
     let mut height: u32 = 720;
@@ -72,7 +118,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                        --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
-                       --exec <cmd>                  Command to run once compositor is ready"
+                       --exec <cmd>                  Command to run once compositor is ready\n  \
+                       --check-config                Parse and check the config, then exit\n  \
+                       --version                     Print the version\n\n\
+                     ENVIRONMENT:\n  \
+                       POISE_LOG                     Log filter (tracing env-filter syntax, default info,smithay=warn)\n  \
+                       POISE_LOG_FILE=0              Disable the rotating log in $XDG_STATE_HOME/poise/\n  \
+                       POISE_LOG_JOURNAL=0           Disable logging to the systemd journal\n\n\
+                     EMERGENCY EXIT (DRM backend): Ctrl+Alt+Shift+Escape"
                 );
                 return Ok(());
             }

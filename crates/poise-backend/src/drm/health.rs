@@ -1,0 +1,251 @@
+//! Pure per-output frame health accounting and the hard-wired emergency exit chord.
+//!
+//! Kept free of DRM/Smithay types so it is unit-testable without hardware.
+
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+/// A page flip that has not produced a VBlank after this long is treated as lost (GPU hang,
+/// reset, suspend/resume race). The presenter is reset so the output keeps rendering.
+pub const FLIP_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Frame-time and VBlank counters for one KMS output, exposed through `poisectl debug dump`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct OutputStats {
+    /// Frames handed to KMS (atomic commit / page flip succeeded).
+    pub frames_presented: u64,
+    pub direct_scanout_frames: u64,
+    pub composited_frames: u64,
+    /// Page-flip completion events received.
+    pub vblanks: u64,
+    /// Flips that completed later than 1.5 refresh periods after submission.
+    pub missed_vblanks: u64,
+    /// Flips that never completed within [`FLIP_TIMEOUT`] and were force-reset.
+    pub flip_timeouts: u64,
+    /// `render_and_present` errors (failed commits, failed renders).
+    pub present_errors: u64,
+    /// CPU time spent in the last `render_and_present`, in milliseconds.
+    pub last_frame_ms: f32,
+    /// Exponential moving average of the frame CPU time.
+    pub avg_frame_ms: f32,
+    pub max_frame_ms: f32,
+    /// Last submit-to-VBlank latency, in milliseconds.
+    pub last_flip_latency_ms: f32,
+    #[serde(skip)]
+    flip_submitted_at: Option<Instant>,
+}
+
+impl OutputStats {
+    /// Record CPU time spent producing one frame.
+    pub fn record_frame_time(&mut self, elapsed: Duration) {
+        let ms = elapsed.as_secs_f32() * 1000.0;
+        self.last_frame_ms = ms;
+        self.max_frame_ms = self.max_frame_ms.max(ms);
+        self.avg_frame_ms = if self.avg_frame_ms == 0.0 {
+            ms
+        } else {
+            self.avg_frame_ms * 0.9 + ms * 0.1
+        };
+    }
+
+    /// A frame was queued on KMS at `now`.
+    pub fn record_submit(&mut self, now: Instant, direct_scanout: bool) {
+        self.frames_presented += 1;
+        if direct_scanout {
+            self.direct_scanout_frames += 1;
+        } else {
+            self.composited_frames += 1;
+        }
+        self.flip_submitted_at = Some(now);
+    }
+
+    /// The flip completed at `now`. `refresh_mhz` is the mode's refresh rate.
+    /// Returns `true` when the flip missed its VBlank.
+    pub fn record_vblank(&mut self, now: Instant, refresh_mhz: u32) -> bool {
+        self.vblanks += 1;
+        let Some(submitted) = self.flip_submitted_at.take() else {
+            return false;
+        };
+        let latency = now.saturating_duration_since(submitted);
+        self.last_flip_latency_ms = latency.as_secs_f32() * 1000.0;
+        let missed = latency > refresh_period(refresh_mhz).mul_f32(1.5);
+        if missed {
+            self.missed_vblanks += 1;
+        }
+        missed
+    }
+
+    /// `true` when a submitted flip has been outstanding longer than [`FLIP_TIMEOUT`].
+    #[must_use]
+    pub fn flip_timed_out(&self, now: Instant) -> bool {
+        self.flip_submitted_at
+            .is_some_and(|t| now.saturating_duration_since(t) > FLIP_TIMEOUT)
+    }
+
+    /// Forget the outstanding flip (after a timeout reset or a VT switch).
+    pub fn clear_pending_flip(&mut self, timed_out: bool) {
+        if timed_out {
+            self.flip_timeouts += 1;
+        }
+        self.flip_submitted_at = None;
+    }
+
+    /// Count a present error; returns `true` when it should be logged (first, then every 120th)
+    /// so a broken output cannot flood the journal at the refresh rate.
+    pub fn record_present_error(&mut self) -> bool {
+        self.present_errors += 1;
+        self.present_errors == 1 || self.present_errors % 120 == 0
+    }
+}
+
+/// Refresh period for a refresh rate in mHz (defaults to 60 Hz when unknown).
+#[must_use]
+pub fn refresh_period(refresh_mhz: u32) -> Duration {
+    let mhz = if refresh_mhz == 0 {
+        60_000
+    } else {
+        refresh_mhz
+    };
+    Duration::from_nanos(1_000_000_000_000 / u64::from(mhz))
+}
+
+// evdev key codes (linux/input-event-codes.h).
+const KEY_ESC: u32 = 1;
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTSHIFT: u32 = 42;
+const KEY_RIGHTSHIFT: u32 = 54;
+const KEY_LEFTALT: u32 = 56;
+const KEY_RIGHTCTRL: u32 = 97;
+const KEY_RIGHTALT: u32 = 100;
+
+/// Tracks raw modifier state to detect the hard-wired emergency exit chord
+/// **Ctrl+Alt+Shift+Escape**, independent of the keymap, config, client grabs or a wedged
+/// window manager.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmergencyChord {
+    ctrl: u8,
+    alt: u8,
+    shift: u8,
+}
+
+impl EmergencyChord {
+    /// Feed one evdev key event. Returns `true` when Escape is pressed with Ctrl+Alt+Shift held.
+    pub fn feed(&mut self, evdev_code: u32, pressed: bool) -> bool {
+        let slot = match evdev_code {
+            KEY_LEFTCTRL | KEY_RIGHTCTRL => Some(&mut self.ctrl),
+            KEY_LEFTALT | KEY_RIGHTALT => Some(&mut self.alt),
+            KEY_LEFTSHIFT | KEY_RIGHTSHIFT => Some(&mut self.shift),
+            _ => None,
+        };
+        if let Some(count) = slot {
+            *count = if pressed {
+                count.saturating_add(1).min(2)
+            } else {
+                count.saturating_sub(1)
+            };
+            return false;
+        }
+        pressed && evdev_code == KEY_ESC && self.ctrl > 0 && self.alt > 0 && self.shift > 0
+    }
+
+    /// Forget held modifiers (keys released while the session was paused never arrive).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_period_values() {
+        assert_eq!(refresh_period(60_000).as_micros(), 16_666);
+        assert_eq!(refresh_period(120_000).as_micros(), 8_333);
+        assert_eq!(refresh_period(0), refresh_period(60_000));
+    }
+
+    #[test]
+    fn vblank_on_time_is_not_missed() {
+        let mut s = OutputStats::default();
+        let t0 = Instant::now();
+        s.record_submit(t0, false);
+        assert!(!s.record_vblank(t0 + Duration::from_millis(16), 60_000));
+        assert_eq!(s.missed_vblanks, 0);
+        assert_eq!(s.vblanks, 1);
+        assert_eq!(s.composited_frames, 1);
+    }
+
+    #[test]
+    fn late_vblank_counts_as_missed() {
+        let mut s = OutputStats::default();
+        let t0 = Instant::now();
+        s.record_submit(t0, true);
+        assert!(s.record_vblank(t0 + Duration::from_millis(30), 60_000));
+        assert_eq!(s.missed_vblanks, 1);
+        assert_eq!(s.direct_scanout_frames, 1);
+    }
+
+    #[test]
+    fn vblank_without_submit_is_counted_but_not_missed() {
+        let mut s = OutputStats::default();
+        assert!(!s.record_vblank(Instant::now(), 60_000));
+        assert_eq!(s.vblanks, 1);
+    }
+
+    #[test]
+    fn flip_timeout_detection_and_reset() {
+        let mut s = OutputStats::default();
+        let t0 = Instant::now();
+        assert!(!s.flip_timed_out(t0));
+        s.record_submit(t0, false);
+        assert!(!s.flip_timed_out(t0 + Duration::from_millis(100)));
+        assert!(s.flip_timed_out(t0 + Duration::from_millis(600)));
+        s.clear_pending_flip(true);
+        assert_eq!(s.flip_timeouts, 1);
+        assert!(!s.flip_timed_out(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn frame_time_ema_and_max() {
+        let mut s = OutputStats::default();
+        s.record_frame_time(Duration::from_millis(4));
+        s.record_frame_time(Duration::from_millis(14));
+        assert!((s.last_frame_ms - 14.0).abs() < 0.01);
+        assert!((s.max_frame_ms - 14.0).abs() < 0.01);
+        assert!((s.avg_frame_ms - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn present_errors_are_rate_limited() {
+        let mut s = OutputStats::default();
+        let logged: Vec<bool> = (0..240).map(|_| s.record_present_error()).collect();
+        assert_eq!(logged.iter().filter(|b| **b).count(), 3);
+        assert!(logged[0] && logged[119] && logged[239]);
+    }
+
+    #[test]
+    fn emergency_chord_requires_all_modifiers() {
+        let mut c = EmergencyChord::default();
+        assert!(!c.feed(KEY_ESC, true));
+        c.feed(KEY_LEFTCTRL, true);
+        c.feed(KEY_LEFTALT, true);
+        assert!(!c.feed(KEY_ESC, true));
+        c.feed(KEY_RIGHTSHIFT, true);
+        assert!(c.feed(KEY_ESC, true));
+        assert!(!c.feed(KEY_ESC, false));
+        c.feed(KEY_RIGHTSHIFT, false);
+        assert!(!c.feed(KEY_ESC, true));
+    }
+
+    #[test]
+    fn emergency_chord_reset_forgets_modifiers() {
+        let mut c = EmergencyChord::default();
+        for k in [KEY_RIGHTCTRL, KEY_RIGHTALT, KEY_LEFTSHIFT] {
+            c.feed(k, true);
+        }
+        c.reset();
+        assert!(!c.feed(KEY_ESC, true));
+    }
+}

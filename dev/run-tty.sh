@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Run Poise on bare metal from a spare Linux VT, with a log file, an IPC watchdog and a clean
+# fall back to the TTY whatever happens.
+#
+#   Ctrl+Alt+F3, log in, then:   ~/git/personal/poise/dev/run-tty.sh [poise args...]
+#
+# Environment:
+#   POISE_BIN=<path>       use this binary instead of building (default: cargo build --release)
+#   POISE_PROFILE=debug    build/run the debug profile instead of release
+#   POISE_LOG=<filter>     log filter (default: info,poise_backend=debug,smithay=warn)
+#   WATCHDOG_INTERVAL=5    seconds between IPC pings
+#   WATCHDOG_FAILURES=3    consecutive failed pings before Poise is killed
+#   RUN_TTY_FORCE=1        skip the "am I on a VT?" check
+#
+# Escape hatches while Poise runs:
+#   Ctrl+Alt+Shift+Escape  emergency exit (hard-wired, not while the session is locked)
+#   Ctrl+Alt+F<n>          switch VT; log in elsewhere and `pkill -TERM poise`
+#   the watchdog           kills Poise when it stops answering IPC for ~15 s
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/poise"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+INTERVAL="${WATCHDOG_INTERVAL:-5}"
+MAX_FAILURES="${WATCHDOG_FAILURES:-3}"
+PROFILE="${POISE_PROFILE:-release}"
+
+TTY_NAME="$(tty 2>/dev/null || true)"
+if [[ ! "$TTY_NAME" =~ ^/dev/tty[0-9]+$ ]] && [[ "${RUN_TTY_FORCE:-0}" != 1 ]]; then
+    echo "run-tty: not on a Linux VT (tty is '${TTY_NAME:-none}')." >&2
+    echo "run-tty: switch to a spare VT (Ctrl+Alt+F3), log in, and run this again." >&2
+    exit 2
+fi
+
+mkdir -p "$STATE_DIR"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+LOG="$STATE_DIR/run-tty-$STAMP.log"
+ln -sfn "$LOG" "$STATE_DIR/run-tty-latest.log"
+IPC_SOCK="$RUNTIME_DIR/poise-tty.$$.sock"
+
+if [[ -n "${POISE_BIN:-}" ]]; then
+    BIN="$POISE_BIN"
+    CTL="${POISECTL_BIN:-$(dirname "$BIN")/poisectl}"
+else
+    echo "run-tty: building poise + poisectl ($PROFILE)..."
+    if [[ "$PROFILE" == release ]]; then
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl)
+    else
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl)
+    fi
+    BIN="$ROOT/target/$PROFILE/poise"
+    CTL="$ROOT/target/$PROFILE/poisectl"
+fi
+
+echo "run-tty: checking config..."
+"$BIN" --check-config || { echo "run-tty: fix the config first." >&2; exit 1; }
+
+restore_console() {
+    # Belt and braces: Poise restores the VT itself, logind does on session release; this covers
+    # a SIGKILLed compositor on a seatd setup too.
+    kbd_mode -u 2>/dev/null || true
+    stty sane 2>/dev/null || true
+    printf '\033c' 2>/dev/null || true
+    setterm --cursor on 2>/dev/null || true
+}
+
+WATCHDOG_PID=""
+POISE_PID=""
+cleanup() {
+    [[ -n "$WATCHDOG_PID" ]] && kill "$WATCHDOG_PID" 2>/dev/null || true
+    if [[ -n "$POISE_PID" ]] && kill -0 "$POISE_PID" 2>/dev/null; then
+        kill -TERM "$POISE_PID" 2>/dev/null || true
+        sleep 2
+        kill -KILL "$POISE_PID" 2>/dev/null || true
+    fi
+    rm -f "$IPC_SOCK"
+    restore_console
+}
+trap cleanup EXIT
+
+export XDG_SESSION_TYPE=wayland
+# Children see XDG_CURRENT_DESKTOP=sway (state.rs spawn_command) so xdg-desktop-portal-wlr and
+# sway-aware tools pick the right backends; keep the session env consistent with that.
+export XDG_CURRENT_DESKTOP=sway
+export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
+unset WAYLAND_DISPLAY DISPLAY
+
+{
+    echo "=== run-tty $STAMP on $TTY_NAME, binary $BIN ==="
+    "$BIN" --version
+    uname -a
+} >>"$LOG" 2>&1
+
+echo "run-tty: starting Poise on $TTY_NAME (log: $LOG)"
+echo "run-tty: emergency exit = Ctrl+Alt+Shift+Escape"
+"$BIN" --drm --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
+POISE_PID=$!
+
+watchdog() {
+    local failures=0 waited=0
+    # Give startup (GPU init, first modeset) up to 30 s to bind the IPC socket.
+    while [[ ! -S "$IPC_SOCK" ]] && (( waited < 30 )); do
+        kill -0 "$POISE_PID" 2>/dev/null || return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    while kill -0 "$POISE_PID" 2>/dev/null; do
+        if timeout 3 "$CTL" -s "$IPC_SOCK" ping >/dev/null 2>&1; then
+            failures=0
+        else
+            failures=$((failures + 1))
+            echo "[watchdog $(date +%T)] IPC ping failed ($failures/$MAX_FAILURES)" >>"$LOG"
+            if (( failures >= MAX_FAILURES )); then
+                echo "[watchdog $(date +%T)] Poise is unresponsive; dumping stack and killing it" >>"$LOG"
+                # A stack of the wedged main thread, if gdb/eu-stack is around.
+                if command -v eu-stack >/dev/null; then
+                    eu-stack -p "$POISE_PID" >>"$LOG" 2>&1 || true
+                fi
+                kill -TERM "$POISE_PID" 2>/dev/null || true
+                sleep 5
+                kill -KILL "$POISE_PID" 2>/dev/null || true
+                return 0
+            fi
+        fi
+        sleep "$INTERVAL"
+    done
+}
+watchdog &
+WATCHDOG_PID=$!
+
+set +e
+wait "$POISE_PID"
+STATUS=$?
+set -e
+POISE_PID=""
+
+restore_console
+echo "=== poise exited with status $STATUS ===" | tee -a "$LOG"
+echo "--- last 25 log lines ($LOG) ---"
+tail -n 25 "$LOG"
+CRASH="$(ls -1t "$STATE_DIR"/crash-*.log 2>/dev/null | head -n1 || true)"
+if [[ -n "$CRASH" && "$CRASH" -nt "$STATE_DIR/run-tty-latest.log" ]] || [[ -n "$CRASH" && "$CRASH" -nt "$LOG" ]]; then
+    echo "--- crash report: $CRASH ---"
+fi
+echo "run-tty: collect everything with $ROOT/dev/collect-logs.sh"
+exit "$STATUS"

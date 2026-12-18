@@ -7,6 +7,7 @@ pub mod headless;
 pub mod ipc;
 pub mod nested;
 pub mod protocols;
+pub mod safety;
 pub mod state;
 pub mod virtual_input;
 

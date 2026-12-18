@@ -173,7 +173,7 @@ where
     let mut renderer = RecordingBackend::new();
     let mut last_tick = Instant::now();
 
-    while state.running {
+    while state.running && !crate::safety::shutdown_requested() {
         if let Some(flag) = &cfg.stop_flag
             && flag.load(Ordering::Relaxed)
         {
@@ -229,13 +229,53 @@ fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state: &mut Poise
 
 /// Drain and handle all pending IPC requests against `PoiseState` (standard Sway IPC + Poise extensions).
 pub(crate) fn poll_ipc_with_state(ipc_server: &mut IpcServer, state: &mut PoiseState) {
-    poll_ipc_with_state_and_gles(ipc_server, state, None);
+    poll_ipc_full(ipc_server, state, None, None);
 }
 
 pub(crate) fn poll_ipc_with_state_and_gles(
     ipc_server: &mut IpcServer,
     state: &mut PoiseState,
+    offscreen_gles: Option<&mut OffscreenGlesRenderer>,
+) {
+    poll_ipc_full(ipc_server, state, offscreen_gles, None);
+}
+
+/// Build the `poise_debug_dump` reply: the Sway tree and outputs as `GET_TREE`/`GET_OUTPUTS`
+/// would return them, plus backend-specific state (DRM planes, frame stats) when available.
+pub(crate) fn debug_dump_json(
+    state: &mut PoiseState,
+    backend_debug: Option<&dyn Fn() -> serde_json::Value>,
+) -> serde_json::Value {
+    let mode_name = state.mode_stack.active_mode_name().to_string();
+    let config_raw = state.config_raw.clone();
+    let mut query = |ty: MessageType| -> serde_json::Value {
+        let msg = IpcMessage::new(ty, Vec::new());
+        IpcRouter::handle_message(&msg, &mut state.wm, &mode_name, &config_raw)
+            .ok()
+            .and_then(|o| serde_json::from_slice(&o.reply.payload).ok())
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let tree = query(MessageType::GetTree);
+    let outputs = query(MessageType::GetOutputs);
+    let workspaces = query(MessageType::GetWorkspaces);
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "wayland_display": state.wayland_display_name,
+        "session_locked": state.is_session_locked(),
+        "binding_mode": mode_name,
+        "tree": tree,
+        "outputs": outputs,
+        "workspaces": workspaces,
+        "backend": backend_debug.map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
+    })
+}
+
+pub(crate) fn poll_ipc_full(
+    ipc_server: &mut IpcServer,
+    state: &mut PoiseState,
     mut offscreen_gles: Option<&mut OffscreenGlesRenderer>,
+    backend_debug: Option<&dyn Fn() -> serde_json::Value>,
 ) {
     for (mut client, msgs) in ipc_server.drain_requests() {
         let mut subscribed_events = Vec::new();
@@ -259,6 +299,17 @@ pub(crate) fn poll_ipc_with_state_and_gles(
                     let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
                     if let Err(err) = client.write_reply(&reply) {
                         debug!("ipc poise_tick reply write failed: {err}");
+                        keep_alive = false;
+                        break;
+                    }
+                    continue;
+                }
+
+                if trimmed == "poise_debug_dump" {
+                    let reply_json = debug_dump_json(state, backend_debug).to_string();
+                    let reply = IpcMessage::new(MessageType::RunCommand, reply_json.into_bytes());
+                    if let Err(err) = client.write_reply(&reply) {
+                        debug!("ipc poise_debug_dump reply write failed: {err}");
                         keep_alive = false;
                         break;
                     }

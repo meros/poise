@@ -9,6 +9,7 @@
 //!   cursor or client cursor surface upload, coexisting cleanly with primary Direct Scanout.
 
 use std::os::fd::AsFd;
+use std::time::Instant;
 
 use poise_math::LinearRgba;
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend};
@@ -34,6 +35,8 @@ use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transfor
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
+use crate::drm::health::OutputStats;
+use crate::drm::output::mode_refresh_mhz;
 use crate::state::PoiseState;
 
 /// Result of presenting one frame on a KMS CRTC.
@@ -93,6 +96,10 @@ pub struct KmsOutputPresenter {
     pub powered: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
+    /// Swapchain format/modifiers negotiated between the primary plane and GLES.
+    pub swapchain_format: (Fourcc, Vec<Modifier>),
+    /// Frame-time / VBlank health counters (`poisectl debug dump`).
+    pub stats: OutputStats,
 }
 
 impl KmsOutputPresenter {
@@ -113,7 +120,17 @@ impl KmsOutputPresenter {
         cursor_size: (u32, u32),
     ) -> Self {
         let (phys_w, phys_h) = mode.size();
-        let (fourcc, modifiers) = select_swapchain_format(&surface, renderer_formats);
+        let (fourcc, modifiers) = {
+            let plane_formats: Vec<DrmFormat> =
+                surface.plane_info().formats.iter().copied().collect();
+            choose_swapchain_format(&plane_formats, renderer_formats)
+        };
+        tracing::info!(
+            output = %name,
+            ?fourcc,
+            modifiers = ?modifiers,
+            "selected KMS swapchain format"
+        );
         let allocator = GbmAllocator::new(
             gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
@@ -123,7 +140,7 @@ impl KmsOutputPresenter {
             u32::from(phys_w).max(1),
             u32::from(phys_h).max(1),
             fourcc,
-            modifiers,
+            modifiers.clone(),
         );
         let exporter = GbmFramebufferExporter::new(gbm.clone(), import_node);
 
@@ -161,6 +178,8 @@ impl KmsOutputPresenter {
             powered: true,
             last_direct_scanout: false,
             last_hardware_cursor: false,
+            swapchain_format: (fourcc, modifiers),
+            stats: OutputStats::default(),
         }
     }
 
@@ -186,6 +205,65 @@ impl KmsOutputPresenter {
             self.active_frame = Some(presented);
         }
         self.vblank_pending = false;
+        if self
+            .stats
+            .record_vblank(Instant::now(), mode_refresh_mhz(&self.mode))
+        {
+            trace!(
+                output = %self.name,
+                latency_ms = self.stats.last_flip_latency_ms,
+                "missed vblank"
+            );
+        }
+    }
+
+    /// Recover from a page flip whose VBlank never arrived (GPU hang/reset, suspend race): drop
+    /// the in-flight frame, reset the KMS surface state and schedule a full redraw.
+    /// Returns `true` when a stuck flip was found and reset.
+    pub fn recover_if_flip_lost(&mut self, now: Instant) -> bool {
+        if !self.vblank_pending || !self.stats.flip_timed_out(now) {
+            return false;
+        }
+        self.stats.clear_pending_flip(true);
+        if let Err(err) = self.surface.reset_state() {
+            warn!(output = %self.name, "drm reset_state after lost flip failed: {err}");
+        }
+        self.vblank_pending = false;
+        self.pending_frame = None;
+        self.needs_redraw = true;
+        true
+    }
+
+    /// JSON snapshot for `poisectl debug dump`.
+    #[must_use]
+    pub fn debug_json(&self) -> serde_json::Value {
+        let (w, h) = self.mode.size();
+        serde_json::json!({
+            "name": self.name,
+            "output_id": self.output_id.0,
+            "crtc": u32::from(self.crtc),
+            "connector": u32::from(self.connector),
+            "mode": format!("{w}x{h}@{:.3}", f64::from(mode_refresh_mhz(&self.mode)) / 1000.0),
+            "scale": self.scale,
+            "powered": self.powered,
+            "atomic": !self.surface.is_legacy(),
+            "direct_scanout_enabled": self.direct_scanout_enabled,
+            "hardware_cursor_enabled": self.hardware_cursor_enabled,
+            "cursor_plane": self.cursor_plane.as_ref().map(|(p, _)| u32::from(*p)),
+            "primary_plane": u32::from(self.surface.plane()),
+            "swapchain_fourcc": format!("{:?}", self.swapchain_format.0),
+            "swapchain_modifiers": self
+                .swapchain_format
+                .1
+                .iter()
+                .map(|m| format!("{m:?}"))
+                .collect::<Vec<_>>(),
+            "vblank_pending": self.vblank_pending,
+            "needs_redraw": self.needs_redraw,
+            "last_direct_scanout": self.last_direct_scanout,
+            "last_hardware_cursor": self.last_hardware_cursor,
+            "stats": self.stats,
+        })
     }
 
     /// Reset internal KMS state after VT switch reactivation (`SessionEvent::ActivateSession`).
@@ -195,6 +273,7 @@ impl KmsOutputPresenter {
         }
         self.vblank_pending = false;
         self.pending_frame = None;
+        self.stats.clear_pending_flip(false);
         self.needs_redraw = true;
     }
 
@@ -309,6 +388,7 @@ impl KmsOutputPresenter {
                             _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
                         });
                         self.vblank_pending = true;
+                        self.stats.record_submit(Instant::now(), true);
                         self.needs_redraw = false;
                         self.last_direct_scanout = true;
                         self.last_hardware_cursor = hw_cursor_active;
@@ -457,6 +537,7 @@ impl KmsOutputPresenter {
             _backing: PresentedBacking::Composited(slot),
         });
         self.vblank_pending = true;
+        self.stats.record_submit(Instant::now(), false);
         self.needs_redraw = false;
         self.last_direct_scanout = false;
         self.last_hardware_cursor = submitted_with_hw_cursor;
@@ -610,8 +691,12 @@ impl KmsOutputPresenter {
 }
 
 /// Choose the highest-priority scanout format supported by both the KMS primary plane and GLES3.
-fn select_swapchain_format(
-    surface: &DrmSurface,
+///
+/// Only modifiers both sides accept are offered to GBM (on Intel Xe2 that is the tiled/CCS set
+/// plus `Linear`). `Linear` is kept as a fallback only when both sides support it, and the
+/// implicit-modifier fallback never mixes `Invalid` with explicit modifiers (GBM rejects that).
+pub(crate) fn choose_swapchain_format(
+    plane_formats: &[DrmFormat],
     renderer_formats: &[DrmFormat],
 ) -> (Fourcc, Vec<Modifier>) {
     let preferred_fourccs = [
@@ -620,29 +705,36 @@ fn select_swapchain_format(
         Fourcc::Xbgr8888,
         Fourcc::Abgr8888,
     ];
-    let plane_formats = &surface.plane_info().formats;
+    let renderer_has = |f: &DrmFormat| renderer_formats.contains(f);
 
     for fourcc in preferred_fourccs {
         let mut modifiers: Vec<Modifier> = plane_formats
             .iter()
-            .filter(|f| f.code == fourcc)
-            .filter(|f| {
-                renderer_formats
-                    .iter()
-                    .any(|rf| rf.code == fourcc && rf.modifier == f.modifier)
-            })
+            .filter(|f| f.code == fourcc && f.modifier != Modifier::Invalid && renderer_has(f))
             .map(|f| f.modifier)
             .collect();
+        modifiers.sort_by_key(|m| u64::from(*m));
+        modifiers.dedup();
         if !modifiers.is_empty() {
-            // Ensure Linear is available as a safe fallback if supported.
-            if !modifiers.contains(&Modifier::Linear) {
-                modifiers.push(Modifier::Linear);
+            // Keep Linear last so GBM prefers the tiled/compressed layouts.
+            if let Some(pos) = modifiers.iter().position(|m| *m == Modifier::Linear) {
+                let linear = modifiers.remove(pos);
+                modifiers.push(linear);
             }
             return (fourcc, modifiers);
         }
     }
 
-    (Fourcc::Argb8888, vec![Modifier::Linear, Modifier::Invalid])
+    // No explicit-modifier overlap (legacy plane without IN_FORMATS, or a driver without
+    // modifier support): let GBM pick an implicit layout the scanout engine accepts.
+    for fourcc in preferred_fourccs {
+        let plane_ok = plane_formats.iter().any(|f| f.code == fourcc);
+        let renderer_ok = renderer_formats.iter().any(|f| f.code == fourcc);
+        if plane_ok && renderer_ok {
+            return (fourcc, vec![Modifier::Invalid]);
+        }
+    }
+    (Fourcc::Xrgb8888, vec![Modifier::Invalid])
 }
 
 /// Rasterize a crisp white-with-dark-outline pointer arrow into a BGRA8888/ARGB8888-LE cursor buffer.
@@ -669,5 +761,64 @@ fn render_default_arrow_cursor(buf: &mut [u8], width: u32, height: u32) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    fn f(code: Fourcc, modifier: Modifier) -> DrmFormat {
+        DrmFormat { code, modifier }
+    }
+
+    // I915_FORMAT_MOD_4_TILED_LNL_CCS, as advertised by the Xe2 (Lunar Lake) primary planes.
+    const LNL_CCS: u64 = 0x0100_0000_0000_0010;
+    const TILED_4: u64 = 0x0100_0000_0000_0009;
+
+    #[test]
+    fn intersects_plane_and_renderer_modifiers_with_linear_last() {
+        let plane = vec![
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::from(LNL_CCS)),
+            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
+        ];
+        let renderer = vec![
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
+        ];
+        let (code, mods) = choose_swapchain_format(&plane, &renderer);
+        assert_eq!(code, Fourcc::Xrgb8888);
+        assert_eq!(mods, vec![Modifier::from(TILED_4), Modifier::Linear]);
+    }
+
+    #[test]
+    fn never_adds_linear_the_plane_does_not_support() {
+        let plane = vec![f(Fourcc::Xrgb8888, Modifier::from(TILED_4))];
+        let renderer = vec![
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
+        ];
+        let (_, mods) = choose_swapchain_format(&plane, &renderer);
+        assert_eq!(mods, vec![Modifier::from(TILED_4)]);
+    }
+
+    #[test]
+    fn implicit_fallback_never_mixes_invalid_with_explicit() {
+        let plane = vec![f(Fourcc::Argb8888, Modifier::Invalid)];
+        let renderer = vec![f(Fourcc::Argb8888, Modifier::Linear)];
+        let (code, mods) = choose_swapchain_format(&plane, &renderer);
+        assert_eq!(code, Fourcc::Argb8888);
+        assert_eq!(mods, vec![Modifier::Invalid]);
+    }
+
+    #[test]
+    fn prefers_xrgb_over_argb() {
+        let both = vec![
+            f(Fourcc::Argb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+        ];
+        let (code, _) = choose_swapchain_format(&both, &both);
+        assert_eq!(code, Fourcc::Xrgb8888);
     }
 }

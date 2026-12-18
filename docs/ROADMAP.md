@@ -122,6 +122,14 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
+## Dogfood readiness
+
+Gaps to close before Poise runs as the owner's daily session on real hardware (fan-out from the "dogfood readiness" review).
+
+- **Hardware safety & diagnostics** (`feat/dogfood-hardware`): crash-safe DRM session (signal handling, panic hook with crash reports, VT restore), VT switch / suspend pause-resume logging, 500 ms lost-flip watchdog and GPU `DrmEvent::Error` handling, swapchain modifier negotiation fix for Intel Xe2 CCS, multi-GPU guard, journald + rotating `$XDG_STATE_HOME/poise` logs with `POISE_LOG`, per-output frame-time and missed-vblank counters, `poisectl debug dump`, `poise --check-config`, emergency exit chord Ctrl+Alt+Shift+Escape, `dev/run-tty.sh` with an IPC watchdog, `dev/collect-logs.sh`, a session wrapper and `.desktop` file, [HARDWARE.md](HARDWARE.md) and [DOGFOODING.md](DOGFOODING.md). Status: landed; on-hardware shakedown pending (checklist in DOGFOODING.md).
+
+---
+
 ## Active Branches & Coordination
 
 | Milestone | Branch | Status |

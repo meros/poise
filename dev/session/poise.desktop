@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Poise
+Comment=Tiling Wayland compositor with Liquid Glass
+Exec=poise-session
+TryExec=poise
+Type=Application
+DesktopNames=poise

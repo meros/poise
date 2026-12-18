@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Login-session entry point for Poise (what a greeter or display manager should exec).
+# Runs the bare-metal backend with logs in the journal (`journalctl -t poise`) and in
+# $XDG_STATE_HOME/poise/, exports the session environment to systemd/D-Bus once ready.
+set -euo pipefail
+
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=poise
+# Children see XDG_CURRENT_DESKTOP=sway (state.rs spawn_command) so xdg-desktop-portal-wlr and
+# sway-aware tools pick the right backends; keep the session env consistent with that.
+export XDG_CURRENT_DESKTOP=sway
+export POISE_LOG="${POISE_LOG:-info,smithay=warn}"
+
+POISE="${POISE_BIN:-poise}"
+if ! "$POISE" --check-config >/dev/null 2>&1; then
+    # A broken config must not lock the user out: log it and start with built-in defaults.
+    "$POISE" --check-config 2>&1 | systemd-cat -t poise -p warning || true
+    exec "$POISE" --drm --config /dev/null \
+        --exec "dbus-update-activation-environment --systemd WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"
+fi
+exec "$POISE" --drm \
+    --exec "dbus-update-activation-environment --systemd WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"

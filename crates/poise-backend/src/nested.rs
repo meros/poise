@@ -191,7 +191,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut gles_backend = GlesRenderBackend::new();
     let mut last_frame = Instant::now();
 
-    while state.running {
+    while state.running && !crate::safety::shutdown_requested() {
         let _ = winit_evt_loop.dispatch_new_events(|event| match event {
             WinitEvent::Resized { size, .. } => {
                 state.resize_primary_output(size.w.max(1) as u32, size.h.max(1) as u32);
@@ -411,7 +411,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
 
     let mut last_frame = Instant::now();
 
-    while state.running {
+    while state.running && !crate::safety::shutdown_requested() {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));

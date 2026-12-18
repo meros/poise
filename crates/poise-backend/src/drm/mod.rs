@@ -8,6 +8,7 @@
 //! - `zwp-linux-dmabuf-v1` (with `TrancheFlags::Scanout` feedback), `linux-drm-syncobj-v1`,
 //!   and `ext-session-lock-v1`.
 
+pub mod health;
 pub mod output;
 pub mod scanout;
 
@@ -45,17 +46,20 @@ use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_li
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
+use serde_json::json;
 use tracing::{debug, error, info, warn};
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
+use crate::drm::health::EmergencyChord;
 use crate::drm::output::{
     ModeCandidate, compute_output_positions, connector_name, mode_refresh_mhz,
     resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
-use crate::headless::poll_ipc_with_state;
+use crate::headless::poll_ipc_full;
 use crate::ipc::IpcServer;
 use crate::nested::flush_pending_buffer_uploads;
+use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
@@ -110,6 +114,16 @@ struct DrmBackendState {
     loop_handle: LoopHandle<'static, DrmBackendState>,
     session_active: bool,
     last_tick: Instant,
+    /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
+    emergency: EmergencyChord,
+    /// When the session was paused (VT switched away / suspend), for resume diagnostics.
+    paused_at: Option<Instant>,
+    session_pauses: u64,
+    /// `DrmEvent::Error` count across all GPUs.
+    drm_errors: u64,
+    /// GPUs whose connectors are ignored because they are not the primary (render) GPU.
+    ignored_secondary_gpus: HashSet<libc::dev_t>,
+    last_health_log: Instant,
 }
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
@@ -179,6 +193,12 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: loop_handle.clone(),
         session_active: true,
         last_tick: Instant::now(),
+        emergency: EmergencyChord::default(),
+        paused_at: None,
+        session_pauses: 0,
+        drm_errors: 0,
+        ignored_secondary_gpus: HashSet::new(),
+        last_health_log: Instant::now(),
     };
 
     // 1. Register Wayland client listener.
@@ -268,11 +288,28 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         backend.poise.spawn_command(cmd);
     }
 
-    while backend.poise.running {
+    while backend.poise.running && !safety::shutdown_requested() {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut backend)?;
         let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
         let _ = display.dispatch_clients(&mut backend.poise);
-        poll_ipc_with_state(&mut backend.ipc_server, &mut backend.poise);
+        {
+            let gpus = &backend.gpus;
+            let primary = backend.primary_gpu_id;
+            let extra = json!({
+                "session_active": backend.session_active,
+                "session_pauses": backend.session_pauses,
+                "drm_errors": backend.drm_errors,
+                "ignored_secondary_gpus": backend.ignored_secondary_gpus.len(),
+                "vt_fd": safety::vt_fd(),
+            });
+            let snapshot = move || drm_debug_snapshot(gpus, primary, &extra);
+            poll_ipc_full(
+                &mut backend.ipc_server,
+                &mut backend.poise,
+                None,
+                Some(&snapshot),
+            );
+        }
         poll_ai_ipc(&mut backend.ai_server, &mut backend.poise);
 
         if !backend.poise.queued_ipc_events.is_empty() {
@@ -282,7 +319,71 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         let _ = display.flush_clients();
     }
 
+    if safety::shutdown_requested() {
+        info!(
+            signal = safety::shutdown_signal(),
+            "shutdown requested; releasing DRM master and libseat session"
+        );
+    } else {
+        info!("compositor exiting; releasing DRM master and libseat session");
+    }
+    // Explicit teardown order: KMS surfaces/GPUs first (while we still hold the session), then
+    // the libseat session, which hands the VT back to logind/seatd.
+    backend.gpus.clear();
+    drop(backend);
     Ok(())
+}
+
+/// JSON snapshot of every GPU, output presenter and KMS plane for `poisectl debug dump`.
+fn drm_debug_snapshot(
+    gpus: &HashMap<libc::dev_t, GpuDevice>,
+    primary: Option<libc::dev_t>,
+    extra: &serde_json::Value,
+) -> serde_json::Value {
+    let gpus_json: Vec<serde_json::Value> = gpus
+        .iter()
+        .map(|(dev_id, gpu)| {
+            let mut planes = Vec::new();
+            for &crtc_handle in gpu.drm.crtcs() {
+                let Ok(set) = gpu.drm.planes(&crtc_handle) else {
+                    continue;
+                };
+                let kinds = set
+                    .primary
+                    .iter()
+                    .map(|p| ("primary", p.handle))
+                    .chain(set.cursor.iter().map(|p| ("cursor", p.handle)))
+                    .chain(set.overlay.iter().map(|p| ("overlay", p.handle)));
+                for (kind, handle) in kinds {
+                    let info = gpu.drm.get_plane(handle).ok();
+                    planes.push(json!({
+                        "plane": u32::from(handle),
+                        "type": kind,
+                        "possible_for_crtc": u32::from(crtc_handle),
+                        "bound_crtc": info.as_ref().and_then(|i| i.crtc()).map(u32::from),
+                        "fb": info.as_ref().and_then(|i| i.framebuffer()).map(u32::from),
+                    }));
+                }
+            }
+            let outputs: Vec<serde_json::Value> =
+                gpu.outputs.values().map(|p| p.debug_json()).collect();
+            json!({
+                "dev_id": dev_id,
+                "node": gpu.node.dev_path().map(|p| p.display().to_string()),
+                "render_node": gpu
+                    .render_node
+                    .and_then(|n| n.dev_path())
+                    .map(|p| p.display().to_string()),
+                "primary": primary == Some(*dev_id),
+                "atomic": gpu.drm.is_atomic(),
+                "cursor_size": [gpu.drm.cursor_size().w, gpu.drm.cursor_size().h],
+                "renderer_dmabuf_formats": gpu.renderer_formats.len(),
+                "outputs": outputs,
+                "planes": planes,
+            })
+        })
+        .collect();
+    json!({ "kind": "drm", "state": extra, "gpus": gpus_json })
 }
 
 impl DrmBackendState {
@@ -452,6 +553,18 @@ impl DrmBackendState {
 
     /// Scan all connectors on `dev_id` for hotplug additions and removals.
     fn scan_gpu_connectors(&mut self, dev_id: libc::dev_t) {
+        // Textures are uploaded into the primary GPU's renderer only, so a secondary GPU cannot
+        // composite client content yet. Driving its connectors would render with foreign GL
+        // textures; skip them loudly instead (hybrid laptops: plug displays into the iGPU).
+        if self.primary_gpu_id.is_some_and(|p| p != dev_id) {
+            if self.ignored_secondary_gpus.insert(dev_id) {
+                warn!(
+                    ?dev_id,
+                    "ignoring connectors on secondary GPU: multi-GPU output is not supported yet"
+                );
+            }
+            return;
+        }
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
@@ -672,8 +785,11 @@ impl DrmBackendState {
     }
 
     fn on_pause_session(&mut self) {
-        info!("libseat paused session (VT switched away)");
+        info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
+        self.session_pauses += 1;
+        self.paused_at = Some(Instant::now());
+        self.emergency.reset();
         self.libinput.suspend();
         for gpu in self.gpus.values_mut() {
             gpu.drm.pause();
@@ -681,8 +797,17 @@ impl DrmBackendState {
     }
 
     fn on_activate_session(&mut self) {
-        info!("libseat activated session (VT switched back)");
+        let paused_for_ms = self
+            .paused_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64);
+        info!(
+            ?paused_for_ms,
+            "libseat activated session (VT switched back / resumed); regaining DRM master"
+        );
         self.session_active = true;
+        self.emergency.reset();
+        self.last_tick = Instant::now();
         if let Err(err) = self.libinput.resume() {
             warn!("failed to resume libinput on VT activation: {err:?}");
         }
@@ -721,7 +846,20 @@ impl DrmBackendState {
                 }
             }
             DrmEvent::Error(err) => {
-                warn!(?dev_id, "DRM device event error: {err}");
+                // Usually a GPU reset or a device that went away under us. Never block on it:
+                // log, and let the flip watchdog in `tick_frame` recover outputs whose flip
+                // completion was lost.
+                self.drm_errors += 1;
+                error!(
+                    ?dev_id,
+                    total_errors = self.drm_errors,
+                    "DRM device event error (GPU reset or device lost?): {err}"
+                );
+                if let Some(gpu) = self.gpus.get_mut(&dev_id) {
+                    for presenter in gpu.outputs.values_mut() {
+                        presenter.needs_redraw = true;
+                    }
+                }
             }
         }
     }
@@ -732,6 +870,21 @@ impl DrmBackendState {
         }
         match event {
             SmithayInputEvent::Keyboard { event } => {
+                let evdev = event.key_code().raw().saturating_sub(8);
+                let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
+                if self.emergency.feed(evdev, pressed) {
+                    if self.poise.is_session_locked() {
+                        warn!(
+                            "emergency exit chord ignored while the session is locked \
+                             (switch VT and kill poise instead)"
+                        );
+                    } else {
+                        error!("emergency exit chord (Ctrl+Alt+Shift+Escape) pressed; exiting");
+                        safety::request_shutdown();
+                        self.poise.running = false;
+                        return;
+                    }
+                }
                 self.poise
                     .forward_key(event.key_code(), event.state(), event.time_msec());
                 if let Some(vt) = self.poise.pending_vt_switch.take()
@@ -831,6 +984,8 @@ impl DrmBackendState {
         if !self.session_active {
             return;
         }
+        self.recover_lost_flips();
+        self.log_health_periodically();
         // Apply pending DPMS output power toggles from `output * power off|on`.
         if !self.poise.pending_output_power.is_empty() {
             let changes = std::mem::take(&mut self.poise.pending_output_power);
@@ -885,10 +1040,65 @@ impl DrmBackendState {
         if !presenter.needs_redraw || !presenter.powered {
             return;
         }
-        if let Err(err) =
-            presenter.render_and_present(&mut self.poise, &mut gpu.renderer, &mut gpu.gles_backend)
+        let started = Instant::now();
+        let result =
+            presenter.render_and_present(&mut self.poise, &mut gpu.renderer, &mut gpu.gles_backend);
+        presenter.stats.record_frame_time(started.elapsed());
+        if let Err(err) = result
+            && presenter.stats.record_present_error()
         {
-            warn!(output = %presenter.name, "KMS frame present failed: {err}");
+            warn!(
+                output = %presenter.name,
+                total_errors = presenter.stats.present_errors,
+                "KMS frame present failed: {err}"
+            );
+        }
+    }
+
+    /// Flip watchdog: a page flip whose VBlank never arrived (GPU hang/reset, lost event after
+    /// resume) would otherwise freeze that output forever. Reset it and log.
+    fn recover_lost_flips(&mut self) {
+        let now = Instant::now();
+        for gpu in self.gpus.values_mut() {
+            for presenter in gpu.outputs.values_mut() {
+                if presenter.recover_if_flip_lost(now) {
+                    error!(
+                        output = %presenter.name,
+                        flip_timeouts = presenter.stats.flip_timeouts,
+                        "page flip never completed (missed vblank / GPU hang?); reset KMS state"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every 30 s, log a one-line health summary per output (info when anything went wrong).
+    fn log_health_periodically(&mut self) {
+        if self.last_health_log.elapsed() < Duration::from_secs(30) {
+            return;
+        }
+        self.last_health_log = Instant::now();
+        for gpu in self.gpus.values() {
+            for p in gpu.outputs.values() {
+                let s = &p.stats;
+                let line = format!(
+                    "frames={} direct={} vblanks={} missed={} timeouts={} errors={} \
+                     avg_ms={:.2} max_ms={:.2}",
+                    s.frames_presented,
+                    s.direct_scanout_frames,
+                    s.vblanks,
+                    s.missed_vblanks,
+                    s.flip_timeouts,
+                    s.present_errors,
+                    s.avg_frame_ms,
+                    s.max_frame_ms
+                );
+                if s.flip_timeouts > 0 || s.present_errors > 0 {
+                    info!(output = %p.name, "output health: {line}");
+                } else {
+                    debug!(output = %p.name, "output health: {line}");
+                }
+            }
         }
     }
 }

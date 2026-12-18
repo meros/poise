@@ -1,0 +1,98 @@
+# Dogfooding Poise on real hardware
+
+How to run Poise as a real session on the laptop (see [HARDWARE.md](HARDWARE.md)) without
+risking a black-screen lockup, and how to get logs back out when something breaks.
+
+## Safety nets
+
+| What | How |
+|---|---|
+| **Emergency exit** | **Ctrl+Alt+Shift+Escape**, hard-wired in the DRM backend before the keymap, so it works with any config, client grab or wedged WM state. It is ignored while the session is locked, because it would bypass the lock. |
+| VT switch | Ctrl+Alt+F1..F12, even while locked. From another VT: `pkill -TERM poise` (a clean shutdown). |
+| Signals | `SIGTERM`/`SIGINT`/`SIGHUP` shut down cleanly: KMS surfaces are dropped, then the libseat session. `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`/`SIGABRT` put the VT back in text mode with a working keyboard (`KD_TEXT`, `K_UNICODE`, `VT_AUTO`) before the default action. |
+| Panics | The hook logs the panic with a backtrace, writes `$XDG_STATE_HOME/poise/crash-<unix-ts>.log`, restores the VT, then unwinds (DRM devices and the session drop normally). Exit code 101. |
+| VT switch / session pause | On pause: input suspended, DRM master dropped, the emergency-chord state reset. On resume: DRM master regained, surfaces reset (full re-modeset), connectors rescanned, libinput re-armed, full redraw. Logged with the pause duration. |
+| Suspend/resume | logind pauses and resumes the session's devices around sleep, which takes the same path as a VT switch. A flip lost across resume is caught by the flip watchdog. |
+| Lost flips / GPU reset | A page flip with no VBlank after 500 ms is reset and logged (`page flip never completed`). `DrmEvent::Error` is logged as an error with a running count. Nothing blocks on the GPU. |
+| `dev/run-tty.sh` watchdog | Pings Poise over IPC every 5 s. After 3 failed pings it records a stack (`eu-stack`, if installed), sends `SIGTERM`, then `SIGKILL`, and puts the console back. |
+
+## Logs
+
+- **Journal:** `journalctl -t poise -b`, or follow live with `journalctl -t poise -f`.
+- **Rotating file:** `$XDG_STATE_HOME/poise/poise.<date>.log` (default `~/.local/state/poise/`), daily, keeps 7.
+- **run-tty runs:** `~/.local/state/poise/run-tty-latest.log` (stderr plus watchdog notes).
+- **Crash reports:** `~/.local/state/poise/crash-*.log`.
+- **Levels:** set `POISE_LOG` (tracing env-filter syntax; falls back to `RUST_LOG`). Example:
+  `POISE_LOG=debug,smithay=info,poise_backend::drm=trace`.
+  `POISE_LOG_FILE=0` and `POISE_LOG_JOURNAL=0` turn those sinks off.
+- **Live state:** `poisectl debug dump` (with `SWAYSOCK` set, or `-s <socket>`) prints the tree,
+  outputs and workspaces, plus for each GPU: its outputs (mode, CRTC, primary and cursor plane,
+  swapchain format and modifiers, `vblank_pending`), every KMS plane with its bound CRTC and FB,
+  and per-output frame stats (`frames_presented`, `direct_scanout_frames`, `vblanks`,
+  `missed_vblanks`, `flip_timeouts`, `present_errors`, `avg/max/last_frame_ms`,
+  `last_flip_latency_ms`).
+- **Bundle everything:** `dev/collect-logs.sh` writes `~/.local/state/poise/poise-logs-<stamp>.tar.gz`.
+
+## Recipe: run on a spare TTY
+
+1. Keep the normal session (sway on VT1) running as the fallback.
+2. Press Ctrl+Alt+F3 and log in on the text console.
+3. Run `~/git/personal/poise/dev/run-tty.sh`. It builds a release binary, runs `poise --check-config`,
+   then starts `poise --drm` with the watchdog. Pass extra args through, e.g. `dev/run-tty.sh --exec foot`.
+   Set `POISE_BIN=/path/to/poise` to skip the build.
+4. To get out: Ctrl+Alt+Shift+Escape, the `exit` binding (Super+Shift+E by default), or Ctrl+Alt+F1
+   back to sway. Poise keeps running on VT3, paused.
+5. When Poise exits, the script resets the console and prints the exit status, the last log lines
+   and any new crash report.
+
+Check a config without starting anything: `poise --check-config [--config <path>]` (exit 0 = OK).
+
+## Adding Poise to the greeter (this host)
+
+This host logs in through **greetd + `swaypplet greet`** (`/etc/nixos/modules/nixos/desktop/wayland.nix`),
+not a display manager that reads `wayland-sessions/*.desktop`. greetd runs a single
+`SWAYPPLET_GREET_CMD`, the `session-dispatch` script, which picks the desktop per user:
+`sway` for meros and `gnome-session` for melvin. To offer Poise, add a branch to that
+dispatcher, for example opt-in by flag file so sway stays the default:
+
+```nix
+# in sessionDispatch, before the default `*)` case:
+#   meros)
+#     if [ -e "$HOME/.config/poise/use-poise-session" ] && command -v poise-session >/dev/null; then
+#       exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
+#     fi
+#     exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
+#     ;;
+```
+
+and put `poise` (the flake's `packages.<system>.poise`) plus `dev/session/poise-session` on the system
+PATH. `dev/session/poise.desktop` is ready for a display manager that does read
+`share/wayland-sessions/` (GDM, SDDM, tuigreet `--sessions`). It runs `poise-session`, which sets
+the session environment, falls back to the built-in default config if `--check-config` fails, and
+exports `WAYLAND_DISPLAY`/`SWAYSOCK` to the systemd user manager once Poise is ready.
+
+Only switch the greeter over after the TTY shakedown below passes. A crashing session sends
+greetd straight back to the greeter, so the failure mode is safe, but it is annoying.
+
+## Shakedown checklist
+
+Run it from `dev/run-tty.sh` on VT3. Note the time and what you did whenever something goes wrong.
+
+1. **Boot:** `dev/run-tty.sh --exec foot`. Expect both eDP-1 and DP-3 lit, a cursor, and a terminal.
+2. **Input:** type in the terminal; move the pointer across both outputs; scroll on the touchpad;
+   tap to click.
+3. **Apps:** open a browser (`firefox` or `chromium --ozone-platform=wayland`) and play a video.
+   Check `poisectl debug dump` to see whether `direct_scanout_frames` grows when it is fullscreen.
+4. **Tiling:** open 3 or more windows; split horizontally and vertically; change focus and move
+   windows with the keyboard; switch workspaces; go fullscreen and back.
+5. **Multi-monitor:** move a window to DP-3 and back. Unplug the dock or monitor and plug it in
+   again. Windows should survive and the outputs should come back.
+6. **VT switch:** Ctrl+Alt+F1 (sway), wait 10 s, then Ctrl+Alt+F3. Poise should redraw, and input
+   should still work. Do it 3 times.
+7. **Suspend/resume:** `systemctl suspend` from a Poise terminal (or close the lid), then wake.
+   Both outputs should be back and the frame counters still moving.
+8. **Lock:** lock the session with the usual locker (e.g. `swaypplet lock`), unlock, and check
+   that Ctrl+Alt+Shift+Escape is ignored while locked.
+9. **Quit:** Super+Shift+E (or `poisectl exit`). The console should come back clean on VT3.
+10. **Emergency:** run once more and press Ctrl+Alt+Shift+Escape. The console should come back clean.
+11. **Collect:** `dev/collect-logs.sh` prints the tarball path to hand back.
