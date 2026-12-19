@@ -94,27 +94,29 @@
               cargoExtraArgs = "--bin poise --bin poisectl";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
+                # share/systemd/user is on the user manager's unit path for any Nix profile; lib/ is
+                # only read for packages in systemd.packages.
                 install -Dm644 dist/systemd/poise-session.target \
                   $out/lib/systemd/user/poise-session.target
-                mkdir -p $out/share/wayland-sessions
-                cat > $out/share/wayland-sessions/poise.desktop <<'EOF'
-[Desktop Entry]
-Name=Poise
-Comment=Modern Wayland tiling compositor with Liquid Glass
-Exec=poise --drm
-Type=Application
-DesktopNames=poise;sway;wlroots
-EOF
+                install -Dm644 dist/systemd/poise-session.target \
+                  $out/share/systemd/user/poise-session.target
+                install -Dm755 ${./dev/session/poise-session} $out/bin/poise-session
+                substituteInPlace $out/bin/poise-session \
+                  --replace-fail 'POISE_BIN:-poise' "POISE_BIN:-$out/bin/poise" \
+                  --replace-fail '#!/usr/bin/env bash' '#!${pkgs.runtimeShell}'
+                install -Dm644 ${./dev/session/poise.desktop} \
+                  $out/share/wayland-sessions/poise.desktop
                 install -Dm644 ${./dev/session/poise-portals.conf} \
                   $out/share/xdg-desktop-portal/poise-portals.conf
               '';
-              # Record the pre-wrap LD_LIBRARY_PATH (empty = unset, "=v" = set to v) so apps that
-              # Poise launches get it back (crates/poise-backend/src/child_env.rs). A marker the
-              # dev shell already set wins.
+              # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records the
+              # original values so apps that Poise launches get them back
+              # (crates/poise-backend/src/child_env.rs).
               postFixup = ''
                 wrapProgram $out/bin/poise \
-                  --run 'export POISE_ORIG_LD_LIBRARY_PATH="''${POISE_ORIG_LD_LIBRARY_PATH-''${LD_LIBRARY_PATH+=$LD_LIBRARY_PATH}}"' \
+                  --run '. ${./dev/mark-gl-env.sh}' \
                   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}" \
+                  --run '. ${./nix/system-gl.sh}' \
                   --prefix PATH : "${pkgs.lib.makeBinPath (xwaylandDepsFor pkgs)}"
               '';
               passthru.providedSessions = [ "poise" ];
@@ -183,6 +185,12 @@ EOF
         in
         {
           build = self.packages.${system}.poise;
+
+          # greetd + dispatcher + flag file + poise-session in a VM (needs KVM).
+          login-session = import ./nix/login-session-test.nix {
+            inherit pkgs;
+            inherit (self.packages.${system}) poise;
+          };
 
           # The vkms NixOS module evaluates, and its setup script passes shellcheck.
           vkms-module =

@@ -1,0 +1,144 @@
+# Poise as a login session, end to end in a VM: greetd runs a session dispatcher that starts
+# poise-session when ~/.config/poise/use-poise-session exists and sway otherwise (the setup in
+# docs/DOGFOODING.md), with the startup line Home Manager writes into a sway config.
+{ pkgs, poise }:
+let
+  # Home Manager's `wayland.windowManager.sway.systemd` startup line.
+  startupLine = ''exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; systemctl --user reset-failed && systemctl --user start sway-session.target && swaymsg -mt subscribe '[]' || true && systemctl --user stop sway-session.target"'';
+
+  dispatch = pkgs.writeShellScript "session-dispatch" ''
+    if [ -e "$HOME/.config/poise/use-poise-session" ] \
+      && command -v poise-session >/dev/null; then
+      exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
+    fi
+    exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
+  '';
+
+  probe = target: {
+    description = "Probe wanted by ${target}";
+    partOf = [ target ];
+    after = [ target ];
+    wantedBy = [ target ];
+    serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "poise-login-session";
+
+  nodes.machine = {
+    virtualisation.memorySize = 2048;
+    virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+    hardware.graphics.enable = true;
+    programs.sway.enable = true;
+    environment.systemPackages = [
+      poise
+      pkgs.jq
+    ];
+
+    users.users.alice = {
+      isNormalUser = true;
+      uid = 1000;
+    };
+    systemd.tmpfiles.rules = [
+      "d /home/alice/.config 0755 alice users"
+      "d /home/alice/.config/sway 0755 alice users"
+      "L+ /home/alice/.config/sway/config - - - - ${pkgs.writeText "sway-config" ''
+        bindsym Mod4+1 workspace number 1
+        ${startupLine}
+      ''}"
+    ];
+
+    systemd.user.targets.sway-session = {
+      bindsTo = [ "graphical-session.target" ];
+      wants = [ "graphical-session-pre.target" ];
+      after = [ "graphical-session-pre.target" ];
+    };
+    systemd.user.services.probe-sway = probe "sway-session.target";
+    systemd.user.services.probe-graphical = probe "graphical-session.target";
+
+    # initial_session logs alice in once per boot; afterwards greetd shows the greeter.
+    services.greetd = {
+      enable = true;
+      settings.initial_session = {
+        command = "${dispatch}";
+        user = "alice";
+      };
+      settings.default_session = {
+        command = "${pkgs.writeShellScript "fake-greeter" "exec sleep infinity"}";
+        user = "greeter";
+      };
+    };
+  };
+
+  testScript = ''
+    flag = "/home/alice/.config/poise/use-poise-session"
+
+    def user(cmd):
+        return f"su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 {cmd}'"
+
+    def login():
+        machine.succeed("systemctl stop greetd; rm -f /run/greetd.run; systemctl start greetd")
+
+    def manager_env():
+        return machine.succeed(user("systemctl --user show-environment"))
+
+    def session_up(compositor):
+        for unit in ["sway-session.target", "probe-sway.service", "probe-graphical.service"]:
+            machine.wait_until_succeeds(user(f"systemctl --user is-active {unit}"), timeout=120)
+        machine.succeed(f"pgrep -u alice -f '{compositor}'")
+        env = manager_env()
+        assert "WAYLAND_DISPLAY=" in env and "SWAYSOCK=" in env, env
+        assert "XDG_SESSION_ID=" in env, env
+
+    def log_out(compositor):
+        sock = [l for l in manager_env().splitlines() if l.startswith("SWAYSOCK=")][0]
+        # sway closes the socket before it replies, so swaymsg's status says nothing.
+        machine.execute(user(f"{sock} swaymsg exit"))
+        machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=30)
+        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=30)
+        for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
+            machine.wait_until_fails(user(f"systemctl --user is-active {unit}"), timeout=30)
+
+    SWAY = "bin/sway( |$)"
+    POISE = "poise.* --drm"
+
+    machine.wait_for_unit("multi-user.target")
+
+    with subtest("without the flag file the session is sway"):
+        session_up(SWAY)
+        machine.fail(f"pgrep -u alice -f '{POISE}'")
+        log_out(SWAY)
+
+    with subtest("with the flag file the session is Poise"):
+        machine.succeed(f"install -d -o alice -g users /home/alice/.config/poise && touch {flag}")
+        login()
+        session_up(POISE)
+        machine.succeed(user("systemctl --user is-active poise-session.target"))
+        assert "XDG_CURRENT_DESKTOP=poise:sway:wlroots" in manager_env()
+        machine.screenshot("poise")
+
+    with subtest("logging out of Poise returns to the greeter and stops the session units"):
+        log_out(POISE)
+        env = manager_env()
+        assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
+
+    with subtest("logging in to Poise again works"):
+        login()
+        session_up(POISE)
+        log_out(POISE)
+
+    with subtest("a Poise that dies returns to the greeter"):
+        login()
+        session_up(POISE)
+        machine.succeed(f"pkill -KILL -u alice -f '{POISE}'")
+        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=30)
+
+    with subtest("removing the flag file restores sway"):
+        machine.succeed(f"rm {flag}")
+        login()
+        session_up(SWAY)
+        machine.fail(f"pgrep -u alice -f '{POISE}'")
+        assert "XDG_CURRENT_DESKTOP=sway" in manager_env()
+        log_out(SWAY)
+  '';
+}

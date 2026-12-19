@@ -112,28 +112,44 @@ actual GPU driver), VT switching, suspend, libinput devices. Rendering is llvmpi
 
 This host logs in through **greetd + `swaypplet greet`** (`/etc/nixos/modules/nixos/desktop/wayland.nix`),
 not a display manager that reads `wayland-sessions/*.desktop`. greetd runs a single
-`SWAYPPLET_GREET_CMD`, the `session-dispatch` script, which picks the desktop per user:
-`sway` for meros and `gnome-session` for melvin. To offer Poise, add a branch to that
-dispatcher, for example opt-in by flag file so sway stays the default:
+`SWAYPPLET_GREET_CMD`, the `session-dispatch` script, which picks the desktop per user. Poise is
+opt-in there by flag file, so sway stays the default:
 
-```nix
-# in sessionDispatch, before the default `*)` case:
-#   meros)
-#     if [ -e "$HOME/.config/poise/use-poise-session" ] && command -v poise-session >/dev/null; then
-#       exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
-#     fi
-#     exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
-#     ;;
+```sh
+if [ "$(id -un)" = meros ] \
+  && [ -e "$HOME/.config/poise/use-poise-session" ] \
+  && command -v poise-session >/dev/null; then
+  exec systemd-cat -t poise-session poise-session
+fi
 ```
 
-and put `poise` (the flake's `packages.<system>.poise`) plus `dev/session/poise-session` on the system
-PATH. `dev/session/poise.desktop` is ready for a display manager that does read
-`share/wayland-sessions/` (GDM, SDDM, tuigreet `--sessions`). It runs `poise-session`, which sets
-the session environment, falls back to the built-in default config if `--check-config` fails, and
-exports `WAYLAND_DISPLAY`/`SWAYSOCK` to the systemd user manager once Poise is ready.
+The package holds everything the session needs: `poise`, `poisectl`, `poise-session`,
+`poise-session.target`, the portal preferences, and xwayland-satellite + Xwayland on Poise's PATH.
+This repo has no remote, so it is installed in the user profile instead of as a NixOS flake input:
 
-Only switch the greeter over after the TTY shakedown below passes. A crashing session sends
-greetd straight back to the greeter, so the failure mode is safe, but it is annoying.
+```sh
+nix profile add ~/git/personal/poise      # first time
+nix profile upgrade poise                 # later builds, from the next login
+mkdir -p ~/.config/poise && touch ~/.config/poise/use-poise-session   # next login is Poise
+rm ~/.config/poise/use-poise-session                                  # next login is sway
+```
+
+- **Log in:** the sway config's startup lines run. The Home Manager line imports the environment
+  into systemd and starts `sway-session.target`, so swaypplet, the idle manager and the other user
+  units start as under sway. Poise starts `poise-session.target` next to it.
+- **Log out:** `swaymsg exit`, which is what swaypplet's log-out button runs. Both targets stop, the
+  session variables leave the systemd user manager, and greetd shows the greeter.
+- **Config that does not parse:** `poise-session` logs why and starts with the built-in defaults.
+- **Poise does not work:** a crash lands on the greeter. Log in on tty2 (Ctrl+Alt+F2), remove the
+  flag file, and log in again.
+- **Logs:** `journalctl -t poise` and `journalctl -t poise-session`.
+
+On NixOS the packaged binary uses the system Mesa under `/run/opengl-driver` (`nix/system-gl.sh`),
+the same as `dev/run-tty.sh`. The flow above is tested in a VM by the `login-session` flake check
+(`nix/login-session-test.nix`). Switch over only after the TTY shakedown below passes.
+
+`share/wayland-sessions/poise.desktop` in the package is for a display manager that does read
+session files (GDM, SDDM, tuigreet `--sessions`).
 
 ## Shakedown checklist
 

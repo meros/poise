@@ -1701,6 +1701,10 @@ impl PoiseState {
                 WmEvent::ReloadRequested => {
                     self.reload_config();
                 }
+                WmEvent::ExitRequested => {
+                    info!("exit command received");
+                    self.running = false;
+                }
                 WmEvent::OutputPowerChanged { output, power } => {
                     self.pending_output_power.push((*output, *power));
                 }

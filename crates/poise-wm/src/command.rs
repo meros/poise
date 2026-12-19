@@ -126,6 +126,8 @@ pub enum WmCommand {
     /// Toggle the native Liquid Glass Command Palette Mode (`poise_command_palette`).
     ToggleCommandPalette,
     ReloadConfig,
+    /// `exit`: end the session (what `swaymsg exit` and logout menus send).
+    Exit,
     /// SwayFX / swaypplet per-namespace glass and blur material update:
     /// `layer_effects "<namespace>" "<semicolon-separated directives>"`.
     LayerEffects {
@@ -353,6 +355,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "kill" => Ok(WmCommand::KillFocused),
         "reload" => Ok(WmCommand::ReloadConfig),
+        "exit" => Ok(WmCommand::Exit),
         "exec" | "exec_always" => {
             let raw_arg = cmd[head.len()..].trim();
             let raw_arg = raw_arg
@@ -710,6 +713,16 @@ mod tests {
         assert_eq!(cmds.len(), 6);
         assert_eq!(parse_workspace_num("17:w3"), Some(17));
         assert_eq!(parse_workspace_num("scratch"), None);
+    }
+
+    #[test]
+    fn parses_exit() {
+        assert_eq!(parse_sway_commands("exit"), Ok(vec![WmCommand::Exit]));
+        let mut wm = crate::WmState::new();
+        assert_eq!(
+            wm.apply(WmCommand::Exit),
+            vec![crate::WmEvent::ExitRequested]
+        );
     }
 
     #[test]

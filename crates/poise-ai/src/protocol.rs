@@ -1199,6 +1199,14 @@ fn check_commands_workspace_scope(
                 check_commands_workspace_scope(id, caps, wm, std::slice::from_ref(inner.as_ref()))?;
             }
             WmCommand::Nop(_) | WmCommand::Exec(_) => {}
+            // Ends the whole session, so it is never inside a workspace scope.
+            WmCommand::Exit => {
+                return Err(Box::new(JsonRpcResponse::err(
+                    id.clone(),
+                    ERR_PERMISSION_DENIED,
+                    "`exit` ends the session and is not allowed for a workspace-scoped agent",
+                )));
+            }
             _ => {
                 // Commands operating on the currently focused window/workspace must stay in scope.
                 if let Some(focused) = wm.focused_window() {
@@ -7879,6 +7887,22 @@ mod tests {
         let hud: AgentHudResult = serde_json::from_value(hud_r.result.unwrap()).unwrap();
         assert!(hud.active);
         assert_eq!(hud.composition_mode, "agent_hud");
+    }
+
+    #[test]
+    fn workspace_scoped_agent_cannot_end_the_session() {
+        let scoped =
+            AgentCapabilities::full().with_allowed_workspaces(vec!["agent:alpha".to_string()]);
+        let exit = [WmCommand::WithCriteria {
+            criteria: poise_wm::WindowCriteria::default(),
+            inner: Box::new(WmCommand::Exit),
+        }];
+        let id = Value::from(1);
+        let wm = WmState::new();
+        assert!(check_commands_workspace_scope(&id, &scoped, &wm, &exit).is_err());
+        assert!(
+            check_commands_workspace_scope(&id, &AgentCapabilities::full(), &wm, &exit).is_ok()
+        );
     }
 
     #[test]
