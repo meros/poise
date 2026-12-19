@@ -14,7 +14,7 @@ use poise_ai::{
 };
 use poise_config::PoiseConfig;
 use poise_input::{
-    AgentPeekStyle, CommandPaletteMode, CompositionModeStack, InhibitRoute, InputAction,
+    AgentPeekStyle, CommandPaletteMode, CompositionModeStack, InputAction,
     InputEvent, Keymap, LayoutPreviewMode, ModeOutcome, Modifiers, PaletteSuggestion,
     PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
 };
@@ -43,7 +43,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::{
     Buffer as RendererBuffer, RendererSurfaceStateUserData, on_commit_buffer_handler,
 };
-use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{
@@ -335,6 +335,8 @@ pub struct PoiseState {
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
     pub current_modifiers: Modifiers,
+    /// Which keys clients hold, and bindings that wait for a release or repeat.
+    pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
     pub cursor_dirty: bool,
@@ -508,6 +510,7 @@ impl PoiseState {
         wm.outer_gap = config.layout.outer_gap;
         wm.window_rules = config.window_rules.clone();
         wm.workspace_outputs = config.workspace_outputs.clone();
+        wm.workspace_bindings = config.bound_workspaces();
         for (ns, fx) in &config.layer_effects {
             wm.layer_effects.insert(ns.clone(), fx.clone());
         }
@@ -524,7 +527,7 @@ impl PoiseState {
         });
         reconciler.reconcile(&wm, &mut scene, 0);
 
-        let keymap = config.build_keymap();
+        let keymap = crate::keys::resolve_keymap(&config);
         let config_raw = config.to_toml_string();
         let wallpaper_path = config.wallpaper.path.clone();
 
@@ -585,6 +588,7 @@ impl PoiseState {
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
             current_modifiers: Modifiers::NONE,
+            keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_dirty: true,
@@ -1770,8 +1774,12 @@ impl PoiseState {
                     Some((6, format!("workspace:create:{name}")))
                 }
                 WmEvent::WorkspaceDestroyed { name, .. } => {
-                    Some((6, format!("workspace:destroy:{name}")))
+                    Some((2, format!("workspace:destroy:{name}")))
                 }
+                WmEvent::WorkspaceRenamed { name, .. } => {
+                    Some((6, format!("workspace:rename:{name}")))
+                }
+                WmEvent::WorkspaceMoved { name, .. } => Some((6, format!("workspace:move:{name}"))),
                 WmEvent::WindowMoved { window, .. } => {
                     Some((5, format!("window:move:{}", window.raw())))
                 }
@@ -1813,6 +1821,7 @@ impl PoiseState {
                 self.wm.outer_gap = next.layout.outer_gap;
                 self.wm.window_rules = next.window_rules.clone();
                 self.wm.workspace_outputs = next.workspace_outputs.clone();
+                self.wm.workspace_bindings = next.bound_workspaces();
                 for (ns, fx) in &next.layer_effects {
                     self.wm.layer_effects.insert(ns.clone(), fx.clone());
                 }
@@ -1822,7 +1831,7 @@ impl PoiseState {
                 self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
                 self.reconciler.config.spring = next.appearance.spring_config();
                 self.wallpaper_path = next.wallpaper.path.clone();
-                self.keymap = next.build_keymap();
+                self.keymap = crate::keys::resolve_keymap(&next);
                 self.config_raw = next.to_toml_string();
                 let exec_always = next.startup_exec_always.clone();
                 self.config = next;
@@ -2434,13 +2443,23 @@ impl PoiseState {
     pub fn execute_input_action(&mut self, action: InputAction) {
         match action {
             InputAction::Wm(cmd) => {
-                let events = self.wm.apply(cmd);
+                let (events, result) = self.wm.try_apply(cmd);
+                if let Err(err) = result {
+                    info!("binding command failed: {err}");
+                }
                 self.process_wm_events(events);
             }
             InputAction::WmSequence { commands, .. } => {
                 let mut all_events = Vec::new();
                 for cmd in commands {
-                    all_events.extend(self.wm.apply(cmd));
+                    let (events, result) = self.wm.try_apply(cmd);
+                    all_events.extend(events);
+                    if let Err(err) = result {
+                        info!("binding command failed: {err}");
+                        if err.ends_list() {
+                            break;
+                        }
+                    }
                 }
                 self.process_wm_events(all_events);
             }
@@ -3556,139 +3575,6 @@ impl PoiseState {
         }
         self.forward_pointer_axis(frame);
     }
-
-    pub fn forward_key(
-        &mut self,
-        keycode: smithay::backend::input::Keycode,
-        state: smithay::backend::input::KeyState,
-        time_msec: u32,
-    ) {
-        self.idle_notifier_state.notify_activity(&self.seat);
-        let now_ms = self.now_ms();
-        self.wm.focus_guard.record_human_input(now_ms);
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
-        let serial = SERIAL_COUNTER.next_serial();
-        let pressed = state == smithay::backend::input::KeyState::Pressed;
-        let is_locked = self.is_session_locked();
-        let mut pending_action: Option<InputAction> = None;
-
-        keyboard.input::<(), _>(
-            self,
-            keycode,
-            state,
-            serial,
-            time_msec,
-            |poise, mods, handle| {
-                let keysym = handle.modified_sym();
-                let raw_name = smithay::input::keyboard::xkb::keysym_get_name(keysym);
-                let normalized = normalize_keysym_name(&raw_name);
-                let poise_mods = Modifiers {
-                    super_key: mods.logo,
-                    alt: mods.alt,
-                    ctrl: mods.ctrl,
-                    shift: mods.shift,
-                };
-                poise.current_modifiers = poise_mods;
-
-                // When session-locked, only allow `--locked` bindings (media/brightness/VT switch);
-                // forward all other keys to the lock surface.
-                if is_locked {
-                    if let Some(binding) = poise.keymap.lookup_full(
-                        &poise.wm.active_binding_mode,
-                        poise_mods,
-                        &normalized,
-                        pressed,
-                        false,
-                        true,
-                    ) {
-                        pending_action = Some(binding.action.clone());
-                        return FilterResult::Intercept(());
-                    }
-                    return FilterResult::Forward;
-                }
-
-                // Keyboard-shortcuts inhibitor (VMs, remote desktops, games).
-                match poise.route_key_through_inhibitor(poise_mods, &normalized, pressed) {
-                    InhibitRoute::Normal => {}
-                    InhibitRoute::ForwardToClient => return FilterResult::Forward,
-                    InhibitRoute::ToggleInhibitor | InhibitRoute::Swallow => {
-                        return FilterResult::Intercept(());
-                    }
-                }
-
-                let prev_preview = poise
-                    .mode_stack
-                    .active_layout_preview()
-                    .map(|p| p.label.clone());
-                let ev = InputEvent::Key {
-                    modifiers: poise_mods,
-                    key: normalized,
-                    pressed,
-                };
-                let outcome =
-                    poise
-                        .mode_stack
-                        .handle_event(&ev, &poise.wm, &poise.scene, &poise.keymap);
-                let result = match outcome {
-                    ModeOutcome::Action(act) => {
-                        pending_action = Some(act);
-                        FilterResult::Intercept(())
-                    }
-                    ModeOutcome::Consumed => FilterResult::Intercept(()),
-                    ModeOutcome::Pop { commit } => {
-                        if let Some(cmd) = commit {
-                            pending_action = Some(InputAction::Wm(cmd));
-                        }
-                        FilterResult::Intercept(())
-                    }
-                    ModeOutcome::PopAction(act) => {
-                        pending_action = Some(act);
-                        FilterResult::Intercept(())
-                    }
-                    ModeOutcome::PopTransaction { label, commands } => {
-                        pending_action = Some(InputAction::CommitTransaction { label, commands });
-                        FilterResult::Intercept(())
-                    }
-                    ModeOutcome::ForwardToClient { .. } => FilterResult::Forward,
-                };
-                if let Some(label) = prev_preview
-                    && !poise.mode_stack.is_layout_preview_active()
-                {
-                    let action = if matches!(
-                        pending_action,
-                        Some(
-                            InputAction::CommitTransaction { .. }
-                                | InputAction::RestoreTimelineKeyframe { .. }
-                        )
-                    ) {
-                        "commit_preview"
-                    } else {
-                        "cancel_preview"
-                    };
-                    poise.push_ai_event(
-                        EventTopic::Mode,
-                        "mode.changed",
-                        json!({
-                            "action": action,
-                            "composition_mode": poise.mode_stack.active_mode_name(),
-                            "preview_active": false,
-                            "preview_label": label,
-                        }),
-                    );
-                }
-                result
-            },
-        );
-
-        if let Some(action) = pending_action {
-            self.execute_input_action(action);
-        } else {
-            self.refresh_command_palette_preview();
-            self.sync_scene(0.0);
-        }
-    }
 }
 
 #[must_use]
@@ -3727,23 +3613,6 @@ pub fn default_dmabuf_formats() -> Vec<DrmFormat> {
         });
     }
     formats
-}
-
-fn normalize_keysym_name(name: &str) -> String {
-    let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "iso_left_tab" => "tab".to_string(),
-        "exclam" => "1".to_string(),
-        "at" => "2".to_string(),
-        "numbersign" => "3".to_string(),
-        "dollar" => "4".to_string(),
-        "percent" => "5".to_string(),
-        "asciicircum" => "6".to_string(),
-        "ampersand" => "7".to_string(),
-        "asterisk" => "8".to_string(),
-        "parenleft" => "9".to_string(),
-        other => other.to_string(),
-    }
 }
 
 // ── Smithay & Poise Protocol Handlers ────────────────────────────────────

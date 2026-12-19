@@ -1184,8 +1184,18 @@ fn check_commands_workspace_scope(
             WmCommand::FocusWindow(win) | WmCommand::AnnotateWindow { window: win, .. } => {
                 require_window_in_scope(id, caps, wm, *win)?;
             }
-            WmCommand::RenameWorkspace { old, new } => {
-                if let Some(old_name) = old {
+            WmCommand::RenameWorkspace {
+                old,
+                old_is_number,
+                new,
+            } => {
+                let numbered = old
+                    .as_deref()
+                    .filter(|_| *old_is_number)
+                    .and_then(poise_wm::parse_workspace_num)
+                    .and_then(|n| wm.workspaces.values().find(|w| w.num == Some(n)))
+                    .map(|w| &w.name);
+                if let Some(old_name) = numbered.or(old.as_ref()) {
                     require_workspace_scope(id, caps, old_name)?;
                 } else if let Some(active) = wm
                     .active_workspace_id()

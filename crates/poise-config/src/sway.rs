@@ -14,7 +14,8 @@ use poise_input::{
 };
 use poise_math::Srgba;
 use poise_wm::{
-    LayerEffects, WindowRule, parse_output_directive, parse_sway_commands, split_output_directives,
+    LayerEffects, WindowRule, WorkspaceAssignment, parse_output_directive, parse_sway_commands,
+    split_output_directives,
 };
 
 use crate::{AccelProfile, PoiseConfig};
@@ -190,8 +191,12 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
             }
             "workspace" => {
                 if tokens.len() >= 4 && tokens[2] == "output" {
-                    cfg.workspace_outputs
-                        .insert(tokens[1].clone(), tokens[3].clone());
+                    let workspace = tokens[1].clone();
+                    cfg.workspace_outputs.retain(|a| a.workspace != workspace);
+                    cfg.workspace_outputs.push(WorkspaceAssignment {
+                        workspace,
+                        outputs: tokens[3..].to_vec(),
+                    });
                 }
             }
             "for_window" => {
@@ -252,31 +257,32 @@ fn strip_exec_prefix(line: &str, keyword: &str) -> String {
 }
 
 fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
-    let rest = line.strip_prefix("bindsym")?.trim();
+    let (by_code, rest) = match line.strip_prefix("bindcode") {
+        Some(rest) => (true, rest),
+        None => (false, line.strip_prefix("bindsym")?),
+    };
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut cursor = rest.trim();
     let mut on_release = false;
     let mut no_repeat = false;
     let mut locked = false;
     let mut inhibited = false;
+    let mut to_code = false;
 
-    let mut cursor = rest;
-    loop {
-        if let Some(r) = cursor.strip_prefix("--release") {
-            on_release = true;
-            cursor = r.trim_start();
-        } else if let Some(r) = cursor.strip_prefix("--no-repeat") {
-            no_repeat = true;
-            cursor = r.trim_start();
-        } else if let Some(r) = cursor.strip_prefix("--locked") {
-            locked = true;
-            cursor = r.trim_start();
-        } else if let Some(r) = cursor.strip_prefix("--inhibited") {
-            inhibited = true;
-            cursor = r.trim_start();
-        } else if let Some(r) = cursor.strip_prefix("--to-code") {
-            cursor = r.trim_start();
-        } else {
-            break;
+    while cursor.starts_with("--") {
+        let (flag, r) = cursor.split_once(char::is_whitespace)?;
+        match flag {
+            "--release" => on_release = true,
+            "--no-repeat" => no_repeat = true,
+            "--locked" => locked = true,
+            "--inhibited" => inhibited = true,
+            "--to-code" => to_code = true,
+            // `--no-warn`, `--input-device=...` and the mouse-only flags.
+            _ => {}
         }
+        cursor = r.trim_start();
     }
 
     let (combo, cmd_str) = cursor.split_once(char::is_whitespace)?;
@@ -285,7 +291,10 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         return None;
     }
 
-    let (modifiers, key) = parse_key_combo(combo)?;
+    let (modifiers, mut key) = parse_key_combo(combo)?;
+    if by_code {
+        key = keycode_key(&key)?;
+    }
     let action = command_to_action(cmd_str)?;
 
     Some(Keybinding {
@@ -296,9 +305,15 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         no_repeat,
         locked,
         inhibited,
+        to_code: to_code && !by_code,
         raw_command: cmd_str.to_string(),
         action,
     })
+}
+
+/// The key of a `bindcode`: an XKB keycode, written so that it cannot clash with a keysym name.
+fn keycode_key(code: &str) -> Option<String> {
+    code.parse::<u32>().ok().map(poise_input::keycode_key)
 }
 
 /// Turn a Sway command string into the `InputAction` a binding runs.
@@ -387,14 +402,9 @@ fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
 fn parse_key_combo(combo: &str) -> Option<(Modifiers, String)> {
     let mut mods = Modifiers::NONE;
     let mut key: Option<String> = None;
-    for part in combo.split('+') {
-        match part.to_ascii_lowercase().as_str() {
-            "mod4" | "super" | "logo" => mods.super_key = true,
-            "mod1" | "alt" => mods.alt = true,
-            "ctrl" | "control" => mods.ctrl = true,
-            "shift" => mods.shift = true,
-            other if !other.is_empty() => key = Some(other.to_string()),
-            _ => {}
+    for part in combo.split('+').filter(|p| !p.is_empty()) {
+        if !mods.add_named(part) {
+            key = Some(part.to_ascii_lowercase());
         }
     }
     Some((mods, key?))
@@ -678,8 +688,11 @@ layer_effects "swaypplet-bar" {
         assert_eq!(cfg.xwayland, crate::XwaylandMode::Force);
         assert_eq!(cfg.switch_bindings.len(), 1);
         assert_eq!(
-            cfg.workspace_outputs.get("33:wp").map(String::as_str),
-            Some("eDP-1")
+            cfg.workspace_outputs,
+            vec![WorkspaceAssignment {
+                workspace: "33:wp".into(),
+                outputs: vec!["eDP-1".into()],
+            }]
         );
         let bar_fx = cfg.layer_effects.get("swaypplet-bar").expect("bar glass");
         assert!(bar_fx.liquid_glass);
@@ -712,6 +725,33 @@ layer_effects "swaypplet-bar" {
                 .lookup_full("default", Modifiers::SUPER_SHIFT, "o", true, false, true)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn parses_bindcode_flags_and_workspace_assignments() {
+        let cfg = parse_sway_config(
+            r#"
+bindcode --release Mod4+38 exec one
+bindsym --to-code --input-device=1:1:kbd Mod5+Mod4+a exec two
+bindcode Mod4+a exec not-a-code
+workspace 3 output DP-1 eDP-1
+bindsym Mod4+1 workspace number 1:web
+mode "x" {
+  bindsym 2 workspace 2
+}
+"#,
+        );
+        let [code, sym, _, _] = &cfg.custom_keybindings[..] else {
+            panic!("{:?}", cfg.custom_keybindings);
+        };
+        assert_eq!(code.key, poise_input::keycode_key(38));
+        assert!(code.on_release && !code.to_code);
+        assert_eq!(sym.key, "a");
+        assert!(sym.to_code && sym.modifiers.mod5 && sym.modifiers.super_key);
+        assert_eq!(cfg.workspace_outputs[0].outputs, ["DP-1", "eDP-1"]);
+        let bound = cfg.bound_workspaces();
+        assert_eq!(bound.len(), 1, "only the default mode names workspaces");
+        assert_eq!(bound[0].name, "1:web");
     }
 
     #[test]

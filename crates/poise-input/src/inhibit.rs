@@ -49,20 +49,14 @@ impl KeyCombo {
     pub fn parse(combo: &str) -> Option<Self> {
         let mut modifiers = Modifiers::NONE;
         let mut key = None;
-        for part in combo.split('+') {
-            match part.to_ascii_lowercase().as_str() {
-                "mod4" | "super" | "logo" => modifiers.super_key = true,
-                "mod1" | "alt" => modifiers.alt = true,
-                "ctrl" | "control" => modifiers.ctrl = true,
-                "shift" => modifiers.shift = true,
-                "" => {}
-                other => {
-                    if key.is_some() {
-                        return None;
-                    }
-                    key = Some(other.to_string());
-                }
+        for part in combo.split('+').filter(|p| !p.is_empty()) {
+            if modifiers.add_named(part) {
+                continue;
             }
+            if key.is_some() {
+                return None;
+            }
+            key = Some(part.to_ascii_lowercase());
         }
         Some(Self {
             modifiers,
@@ -289,6 +283,7 @@ mod tests {
             alt: true,
             shift: true,
             super_key: false,
+            mod5: false,
         };
         assert_eq!(
             route_key_for_inhibitor(&km, "default", &esc, ACTIVE, mods, "pause", true),

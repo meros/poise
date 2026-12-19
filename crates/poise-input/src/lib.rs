@@ -19,7 +19,9 @@ pub use hit_test::{HitResult, hit_test};
 pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };
-pub use keymap::{InputAction, Keybinding, Keymap, Modifiers, SwitchBinding};
+pub use keymap::{
+    InputAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
+};
 pub use mode::{
     AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, AgentPeekStyle,
     CommandPaletteMode, CompositionMode, CompositionModeStack, InputEvent, LayoutPreviewMode,

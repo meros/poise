@@ -25,8 +25,22 @@ impl From<Rect> for IpcRect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandReply {
     pub success: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Set on errors only, as in sway: whether the command itself was invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl From<Result<(), poise_wm::CommandError>> for CommandReply {
+    fn from(result: Result<(), poise_wm::CommandError>) -> Self {
+        let error = result.err();
+        Self {
+            success: error.is_none(),
+            parse_error: error.as_ref().map(poise_wm::CommandError::ends_list),
+            error: error.map(|e| e.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

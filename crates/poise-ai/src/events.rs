@@ -535,6 +535,36 @@ pub fn translate_wm_event(
                 "name": name,
             }),
         }),
+        WmEvent::WorkspaceRenamed { workspace, name } => Some(AiEvent {
+            seq: next_seq(),
+            timestamp_ms,
+            topic: EventTopic::Workspace,
+            kind: "workspace.renamed".to_string(),
+            window_id: None,
+            app_id: None,
+            title: None,
+            workspace: Some(name.clone()),
+            annotation_status: None,
+            payload: json!({
+                "workspace_id": workspace.0,
+                "name": name,
+            }),
+        }),
+        WmEvent::WorkspaceMoved { workspace, name } => Some(AiEvent {
+            seq: next_seq(),
+            timestamp_ms,
+            topic: EventTopic::Workspace,
+            kind: "workspace.moved".to_string(),
+            window_id: None,
+            app_id: None,
+            title: None,
+            workspace: Some(name.clone()),
+            annotation_status: None,
+            payload: json!({
+                "workspace_id": workspace.0,
+                "name": name,
+            }),
+        }),
         WmEvent::LayoutChanged { workspace } => {
             let ws_name = wm.workspaces.get(workspace).map(|w| w.name.clone());
             Some(AiEvent {

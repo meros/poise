@@ -17,10 +17,11 @@ pub mod solver;
 pub mod state;
 pub mod transaction;
 pub mod tree;
+pub mod workspace_ops;
 
 pub use command::{
-    CursorWarp, Direction, OutputPowerAction, ParseCommandError, SplitOrientation, WindowCriteria,
-    WmCommand, parse_sway_commands, parse_workspace_num,
+    CommandError, CursorWarp, Direction, OutputPowerAction, ParseCommandError, SplitOrientation,
+    WindowCriteria, WmCommand, parse_sway_commands, parse_workspace_num,
 };
 pub use focus_guard::{
     DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
@@ -57,3 +58,4 @@ pub use tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
     WindowShell, Workspace, WorkspaceKind, criteria_match,
 };
+pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};

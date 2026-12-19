@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_math::{Rect, Size};
 
 use crate::command::{
-    CursorWarp, Direction, OutputPowerAction, SplitOrientation, WindowCriteria, WmCommand,
-    parse_workspace_num,
+    CommandError, CursorWarp, Direction, OutputPowerAction, SplitOrientation, WindowCriteria,
+    WmCommand, parse_workspace_num,
 };
 use crate::focus_guard::FocusGuard;
 use crate::glass::LayerEffects;
@@ -22,6 +22,7 @@ use crate::tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
     Workspace, WorkspaceKind,
 };
+use crate::workspace_ops::{BoundWorkspace, OutputNames, WorkspaceAssignment};
 
 /// Events emitted by `WmState` mutations for downstream planes (Scene, IPC, Backend).
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +115,16 @@ pub enum WmEvent {
         workspace: WorkspaceId,
         name: String,
     },
+    /// `rename workspace`; `name` is the new name.
+    WorkspaceRenamed {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    /// A workspace went to another output.
+    WorkspaceMoved {
+        workspace: WorkspaceId,
+        name: String,
+    },
     TransactionCommitted {
         label: String,
         checkpoint_id: Option<u64>,
@@ -149,8 +160,12 @@ pub struct WmState {
     pub layer_effects: BTreeMap<String, LayerEffects>,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
-    /// Pinned `workspace "<name>" output "<output_name>"` mappings.
-    pub workspace_outputs: BTreeMap<String, String>,
+    /// `workspace "<name>" output <outputs...>` assignments, in config order.
+    pub workspace_outputs: Vec<WorkspaceAssignment>,
+    /// Workspaces that key bindings switch to, in config order (names for new outputs).
+    pub workspace_bindings: Vec<BoundWorkspace>,
+    /// Name of the workspace that was active before this one (`workspace back_and_forth`).
+    pub(crate) previous_workspace: Option<String>,
     /// Bounded transactional undo/redo checkpoint stack.
     pub history: WmHistory,
     /// Named semantic desktop context profiles (built-in + user-saved).
@@ -196,7 +211,9 @@ impl WmState {
             configures: ConfigureTracker::new(150),
             layer_effects: BTreeMap::new(),
             window_rules: Vec::new(),
-            workspace_outputs: BTreeMap::new(),
+            workspace_outputs: Vec::new(),
+            workspace_bindings: Vec::new(),
+            previous_workspace: None,
             history: WmHistory::default(),
             profiles: ProfileStore::with_builtins(),
             semantic_rules: SemanticRuleEngine::new(),
@@ -286,8 +303,9 @@ impl WmState {
     ) -> (OutputId, Vec<WmEvent>) {
         let mut events = Vec::new();
         let output_id = self.alloc_output_id();
-        let name = name.into();
+        let (name, make, model, serial) = (name.into(), make.into(), model.into(), serial.into());
         self.disabled_outputs.retain(|d| d.name != name);
+        let names = OutputNames::new(&name, &make, &model, &serial);
 
         // Sway semantics: workspaces evacuated from this output (or pinned to it via
         // `workspace <ws> output <name>`) move back; orphaned workspaces are adopted.
@@ -297,7 +315,7 @@ impl WmState {
             .filter(|ws| !ws.kind.is_agent())
             .filter(|ws| {
                 self.workspace_home.get(&ws.id) == Some(&name)
-                    || self.workspace_outputs.get(&ws.name) == Some(&name)
+                    || self.is_assigned_to_new_output(&ws.name, &names)
                     || ws.output.is_none_or(|o| !self.outputs.contains_key(&o))
             })
             .map(|ws| ws.id)
@@ -308,7 +326,7 @@ impl WmState {
             None => match returning.first() {
                 Some(&ws) => ws,
                 None => {
-                    let ws_name = self.next_unused_workspace_name();
+                    let ws_name = self.next_workspace_name(&names);
                     let ws = self.create_workspace_internal(ws_name, Some(output_id));
                     if let Some(w) = self.workspaces.get_mut(&ws) {
                         w.output = Some(output_id);
@@ -321,9 +339,9 @@ impl WmState {
         let output = Output {
             id: output_id,
             name: name.clone(),
-            make: make.into(),
-            model: model.into(),
-            serial: serial.into(),
+            make,
+            model,
+            serial,
             rect,
             usable_area: rect,
             scale: scale.clamp(0.25, 8.0),
@@ -382,7 +400,7 @@ impl WmState {
 
     /// Make sure `output_id`'s `active_workspace` actually lives on it, picking another of its
     /// workspaces or creating a fresh one (Sway never leaves an output without a workspace).
-    fn ensure_output_has_active_workspace(
+    pub(crate) fn ensure_output_has_active_workspace(
         &mut self,
         output_id: OutputId,
         events: &mut Vec<WmEvent>,
@@ -404,7 +422,7 @@ impl WmState {
             .min_by_key(|ws| (ws.num.unwrap_or(i32::MAX), ws.id))
             .map(|ws| ws.id);
         let ws_id = replacement.unwrap_or_else(|| {
-            let ws_name = self.next_unused_workspace_name();
+            let ws_name = self.next_workspace_name_on(output_id);
             let ws = self.create_workspace_internal(ws_name, Some(output_id));
             if let Some(w) = self.workspaces.get_mut(&ws) {
                 w.output = Some(output_id);
@@ -562,25 +580,11 @@ impl WmState {
         events
     }
 
-    fn next_unused_workspace_name(&self) -> String {
-        for n in 1..1000 {
-            let candidate = n.to_string();
-            if !self.workspaces.values().any(|ws| ws.name == candidate) {
-                return candidate;
-            }
-        }
-        format!("ws-{}", self.next_workspace_id)
-    }
-
     fn create_workspace_internal(&mut self, name: String, output: Option<OutputId>) -> WorkspaceId {
         let ws_id = self.alloc_workspace_id();
         let root_id = self.alloc_node_id();
         let num = parse_workspace_num(&name);
-        let pinned_output = self
-            .workspace_outputs
-            .get(&name)
-            .and_then(|target| self.find_output_by_name(target));
-        let resolved_output = pinned_output.or(output);
+        let resolved_output = self.assigned_output(&name).or(output);
 
         self.containers.insert(
             root_id,
@@ -1924,6 +1928,7 @@ impl WmState {
 
         events.push(WmEvent::WindowClosed { window });
         self.relayout_workspace(ws_id, &mut events);
+        self.reap_empty_workspaces(&mut events);
         events
     }
 
@@ -1966,7 +1971,23 @@ impl WmState {
 
     /// Execute a `WmCommand` atomically.
     pub fn apply(&mut self, cmd: WmCommand) -> Vec<WmEvent> {
+        self.try_apply(cmd).0
+    }
+
+    /// Like [`Self::apply`], and says why a command could not be carried out. The events are
+    /// valid in both cases: a command can fail after it changed something.
+    pub fn try_apply(&mut self, cmd: WmCommand) -> (Vec<WmEvent>, Result<(), CommandError>) {
         let mut events = Vec::new();
+        let result = self.run_command(cmd, &mut events);
+        self.reap_empty_workspaces(&mut events);
+        (events, result)
+    }
+
+    fn run_command(
+        &mut self,
+        cmd: WmCommand,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
         match cmd {
             WmCommand::Nop(payload) => {
                 if let Some(p) = payload {
@@ -2007,19 +2028,20 @@ impl WmState {
                             .is_some_and(|w| w.kind.is_agent());
                         if is_focus_only {
                             if is_agent {
-                                self.focus_node_in_agent_workspace(ws_id, target_node, &mut events);
+                                self.focus_node_in_agent_workspace(ws_id, target_node, events);
                             } else {
-                                self.activate_workspace_by_id(ws_id, &mut events);
-                                self.set_focus_node(Some(target_node), &mut events);
+                                self.activate_workspace_by_id(ws_id, events);
+                                self.set_focus_node(Some(target_node), events);
                             }
                         } else {
                             self.focused_node = Some(target_node);
-                            events.extend(self.apply(*inner));
+                            let result = self.run_command(*inner, events);
                             if is_agent
                                 && prev_focus.is_some_and(|p| self.containers.contains_key(&p))
                             {
                                 self.focused_node = prev_focus;
                             }
+                            result?;
                         }
                     }
                 }
@@ -2034,19 +2056,19 @@ impl WmState {
                         .get(&ws_id)
                         .is_some_and(|w| w.kind.is_agent())
                     {
-                        self.focus_node_in_agent_workspace(ws_id, node_id, &mut events);
+                        self.focus_node_in_agent_workspace(ws_id, node_id, events);
                     } else {
-                        self.activate_workspace_by_id(ws_id, &mut events);
-                        self.set_focus_node(Some(node_id), &mut events);
+                        self.activate_workspace_by_id(ws_id, events);
+                        self.set_focus_node(Some(node_id), events);
                     }
                 }
             }
-            WmCommand::FocusDirection(dir) => self.focus_direction(dir, &mut events),
+            WmCommand::FocusDirection(dir) => self.focus_direction(dir, events),
             WmCommand::FocusParent => {
                 if let Some(cur) = self.focused_node
                     && let Some(parent_id) = self.containers.get(&cur).and_then(|c| c.parent)
                 {
-                    self.set_focus_node(Some(parent_id), &mut events);
+                    self.set_focus_node(Some(parent_id), events);
                 }
             }
             WmCommand::FocusChild => {
@@ -2060,28 +2082,28 @@ impl WmState {
                         ContainerKind::Leaf(_) => None,
                     })
                 {
-                    self.set_focus_node(Some(child), &mut events);
+                    self.set_focus_node(Some(child), events);
                 }
             }
-            WmCommand::Split(orient) => self.split_focused(orient, &mut events),
-            WmCommand::SetLayout(mode) => self.set_focused_layout(mode, &mut events),
-            WmCommand::ToggleSplitLayout => self.toggle_split_layout(&mut events),
+            WmCommand::Split(orient) => self.split_focused(orient, events),
+            WmCommand::SetLayout(mode) => self.set_focused_layout(mode, events),
+            WmCommand::ToggleSplitLayout => self.toggle_split_layout(events),
             WmCommand::SetWorkspaceEngine(engine) => {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
                     }
-                    self.relayout_workspace(ws_id, &mut events);
+                    self.relayout_workspace(ws_id, events);
                 }
             }
-            WmCommand::MoveDirection(dir) => self.move_focused_direction(dir, &mut events),
-            WmCommand::ToggleFloating => self.toggle_floating(&mut events),
+            WmCommand::MoveDirection(dir) => self.move_focused_direction(dir, events),
+            WmCommand::ToggleFloating => self.toggle_floating(events),
             WmCommand::SetFloating(want) => {
                 if let Some(node_id) = self.focused_node {
-                    self.set_node_floating(node_id, want, &mut events);
+                    self.set_node_floating(node_id, want, events);
                 }
             }
-            WmCommand::ToggleFullscreen => self.toggle_fullscreen(&mut events),
+            WmCommand::ToggleFullscreen => self.toggle_fullscreen(events),
             WmCommand::ToggleSticky => {
                 if let Some(node_id) = self.focused_node
                     && let Some(meta) = self
@@ -2122,39 +2144,30 @@ impl WmState {
                     meta.title_format = Some(fmt);
                 }
             }
-            WmCommand::FocusWorkspace(name) => self.focus_workspace(&name, false, &mut events),
-            WmCommand::FocusWorkspaceNumber(name) => self.focus_workspace(&name, true, &mut events),
+            WmCommand::FocusWorkspace(name) => {
+                self.focus_workspace(&name, false, events)?;
+            }
+            WmCommand::FocusWorkspaceNumber(name) => {
+                self.focus_workspace(&name, true, events)?;
+            }
             WmCommand::MoveToWorkspace(name) => {
-                self.move_focused_to_workspace(&name, false, &mut events);
+                self.move_focused_to_workspace(&name, false, events);
             }
             WmCommand::MoveToWorkspaceNumber(name) => {
-                self.move_focused_to_workspace(&name, true, &mut events);
+                self.move_focused_to_workspace(&name, true, events);
             }
             WmCommand::MoveWorkspaceToOutput(target) => {
-                self.move_active_workspace_to_output(&target, &mut events);
+                self.move_active_workspace_to_output(&target, events)?;
             }
-            WmCommand::RenameWorkspace { old, new } => {
-                let target_ws = match old {
-                    Some(name) => self
-                        .workspaces
-                        .values()
-                        .find(|w| w.name == name)
-                        .map(|w| w.id),
-                    None => self.active_workspace_id(),
-                };
-                if let Some(ws_id) = target_ws
-                    && let Some(ws) = self.workspaces.get_mut(&ws_id)
-                {
-                    ws.num = parse_workspace_num(&new);
-                    ws.name = new.clone();
-                    events.push(WmEvent::WorkspaceChanged {
-                        workspace: ws_id,
-                        name: new,
-                    });
-                }
+            WmCommand::RenameWorkspace {
+                old,
+                old_is_number,
+                new,
+            } => {
+                self.rename_workspace(old.as_deref(), old_is_number, &new, events)?;
             }
-            WmCommand::MoveToScratchpad => self.move_focused_to_scratchpad(&mut events),
-            WmCommand::ToggleScratchpad => self.toggle_scratchpad(&mut events),
+            WmCommand::MoveToScratchpad => self.move_focused_to_scratchpad(events),
+            WmCommand::ToggleScratchpad => self.toggle_scratchpad(events),
             WmCommand::KillFocused => {
                 if let Some(win) = self.focused_window() {
                     events.push(WmEvent::WindowCloseRequested { window: win });
@@ -2177,11 +2190,11 @@ impl WmState {
                     .find(|c| c.marks.iter().any(|m| m == &mark))
                     .map(|c| (c.id, c.workspace))
                 {
-                    self.activate_workspace_by_id(target.1, &mut events);
-                    self.set_focus_node(Some(target.0), &mut events);
+                    self.activate_workspace_by_id(target.1, events);
+                    self.set_focus_node(Some(target.0), events);
                 }
             }
-            WmCommand::ResizeFocused { dw, dh } => self.resize_focused(dw, dh, &mut events),
+            WmCommand::ResizeFocused { dw, dh } => self.resize_focused(dw, dh, events),
             WmCommand::SetGaps { inner, outer } => {
                 let next_inner = inner.unwrap_or(self.inner_gap);
                 let next_outer = outer.unwrap_or(self.outer_gap);
@@ -2190,14 +2203,15 @@ impl WmState {
             WmCommand::FocusOutput(out_id) => {
                 if self.outputs.contains_key(&out_id) {
                     self.focused_output = Some(out_id);
-                    self.sync_focus_to_active_workspace(&mut events);
+                    self.sync_focus_to_active_workspace(events);
                 }
             }
             WmCommand::FocusOutputName(name) => {
-                if let Some(out_id) = self.resolve_output_target(&name) {
-                    self.focused_output = Some(out_id);
-                    self.sync_focus_to_active_workspace(&mut events);
-                }
+                let out_id = self
+                    .resolve_output_target(&name)
+                    .ok_or_else(|| CommandError::invalid("There is no output with that name."))?;
+                self.focused_output = Some(out_id);
+                self.sync_focus_to_active_workspace(events);
             }
             WmCommand::OutputPower { target, action } => {
                 let target_ids: Vec<OutputId> = if target == "*" {
@@ -2263,7 +2277,7 @@ impl WmState {
                 events.push(WmEvent::OutputConfigRequested { target, directives });
             }
         }
-        events
+        Ok(())
     }
 
     /// Materialize a [`SolvedLayout`] container tree onto `workspace_name`, moving referenced
@@ -2543,61 +2557,6 @@ impl WmState {
             }
         }
         None
-    }
-
-    fn resolve_output_target(&self, target: &str) -> Option<OutputId> {
-        if let Some(exact) = self.find_output_by_name(target) {
-            return Some(exact);
-        }
-        let current = self.focused_output?;
-        let cur_rect = self.outputs.get(&current)?.rect;
-        let dir = match target.to_ascii_lowercase().as_str() {
-            "left" => Direction::Left,
-            "right" => Direction::Right,
-            "up" => Direction::Up,
-            "down" => Direction::Down,
-            _ => return None,
-        };
-        self.outputs
-            .values()
-            .filter(|o| o.id != current)
-            .filter(|o| match dir {
-                Direction::Left => o.rect.center().x < cur_rect.center().x,
-                Direction::Right => o.rect.center().x > cur_rect.center().x,
-                Direction::Up => o.rect.center().y < cur_rect.center().y,
-                Direction::Down => o.rect.center().y > cur_rect.center().y,
-            })
-            .min_by(|a, b| {
-                let da = a.rect.center().distance_to(cur_rect.center());
-                let db = b.rect.center().distance_to(cur_rect.center());
-                da.total_cmp(&db)
-            })
-            .map(|o| o.id)
-    }
-
-    fn move_active_workspace_to_output(&mut self, target: &str, events: &mut Vec<WmEvent>) {
-        let Some(ws_id) = self.active_workspace_id() else {
-            return;
-        };
-        let Some(dst_out) = self.resolve_output_target(target) else {
-            return;
-        };
-        let src_out = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.output = Some(dst_out);
-        }
-        // An explicit move replaces any remembered hotplug home.
-        self.workspace_home.remove(&ws_id);
-        if let Some(out) = self.outputs.get_mut(&dst_out) {
-            out.active_workspace = ws_id;
-        }
-        if let Some(src) = src_out
-            && src != dst_out
-        {
-            self.ensure_output_has_active_workspace(src, events);
-        }
-        self.focused_output = Some(dst_out);
-        self.relayout_workspace(ws_id, events);
     }
 
     fn set_focus_node(&mut self, target: Option<NodeId>, events: &mut Vec<WmEvent>) {
@@ -3006,7 +2965,11 @@ impl WmState {
         self.relayout_workspace(ws_id, events);
     }
 
-    fn find_or_create_workspace(&mut self, name: &str, match_by_number: bool) -> WorkspaceId {
+    pub(crate) fn find_or_create_workspace(
+        &mut self,
+        name: &str,
+        match_by_number: bool,
+    ) -> WorkspaceId {
         if match_by_number && let Some(num) = parse_workspace_num(name) {
             if let Some(ws) = self.workspaces.values().find(|w| w.num == Some(num)) {
                 return ws.id;
@@ -3018,9 +2981,15 @@ impl WmState {
         self.create_workspace_internal(name.to_string(), self.focused_output)
     }
 
-    fn focus_workspace(&mut self, name: &str, match_by_number: bool, events: &mut Vec<WmEvent>) {
-        let target_ws_id = self.find_or_create_workspace(name, match_by_number);
+    fn focus_workspace(
+        &mut self,
+        name: &str,
+        match_by_number: bool,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let target_ws_id = self.resolve_workspace_target(name, match_by_number)?;
         self.activate_workspace_by_id(target_ws_id, events);
+        Ok(())
     }
 
     fn focus_node_in_agent_workspace(
@@ -3059,6 +3028,9 @@ impl WmState {
         // hijack the user's active output workspace or human keyboard focus.
         if is_agent {
             return;
+        }
+        if let Some(previous) = self.active_workspace_id().filter(|p| *p != ws_id) {
+            self.previous_workspace = self.workspaces.get(&previous).map(|w| w.name.clone());
         }
         let output_id = self
             .workspaces
@@ -3197,7 +3169,7 @@ impl WmState {
         }
     }
 
-    fn relayout_workspace(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
+    pub(crate) fn relayout_workspace(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
         let Some(ws) = self.workspaces.get(&ws_id).cloned() else {
             return;
         };
@@ -3522,7 +3494,8 @@ mod tests {
         );
         // Switching by `17` finds existing `17:w3` instead of creating a duplicate!
         wm.apply(WmCommand::FocusWorkspaceNumber("17:renamed".to_string()));
-        assert_eq!(wm.workspaces.len(), 2);
+        // (The empty workspace it started on is gone.)
+        assert_eq!(wm.workspaces.len(), 1);
 
         let (w_float, _) = wm.open_window("Volume", "pwvucontrol");
         let meta = wm.containers[&wm.window_to_node[&w_float]]

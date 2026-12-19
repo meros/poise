@@ -81,7 +81,11 @@ pub enum WmCommand {
     MoveToWorkspaceNumber(String),
     MoveWorkspaceToOutput(String),
     RenameWorkspace {
+        /// `None` is the focused workspace.
         old: Option<String>,
+        /// `rename workspace number <old> to ...`: `old` is matched by its number.
+        #[serde(default)]
+        old_is_number: bool,
         new: String,
     },
     MoveToScratchpad,
@@ -178,6 +182,33 @@ pub enum ParseCommandError {
     Unknown(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
+}
+
+/// Why a command that parsed could not be carried out. The text is what the client sees.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    /// The command makes no sense as given (sway `CMD_INVALID`): the rest of a list is skipped.
+    #[error("{0}")]
+    Invalid(String),
+    /// The command is fine but cannot be done now (sway `CMD_FAILURE`): the list goes on.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl CommandError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::Invalid(message.into())
+    }
+
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::Failed(message.into())
+    }
+
+    /// Whether the commands after this one in a `;` list must not run.
+    #[must_use]
+    pub const fn ends_list(&self) -> bool {
+        matches!(self, Self::Invalid(_))
+    }
 }
 
 /// Extract a leading i3/Sway workspace number from `"17:w3"` -> `Some(17)` or `"2"` -> `Some(2)`.
@@ -422,26 +453,39 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Ok(WmCommand::SetTitleFormat(fmt))
         }
         "fullscreen" => Ok(WmCommand::ToggleFullscreen),
-        "workspace" => match rest.as_slice() {
-            ["number", n, ..] => Ok(WmCommand::FocusWorkspaceNumber((*n).to_string())),
-            ["--no-auto-back-and-forth", "number", n, ..] => {
-                Ok(WmCommand::FocusWorkspaceNumber((*n).to_string()))
+        "workspace" => {
+            let args = match rest.as_slice() {
+                ["--no-auto-back-and-forth", args @ ..] => args,
+                args => args,
+            };
+            match args {
+                [] => Err(ParseCommandError::MissingArg("workspace")),
+                ["number"] => Err(ParseCommandError::MissingArg("workspace number")),
+                ["number", name @ ..] => Ok(WmCommand::FocusWorkspaceNumber(name.join(" "))),
+                // `workspace <name> output <outputs...>` is configuration, not a switch.
+                [_, "output", _, ..] => Ok(WmCommand::Nop(None)),
+                name => Ok(WmCommand::FocusWorkspace(name.join(" "))),
             }
-            ["--no-auto-back-and-forth", n, ..] => Ok(WmCommand::FocusWorkspace((*n).to_string())),
-            [n, ..] => Ok(WmCommand::FocusWorkspace((*n).to_string())),
-            [] => Err(ParseCommandError::MissingArg("workspace")),
-        },
-        "rename" => match rest.as_slice() {
-            ["workspace", old, "to", new] => Ok(WmCommand::RenameWorkspace {
-                old: Some((*old).to_string()),
-                new: (*new).to_string(),
-            }),
-            ["workspace", "to", new] => Ok(WmCommand::RenameWorkspace {
-                old: None,
-                new: (*new).to_string(),
-            }),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
+        }
+        "rename" => {
+            let ["workspace", args @ ..] = rest.as_slice() else {
+                return Err(ParseCommandError::Unknown(cmd.to_string()));
+            };
+            let (old_is_number, args) = match args {
+                ["number", tail @ ..] if tail.first() != Some(&"to") => (true, tail),
+                _ => (false, args),
+            };
+            let to = args.iter().position(|a| *a == "to");
+            let (old, new) = match to {
+                Some(at) if at + 1 < args.len() => (&args[..at], &args[at + 1..]),
+                _ => return Err(ParseCommandError::Unknown(cmd.to_string())),
+            };
+            Ok(WmCommand::RenameWorkspace {
+                old: (!old.is_empty()).then(|| old.join(" ")),
+                old_is_number,
+                new: new.join(" "),
+            })
+        }
         "move" => parse_move_command(&rest, cmd),
         "resize" => parse_resize_command(&rest, cmd),
         "gaps" => parse_gaps_command(&rest, cmd),
@@ -524,7 +568,7 @@ fn parse_move_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseComma
         ["up"] => Ok(WmCommand::MoveDirection(Direction::Up)),
         ["down"] => Ok(WmCommand::MoveDirection(Direction::Down)),
         ["scratchpad"] => Ok(WmCommand::MoveToScratchpad),
-        ["workspace", "to", "output", target, ..] => {
+        ["workspace", "to", "output", target, ..] | ["workspace", "output", target, ..] => {
             Ok(WmCommand::MoveWorkspaceToOutput((*target).to_string()))
         }
         ["container", "to", "workspace", "number", name, ..]

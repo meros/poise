@@ -1,4 +1,4 @@
-use poise_wm::{WmCommand, WmEvent, WmState, parse_sway_commands};
+use poise_wm::{CommandError, WmCommand, WmEvent, WmState, WorkspaceId, parse_sway_commands};
 use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
@@ -70,20 +70,22 @@ impl IpcRouter {
                 let text = msg.payload_str()?;
                 let mut wm_events = Vec::new();
                 let replies = match parse_sway_commands(text) {
-                    Ok(cmds) => cmds
-                        .into_iter()
-                        .map(|cmd| {
-                            wm_events.extend(wm.apply(cmd));
-                            CommandReply {
-                                success: true,
-                                error: None,
+                    Ok(cmds) => {
+                        let mut replies = Vec::with_capacity(cmds.len());
+                        for cmd in cmds {
+                            let (events, result) = wm.try_apply(cmd);
+                            wm_events.extend(events);
+                            let ends_list = result.as_ref().is_err_and(CommandError::ends_list);
+                            replies.push(CommandReply::from(result));
+                            if ends_list {
+                                break;
                             }
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(err) => vec![CommandReply {
-                        success: false,
-                        error: Some(err.to_string()),
-                    }],
+                        }
+                        replies
+                    }
+                    Err(err) => vec![CommandReply::from(Err(CommandError::invalid(
+                        err.to_string(),
+                    )))],
                 };
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::RunCommand, serde_json::to_vec(&replies)?),
@@ -257,19 +259,31 @@ impl IpcRouter {
                 IpcMessage::event(EventType::Window, payload),
             ))
         };
+        let workspace_event = |change: &str, workspace: WorkspaceId, name: &str| {
+            let current = workspace_node(wm, workspace).map_or_else(
+                || json!({ "name": name, "type": "workspace" }),
+                |node| serde_json::to_value(node).unwrap_or_default(),
+            );
+            let payload = json!({ "change": change, "current": current, "old": null })
+                .to_string()
+                .into_bytes();
+            Some((
+                EventType::Workspace,
+                IpcMessage::event(EventType::Workspace, payload),
+            ))
+        };
         match event {
             WmEvent::WorkspaceChanged { workspace, name } => {
-                let current = workspace_node(wm, *workspace).map_or_else(
-                    || json!({ "name": name, "type": "workspace" }),
-                    |node| serde_json::to_value(node).unwrap_or_default(),
-                );
-                let payload = json!({ "change": "focus", "current": current, "old": null })
-                    .to_string()
-                    .into_bytes();
-                Some((
-                    EventType::Workspace,
-                    IpcMessage::event(EventType::Workspace, payload),
-                ))
+                workspace_event("focus", *workspace, name)
+            }
+            WmEvent::WorkspaceDestroyed { workspace, name } => {
+                workspace_event("empty", *workspace, name)
+            }
+            WmEvent::WorkspaceRenamed { workspace, name } => {
+                workspace_event("rename", *workspace, name)
+            }
+            WmEvent::WorkspaceMoved { workspace, name } => {
+                workspace_event("move", *workspace, name)
             }
             WmEvent::WindowOpened { window, .. } => window_event("new", *window),
             WmEvent::WindowClosed { window } => window_event("close", *window),

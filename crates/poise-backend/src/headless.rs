@@ -196,6 +196,7 @@ where
 
         event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
+        state.tick_key_repeat();
 
         let dt = last_tick.elapsed().as_secs_f32();
         if dt >= 1.0 / 60.0 {

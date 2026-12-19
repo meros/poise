@@ -1,0 +1,547 @@
+//! Workspace naming, lookup, rename, output moves and clean-up, matching sway.
+//!
+//! Every fallible operation returns `Err` with the message sway gives, and changes nothing then.
+
+use poise_math::Rect;
+use serde::{Deserialize, Serialize};
+
+use crate::command::{CommandError, Direction, parse_workspace_num};
+use crate::id::{OutputId, WorkspaceId};
+use crate::state::{WmEvent, WmState};
+
+/// Names that mean "a workspace relative to the current one" and so cannot name a workspace.
+const SPECIAL_WORKSPACE_NAMES: [&str; 7] = [
+    "next",
+    "prev",
+    "next_on_output",
+    "prev_on_output",
+    "number",
+    "back_and_forth",
+    "current",
+];
+
+/// Sway `workspace <name> output <outputs...>`: the first connected output wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAssignment {
+    pub workspace: String,
+    pub outputs: Vec<String>,
+}
+
+/// A workspace that a key binding switches to. A new output starts on the first one that is free.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundWorkspace {
+    pub name: String,
+    /// `workspace number <name>`: taken as soon as any workspace has that number.
+    pub by_number: bool,
+}
+
+impl BoundWorkspace {
+    /// The workspace a binding's command switches to, if its first command is `workspace <name>`.
+    #[must_use]
+    pub fn from_command(command: &str) -> Option<Self> {
+        let rest = command.trim().strip_prefix("workspace")?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let mut target = rest.split([',', ';']).next()?.trim();
+        if let Some(r) = target.strip_prefix("--no-auto-back-and-forth") {
+            target = r.trim_start();
+        }
+        let number = target
+            .strip_prefix("number")
+            .filter(|r| r.starts_with(char::is_whitespace));
+        let by_number = number.is_some();
+        let name = number.unwrap_or(target).trim().trim_matches(['"', '\'']);
+        if name.is_empty() || SPECIAL_WORKSPACE_NAMES.contains(&name) {
+            return None;
+        }
+        Some(Self {
+            name: name.to_string(),
+            by_number,
+        })
+    }
+}
+
+/// The names a config can use for one output: connector name, or `make model serial`.
+pub(crate) struct OutputNames<'a> {
+    pub name: &'a str,
+    pub identifier: String,
+}
+
+impl<'a> OutputNames<'a> {
+    pub fn new(name: &'a str, make: &str, model: &str, serial: &str) -> Self {
+        Self {
+            name,
+            identifier: format!("{make} {model} {serial}").trim().to_string(),
+        }
+    }
+
+    fn matches(&self, wanted: &str) -> bool {
+        wanted == self.name || wanted == self.identifier
+    }
+}
+
+impl WmState {
+    fn assignment(&self, workspace: &str) -> Option<&WorkspaceAssignment> {
+        self.workspace_outputs
+            .iter()
+            .find(|a| a.workspace == workspace)
+    }
+
+    /// The connected output that the config assigns `workspace` to.
+    pub(crate) fn assigned_output(&self, workspace: &str) -> Option<OutputId> {
+        self.assignment(workspace)?
+            .outputs
+            .iter()
+            .find_map(|o| self.find_output_by_name(o))
+    }
+
+    /// Whether `workspace` belongs on an output that is just being connected.
+    pub(crate) fn is_assigned_to_new_output(
+        &self,
+        workspace: &str,
+        output: &OutputNames<'_>,
+    ) -> bool {
+        let Some(assignment) = self.assignment(workspace) else {
+            return false;
+        };
+        for wanted in &assignment.outputs {
+            if self.find_output_by_name(wanted).is_some() {
+                return false;
+            }
+            if output.matches(wanted) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn workspace_by_number(&self, num: i32) -> Option<WorkspaceId> {
+        self.workspaces
+            .values()
+            .find(|w| w.num == Some(num))
+            .map(|w| w.id)
+    }
+
+    /// Name of the workspace an output gets when it has none: a workspace assigned to it, else
+    /// the first one a key binding switches to, else the lowest free number.
+    pub(crate) fn next_workspace_name(&self, output: &OutputNames<'_>) -> String {
+        let free = |name: &str| self.find_workspace_by_name(name).is_none();
+        let assigned = self.workspace_outputs.iter().find(|a| {
+            free(&a.workspace) && a.outputs.iter().any(|o| o == "*" || output.matches(o))
+        });
+        if let Some(a) = assigned {
+            return a.workspace.clone();
+        }
+        let bound = self.workspace_bindings.iter().find(|b| {
+            let number_taken = b.by_number
+                && parse_workspace_num(&b.name)
+                    .is_some_and(|n| self.workspace_by_number(n).is_some());
+            let allowed_here = self
+                .assignment(&b.name)
+                .is_none_or(|a| a.outputs.iter().any(|o| o == "*" || output.matches(o)));
+            !number_taken && free(&b.name) && allowed_here
+        });
+        if let Some(b) = bound {
+            return b.name.clone();
+        }
+        (1..)
+            .find(|n| self.workspace_by_number(*n).is_none())
+            .unwrap_or(1)
+            .to_string()
+    }
+
+    /// [`Self::next_workspace_name`] for an output that is already connected.
+    pub(crate) fn next_workspace_name_on(&self, output: OutputId) -> String {
+        let names = self.outputs.get(&output).map_or_else(
+            || OutputNames::new("", "", "", ""),
+            |o| OutputNames::new(&o.name, &o.make, &o.model, &o.serial),
+        );
+        self.next_workspace_name(&names)
+    }
+
+    /// The workspace that `workspace <name>` switches to, created when it does not exist yet.
+    pub(crate) fn resolve_workspace_target(
+        &mut self,
+        name: &str,
+        by_number: bool,
+    ) -> Result<WorkspaceId, CommandError> {
+        if by_number {
+            if !name.starts_with(|c: char| c.is_ascii_digit()) {
+                return Err(CommandError::Invalid(format!(
+                    "Invalid workspace number '{name}'"
+                )));
+            }
+            return Ok(self.find_or_create_workspace(name, true));
+        }
+        let relative = match name {
+            "current" => self.active_workspace_id(),
+            "next" => self.neighbour_workspace(1, true),
+            "prev" => self.neighbour_workspace(-1, true),
+            "next_on_output" => self.neighbour_workspace(1, false),
+            "prev_on_output" => self.neighbour_workspace(-1, false),
+            "back_and_forth" => {
+                let Some(previous) = self.previous_workspace.clone() else {
+                    return Err(CommandError::invalid("There is no previous workspace"));
+                };
+                return Ok(self.find_or_create_workspace(&previous, false));
+            }
+            _ => return Ok(self.find_or_create_workspace(name, false)),
+        };
+        relative.ok_or_else(|| CommandError::failed("No workspace to switch to"))
+    }
+
+    /// Workspaces on `output` in the order sway lists them: by number, then unnumbered ones.
+    fn workspaces_on_output(&self, output: OutputId) -> Vec<WorkspaceId> {
+        let mut list: Vec<_> = self
+            .workspaces
+            .values()
+            .filter(|w| w.output == Some(output) && !w.kind.is_agent())
+            .map(|w| (w.num.unwrap_or(i32::MAX), w.id))
+            .collect();
+        list.sort_unstable();
+        list.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// One step from the active workspace; past the end it wraps, or goes on to the next output.
+    fn neighbour_workspace(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
+        let output = self.focused_output?;
+        let mut outputs = vec![output];
+        if across_outputs {
+            let all: Vec<OutputId> = self.outputs.keys().copied().collect();
+            let at = all.iter().position(|o| *o == output)?;
+            outputs = all[at..].iter().chain(&all[..at]).copied().collect();
+        }
+        let list: Vec<WorkspaceId> = outputs
+            .into_iter()
+            .flat_map(|o| self.workspaces_on_output(o))
+            .collect();
+        let active = self.active_workspace_id()?;
+        let at = list.iter().position(|w| *w == active)?;
+        let len = isize::try_from(list.len()).ok()?;
+        let next = (isize::try_from(at).ok()? + step).rem_euclid(len);
+        list.get(usize::try_from(next).ok()?).copied()
+    }
+
+    pub(crate) fn rename_workspace(
+        &mut self,
+        old: Option<&str>,
+        old_is_number: bool,
+        new: &str,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let found = match old {
+            Some(name) if old_is_number => {
+                parse_workspace_num(name).and_then(|n| self.workspace_by_number(n))
+            }
+            Some(name) => self.find_workspace_by_name(name),
+            None => self.active_workspace_id(),
+        };
+        let ws_id =
+            found.ok_or_else(|| CommandError::invalid("There is no workspace with that name"))?;
+        if SPECIAL_WORKSPACE_NAMES.contains(&new) {
+            return Err(CommandError::Invalid(format!(
+                "Cannot use special workspace name '{new}'"
+            )));
+        }
+        match self.find_workspace_by_name(new) {
+            Some(same) if same == ws_id => return Ok(()),
+            Some(_) => return Err(CommandError::invalid("Workspace already exists")),
+            None => {}
+        }
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.num = parse_workspace_num(new);
+            ws.name = new.to_string();
+            events.push(WmEvent::WorkspaceRenamed {
+                workspace: ws_id,
+                name: new.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// `move workspace to output <name|direction|current>`.
+    pub(crate) fn move_active_workspace_to_output(
+        &mut self,
+        target: &str,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let ws_id = self
+            .active_workspace_id()
+            .ok_or_else(|| CommandError::failed("No workspace to move"))?;
+        let dst = self.resolve_output_target(target).ok_or_else(|| {
+            CommandError::Failed(format!("Can't find output with name/direction '{target}'"))
+        })?;
+        // An explicit move replaces any remembered hotplug home.
+        self.workspace_home.remove(&ws_id);
+        let src = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
+        if src == Some(dst) {
+            return Ok(());
+        }
+        let mut name = String::new();
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.output = Some(dst);
+            name.clone_from(&ws.name);
+        }
+        if let Some(out) = self.outputs.get_mut(&dst) {
+            out.active_workspace = ws_id;
+        }
+        // Frees the name of an empty workspace this one now covers before the source output
+        // picks a replacement, as in sway.
+        self.reap_empty_workspaces(events);
+        if let Some(src) = src {
+            self.ensure_output_has_active_workspace(src, events);
+        }
+        self.focused_output = Some(dst);
+        self.relayout_workspace(ws_id, events);
+        events.push(WmEvent::WorkspaceMoved {
+            workspace: ws_id,
+            name,
+        });
+        Ok(())
+    }
+
+    /// An output by name or identifier, or relative to the focused one.
+    pub(crate) fn resolve_output_target(&self, target: &str) -> Option<OutputId> {
+        if let Some(exact) = self.find_output_by_name(target) {
+            return Some(exact);
+        }
+        let current = self.focused_output?;
+        let dir = match target.to_ascii_lowercase().as_str() {
+            "current" => return Some(current),
+            "left" => Direction::Left,
+            "right" => Direction::Right,
+            "up" => Direction::Up,
+            "down" => Direction::Down,
+            _ => return None,
+        };
+        self.output_in_direction(current, dir)
+    }
+
+    /// The closest output that lies entirely beyond the `dir` edge of `from`.
+    pub(crate) fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
+        let from_rect = self.outputs.get(&from)?.rect;
+        let center = from_rect.center();
+        let distance = |r: Rect| {
+            let dx = center.x - center.x.clamp(r.x, r.right());
+            let dy = center.y - center.y.clamp(r.y, r.bottom());
+            dx.hypot(dy)
+        };
+        // Logical positions come from scaled modes, so touching edges can differ by a rounding.
+        const SLACK: f32 = 1.0;
+        self.outputs
+            .values()
+            .filter(|o| o.id != from)
+            .filter(|o| match dir {
+                Direction::Left => o.rect.right() <= from_rect.x + SLACK,
+                Direction::Right => o.rect.x >= from_rect.right() - SLACK,
+                Direction::Up => o.rect.bottom() <= from_rect.y + SLACK,
+                Direction::Down => o.rect.y >= from_rect.bottom() - SLACK,
+            })
+            .min_by(|a, b| distance(a.rect).total_cmp(&distance(b.rect)))
+            .map(|o| o.id)
+    }
+
+    /// Remove workspaces that are empty and not shown on any output.
+    pub(crate) fn reap_empty_workspaces(&mut self, events: &mut Vec<WmEvent>) {
+        let dead: Vec<WorkspaceId> = self
+            .workspaces
+            .values()
+            .filter(|ws| !ws.kind.is_agent() && ws.floating.is_empty())
+            .filter(|ws| ws.output.is_some_and(|o| self.outputs.contains_key(&o)))
+            .filter(|ws| !self.outputs.values().any(|o| o.active_workspace == ws.id))
+            .filter(|ws| {
+                self.containers
+                    .get(&ws.root)
+                    .is_none_or(|root| root.children().is_empty())
+            })
+            .map(|ws| ws.id)
+            .collect();
+        if dead.is_empty() {
+            return;
+        }
+        // Scratchpad windows remember the workspace they left; point them at a live one.
+        if let Some(active) = self.active_workspace_id() {
+            for node in &self.scratchpad {
+                if let Some(c) = self.containers.get_mut(node)
+                    && dead.contains(&c.workspace)
+                {
+                    c.workspace = active;
+                }
+            }
+        }
+        for ws_id in dead {
+            let Some(ws) = self.workspaces.remove(&ws_id) else {
+                continue;
+            };
+            self.containers.remove(&ws.root);
+            self.workspace_home.remove(&ws_id);
+            self.output_last_active.retain(|_, w| *w != ws_id);
+            if self.focused_node == Some(ws.root) {
+                self.focused_node = None;
+            }
+            events.push(WmEvent::WorkspaceDestroyed {
+                workspace: ws_id,
+                name: ws.name,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{WmCommand, WorkspaceKind, parse_sway_commands};
+
+    fn run(wm: &mut WmState, commands: &str) -> Result<(), CommandError> {
+        for cmd in parse_sway_commands(commands).expect("valid commands") {
+            wm.try_apply(cmd).1?;
+        }
+        Ok(())
+    }
+
+    fn output(wm: &mut WmState, name: &str, x: f32, y: f32) -> OutputId {
+        wm.add_output(name, Rect::new(x, y, 1000.0, 500.0), 1.0).0
+    }
+
+    /// `*` marks the workspace an output shows.
+    fn listing(wm: &WmState) -> Vec<String> {
+        wm.outputs
+            .values()
+            .flat_map(|o| {
+                wm.workspaces_on_output(o.id).into_iter().map(|id| {
+                    let mark = if o.active_workspace == id { "*" } else { "" };
+                    format!("{}:{mark}{}", o.name, wm.workspaces[&id].name)
+                })
+            })
+            .collect()
+    }
+
+    fn bindings(commands: &[&str]) -> Vec<BoundWorkspace> {
+        commands
+            .iter()
+            .filter_map(|c| BoundWorkspace::from_command(c))
+            .collect()
+    }
+
+    #[test]
+    fn bound_workspaces_come_from_plain_workspace_commands() {
+        let bound = bindings(&[
+            "exec task-switch 1:t1a",
+            "workspace number 17:w3",
+            "workspace \"18:w 4\"; exec foo",
+            "workspace next",
+            "workspace number",
+            "workspaces",
+        ]);
+        let names: Vec<_> = bound
+            .iter()
+            .map(|b| (b.name.as_str(), b.by_number))
+            .collect();
+        assert_eq!(names, [("17:w3", true), ("18:w 4", false)]);
+    }
+
+    #[test]
+    fn new_outputs_start_on_assigned_then_bound_then_numbered_workspaces() {
+        let mut wm = WmState::new();
+        wm.workspace_bindings = bindings(&["workspace number 17:w3", "workspace number 33:wp"]);
+        wm.workspace_outputs = vec![
+            WorkspaceAssignment {
+                workspace: "33:wp".into(),
+                outputs: vec!["eDP-1".into()],
+            },
+            WorkspaceAssignment {
+                workspace: "38:wy".into(),
+                outputs: vec!["missing".into(), "Poise Virtual".into()],
+            },
+        ];
+        output(&mut wm, "eDP-1", 0.0, 0.0);
+        output(&mut wm, "DP-1", 1000.0, 0.0);
+        output(&mut wm, "DP-2", 2000.0, 0.0);
+        // DP-1 matches by "make model serial", and DP-2 finds 33:wp reserved for eDP-1.
+        assert_eq!(listing(&wm), ["eDP-1:*33:wp", "DP-1:*38:wy", "DP-2:*17:w3"]);
+        output(&mut wm, "DP-3", 3000.0, 0.0);
+        assert_eq!(listing(&wm)[3], "DP-3:*1");
+    }
+
+    #[test]
+    fn empty_workspaces_go_when_they_are_left() {
+        let mut wm = WmState::new();
+        output(&mut wm, "A", 0.0, 0.0);
+        let (kept, _) = wm.open_window("app", "kept");
+        run(&mut wm, "workspace 2; workspace 3").expect("switch");
+        assert_eq!(listing(&wm), ["A:1", "A:*3"]);
+        // A window closing on a hidden workspace empties it too.
+        wm.close_window(kept);
+        assert_eq!(listing(&wm), ["A:*3"]);
+        assert!(
+            wm.containers
+                .values()
+                .all(|c| wm.workspaces.contains_key(&c.workspace))
+        );
+    }
+
+    #[test]
+    fn scratchpad_windows_survive_the_workspace_they_came_from() {
+        let mut wm = WmState::new();
+        output(&mut wm, "A", 0.0, 0.0);
+        let (win, _) = wm.open_window("app", "pad");
+        run(&mut wm, "move scratchpad; workspace 2").expect("hide");
+        assert_eq!(listing(&wm), ["A:*2"]);
+        assert_eq!(wm.window_workspace(win), wm.active_workspace_id());
+        run(&mut wm, "workspace 3; scratchpad show").expect("show");
+        assert_eq!(wm.window_workspace(win), wm.active_workspace_id());
+    }
+
+    #[test]
+    fn agent_workspaces_are_never_removed_as_empty() {
+        let mut wm = WmState::new();
+        output(&mut wm, "A", 0.0, 0.0);
+        wm.apply(WmCommand::CreateAgentWorkspace {
+            name: "agent:x".into(),
+            owner: "x".into(),
+            width: 800.0,
+            height: 600.0,
+        });
+        run(&mut wm, "workspace 2; workspace 3").expect("switch");
+        let agents = wm
+            .workspaces
+            .values()
+            .filter(|w| w.kind != WorkspaceKind::User);
+        assert_eq!(agents.count(), 1);
+    }
+
+    #[test]
+    fn directions_need_an_output_beyond_that_edge() {
+        let mut wm = WmState::new();
+        let a = output(&mut wm, "A", 0.0, 0.0);
+        // To the right and lower, then one below.
+        let b = output(&mut wm, "B", 1000.0, 200.0);
+        let c = output(&mut wm, "C", 0.0, 500.0);
+        assert_eq!(wm.output_in_direction(a, Direction::Right), Some(b));
+        assert_eq!(wm.output_in_direction(a, Direction::Down), Some(c));
+        assert_eq!(wm.output_in_direction(a, Direction::Up), None);
+        assert_eq!(wm.output_in_direction(b, Direction::Down), None);
+        assert_eq!(wm.output_in_direction(b, Direction::Left), Some(a));
+    }
+
+    #[test]
+    fn next_and_prev_walk_the_outputs() {
+        let mut wm = WmState::new();
+        output(&mut wm, "A", 0.0, 0.0);
+        wm.open_window("app", "one");
+        output(&mut wm, "B", 1000.0, 0.0);
+        run(&mut wm, "workspace 10").expect("switch");
+        assert_eq!(listing(&wm), ["A:1", "A:*10", "B:*2"]);
+        let mut visit = |cmd: &str| {
+            run(&mut wm, cmd).expect("switch");
+            let id = wm.active_workspace_id().expect("active");
+            wm.workspaces[&id].name.clone()
+        };
+        assert_eq!(visit("workspace next"), "2");
+        assert_eq!(visit("workspace next"), "1");
+        assert_eq!(visit("workspace prev"), "2");
+        assert_eq!(visit("workspace next_on_output"), "2");
+        assert_eq!(visit("workspace back_and_forth"), "1");
+    }
+}

@@ -45,11 +45,14 @@ use smithay::wayland::pointer_constraints::{
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::text_input::TextInputManagerState;
-use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
+use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
+use smithay::wayland::virtual_keyboard::{
+    VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState,
+};
 use smithay::{
     delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit,
     delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
-    delegate_text_input_manager, delegate_virtual_keyboard_manager,
+    delegate_text_input_manager,
 };
 use tracing::{debug, info, warn};
 
@@ -701,6 +704,7 @@ impl PoiseState {
     // ---------------------------------------------------------------------------------------
 
     /// `poise_motion_rel <dx> <dy>`, `poise_motion_abs <x> <y>`, `poise_key <evdev> <0|1>`,
+    /// `poise_release_keys` (what a VT switch does to held keys),
     /// `poise_gesture swipe|pinch|hold <fingers> <dx> <dy> [scale] [rotation]`,
     /// `poise_inspect_input`.
     pub fn handle_input_ipc_command(&mut self, cmd: &str) -> Option<String> {
@@ -732,6 +736,10 @@ impl PoiseState {
                 };
                 // evdev code -> XKB keycode (+8).
                 self.forward_key((nums[0] as u32 + 8).into(), state, t);
+                Some(ok())
+            }
+            "poise_release_keys" => {
+                self.release_held_keys();
                 Some(ok())
             }
             "poise_gesture" => {
@@ -910,7 +918,13 @@ impl VirtualPointerHandler for PoiseState {
 
 delegate_text_input_manager!(PoiseState);
 delegate_input_method_manager!(PoiseState);
-delegate_virtual_keyboard_manager!(PoiseState);
+// Not `delegate_virtual_keyboard_manager!`: `crate::keys` handles the keyboards themselves.
+smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
+    ZwpVirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData
+] => VirtualKeyboardManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    ZwpVirtualKeyboardManagerV1: ()
+] => VirtualKeyboardManagerState);
 delegate_virtual_pointer!(PoiseState);
 delegate_pointer_constraints!(PoiseState);
 delegate_relative_pointer!(PoiseState);

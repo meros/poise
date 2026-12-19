@@ -265,6 +265,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
+        state.tick_key_repeat();
         poll_ipc_with_state(&mut ipc_server, &mut state);
         poll_ai_ipc(&mut ai_server, &mut state);
         state.process_virtual_output_requests();
@@ -441,6 +442,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     while state.running && !crate::safety::shutdown_requested() {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
+        state.tick_key_repeat();
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));
         poll_ai_ipc(&mut ai_server, &mut state);
         state.process_virtual_output_requests();

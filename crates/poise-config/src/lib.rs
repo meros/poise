@@ -12,7 +12,10 @@ use poise_input::{
     SwitchBinding,
 };
 use poise_math::{Oklch, SpringConfig};
-use poise_wm::{LayerEffects, LayoutMode, OutputDirective, OutputTransform, WindowRule};
+use poise_wm::{
+    BoundWorkspace, LayerEffects, LayoutMode, OutputDirective, OutputTransform, WindowRule,
+    WorkspaceAssignment,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -296,7 +299,8 @@ pub struct PoiseConfig {
     pub wallpaper: WallpaperConfig,
     pub outputs: Vec<OutputConfig>,
     pub window_rules: Vec<WindowRule>,
-    pub workspace_outputs: BTreeMap<String, String>,
+    /// Sway `workspace <name> output <outputs...>`, in config order.
+    pub workspace_outputs: Vec<WorkspaceAssignment>,
     pub layer_effects: BTreeMap<String, LayerEffects>,
     pub custom_keybindings: Vec<Keybinding>,
     pub switch_bindings: Vec<SwitchBinding>,
@@ -347,7 +351,7 @@ impl Default for PoiseConfig {
             wallpaper: WallpaperConfig::default(),
             outputs: Vec::new(),
             window_rules: Vec::new(),
-            workspace_outputs: BTreeMap::new(),
+            workspace_outputs: Vec::new(),
             layer_effects: BTreeMap::new(),
             custom_keybindings: Vec::new(),
             switch_bindings: Vec::new(),
@@ -536,6 +540,16 @@ impl PoiseConfig {
             .unwrap_or_else(KeyCombo::default_inhibit_escape)
     }
 
+    /// Workspaces that default-mode key bindings switch to, in config order.
+    #[must_use]
+    pub fn bound_workspaces(&self) -> Vec<BoundWorkspace> {
+        self.custom_keybindings
+            .iter()
+            .filter(|b| b.mode == "default")
+            .filter_map(|b| BoundWorkspace::from_command(&b.raw_command))
+            .collect()
+    }
+
     #[must_use]
     pub fn build_keymap(&self) -> Keymap {
         if self.custom_keybindings.is_empty() {
@@ -554,6 +568,7 @@ impl PoiseConfig {
                 no_repeat: true,
                 locked: true,
                 inhibited: true,
+                to_code: false,
                 raw_command: format!("vt {vt}"),
                 action: InputAction::SwitchVt(vt),
             });

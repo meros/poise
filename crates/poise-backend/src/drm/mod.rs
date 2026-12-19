@@ -355,6 +355,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut backend)?;
         let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
         let _ = display.dispatch_clients(&mut backend.poise);
+        backend.poise.tick_key_repeat();
         {
             let gpus = &backend.gpus;
             let primary = backend.primary_gpu_id;
@@ -1069,6 +1070,7 @@ impl DrmBackendState {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
+        self.poise.release_held_keys();
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
         self.libinput.suspend();
