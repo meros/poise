@@ -26,13 +26,14 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 use crate::backend::{FrameStats, RenderError};
+use crate::font::{ATLAS_H, ATLAS_W, GLYPH_CELL_H, build_atlas_rgba8, layout_text_line};
 use crate::graph::{CursorPlanePlan, DrawOp, PassKind, RenderGraph};
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
     BACKDROP_BLUR_FRAG_SHADER, ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER,
     KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER,
     SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER,
-    TONEMAP_PRESENT_FRAG_SHADER,
+    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER,
 };
 
 const MAX_KAWASE_LEVELS: usize = 5;
@@ -203,6 +204,16 @@ struct PresentProgram {
     u_flip_y: GLint,
 }
 
+struct TextProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_atlas: GLint,
+    u_uv_rect: GLint,
+    u_color: GLint,
+    u_opacity: GLint,
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
@@ -214,6 +225,8 @@ struct GlesPipeline {
     backdrop_blur_prog: BackdropBlurProgram,
     liquid_glass_prog: LiquidGlassProgram,
     encode_prog: EncodeProgram,
+    text_prog: TextProgram,
+    font_atlas_tex: GLuint,
     present_prog: PresentProgram,
 
     output_w: i32,
@@ -721,7 +734,48 @@ impl GlesPipeline {
         let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
         let liquid_glass_id = link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_FRAG_SHADER)?;
         let encode_id = link_program(gl, FULLSCREEN_VERT_SHADER, ENCODE_SRGB_FRAG_SHADER)?;
+        let text_id = link_program(gl, QUAD_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER)?;
         let present_id = link_program(gl, FULLSCREEN_VERT_SHADER, TONEMAP_PRESENT_FRAG_SHADER)?;
+
+        let mut font_atlas_tex = 0;
+        let atlas_rgba = build_atlas_rgba8();
+        unsafe {
+            gl.GenTextures(1, &mut font_atlas_tex);
+            gl.BindTexture(ffi::TEXTURE_2D, font_atlas_tex);
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_MIN_FILTER,
+                ffi::NEAREST as i32,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_MAG_FILTER,
+                ffi::NEAREST as i32,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_WRAP_S,
+                ffi::CLAMP_TO_EDGE as i32,
+            );
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_WRAP_T,
+                ffi::CLAMP_TO_EDGE as i32,
+            );
+            gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
+            gl.TexImage2D(
+                ffi::TEXTURE_2D,
+                0,
+                ffi::RGBA as i32,
+                ATLAS_W as i32,
+                ATLAS_H as i32,
+                0,
+                ffi::RGBA,
+                ffi::UNSIGNED_BYTE,
+                atlas_rgba.as_ptr().cast(),
+            );
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        }
 
         let mut vao = 0;
         let mut vbo = 0;
@@ -825,6 +879,16 @@ impl GlesPipeline {
                 id: encode_id,
                 u_tex: uniform_loc(gl, encode_id, "u_tex"),
             },
+            text_prog: TextProgram {
+                id: text_id,
+                u_rect: uniform_loc(gl, text_id, "u_rect"),
+                u_output_size: uniform_loc(gl, text_id, "u_output_size"),
+                u_atlas: uniform_loc(gl, text_id, "u_atlas"),
+                u_uv_rect: uniform_loc(gl, text_id, "u_uv_rect"),
+                u_color: uniform_loc(gl, text_id, "u_color"),
+                u_opacity: uniform_loc(gl, text_id, "u_opacity"),
+            },
+            font_atlas_tex,
             present_prog: PresentProgram {
                 id: present_id,
                 u_scene_tex: uniform_loc(gl, present_id, "u_scene_tex"),
@@ -983,6 +1047,28 @@ impl GlesPipeline {
                     phys_clip,
                     *rim_highlight,
                     (*thickness * scale).max(1.0),
+                    out_w,
+                    out_h,
+                );
+            }
+            DrawOp::Text {
+                rect,
+                text,
+                color,
+                font_size,
+                opacity,
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || text.is_empty() {
+                    return;
+                }
+                let phys_rect = to_phys(*rect);
+                self.draw_text(
+                    gl,
+                    phys_rect,
+                    text,
+                    *color,
+                    *font_size * scale,
+                    *opacity,
                     out_w,
                     out_h,
                 );
@@ -1194,6 +1280,51 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_fill_key_ramp, ramp);
             gl.BindVertexArray(self.vao);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(
+        &self,
+        gl: &ffi::Gles2,
+        rect: Rect,
+        text: &str,
+        color: LinearRgba,
+        phys_font_size: f32,
+        opacity: f32,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let cell_h = GLYPH_CELL_H as f32;
+        let max_scale = (rect.h / cell_h).floor().max(1.0);
+        let px_scale = (phys_font_size / cell_h).round().clamp(1.0, max_scale);
+        let (glyphs, _total_w, line_h) = layout_text_line(text, rect.w, px_scale);
+        if glyphs.is_empty() {
+            return;
+        }
+        let base_x = rect.x.round();
+        let base_y = (rect.y + (rect.h - line_h) * 0.5).round();
+
+        unsafe {
+            gl.UseProgram(self.text_prog.id);
+            gl.Uniform2f(self.text_prog.u_output_size, out_w as f32, out_h as f32);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, self.font_atlas_tex);
+            gl.Uniform1i(self.text_prog.u_atlas, 0);
+            gl.Uniform4f(self.text_prog.u_color, color.r, color.g, color.b, color.a);
+            gl.Uniform1f(self.text_prog.u_opacity, opacity);
+            gl.BindVertexArray(self.vao);
+            for g in &glyphs {
+                gl.Uniform4f(
+                    self.text_prog.u_rect,
+                    base_x + g.x.round(),
+                    base_y,
+                    g.w,
+                    g.h,
+                );
+                gl.Uniform4f(self.text_prog.u_uv_rect, g.uv[0], g.uv[1], g.uv[2], g.uv[3]);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
         }
     }
 

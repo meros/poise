@@ -13,7 +13,10 @@ use crate::history::{
     WmSnapshot,
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
-use crate::layout::{LayoutEngineKind, arrange_workspace};
+use crate::layout::{
+    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, TabBarLayout, TabSlotLayout,
+    arrange_workspace_with_tab_bar, tab_bar_metrics,
+};
 use crate::profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore};
 use crate::rules::{EvaluatedRuleAction, FocusPolicy, RuleError, SemanticRule, SemanticRuleEngine};
 use crate::solver::{SolvedLayout, SolvedNode};
@@ -153,6 +156,8 @@ pub struct WmState {
     pub focused_node: Option<NodeId>,
     pub inner_gap: f32,
     pub outer_gap: f32,
+    /// Reserved logical height for a single tab/stack title bar row (`0.0` disables tab bars).
+    pub tab_bar_height: f32,
     pub default_layout: LayoutMode,
     pub active_binding_mode: String,
     pub configures: ConfigureTracker,
@@ -206,6 +211,7 @@ impl WmState {
             focused_node: None,
             inner_gap: 0.0,
             outer_gap: 0.0,
+            tab_bar_height: DEFAULT_TAB_BAR_HEIGHT,
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
             configures: ConfigureTracker::new(150),
@@ -244,6 +250,20 @@ impl WmState {
     pub fn set_gaps(&mut self, inner_gap: f32, outer_gap: f32) -> Vec<WmEvent> {
         self.inner_gap = inner_gap.max(0.0);
         self.outer_gap = outer_gap.max(0.0);
+        let mut events = Vec::new();
+        let ws_ids: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
+        for ws_id in ws_ids {
+            self.relayout_workspace(ws_id, &mut events);
+        }
+        events
+    }
+
+    pub fn set_tab_bar_height(&mut self, height: f32) -> Vec<WmEvent> {
+        let clamped = height.max(0.0);
+        if (self.tab_bar_height - clamped).abs() < 0.01 {
+            return Vec::new();
+        }
+        self.tab_bar_height = clamped;
         let mut events = Vec::new();
         let ws_ids: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
         for ws_id in ws_ids {
@@ -1047,6 +1067,224 @@ impl WmState {
             cursor = parent_id;
         }
         true
+    }
+
+    /// Returns `true` if `descendant` is `ancestor` itself or lies anywhere inside its subtree.
+    #[must_use]
+    pub fn is_node_ancestor_or_self(&self, ancestor: NodeId, descendant: NodeId) -> bool {
+        let mut cursor = Some(descendant);
+        while let Some(id) = cursor {
+            if id == ancestor {
+                return true;
+            }
+            cursor = self.containers.get(&id).and_then(|c| c.parent);
+        }
+        false
+    }
+
+    /// Human-readable `(title, app_id)` label for a container shown in a tab or stacked header.
+    #[must_use]
+    pub fn container_tab_label(&self, node_id: NodeId) -> (String, String) {
+        let Some(node) = self.containers.get(&node_id) else {
+            return ("window".to_string(), String::new());
+        };
+        match &node.kind {
+            ContainerKind::Leaf(meta) => {
+                let raw = meta
+                    .title_format
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| (!meta.title.trim().is_empty()).then_some(meta.title.as_str()))
+                    .or_else(|| (!meta.app_id.trim().is_empty()).then_some(meta.app_id.as_str()))
+                    .unwrap_or("window");
+                (raw.to_string(), meta.app_id.clone())
+            }
+            ContainerKind::Branch {
+                layout, children, ..
+            } => {
+                let prefix = match layout {
+                    LayoutMode::SplitH => "H",
+                    LayoutMode::SplitV => "V",
+                    LayoutMode::Tabbed => "T",
+                    LayoutMode::Stacked => "S",
+                };
+                let parts: Vec<String> = children
+                    .iter()
+                    .take(4)
+                    .map(|&cid| self.container_tab_label(cid).0)
+                    .collect();
+                let suffix = if children.len() > 4 { ", ..." } else { "" };
+                (
+                    format!("{prefix}[{}{suffix}]", parts.join(", ")),
+                    String::new(),
+                )
+            }
+        }
+    }
+
+    /// Compute the tab/stack header `deco_rect` (relative to parent) for `node_id` if its
+    /// immediate parent is a `Tabbed` or `Stacked` container.
+    #[must_use]
+    pub fn deco_rect_for_node(&self, node_id: NodeId) -> Option<Rect> {
+        let parent_id = self.containers.get(&node_id)?.parent?;
+        let parent = self.containers.get(&parent_id)?;
+        let ContainerKind::Branch {
+            layout, children, ..
+        } = &parent.kind
+        else {
+            return None;
+        };
+        if !matches!(layout, LayoutMode::Tabbed | LayoutMode::Stacked) || children.is_empty() {
+            return None;
+        }
+        let idx = children.iter().position(|&id| id == node_id)?;
+        let (total_bar_h, row_h) =
+            tab_bar_metrics(*layout, children.len(), parent.rect, self.tab_bar_height);
+        if total_bar_h <= 0.5 {
+            return None;
+        }
+        match layout {
+            LayoutMode::Tabbed => {
+                let count = children.len();
+                let slot_w = parent.rect.w / (count as f32);
+                let x = (idx as f32) * slot_w;
+                let w = if idx + 1 == count {
+                    (parent.rect.w - x).max(0.0)
+                } else {
+                    slot_w
+                };
+                Some(Rect::new(x, 0.0, w, total_bar_h))
+            }
+            LayoutMode::Stacked => Some(Rect::new(0.0, (idx as f32) * row_h, parent.rect.w, row_h)),
+            LayoutMode::SplitH | LayoutMode::SplitV => None,
+        }
+    }
+
+    /// Project all visible `Tabbed` and `Stacked` container header bars on active user outputs.
+    #[must_use]
+    pub fn visible_tab_bars(&self) -> Vec<TabBarLayout> {
+        if self.tab_bar_height <= 0.0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for output in self.outputs.values() {
+            let ws_id = output.active_workspace;
+            let Some(ws) = self.workspaces.get(&ws_id) else {
+                continue;
+            };
+            if ws.kind.is_agent() || ws.layout_engine != LayoutEngineKind::ManualTree {
+                continue;
+            }
+            // Fullscreen window covers the entire output, hiding all tab bars on this workspace.
+            let has_fullscreen = self.containers.values().any(|c| {
+                c.workspace == ws_id
+                    && c.as_leaf().is_some_and(|m| m.fullscreen)
+                    && self.is_window_visible(c.as_leaf().expect("leaf").window)
+            });
+            if has_fullscreen {
+                continue;
+            }
+            self.collect_tab_bars_in_subtree(ws_id, ws.root, &mut out);
+        }
+        out
+    }
+
+    fn collect_tab_bars_in_subtree(
+        &self,
+        ws_id: WorkspaceId,
+        node_id: NodeId,
+        out: &mut Vec<TabBarLayout>,
+    ) {
+        let Some(node) = self.containers.get(&node_id) else {
+            return;
+        };
+        let ContainerKind::Branch {
+            layout,
+            children,
+            active_child,
+        } = &node.kind
+        else {
+            return;
+        };
+        if children.is_empty() {
+            return;
+        }
+
+        if matches!(layout, LayoutMode::Tabbed | LayoutMode::Stacked) {
+            let (total_bar_h, row_h) =
+                tab_bar_metrics(*layout, children.len(), node.rect, self.tab_bar_height);
+            let effective_active = active_child.or_else(|| children.first().copied());
+            if total_bar_h > 0.5 && !node.rect.is_empty() {
+                let bar_rect = Rect::new(node.rect.x, node.rect.y, node.rect.w, total_bar_h);
+                let is_focused_container = self
+                    .focused_node
+                    .is_some_and(|f| self.is_node_ancestor_or_self(node_id, f));
+                let count = children.len();
+                let mut tabs = Vec::with_capacity(count);
+                for (idx, &child_id) in children.iter().enumerate() {
+                    let rect = match layout {
+                        LayoutMode::Tabbed => {
+                            let slot_w = node.rect.w / (count as f32);
+                            let x = node.rect.x + (idx as f32) * slot_w;
+                            let w = if idx + 1 == count {
+                                (node.rect.right() - x).max(0.0)
+                            } else {
+                                slot_w
+                            };
+                            Rect::new(x, node.rect.y, w, total_bar_h)
+                        }
+                        LayoutMode::Stacked => Rect::new(
+                            node.rect.x,
+                            node.rect.y + (idx as f32) * row_h,
+                            node.rect.w,
+                            row_h,
+                        ),
+                        LayoutMode::SplitH | LayoutMode::SplitV => Rect::ZERO,
+                    };
+                    let target_window = self
+                        .first_leaf_in_subtree(child_id)
+                        .and_then(|nid| self.containers.get(&nid))
+                        .and_then(Container::as_leaf)
+                        .map(|m| m.window);
+                    let is_leaf = self
+                        .containers
+                        .get(&child_id)
+                        .is_some_and(Container::is_leaf);
+                    let (title, app_id) = self.container_tab_label(child_id);
+                    let is_active = effective_active == Some(child_id);
+                    let is_focused = self
+                        .focused_node
+                        .is_some_and(|f| self.is_node_ancestor_or_self(child_id, f));
+                    tabs.push(TabSlotLayout {
+                        container_id: node_id,
+                        child_id,
+                        target_window,
+                        is_leaf,
+                        rect,
+                        title,
+                        app_id,
+                        index: idx,
+                        is_active,
+                        is_focused,
+                    });
+                }
+                out.push(TabBarLayout {
+                    container_id: node_id,
+                    workspace_id: ws_id,
+                    layout: *layout,
+                    bar_rect,
+                    tabs,
+                    is_focused_container,
+                });
+            }
+            if let Some(active) = effective_active {
+                self.collect_tab_bars_in_subtree(ws_id, active, out);
+            }
+        } else {
+            for &child_id in children {
+                self.collect_tab_bars_in_subtree(ws_id, child_id, out);
+            }
+        }
     }
 
     /// Open a new managed window, applying any matching [`SemanticRule`]s (including offscreen
@@ -2085,6 +2323,20 @@ impl WmState {
                     self.set_focus_node(Some(child), events);
                 }
             }
+            WmCommand::ActivateTab { container, child } => {
+                self.activate_tab(container, child, events);
+            }
+            WmCommand::CycleTab { container, delta } => {
+                self.cycle_tab(container, delta, events);
+            }
+            WmCommand::FocusSibling { delta } => {
+                self.focus_sibling(delta, events);
+            }
+            WmCommand::CloseWindow(window) => {
+                if self.window_to_node.contains_key(&window) {
+                    events.push(WmEvent::WindowCloseRequested { window });
+                }
+            }
             WmCommand::Split(orient) => self.split_focused(orient, events),
             WmCommand::SetLayout(mode) => self.set_focused_layout(mode, events),
             WmCommand::ToggleSplitLayout => self.toggle_split_layout(events),
@@ -2826,6 +3078,135 @@ impl WmState {
         if let Some(next_out) = self.resolve_output_target(dir_name) {
             self.focused_output = Some(next_out);
             self.sync_focus_to_active_workspace(events);
+            return;
+        }
+
+        // Sway-style focus wrapping inside a Tabbed/Stacked container when at the outer edge.
+        let mut child = start;
+        while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
+            let Some(Container {
+                kind:
+                    ContainerKind::Branch {
+                        layout, children, ..
+                    },
+                ..
+            }) = self.containers.get(&parent_id)
+            else {
+                break;
+            };
+            let step: Option<isize> = match (layout, dir) {
+                (LayoutMode::Tabbed, Direction::Left) => Some(-1),
+                (LayoutMode::Tabbed, Direction::Right) => Some(1),
+                (LayoutMode::Stacked, Direction::Up) => Some(-1),
+                (LayoutMode::Stacked, Direction::Down) => Some(1),
+                _ => None,
+            };
+            if let Some(delta) = step
+                && children.len() > 1
+                && let Some(pos) = children.iter().position(|&id| id == child)
+            {
+                let wrapped = (pos as isize + delta).rem_euclid(children.len() as isize) as usize;
+                let sibling = children[wrapped];
+                if let Some(target_leaf) = self.first_leaf_in_subtree(sibling) {
+                    self.set_focus_node(Some(target_leaf), events);
+                    self.relayout_workspace(ws_id, events);
+                    return;
+                }
+            }
+            child = parent_id;
+        }
+    }
+
+    fn activate_tab(&mut self, container_id: NodeId, child_id: NodeId, events: &mut Vec<WmEvent>) {
+        let Some((ws_id, valid)) = self.containers.get(&container_id).map(|c| {
+            let has_child = match &c.kind {
+                ContainerKind::Branch { children, .. } => children.contains(&child_id),
+                ContainerKind::Leaf(_) => false,
+            };
+            (c.workspace, has_child)
+        }) else {
+            return;
+        };
+        if !valid {
+            return;
+        }
+
+        if let Some(Container {
+            kind: ContainerKind::Branch { active_child, .. },
+            ..
+        }) = self.containers.get_mut(&container_id)
+        {
+            *active_child = Some(child_id);
+        }
+
+        let target = self.first_leaf_in_subtree(child_id).unwrap_or(child_id);
+        if self
+            .workspaces
+            .get(&ws_id)
+            .is_some_and(|w| w.kind.is_agent())
+        {
+            self.focus_node_in_agent_workspace(ws_id, target, events);
+        } else {
+            self.activate_workspace_by_id(ws_id, events);
+            self.set_focus_node(Some(target), events);
+        }
+        self.relayout_workspace(ws_id, events);
+    }
+
+    fn cycle_tab(&mut self, container_id: NodeId, delta: i32, events: &mut Vec<WmEvent>) {
+        if delta == 0 {
+            return;
+        }
+        let Some((children, active_child)) =
+            self.containers
+                .get(&container_id)
+                .and_then(|c| match &c.kind {
+                    ContainerKind::Branch {
+                        children,
+                        active_child,
+                        ..
+                    } => Some((children.clone(), *active_child)),
+                    ContainerKind::Leaf(_) => None,
+                })
+        else {
+            return;
+        };
+        if children.len() < 2 {
+            return;
+        }
+        let cur_idx = active_child
+            .and_then(|ac| children.iter().position(|&id| id == ac))
+            .unwrap_or(0);
+        let next_idx =
+            (cur_idx as isize + delta as isize).rem_euclid(children.len() as isize) as usize;
+        self.activate_tab(container_id, children[next_idx], events);
+    }
+
+    fn focus_sibling(&mut self, delta: i32, events: &mut Vec<WmEvent>) {
+        if delta == 0 {
+            return;
+        }
+        let Some(start) = self.focused_node else {
+            return;
+        };
+        let mut cursor = start;
+        while let Some(parent_id) = self.containers.get(&cursor).and_then(|c| c.parent) {
+            let Some(children) = self
+                .containers
+                .get(&parent_id)
+                .map(|c| c.children().to_vec())
+            else {
+                break;
+            };
+            if children.len() > 1
+                && let Some(pos) = children.iter().position(|&id| id == cursor)
+            {
+                let next_idx =
+                    (pos as isize + delta as isize).rem_euclid(children.len() as isize) as usize;
+                self.activate_tab(parent_id, children[next_idx], events);
+                return;
+            }
+            cursor = parent_id;
         }
     }
 
@@ -3191,7 +3572,13 @@ impl WmState {
             .filter_map(|c| c.as_leaf().map(|m| (m.window, c.rect)))
             .collect();
 
-        arrange_workspace(&ws, area, self.inner_gap, &mut self.containers);
+        arrange_workspace_with_tab_bar(
+            &ws,
+            area,
+            self.inner_gap,
+            self.tab_bar_height,
+            &mut self.containers,
+        );
 
         for c in self.containers.values_mut() {
             if c.workspace == ws_id
@@ -4164,5 +4551,120 @@ mod tests {
             e,
             WmEvent::AgentPeekRequested { workspace } if workspace == "agent:web"
         )));
+    }
+
+    #[test]
+    fn tabbed_mode_reserves_tab_bar_activates_cycles_wraps_and_hides_in_fullscreen() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("Editor", "nvim");
+        let (w2, _) = wm.open_window("Terminal", "foot");
+        let (w3, _) = wm.open_window("Browser", "firefox");
+
+        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
+        assert!(wm.check_invariants().is_ok());
+
+        // Every tab child sits strictly below the 26px reserved tab bar.
+        let r3 = wm.window_rect(w3).unwrap();
+        assert!(r3.approx_eq(Rect::new(0.0, 26.0, 1280.0, 694.0), 0.5));
+        assert!(wm.is_window_visible(w3));
+        assert!(!wm.is_window_visible(w1));
+        assert!(!wm.is_window_visible(w2));
+
+        let bars = wm.visible_tab_bars();
+        assert_eq!(bars.len(), 1);
+        let bar = &bars[0];
+        assert_eq!(bar.layout, LayoutMode::Tabbed);
+        assert!(
+            bar.bar_rect
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 26.0), 0.5)
+        );
+        assert_eq!(bar.tabs.len(), 3);
+        assert_eq!(bar.tabs[0].title, "Editor");
+        assert_eq!(bar.tabs[1].title, "Terminal");
+        assert_eq!(bar.tabs[2].title, "Browser");
+        assert!(!bar.tabs[0].is_active && !bar.tabs[0].is_focused);
+        assert!(bar.tabs[2].is_active && bar.tabs[2].is_focused);
+
+        // deco_rect matches the tab slot geometry.
+        let n1 = wm.window_to_node[&w1];
+        let deco1 = wm.deco_rect_for_node(n1).expect("tab deco_rect");
+        assert!((deco1.h - 26.0).abs() < 0.5);
+        assert!((deco1.x - 0.0).abs() < 0.5);
+
+        // ActivateTab switches active & focused window to w1.
+        wm.apply(WmCommand::ActivateTab {
+            container: bar.container_id,
+            child: bar.tabs[0].child_id,
+        });
+        assert_eq!(wm.focused_window(), Some(w1));
+        assert!(wm.is_window_visible(w1));
+        assert!(!wm.is_window_visible(w3));
+
+        // CycleTab +1 moves to w2; FocusDirection Left/Right wraps cleanly.
+        wm.apply(WmCommand::CycleTab {
+            container: bar.container_id,
+            delta: 1,
+        });
+        assert_eq!(wm.focused_window(), Some(w2));
+        wm.apply(WmCommand::FocusDirection(Direction::Right));
+        assert_eq!(wm.focused_window(), Some(w3));
+        wm.apply(WmCommand::FocusDirection(Direction::Right));
+        assert_eq!(wm.focused_window(), Some(w1));
+
+        // FocusSibling cycles siblings as well.
+        wm.apply(WmCommand::FocusSibling { delta: -1 });
+        assert_eq!(wm.focused_window(), Some(w3));
+
+        // CloseWindow emits WindowCloseRequested for a specific tab window without stealing focus.
+        let close_ev = wm.apply(WmCommand::CloseWindow(w1));
+        assert!(close_ev.contains(&WmEvent::WindowCloseRequested { window: w1 }));
+
+        // Fullscreen hides tab bars; unfullscreen restores them.
+        wm.apply(WmCommand::ToggleFullscreen);
+        assert!(wm.visible_tab_bars().is_empty());
+        assert!(
+            wm.window_rect(w3)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5)
+        );
+        wm.apply(WmCommand::ToggleFullscreen);
+        assert_eq!(wm.visible_tab_bars().len(), 1);
+    }
+
+    #[test]
+    fn stacked_mode_reserves_rows_and_nested_container_tab_label() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("Alpha", "foot");
+        let (w2, _) = wm.open_window("Beta", "foot");
+        wm.apply(WmCommand::SetLayout(LayoutMode::Stacked));
+
+        let r2 = wm.window_rect(w2).unwrap();
+        // 2 stacked rows * 26px = 52px reserved at top.
+        assert!(r2.approx_eq(Rect::new(0.0, 52.0, 1280.0, 668.0), 0.5));
+        let bars = wm.visible_tab_bars();
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].tabs.len(), 2);
+        assert!(
+            bars[0].tabs[0]
+                .rect
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 26.0), 0.5)
+        );
+        assert!(
+            bars[0].tabs[1]
+                .rect
+                .approx_eq(Rect::new(0.0, 26.0, 1280.0, 26.0), 0.5)
+        );
+
+        // Split inside tab 2 to verify nested container label ("H[Beta, Gamma]").
+        wm.apply(WmCommand::Split(SplitOrientation::Horizontal));
+        let (_w3, _) = wm.open_window("Gamma", "foot");
+        let bars_nested = wm.visible_tab_bars();
+        assert_eq!(bars_nested.len(), 1);
+        assert_eq!(bars_nested[0].tabs[0].title, "Alpha");
+        assert_eq!(bars_nested[0].tabs[1].title, "H[Beta, Gamma]");
+        assert!(!bars_nested[0].tabs[1].is_leaf);
+        assert_eq!(bars_nested[0].tabs[0].target_window, Some(w1));
     }
 }

@@ -10,7 +10,7 @@ use poise_wm::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::hit_test::{HitResult, hit_test};
+use crate::hit_test::{HitResult, SceneHit, hit_test, hit_test_scene};
 use crate::keymap::{InputAction, Keymap, Modifiers};
 
 /// Presentation layout for non-destructive zero-copy Agent Peek overlays.
@@ -316,19 +316,43 @@ impl CompositionMode for NormalMode {
             InputEvent::PointerMotion { pos } => ModeOutcome::ForwardToClient {
                 hit: hit_test(scene, *pos),
             },
-            InputEvent::PointerButton { pos, pressed, .. } => {
-                let hit = hit_test(scene, *pos);
-                if *pressed
-                    && let Some(h) = hit
-                    && let Some(win) = h.window_id
-                {
-                    if h.is_clone && self.is_peek_window(wm, win) {
+            InputEvent::PointerButton {
+                pos,
+                button,
+                pressed,
+            } => match hit_test_scene(scene, *pos) {
+                Some(SceneHit::Tab(tab)) => {
+                    if !*pressed {
                         return ModeOutcome::Consumed;
                     }
-                    return ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(win)));
+                    match button {
+                        PointerButton::Left => {
+                            ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
+                                container: tab.container_id,
+                                child: tab.child_id,
+                            }))
+                        }
+                        PointerButton::Middle if tab.is_leaf => {
+                            if let Some(win) = tab.window_id {
+                                ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(win)))
+                            } else {
+                                ModeOutcome::Consumed
+                            }
+                        }
+                        _ => ModeOutcome::Consumed,
+                    }
                 }
-                ModeOutcome::ForwardToClient { hit }
-            }
+                Some(SceneHit::Surface(h)) => {
+                    if *pressed && let Some(win) = h.window_id {
+                        if h.is_clone && self.is_peek_window(wm, win) {
+                            return ModeOutcome::Consumed;
+                        }
+                        return ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(win)));
+                    }
+                    ModeOutcome::ForwardToClient { hit: Some(h) }
+                }
+                None => ModeOutcome::ForwardToClient { hit: None },
+            },
         }
     }
 
@@ -4600,5 +4624,76 @@ mod tests {
                 window: Some(b1),
             })
         );
+    }
+
+    #[test]
+    fn normal_mode_tab_clicks_activate_middle_click_closes_and_release_is_consumed() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("Editor", "nvim");
+        let (_w2, _) = wm.open_window("Terminal", "foot");
+        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let bars = wm.visible_tab_bars();
+        let tab0 = &bars[0].tabs[0];
+        let click_pos = tab0.rect.center();
+
+        let mut stack = CompositionModeStack::new();
+        let keymap = Keymap::default_sway_like("foot");
+
+        // Left press on tab 0 dispatches ActivateTab.
+        let left = stack.handle_event(
+            &InputEvent::PointerButton {
+                pos: click_pos,
+                button: PointerButton::Left,
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(
+            left,
+            ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
+                container: tab0.container_id,
+                child: tab0.child_id,
+            }))
+        );
+
+        // Middle press on leaf tab 0 dispatches CloseWindow(w1).
+        let middle = stack.handle_event(
+            &InputEvent::PointerButton {
+                pos: click_pos,
+                button: PointerButton::Middle,
+                pressed: true,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(
+            middle,
+            ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(w1)))
+        );
+
+        // Button release on tab bar is consumed rather than leaked to a client.
+        let release = stack.handle_event(
+            &InputEvent::PointerButton {
+                pos: click_pos,
+                button: PointerButton::Left,
+                pressed: false,
+            },
+            &wm,
+            &scene,
+            &keymap,
+        );
+        assert_eq!(release, ModeOutcome::Consumed);
     }
 }

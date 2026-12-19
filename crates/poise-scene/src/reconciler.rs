@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{LinearRgba, Oklch, Rect, SpringConfig, Squircle};
-use poise_wm::{AgentAnnotation, GlassSurfaceKind, LayerEffects, WindowId, WmState};
+use poise_wm::{
+    AgentAnnotation, GlassSurfaceKind, LayerEffects, NodeId, TabBarLayout, WindowId, WmState,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{SceneGraph, SceneNodeId, SceneNodeKind};
@@ -297,6 +299,11 @@ pub struct SceneReconciler {
     spotlight_nodes: Vec<SceneNodeId>,
     callout_nodes: BTreeMap<String, Vec<SceneNodeId>>,
     walkthrough_nodes: Vec<SceneNodeId>,
+    tab_bar_nodes: Vec<SceneNodeId>,
+    hovered_tab: Option<(NodeId, NodeId)>,
+    last_tab_bars: Vec<TabBarLayout>,
+    last_tab_hover: Option<(NodeId, NodeId)>,
+    last_tab_style: Option<(Oklch, Oklch, f32)>,
 }
 
 impl SceneReconciler {
@@ -312,7 +319,34 @@ impl SceneReconciler {
             spotlight_nodes: Vec::new(),
             callout_nodes: BTreeMap::new(),
             walkthrough_nodes: Vec::new(),
+            tab_bar_nodes: Vec::new(),
+            hovered_tab: None,
+            last_tab_bars: Vec::new(),
+            last_tab_hover: None,
+            last_tab_style: None,
         }
+    }
+
+    /// Set the currently pointer-hovered `(container_id, child_id)` tab slot for subtle highlight.
+    /// Returns `true` if the hovered tab changed.
+    pub fn set_hovered_tab(&mut self, hovered: Option<(NodeId, NodeId)>) -> bool {
+        if self.hovered_tab == hovered {
+            return false;
+        }
+        self.hovered_tab = hovered;
+        true
+    }
+
+    /// Return the currently pointer-hovered `(container_id, child_id)` tab slot, if any.
+    #[must_use]
+    pub const fn hovered_tab(&self) -> Option<(NodeId, NodeId)> {
+        self.hovered_tab
+    }
+
+    /// Return all scene node IDs currently projected for `Tabbed` / `Stacked` header bars.
+    #[must_use]
+    pub fn tab_bar_node_ids(&self) -> &[SceneNodeId] {
+        &self.tab_bar_nodes
     }
 
     #[must_use]
@@ -958,8 +992,250 @@ impl SceneReconciler {
             self.window_nodes.insert(win, entry);
         }
 
+        // Reconcile Tabbed / Stacked container header bars (between tiled and floating z-layers).
+        self.reconcile_tab_bars(wm, scene, now_ms);
+
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
         self.reconcile_overlays(wm, scene, output_rect, now_ms);
+    }
+
+    fn clear_tab_bar_nodes(&mut self, scene: &mut SceneGraph) {
+        for id in self.tab_bar_nodes.drain(..) {
+            scene.remove_node(id);
+        }
+    }
+
+    fn reconcile_tab_bars(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
+        let bars = wm.visible_tab_bars();
+        let style_key = (
+            self.config.focused_border,
+            self.config.unfocused_border,
+            self.config.corner_radius,
+        );
+
+        // Check whether any tab carries an animated agent status (rare; forces refresh for breathing dot).
+        let has_animated_tab_badge = bars.iter().any(|bar| {
+            bar.tabs.iter().any(|tab| {
+                tab.target_window
+                    .and_then(|w| wm.window_to_node.get(&w))
+                    .and_then(|nid| wm.containers.get(nid))
+                    .and_then(|c| c.as_leaf())
+                    .and_then(|m| AgentStatus::from_annotation(&m.annotation))
+                    .is_some_and(AgentStatus::is_animated)
+            })
+        });
+
+        let unchanged = !has_animated_tab_badge
+            && bars == self.last_tab_bars
+            && self.hovered_tab == self.last_tab_hover
+            && self.last_tab_style == Some(style_key)
+            && self.tab_bar_nodes.iter().all(|id| scene.get(*id).is_some());
+        if unchanged {
+            return;
+        }
+
+        self.clear_tab_bar_nodes(scene);
+        self.last_tab_bars = bars.clone();
+        self.last_tab_hover = self.hovered_tab;
+        self.last_tab_style = Some(style_key);
+
+        if bars.is_empty() {
+            return;
+        }
+
+        let accent = self.config.focused_border;
+        let unfocused_accent = self.config.unfocused_border;
+        let track_color = Oklch::new(0.18, 0.014, accent.h, 0.96).to_linear_rgba();
+        let focused_fill =
+            Oklch::new(0.30, (accent.c * 0.45).min(0.08), accent.h, 1.0).to_linear_rgba();
+        let active_unfocused_fill =
+            Oklch::new(0.26, 0.022, unfocused_accent.h, 1.0).to_linear_rgba();
+        let inactive_fill = Oklch::new(0.21, 0.012, accent.h, 0.96).to_linear_rgba();
+        let hovered_fill = Oklch::new(0.26, 0.028, accent.h, 0.98).to_linear_rgba();
+        let focused_indicator = accent.to_linear_rgba();
+        let unfocused_indicator = Oklch::new(
+            (unfocused_accent.l + 0.14).min(0.75),
+            unfocused_accent.c,
+            unfocused_accent.h,
+            0.9,
+        )
+        .to_linear_rgba();
+        let active_text_color = Oklch::new(0.95, 0.01, accent.h, 1.0).to_linear_rgba();
+        let inactive_text_color = Oklch::new(0.74, 0.015, accent.h, 1.0).to_linear_rgba();
+        let hovered_text_color = Oklch::new(0.88, 0.015, accent.h, 1.0).to_linear_rgba();
+
+        let track_radius = self.config.corner_radius.min(6.0);
+        let tab_radius = self.config.corner_radius.clamp(3.0, 5.0);
+
+        for bar in &bars {
+            // Subtle recessed track behind all tabs in this container (`z = 18`).
+            let track_id = scene.add_node(
+                scene.root,
+                SceneNodeKind::SolidRect { color: track_color },
+                bar.bar_rect,
+            );
+            if let Some(tn) = scene.get_mut(track_id) {
+                tn.z_index = 18;
+                tn.opacity = 1.0;
+                tn.clip = (track_radius > 0.5).then(|| Squircle::smooth(track_radius));
+            }
+            self.tab_bar_nodes.push(track_id);
+
+            for tab in &bar.tabs {
+                let pad_x = 2.0_f32;
+                let pad_y = 2.0_f32;
+                let slot_rect = Rect::new(
+                    tab.rect.x + pad_x,
+                    tab.rect.y + pad_y,
+                    (tab.rect.w - pad_x * 2.0).max(4.0),
+                    (tab.rect.h - pad_y * 2.0).max(4.0),
+                );
+                let is_hovered = self.hovered_tab == Some((tab.container_id, tab.child_id));
+                let fill_color = if tab.is_focused {
+                    focused_fill
+                } else if tab.is_active {
+                    active_unfocused_fill
+                } else if is_hovered {
+                    hovered_fill
+                } else {
+                    inactive_fill
+                };
+
+                // Interactive TabSlot node (`z = 19`): rendered AND hit-tested by `poise-input`.
+                let slot_id = scene.add_node(
+                    scene.root,
+                    SceneNodeKind::TabSlot {
+                        container: tab.container_id,
+                        child: tab.child_id,
+                        window: tab.target_window,
+                        is_leaf: tab.is_leaf,
+                        active: tab.is_active,
+                        focused: tab.is_focused,
+                        color: fill_color,
+                    },
+                    slot_rect,
+                );
+                if let Some(sn) = scene.get_mut(slot_id) {
+                    sn.z_index = 19;
+                    sn.opacity = 1.0;
+                    sn.clip = Some(Squircle::smooth(tab_radius));
+                }
+                self.tab_bar_nodes.push(slot_id);
+
+                // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z = 20`).
+                if tab.is_active || tab.is_focused {
+                    let ind_color = if tab.is_focused {
+                        focused_indicator
+                    } else {
+                        unfocused_indicator
+                    };
+                    let ind_h = 2.5_f32.min((slot_rect.h * 0.25).max(1.0));
+                    let ind_inset_x = (slot_rect.w * 0.08).clamp(4.0, 12.0).min(slot_rect.w * 0.3);
+                    let ind_rect = Rect::new(
+                        slot_rect.x + ind_inset_x,
+                        slot_rect.bottom() - ind_h,
+                        (slot_rect.w - ind_inset_x * 2.0).max(2.0),
+                        ind_h,
+                    );
+                    let ind_id = scene.add_node(
+                        scene.root,
+                        SceneNodeKind::SolidRect { color: ind_color },
+                        ind_rect,
+                    );
+                    if let Some(in_node) = scene.get_mut(ind_id) {
+                        in_node.z_index = 20;
+                        in_node.opacity = 1.0;
+                        in_node.clip = Some(Squircle::new(ind_h * 0.5, 2.0));
+                    }
+                    self.tab_bar_nodes.push(ind_id);
+
+                    if tab.is_focused {
+                        let rim_id = scene.add_node(
+                            scene.root,
+                            SceneNodeKind::HaloOutline {
+                                color: focused_indicator,
+                                thickness: 1.0,
+                                rim_highlight: 0.20,
+                            },
+                            slot_rect,
+                        );
+                        if let Some(rn) = scene.get_mut(rim_id) {
+                            rn.z_index = 20;
+                            rn.opacity = 0.65;
+                            rn.clip = Some(Squircle::smooth(tab_radius));
+                        }
+                        self.tab_bar_nodes.push(rim_id);
+                    }
+                }
+
+                // Optional AI agent status dot inside left edge of tab slot (`z = 21`).
+                let mut text_left_pad = 10.0_f32;
+                let agent_status = tab
+                    .target_window
+                    .and_then(|w| wm.window_to_node.get(&w))
+                    .and_then(|nid| wm.containers.get(nid))
+                    .and_then(|c| c.as_leaf())
+                    .and_then(|m| AgentStatus::from_annotation(&m.annotation));
+                if let Some(status) = agent_status
+                    && slot_rect.w >= 36.0
+                {
+                    let dot_sz = 6.0_f32;
+                    let dot_rect = Rect::new(
+                        slot_rect.x + 8.0,
+                        slot_rect.y + (slot_rect.h - dot_sz) * 0.5,
+                        dot_sz,
+                        dot_sz,
+                    );
+                    let dot_id = scene.add_node(
+                        scene.root,
+                        SceneNodeKind::SolidRect {
+                            color: status.dot_oklch(now_ms).to_linear_rgba(),
+                        },
+                        dot_rect,
+                    );
+                    if let Some(dn) = scene.get_mut(dot_id) {
+                        dn.z_index = 21;
+                        dn.opacity = 1.0;
+                        dn.clip = Some(Squircle::new(dot_sz * 0.5, 2.0));
+                    }
+                    self.tab_bar_nodes.push(dot_id);
+                    text_left_pad = 20.0;
+                }
+
+                // Crisp single-line tab title (`z = 21`).
+                let text_w = (slot_rect.w - text_left_pad - 8.0).max(0.0);
+                if text_w >= 8.0 && slot_rect.h >= 10.0 {
+                    let text_rect = Rect::new(
+                        slot_rect.x + text_left_pad,
+                        slot_rect.y,
+                        text_w,
+                        (slot_rect.h - 2.0).max(8.0),
+                    );
+                    let text_color = if tab.is_focused || tab.is_active {
+                        active_text_color
+                    } else if is_hovered {
+                        hovered_text_color
+                    } else {
+                        inactive_text_color
+                    };
+                    let font_size = (slot_rect.h * 0.58).clamp(10.0, 14.0);
+                    let label_id = scene.add_node(
+                        scene.root,
+                        SceneNodeKind::TextLabel {
+                            text: tab.title.clone(),
+                            color: text_color,
+                            font_size,
+                        },
+                        text_rect,
+                    );
+                    if let Some(ln) = scene.get_mut(label_id) {
+                        ln.z_index = 21;
+                        ln.opacity = 1.0;
+                    }
+                    self.tab_bar_nodes.push(label_id);
+                }
+            }
+        }
     }
 
     fn clear_overlay_nodes(&mut self, scene: &mut SceneGraph) {
@@ -2018,5 +2294,49 @@ mod tests {
         reconciler.overlays_mut().stop_walkthrough();
         reconciler.reconcile(&wm, &mut scene, 2_200);
         assert_eq!(reconciler.projected_overlay_node_count(), 0);
+    }
+
+    #[test]
+    fn reconciler_projects_tab_bar_nodes_with_hover_and_zero_idle_churn() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (_w1, _) = wm.open_window("nvim — main.rs", "nvim");
+        let (_w2, _) = wm.open_window("Alacritty", "alacritty");
+        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let initial_ids = reconciler.tab_bar_node_ids().to_vec();
+        assert!(!initial_ids.is_empty());
+
+        let paint = scene.collect_paint_order();
+        let tab_slots: Vec<_> = paint
+            .iter()
+            .filter(|n| matches!(n.kind, SceneNodeKind::TabSlot { .. }))
+            .collect();
+        let text_labels: Vec<_> = paint
+            .iter()
+            .filter(|n| matches!(n.kind, SceneNodeKind::TextLabel { .. }))
+            .collect();
+        assert_eq!(tab_slots.len(), 2);
+        assert_eq!(text_labels.len(), 2);
+
+        // Idle reconcile must NOT recreate tab nodes or mark spurious damage.
+        scene.damage.clear();
+        reconciler.reconcile(&wm, &mut scene, 16);
+        assert_eq!(reconciler.tab_bar_node_ids(), initial_ids.as_slice());
+        assert!(!scene.damage.is_dirty());
+
+        // Hovering an inactive tab updates the tab bar nodes cleanly.
+        let bars = wm.visible_tab_bars();
+        assert!(reconciler.set_hovered_tab(Some((bars[0].container_id, bars[0].tabs[0].child_id))));
+        reconciler.reconcile(&wm, &mut scene, 32);
+        assert_ne!(reconciler.tab_bar_node_ids(), initial_ids.as_slice());
+        assert!(scene.damage.is_dirty());
     }
 }

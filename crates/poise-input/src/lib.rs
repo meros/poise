@@ -15,7 +15,7 @@ pub use gesture::{
     GestureBinding, GestureDirection, GestureKind, GestureOutcome, GestureTracker,
     parse_gesture_spec,
 };
-pub use hit_test::{HitResult, hit_test};
+pub use hit_test::{HitResult, SceneHit, TabHit, hit_test, hit_test_scene};
 pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };

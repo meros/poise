@@ -3,8 +3,64 @@ use std::collections::BTreeMap;
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::id::NodeId;
+use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::tree::{Container, ContainerKind, LayoutMode, Workspace};
+
+/// Default logical height of a single tab/stack title bar row in pixels.
+pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
+
+/// One clickable tab or stacked title-bar slot inside a `Tabbed` or `Stacked` container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabSlotLayout {
+    pub container_id: NodeId,
+    pub child_id: NodeId,
+    pub target_window: Option<WindowId>,
+    pub is_leaf: bool,
+    pub rect: Rect,
+    pub title: String,
+    pub app_id: String,
+    pub index: usize,
+    pub is_active: bool,
+    pub is_focused: bool,
+}
+
+/// Computed tab/stack header bar chrome for one visible `Tabbed` or `Stacked` branch container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabBarLayout {
+    pub container_id: NodeId,
+    pub workspace_id: WorkspaceId,
+    pub layout: LayoutMode,
+    pub bar_rect: Rect,
+    pub tabs: Vec<TabSlotLayout>,
+    pub is_focused_container: bool,
+}
+
+/// Compute `(total_bar_height, single_row_height)` reserved at the top of a container for its
+/// tab/stack chrome. Shared by layout arrangement, scene projection, and IPC `deco_rect` so
+/// geometry never drifts.
+#[must_use]
+pub fn tab_bar_metrics(
+    layout: LayoutMode,
+    child_count: usize,
+    area: Rect,
+    tab_bar_height: f32,
+) -> (f32, f32) {
+    if child_count == 0 || tab_bar_height <= 0.0 || area.h <= 1.0 || area.w <= 1.0 {
+        return (0.0, 0.0);
+    }
+    match layout {
+        LayoutMode::Tabbed => {
+            let bar_h = tab_bar_height.min((area.h * 0.4).max(0.0));
+            (bar_h, bar_h)
+        }
+        LayoutMode::Stacked => {
+            let max_total = (area.h * 0.5).max(0.0);
+            let row_h = tab_bar_height.min(max_total / (child_count as f32));
+            (row_h * (child_count as f32), row_h)
+        }
+        LayoutMode::SplitH | LayoutMode::SplitV => (0.0, 0.0),
+    }
+}
 
 /// Built-in pluggable workspace layout engines.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +87,18 @@ pub trait LayoutEngine {
 }
 
 /// Default i3/Sway recursive n-ary container tree layout.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ManualTreeLayout;
+#[derive(Debug, Clone, Copy)]
+pub struct ManualTreeLayout {
+    pub tab_bar_height: f32,
+}
+
+impl Default for ManualTreeLayout {
+    fn default() -> Self {
+        Self {
+            tab_bar_height: DEFAULT_TAB_BAR_HEIGHT,
+        }
+    }
+}
 
 impl LayoutEngine for ManualTreeLayout {
     fn name(&self) -> &'static str {
@@ -46,7 +112,13 @@ impl LayoutEngine for ManualTreeLayout {
         inner_gap: f32,
         containers: &mut BTreeMap<NodeId, Container>,
     ) {
-        layout_subtree(workspace.root, area, inner_gap.max(0.0), containers);
+        layout_subtree(
+            workspace.root,
+            area,
+            inner_gap.max(0.0),
+            self.tab_bar_height.max(0.0),
+            containers,
+        );
         arrange_floating(workspace, containers);
     }
 }
@@ -55,6 +127,7 @@ fn layout_subtree(
     node_id: NodeId,
     area: Rect,
     inner_gap: f32,
+    tab_bar_height: f32,
     containers: &mut BTreeMap<NodeId, Container>,
 ) {
     let Some((layout, children)) = containers.get_mut(&node_id).and_then(|c| {
@@ -75,8 +148,16 @@ fn layout_subtree(
 
     match layout {
         LayoutMode::Tabbed | LayoutMode::Stacked => {
+            let (bar_h, _) = tab_bar_metrics(layout, children.len(), area, tab_bar_height);
+            let content_area = Rect::new(area.x, area.y + bar_h, area.w, (area.h - bar_h).max(0.0));
             for child_id in children {
-                layout_subtree(child_id, area, inner_gap, containers);
+                layout_subtree(
+                    child_id,
+                    content_area,
+                    inner_gap,
+                    tab_bar_height,
+                    containers,
+                );
             }
         }
         LayoutMode::SplitH => {
@@ -98,7 +179,7 @@ fn layout_subtree(
                     usable_w / (count as f32)
                 };
                 let child_rect = Rect::new(cursor_x, area.y, child_w, area.h);
-                layout_subtree(*child_id, child_rect, inner_gap, containers);
+                layout_subtree(*child_id, child_rect, inner_gap, tab_bar_height, containers);
                 cursor_x += child_w + inner_gap;
             }
         }
@@ -121,7 +202,7 @@ fn layout_subtree(
                     usable_h / (count as f32)
                 };
                 let child_rect = Rect::new(area.x, cursor_y, area.w, child_h);
-                layout_subtree(*child_id, child_rect, inner_gap, containers);
+                layout_subtree(*child_id, child_rect, inner_gap, tab_bar_height, containers);
                 cursor_y += child_h + inner_gap;
             }
         }
@@ -231,9 +312,25 @@ pub fn arrange_workspace(
     inner_gap: f32,
     containers: &mut BTreeMap<NodeId, Container>,
 ) {
+    arrange_workspace_with_tab_bar(
+        workspace,
+        area,
+        inner_gap,
+        DEFAULT_TAB_BAR_HEIGHT,
+        containers,
+    );
+}
+
+pub fn arrange_workspace_with_tab_bar(
+    workspace: &Workspace,
+    area: Rect,
+    inner_gap: f32,
+    tab_bar_height: f32,
+    containers: &mut BTreeMap<NodeId, Container>,
+) {
     match workspace.layout_engine {
         LayoutEngineKind::ManualTree => {
-            ManualTreeLayout.arrange(workspace, area, inner_gap, containers);
+            ManualTreeLayout { tab_bar_height }.arrange(workspace, area, inner_gap, containers);
         }
         LayoutEngineKind::MasterStack => {
             MasterStackLayout::default().arrange(workspace, area, inner_gap, containers);

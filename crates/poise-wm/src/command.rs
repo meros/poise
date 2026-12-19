@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::id::{OutputId, WindowId};
+use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
 use crate::solver::SolvedLayout;
 use crate::tree::{AgentAnnotation, LayoutMode};
@@ -58,6 +58,22 @@ pub enum WmCommand {
     FocusParent,
     FocusChild,
     FocusWindow(WindowId),
+    /// Activate a specific child tab/slot inside a `Tabbed`/`Stacked` branch container and focus it.
+    ActivateTab {
+        container: NodeId,
+        child: NodeId,
+    },
+    /// Cycle the active child of a `Tabbed`/`Stacked` container by `delta` (wraps around).
+    CycleTab {
+        container: NodeId,
+        delta: i32,
+    },
+    /// Focus the next/previous sibling of the focused node in its parent container (wraps around).
+    FocusSibling {
+        delta: i32,
+    },
+    /// Request close on a specific managed window (e.g. middle-click on a leaf tab).
+    CloseWindow(WindowId),
     /// Focus/target a container matching criteria, then execute the inner command.
     WithCriteria {
         criteria: WindowCriteria,
@@ -420,6 +436,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             ["down"] => Ok(WmCommand::FocusDirection(Direction::Down)),
             ["parent"] => Ok(WmCommand::FocusParent),
             ["child"] => Ok(WmCommand::FocusChild),
+            ["next"] | ["next", "sibling"] => Ok(WmCommand::FocusSibling { delta: 1 }),
+            ["prev"] | ["prev", "sibling"] => Ok(WmCommand::FocusSibling { delta: -1 }),
             ["output", name, ..] => Ok(WmCommand::FocusOutputName((*name).to_string())),
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },

@@ -154,6 +154,13 @@ pub enum DrawOp {
         clip: Option<Squircle>,
         rim_highlight: f32,
     },
+    Text {
+        rect: Rect,
+        text: String,
+        color: LinearRgba,
+        font_size: f32,
+        opacity: f32,
+    },
     Surface {
         node_id: SceneNodeId,
         surface: SurfaceId,
@@ -412,6 +419,29 @@ impl RenderGraph {
                         opacity: node.opacity,
                         clip: node.clip,
                     });
+                }
+                SceneNodeKind::TabSlot { color, .. } => {
+                    ops.push(DrawOp::SolidRect {
+                        rect: node.world_bounds,
+                        color: *color,
+                        opacity: node.opacity,
+                        clip: node.clip,
+                    });
+                }
+                SceneNodeKind::TextLabel {
+                    text,
+                    color,
+                    font_size,
+                } => {
+                    if !text.is_empty() {
+                        ops.push(DrawOp::Text {
+                            rect: node.world_bounds,
+                            text: text.clone(),
+                            color: *color,
+                            font_size: *font_size,
+                            opacity: node.opacity,
+                        });
+                    }
                 }
                 SceneNodeKind::HaloOutline {
                     color,

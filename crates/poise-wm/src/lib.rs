@@ -38,7 +38,11 @@ pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
     LayerPlane, LayerSpec, arrange_layers,
 };
-pub use layout::{LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout};
+pub use layout::{
+    DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
+    TabBarLayout, TabSlotLayout, arrange_workspace, arrange_workspace_with_tab_bar,
+    tab_bar_metrics,
+};
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
