@@ -134,6 +134,8 @@ mkdir -p ~/.config/poise && touch ~/.config/poise/use-poise-session   # next log
 rm ~/.config/poise/use-poise-session                                  # next login is sway
 ```
 
+- **After changing the dispatcher:** reboot. NixOS does not restart greetd on a switch, so until then
+  the greeter keeps the old dispatcher and ignores the flag file.
 - **Log in:** the sway config's startup lines run. The Home Manager line imports the environment
   into systemd and starts `sway-session.target`, so swaypplet, the idle manager and the other user
   units start as under sway. Poise starts `poise-session.target` next to it.
