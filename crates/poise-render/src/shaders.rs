@@ -226,6 +226,7 @@ uniform sampler2D u_tex;
 uniform vec4 u_src_uv;        // (u0, v0, u_span, v_span)
 uniform int u_y_inverted;
 uniform int u_opaque;
+uniform int u_srgb_blend;
 uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_squircle_exp;
@@ -283,9 +284,18 @@ void main() {
     float a = (u_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     // Wayland buffers are premultiplied sRGB; unpremultiply before sRGB->linear decode.
     vec3 straight_srgb = (a > 0.001) ? clamp(s.rgb / a, 0.0, 1.0) : vec3(0.0);
-    vec3 lin = srgb_to_linear(straight_srgb);
-    float out_a = a * u_opacity * mask;
-    frag_color = vec4(lin * out_a, out_a);
+    vec3 premul = srgb_to_linear(straight_srgb) * a;
+    float cover = a;
+    if (u_srgb_blend != 0) {
+        // Clients pick a window's opacity for compositors that blend in sRGB. Blended in linear
+        // light, 85 % over a bright wallpaper looks like 60 %. The scene is linear, so give it the
+        // premultiplied colour and coverage that end where the sRGB blend does: exact over or
+        // under black, and close in between.
+        premul = srgb_to_linear(straight_srgb * a);
+        cover = 1.0 - srgb_to_linear(vec3(1.0 - a)).r;
+    }
+    float k = u_opacity * mask;
+    frag_color = vec4(premul * k, cover * k);
 }
 "#
 );
@@ -304,6 +314,7 @@ uniform samplerExternalOES u_tex;
 uniform vec4 u_src_uv;
 uniform int u_y_inverted;
 uniform int u_opaque;
+uniform int u_srgb_blend;
 uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_squircle_exp;
@@ -360,9 +371,18 @@ void main() {
     }
     float a = (u_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     vec3 straight_srgb = (a > 0.001) ? clamp(s.rgb / a, 0.0, 1.0) : vec3(0.0);
-    vec3 lin = srgb_to_linear(straight_srgb);
-    float out_a = a * u_opacity * mask;
-    frag_color = vec4(lin * out_a, out_a);
+    vec3 premul = srgb_to_linear(straight_srgb) * a;
+    float cover = a;
+    if (u_srgb_blend != 0) {
+        // Clients pick a window's opacity for compositors that blend in sRGB. Blended in linear
+        // light, 85 % over a bright wallpaper looks like 60 %. The scene is linear, so give it the
+        // premultiplied colour and coverage that end where the sRGB blend does: exact over or
+        // under black, and close in between.
+        premul = srgb_to_linear(straight_srgb * a);
+        cover = 1.0 - srgb_to_linear(vec3(1.0 - a)).r;
+    }
+    float k = u_opacity * mask;
+    frag_color = vec4(premul * k, cover * k);
 }
 "#
 );

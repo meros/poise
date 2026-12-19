@@ -119,6 +119,7 @@ struct SurfaceTexProgram {
     u_src_uv: GLint,
     u_y_inverted: GLint,
     u_opaque: GLint,
+    u_srgb_blend: GLint,
     u_rect_size: GLint,
     u_corner_radius: GLint,
     u_squircle_exp: GLint,
@@ -554,6 +555,7 @@ impl GlesRenderBackend {
                     1.0,
                     None,
                     None,
+                    true,
                     out_w,
                     out_h,
                 );
@@ -573,6 +575,7 @@ impl GlesRenderBackend {
                                 1.0,
                                 None,
                                 None,
+                                true,
                                 out_w,
                                 out_h,
                             );
@@ -643,6 +646,7 @@ impl GlesRenderBackend {
                         1.0,
                         None,
                         None,
+                        true,
                         out_w,
                         out_h,
                     );
@@ -1080,6 +1084,7 @@ impl GlesPipeline {
                 opacity,
                 clip,
                 fill_key,
+                srgb_blend,
                 ..
             } => {
                 if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
@@ -1097,6 +1102,7 @@ impl GlesPipeline {
                         *opacity,
                         phys_clip,
                         *fill_key,
+                        *srgb_blend,
                         out_w,
                         out_h,
                     );
@@ -1230,6 +1236,7 @@ impl GlesPipeline {
         opacity: f32,
         clip: Option<Squircle>,
         fill_key: Option<FillKey>,
+        srgb_blend: bool,
         out_w: i32,
         out_h: i32,
     ) {
@@ -1267,6 +1274,7 @@ impl GlesPipeline {
                 i32::from(imported.texture.is_y_inverted()),
             );
             gl.Uniform1i(prog.u_opaque, i32::from(opaque));
+            gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
             gl.Uniform2f(prog.u_rect_size, rect.w, rect.h);
             gl.Uniform1f(prog.u_corner_radius, radius);
             gl.Uniform1f(prog.u_squircle_exp, exp);
@@ -1789,6 +1797,7 @@ fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceTexProgram {
         u_src_uv: uniform_loc(gl, id, "u_src_uv"),
         u_y_inverted: uniform_loc(gl, id, "u_y_inverted"),
         u_opaque: uniform_loc(gl, id, "u_opaque"),
+        u_srgb_blend: uniform_loc(gl, id, "u_srgb_blend"),
         u_rect_size: uniform_loc(gl, id, "u_rect_size"),
         u_corner_radius: uniform_loc(gl, id, "u_corner_radius"),
         u_squircle_exp: uniform_loc(gl, id, "u_squircle_exp"),

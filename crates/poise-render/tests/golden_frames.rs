@@ -309,7 +309,7 @@ fn golden_tiled_layout_three_panes() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     let (w1, _) = wm.open_window("editor", "helix");
@@ -394,7 +394,7 @@ fn golden_oklch_focus_borders() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 12.0;
-    wm.outer_gap = 16.0;
+    wm.outer_gap = 4.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     let (w1, _) = wm.open_window("left", "foot");
@@ -487,7 +487,7 @@ fn golden_spring_mid_flight_split() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     let (w1, _) = wm.open_window("master", "helix");
@@ -591,7 +591,7 @@ fn golden_overview_mode_live_clones() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 6.0;
-    wm.outer_gap = 6.0;
+    wm.outer_gap = 0.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     let (w1, _) = wm.open_window("editor", "helix");
@@ -689,7 +689,7 @@ fn golden_wlrfx_liquid_glass_cards() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 8.0;
+    wm.outer_gap = 0.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // Colorful tiled desktop behind the glass surfaces so blur, refraction, and specular rim pop.
@@ -888,7 +888,7 @@ fn golden_agent_halos_and_badges() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 10.0;
-    wm.outer_gap = 12.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // 2x2 tiled grid showcasing all 4 canonical agent statuses + provenance pulse.
@@ -1080,7 +1080,7 @@ fn golden_ghost_layout_preview_mode() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // Live desktop: 3 side-by-side SplitH columns.
@@ -1196,7 +1196,7 @@ fn golden_agent_hud_command_deck() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // 1. Live human desktop underneath: editor on left, terminal + colorful telemetry dashboard on right.
@@ -1426,7 +1426,7 @@ fn golden_timeline_scrub_overlay() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // Build a realistic 5-keyframe session history:
@@ -1587,7 +1587,7 @@ fn golden_command_palette_intent_preview() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // 1. Live desktop with 3 evenly tiled windows underneath (editor | terminal / browser).
@@ -1733,7 +1733,7 @@ fn golden_spatial_callouts_and_spotlight() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // 1. Multi-window tiled desktop: editor (left), terminal (top-right), dashboard (bottom-right).
@@ -1931,7 +1931,7 @@ fn golden_approval_queue_hud_overlay() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
-    wm.outer_gap = 10.0;
+    wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
     // Enable Human-Priority Focus Guard with active typing cooldown on workspace 1.
@@ -2134,7 +2134,7 @@ fn golden_tabbed_mode_tab_bar_and_titles() {
 
     let mut wm = WmState::new();
     wm.add_output("DP-1", OUTPUT, 1.0);
-    wm.set_gaps(6.0, 6.0);
+    wm.set_gaps(6.0, 0.0);
 
     // Left pane: Tabbed container with 3 windows (active focused tab, hovered tab with AI status
     // dot, and a long Swedish/Unicode title demonstrating proportional text + ellipsis truncation).

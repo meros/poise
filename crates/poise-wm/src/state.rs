@@ -2320,11 +2320,9 @@ impl WmState {
                 .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area),
             None => Rect::new(0.0, 0.0, 1280.0, 720.0),
         };
-        if self.outer_gap > 0.0 {
-            raw.inset(self.outer_gap)
-        } else {
-            raw
-        }
+        // As in sway, the inner gap also separates the windows from the edges of the workspace.
+        let gap = self.outer_gap.max(0.0) + self.inner_gap.max(0.0);
+        if gap > 0.0 { raw.inset(gap) } else { raw }
     }
 
     pub(crate) fn relayout_workspace(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
@@ -3185,5 +3183,17 @@ mod tests {
             e,
             WmEvent::AgentPeekRequested { workspace } if workspace == "agent:web"
         )));
+    }
+
+    #[test]
+    fn inner_gap_also_applies_at_the_workspace_edges() {
+        let mut wm = WmState::new();
+        wm.inner_gap = 4.0;
+        wm.outer_gap = 3.0;
+        wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1000.0, 500.0), 1.0);
+        let (a, _) = wm.open_window("a", "A");
+        let (b, _) = wm.open_window("b", "B");
+        assert_eq!(wm.window_rect(a), Some(Rect::new(7.0, 7.0, 491.0, 486.0)));
+        assert_eq!(wm.window_rect(b), Some(Rect::new(502.0, 7.0, 491.0, 486.0)));
     }
 }

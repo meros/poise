@@ -173,6 +173,9 @@ pub enum DrawOp {
         opacity: f32,
         clip: Option<Squircle>,
         fill_key: Option<FillKey>,
+        /// Blend a translucent window as clients expect, in sRGB. Layer surfaces keep the linear
+        /// blend their glass is tuned for.
+        srgb_blend: bool,
         is_clone: bool,
         mipmapped: bool,
     },
@@ -516,6 +519,7 @@ impl RenderGraph {
                             opacity: node.opacity,
                             clip: node.clip,
                             fill_key: node.fill_key,
+                            srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
                             is_clone: false,
                             mipmapped: false,
                         });
@@ -552,6 +556,7 @@ impl RenderGraph {
                             opacity: node.opacity,
                             clip: node.clip,
                             fill_key: node.fill_key,
+                            srgb_blend: true,
                             is_clone: true,
                             mipmapped: *prefer_mipmapped,
                         });

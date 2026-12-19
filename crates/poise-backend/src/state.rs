@@ -550,6 +550,7 @@ impl PoiseState {
             spring: config.appearance.spring_config(),
             border_width: config.appearance.border_width,
             corner_radius: config.appearance.corner_radius,
+            corner_exponent: config.appearance.corner_exponent,
             focused_border: config.appearance.focused_border,
             unfocused_border: config.appearance.unfocused_border,
             animate_layout,
@@ -1878,6 +1879,7 @@ impl PoiseState {
                 }
                 self.reconciler.config.border_width = next.appearance.border_width;
                 self.reconciler.config.corner_radius = next.appearance.corner_radius;
+                self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
                 self.reconciler.config.focused_border = next.appearance.focused_border;
                 self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
                 self.reconciler.config.spring = next.appearance.spring_config();
@@ -2901,7 +2903,7 @@ impl PoiseState {
                     .border_node_for_window(win)
                     .and_then(|id| self.scene.get(id))
                     .and_then(|n| match n.kind {
-                        SceneNodeKind::SolidRect { color } => Some(color),
+                        SceneNodeKind::HaloOutline { color, .. } => Some(color),
                         _ => None,
                     });
                 let halo_visible = self
@@ -2932,9 +2934,16 @@ impl PoiseState {
                 }));
             }
             let clone_count = paint.iter().filter(|n| n.is_clone()).count();
+            let window_borders: HashSet<_> = self
+                .wm
+                .window_to_node
+                .keys()
+                .filter_map(|&win| self.reconciler.border_node_for_window(win))
+                .collect();
             let outline_count = paint
                 .iter()
                 .filter(|n| matches!(n.kind, SceneNodeKind::HaloOutline { .. }))
+                .filter(|n| !window_borders.contains(&n.id))
                 .count();
             let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
             let reply = json!({

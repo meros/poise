@@ -32,6 +32,8 @@ enum BlockKind {
 /// Parse a Sway/SwayFX configuration string into a `PoiseConfig`.
 pub fn parse_sway_config(src: &str) -> PoiseConfig {
     let mut cfg = PoiseConfig::default();
+    // A sway config expects SwayFX's round corners.
+    cfg.appearance.corner_exponent = 2.0;
     let mut custom_bindings: Vec<Keybinding> = Vec::new();
     let mut switch_bindings: Vec<SwitchBinding> = Vec::new();
     let mut gesture_bindings: Vec<GestureBinding> = Vec::new();
@@ -186,16 +188,12 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                 }
             }
             "client.focused" => {
-                if let Some(hex) = tokens.get(1)
-                    && let Some(c) = parse_hex_rgba(hex)
-                {
+                if let Some(c) = child_border(&tokens) {
                     cfg.appearance.focused_border = c.to_linear().to_oklab().to_oklch();
                 }
             }
-            "client.unfocused" | "client.focused_inactive" => {
-                if let Some(hex) = tokens.get(4).or_else(|| tokens.get(1))
-                    && let Some(c) = parse_hex_rgba(hex)
-                {
+            "client.unfocused" => {
+                if let Some(c) = child_border(&tokens) {
                     cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
                 }
             }
@@ -623,6 +621,12 @@ fn split_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
+/// The colour around a window in a `client.*` line: `<class> <border> <background> <text>
+/// [<indicator> [<child_border>]]`. Sway uses the background when there is no child border.
+fn child_border(tokens: &[String]) -> Option<Srgba> {
+    parse_hex_rgba(tokens.get(5).or_else(|| tokens.get(2))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,6 +640,8 @@ corner_radius 14
 default_border pixel 1
 focus_follows_mouse yes
 client.focused #689d6a99 #689d6a59 #ebdbb2 #689d6a #689d6a
+client.unfocused #00000000 #00000000 #a89984 #32302f #3c3836
+client.focused_inactive #ebdbb22e #ebdbb214 #ebdbb2 #a89984 #a89984
 bindsym --no-repeat Mod4+Tab exec swaypplet-jump step
 bindsym Mod4+space nop swaypplet toggle
 bindsym Mod4+3 workspace number 17:w3
@@ -678,6 +684,10 @@ layer_effects "swaypplet-bar" {
         let cfg = parse_sway_config(sample);
         assert_eq!(cfg.layout.inner_gap, 4.0);
         assert_eq!(cfg.appearance.corner_radius, 14.0);
+        assert_eq!(cfg.appearance.corner_exponent, 2.0, "SwayFX draws arcs");
+        let hex = |h| parse_hex_rgba(h).unwrap().to_linear().to_oklab().to_oklch();
+        assert_eq!(cfg.appearance.focused_border, hex("#689d6a"));
+        assert_eq!(cfg.appearance.unfocused_border, hex("#3c3836"));
         assert_eq!(cfg.appearance.border_width, 1.0);
         assert_eq!(cfg.input.xkb_layout, "se");
         assert_eq!(cfg.input.repeat_delay, 200);

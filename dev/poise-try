@@ -6,7 +6,8 @@
 #   Back to sway:               Ctrl+Alt+F1 (or F2; Poise keeps running, paused)
 #
 # Poise gets a session bus and a runtime directory of its own (dev/isolated-session.sh), so its
-# swaypplet and the one in sway do not meet. No idle manager, lock screen or polkit agent.
+# swaypplet and the one in sway do not meet. No idle manager or polkit agent; the lock key and lid
+# start swaypplet's lock screen directly (dev/trial-bin/loginctl).
 # POISE_TRY_PANEL=0 starts Poise without swaypplet.
 set -euo pipefail
 
@@ -32,4 +33,5 @@ START=("$ROOT/dev/run-tty.sh" --config "$CFG")
 if [[ "${POISE_TRY_PANEL:-1}" == 0 ]]; then
     exec "${START[@]}" --exec alacritty "$@"
 fi
+export PATH="$ROOT/dev/trial-bin:$PATH"
 exec "$ROOT/dev/isolated-session.sh" "${START[@]}" --exec "$ROOT/dev/trial-desktop.sh alacritty" "$@"

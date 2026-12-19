@@ -165,6 +165,8 @@ impl Default for LayoutConfig {
 pub struct AppearanceConfig {
     pub border_width: f32,
     pub corner_radius: f32,
+    /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
+    pub corner_exponent: f32,
     /// Logical height in pixels of a single tab/stack title bar row (`0.0` disables tab bars).
     pub tab_bar_height: f32,
     pub spring_stiffness: f32,
@@ -178,6 +180,7 @@ impl Default for AppearanceConfig {
         Self {
             border_width: 2.0,
             corner_radius: 12.0,
+            corner_exponent: 3.2,
             tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
             spring_stiffness: 420.0,
             animate_layout: true,
@@ -466,6 +469,11 @@ impl PoiseConfig {
         {
             return Err(ConfigError::Validation(
                 "border_width, corner_radius, and tab_bar_height must be >= 0".to_string(),
+            ));
+        }
+        if !(2.0..=10.0).contains(&self.appearance.corner_exponent) {
+            return Err(ConfigError::Validation(
+                "corner_exponent must be between 2 and 10".to_string(),
             ));
         }
         if self.appearance.spring_stiffness < 10.0 {

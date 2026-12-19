@@ -229,6 +229,8 @@ pub struct ReconcilerConfig {
     pub spring: SpringConfig,
     pub border_width: f32,
     pub corner_radius: f32,
+    /// Superellipse exponent of window corners (`2.0` is a circular arc, as in SwayFX).
+    pub corner_exponent: f32,
     pub focused_border: Oklch,
     pub unfocused_border: Oklch,
     pub background_color: LinearRgba,
@@ -242,12 +244,19 @@ impl Default for ReconcilerConfig {
             spring: SpringConfig::snappy(),
             border_width: 2.0,
             corner_radius: 0.0,
+            corner_exponent: Squircle::smooth(0.0).exponent,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
             background_color: LinearRgba::new(0.025, 0.03, 0.045, 1.0),
             animate_layout: true,
             provenance_duration_ms: DEFAULT_PROVENANCE_PULSE_MS,
         }
+    }
+}
+
+impl ReconcilerConfig {
+    fn window_corner(&self, radius: f32) -> Squircle {
+        Squircle::new(radius, self.corner_exponent)
     }
 }
 
@@ -627,13 +636,13 @@ impl SceneReconciler {
                 target_rect
             };
             let outer_clip = if self.config.corner_radius > 0.0 && !is_fullscreen {
-                Some(Squircle::smooth(self.config.corner_radius))
+                Some(self.config.window_corner(self.config.corner_radius))
             } else {
                 None
             };
             let inner_radius = (self.config.corner_radius - border_w).max(0.0);
             let inner_clip = if inner_radius > 0.0 && !is_fullscreen {
-                Some(Squircle::smooth(inner_radius))
+                Some(self.config.window_corner(inner_radius))
             } else {
                 None
             };
@@ -650,14 +659,16 @@ impl SceneReconciler {
                 unfocused_color
             };
 
+            // A ring, not a filled rectangle: nothing may sit behind a translucent window but
+            // the desktop.
+            let border_kind = SceneNodeKind::HaloOutline {
+                color: border_color,
+                thickness: border_w,
+                rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
+            };
+
             let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
-                let border_node = scene.add_node(
-                    scene.root,
-                    SceneNodeKind::SolidRect {
-                        color: border_color,
-                    },
-                    target_rect,
-                );
+                let border_node = scene.add_node(scene.root, border_kind.clone(), target_rect);
                 let surface_node = scene.add_node(
                     scene.root,
                     SceneNodeKind::SurfaceInstance {
@@ -684,9 +695,7 @@ impl SceneReconciler {
                 bn.visible = visible && border_w > 0.0;
                 bn.z_index = base_z;
                 bn.clip = outer_clip;
-                bn.kind = SceneNodeKind::SolidRect {
-                    color: border_color,
-                };
+                bn.kind = border_kind;
             }
             if let Some(sn) = scene.get_mut(entry.surface_node) {
                 sn.visible = visible;
@@ -1302,7 +1311,7 @@ impl SceneReconciler {
                     continue;
                 };
                 let clip = if self.config.corner_radius > 0.0 {
-                    Some(Squircle::smooth(self.config.corner_radius))
+                    Some(self.config.window_corner(self.config.corner_radius))
                 } else {
                     Some(Squircle::smooth(6.0))
                 };
@@ -2119,8 +2128,8 @@ mod tests {
             .unwrap()
             .kind
         {
-            SceneNodeKind::SolidRect { color } => color,
-            _ => panic!("expected SolidRect border"),
+            SceneNodeKind::HaloOutline { color, .. } => color,
+            _ => panic!("expected a border ring"),
         };
         reconciler.reconcile(&wm, &mut scene, 600);
         let border_t600 = match scene
@@ -2128,8 +2137,8 @@ mod tests {
             .unwrap()
             .kind
         {
-            SceneNodeKind::SolidRect { color } => color,
-            _ => panic!("expected SolidRect border"),
+            SceneNodeKind::HaloOutline { color, .. } => color,
+            _ => panic!("expected a border ring"),
         };
         assert!(
             (border_t0.g - border_t600.g).abs() > 0.02,
@@ -2369,5 +2378,36 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 32);
         assert_ne!(reconciler.tab_bar_node_ids(), initial_ids.as_slice());
         assert!(scene.damage.is_dirty());
+    }
+
+    #[test]
+    fn only_the_desktop_is_behind_a_window() {
+        let mut wm = WmState::new();
+        wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (unfocused, _) = wm.open_window("a", "A");
+        wm.open_window("b", "B");
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        // A filled border would show through a translucent window and hide the wallpaper.
+        let rect = wm.window_rect(unfocused).unwrap();
+        let filled = scene
+            .collect_paint_order()
+            .iter()
+            .filter(|n| matches!(n.kind, SceneNodeKind::SolidRect { .. }))
+            .filter(|n| n.world_bounds.approx_eq(rect, 4.0))
+            .count();
+        assert_eq!(filled, 0);
+        let border = scene
+            .get(reconciler.border_node_for_window(unfocused).unwrap())
+            .unwrap();
+        assert!(matches!(
+            border.kind,
+            SceneNodeKind::HaloOutline { thickness: 2.0, .. }
+        ));
     }
 }

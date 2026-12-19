@@ -70,7 +70,10 @@ there would clash with the first. Two scripts keep them apart:
 
 What differs from a real login:
 
-- No idle manager, lock screen or polkit agent: those act on the whole login, which is sway's.
+- No idle manager or polkit agent: those act on the whole login, which is sway's.
+- The lock key and the lid run `loginctl lock-session`, which only the idle manager answers. The trial
+  has its own `loginctl` (`dev/trial-bin/`) that starts `swaypplet lock` on Poise instead. Sway's
+  session is not locked by it, so lock that too before walking away.
 - swaypplet runs with `SWAYPPLET_DRY_SESSION=1`: its power menu and the tiles that control user
   services (No Sleep, video wallpaper, updates) do nothing.
 - Clipboard history is missing from the launcher.
