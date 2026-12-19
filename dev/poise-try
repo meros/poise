@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Try Poise on the real screens, beside sway, with swaypplet in it.
+#
+#   Ctrl+Alt+F3, log in, then:  poise-try [poise args...]
+#   Quit:                       Ctrl+Alt+Shift+Escape
+#   Back to sway:               Ctrl+Alt+F1 (or F2; Poise keeps running, paused)
+#
+# Poise gets a session bus and a runtime directory of its own (dev/isolated-session.sh), so its
+# swaypplet and the one in sway do not meet. No idle manager, lock screen or polkit agent.
+# POISE_TRY_PANEL=0 starts Poise without swaypplet.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/poise-try"
+mkdir -p "$DATA"
+
+# The sway config without exec lines: its startup line points the systemd user environment and the
+# lock screen at Poise, which broke sway's lock screen before.
+CFG="$DATA/sway.config"
+grep -vE '^\s*exec(_always)?\s' "${XDG_CONFIG_HOME:-$HOME/.config}/sway/config" >"$CFG"
+
+# X11 apps need xwayland-satellite.
+[[ -d "$DATA/xwayland-satellite/bin" ]] && export PATH="$DATA/xwayland-satellite/bin:$PATH"
+
+# run-tty.sh builds when there is no release binary. It sets the graphics libraries itself; leave
+# them unset here so apps do not inherit them.
+if [[ -z "${POISE_BIN:-}" && -x "$ROOT/target/release/poise" ]]; then
+    export POISE_BIN="$ROOT/target/release/poise"
+fi
+
+START=("$ROOT/dev/run-tty.sh" --config "$CFG")
+if [[ "${POISE_TRY_PANEL:-1}" == 0 ]]; then
+    exec "${START[@]}" --exec alacritty "$@"
+fi
+exec "$ROOT/dev/isolated-session.sh" "${START[@]}" --exec "$ROOT/dev/trial-desktop.sh alacritty" "$@"

@@ -52,11 +52,13 @@ const PRESENTATION_CLOCK: u32 = libc::CLOCK_MONOTONIC as u32;
 const SYSTEMD_SESSION_STOP: &str = "command -v systemctl >/dev/null 2>&1 && \
     systemctl --user stop poise-session.target; \
     command -v systemctl >/dev/null 2>&1 && \
-    systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE";
+    systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID";
 
 /// Shell run once at bare-metal startup (`DISPLAY` is included when XWayland has set it).
+/// `XDG_SESSION_ID` lets user services find the logind session, which a polkit agent must name to
+/// register.
 pub const SYSTEMD_SESSION_START: &str = concat!(
-    "vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${DISPLAY:+ DISPLAY}\"; ",
+    "vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${DISPLAY:+ DISPLAY}${XDG_SESSION_ID:+ XDG_SESSION_ID}\"; ",
     "if command -v dbus-update-activation-environment >/dev/null 2>&1; then ",
     "dbus-update-activation-environment --systemd $vars; ",
     "elif command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment $vars; fi; ",

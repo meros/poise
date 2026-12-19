@@ -52,6 +52,43 @@ The Nix wrapper and the `nix develop` shell give Poise its own Mesa through `LD_
 5. When Poise exits, the script resets the console and prints the exit status, the last log lines
    and any new crash report.
 
+### With swaypplet, beside sway: `dev/poise-try`
+
+`poise-try` is the recipe above with the owner's sway config and desktop in it: bar, launcher,
+notifications, OSD and a terminal come up by themselves, and the keybindings reach them.
+`~/.local/bin/poise-try` is a link to `dev/poise-try`. `POISE_TRY_PANEL=0 poise-try` leaves
+swaypplet out.
+
+Sway and Poise share one user, so one session bus and one runtime directory, and a second swaypplet
+there would clash with the first. Two scripts keep them apart:
+
+- `dev/isolated-session.sh <command>` runs a command with a private session bus and a private
+  `XDG_RUNTIME_DIR` (`/run/user/<uid>/poise-session.*`, removed on exit). PipeWire, PulseAudio, the
+  systemd user manager and the SSH agent are linked in; the bus, compositor sockets, the keyring and
+  swaypplet's files are not.
+- `dev/trial-desktop.sh` runs inside Poise and starts elephant and swaypplet.
+
+What differs from a real login:
+
+- No idle manager, lock screen or polkit agent: those act on the whole login, which is sway's.
+- swaypplet runs with `SWAYPPLET_DRY_SESSION=1`: its power menu and the tiles that control user
+  services (No Sleep, video wallpaper, updates) do nothing.
+- Clipboard history is missing from the launcher.
+- An app that keeps one instance per profile, such as Chrome, opens its window in sway when it
+  already runs there.
+- `poisectl` and `swaymsg` from sway need the socket path:
+  `poisectl -s /run/user/1000/poise-session.*/poise-tty.*.sock ping`.
+
+To test swaypplet without a screen, use `dev/isolated-session.sh poise --offscreen --ipc-socket
+<path> --config <config without exec lines> --exec "dev/trial-desktop.sh alacritty"`. Never pass the
+sway config with its `exec` lines: they point the real session's services at the test.
+
+### With swaypplet, as the only session
+
+Nothing extra starts it: the login session in "Adding Poise to the greeter" runs the sway config's
+startup lines, which start swaypplet, the idle manager, the lock screen and the polkit agent as
+systemd user services.
+
 Check a config without starting anything: `poise --check-config [--config <path>]` (exit 0 = OK).
 
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
