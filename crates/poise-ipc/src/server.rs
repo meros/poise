@@ -1,10 +1,11 @@
-use poise_wm::{WmCommand, WmEvent, WmState, WorkspaceId};
+use poise_wm::{NodeId, WindowId, WmCommand, WmEvent, WmState, WorkspaceId};
 use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
-    CommandReply, IpcVersion, SubscribeReply, container_node, default_inputs, default_seats,
-    serialize_outputs, serialize_tree, serialize_workspaces, window_node, workspace_node,
+    CommandReply, IpcTreeNode, IpcVersion, SubscribeReply, closed_window_node,
+    closed_workspace_node, container_node, default_inputs, default_seats, serialize_outputs,
+    serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
 /// Compositor session facts the router needs beyond `WmState`.
@@ -222,71 +223,17 @@ impl IpcRouter {
         }
     }
 
-    /// Encode a `WmEvent` like Sway does, with full `container`/`current` nodes taken from `wm`
-    /// (i3ipc libraries, swayr and waybar read them). Falls back to the minimal encoding when the
-    /// node no longer exists (closed windows).
+    /// Encode the events of one batch as Sway does. `window` and `workspace` events carry the full
+    /// node: clients such as swayipc drop the connection when a field like `id` is missing.
+    ///
+    /// `wm` is the state after the whole batch, so a node can be gone by now. It is then taken
+    /// from the event in the batch that removed it; without one, the event is left out.
     #[must_use]
-    pub fn encode_wm_event_with_state(
-        event: &WmEvent,
-        wm: &WmState,
-    ) -> Option<(EventType, IpcMessage)> {
-        let window_event = |change: &str, window: poise_wm::WindowId| {
-            let container = window_node(wm, window).map_or_else(
-                || json!({ "window_id": window.raw(), "type": "con" }),
-                |node| serde_json::to_value(node).unwrap_or_default(),
-            );
-            let payload = json!({ "change": change, "container": container })
-                .to_string()
-                .into_bytes();
-            Some((
-                EventType::Window,
-                IpcMessage::event(EventType::Window, payload),
-            ))
-        };
-        let workspace_event = |change: &str, workspace: WorkspaceId, name: &str| {
-            let current = workspace_node(wm, workspace).map_or_else(
-                || json!({ "name": name, "type": "workspace" }),
-                |node| serde_json::to_value(node).unwrap_or_default(),
-            );
-            let payload = json!({ "change": change, "current": current, "old": null })
-                .to_string()
-                .into_bytes();
-            Some((
-                EventType::Workspace,
-                IpcMessage::event(EventType::Workspace, payload),
-            ))
-        };
-        match event {
-            WmEvent::ContainerChanged { node, change } => {
-                let container = container_node(wm, *node)?;
-                let payload = json!({ "change": change.sway_name(), "container": container })
-                    .to_string()
-                    .into_bytes();
-                Some((
-                    EventType::Window,
-                    IpcMessage::event(EventType::Window, payload),
-                ))
-            }
-            WmEvent::WorkspaceChanged { workspace, name } => {
-                workspace_event("focus", *workspace, name)
-            }
-            WmEvent::WorkspaceDestroyed { workspace, name } => {
-                workspace_event("empty", *workspace, name)
-            }
-            WmEvent::WorkspaceRenamed { workspace, name } => {
-                workspace_event("rename", *workspace, name)
-            }
-            WmEvent::WorkspaceMoved { workspace, name } => {
-                workspace_event("move", *workspace, name)
-            }
-            WmEvent::WindowOpened { window, .. } => window_event("new", *window),
-            WmEvent::WindowClosed { window } => window_event("close", *window),
-            WmEvent::WindowTitleChanged { window } => window_event("title", *window),
-            WmEvent::FocusChanged {
-                window: Some(window),
-            } => window_event("focus", *window),
-            _ => Self::encode_wm_event(event),
-        }
+    pub fn encode_wm_events(events: &[WmEvent], wm: &WmState) -> Vec<(EventType, IpcMessage)> {
+        events
+            .iter()
+            .filter_map(|event| encode_event(event, events, wm))
+            .collect()
     }
 
     /// Sway `shutdown` event sent to subscribers when the compositor exits.
@@ -297,115 +244,118 @@ impl IpcRouter {
             json!({ "change": "exit" }).to_string().into_bytes(),
         )
     }
+}
 
-    /// Encode a `WmEvent` into zero or more Sway-compatible IPC event frames.
-    #[must_use]
-    pub fn encode_wm_event(event: &WmEvent) -> Option<(EventType, IpcMessage)> {
-        match event {
-            WmEvent::WorkspaceChanged { name, .. } => {
-                let payload = json!({
-                    "change": "focus",
-                    "current": { "name": name }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Workspace,
-                    IpcMessage::event(EventType::Workspace, payload),
-                ))
-            }
-            WmEvent::WindowOpened { window, .. } => {
-                let payload = json!({
-                    "change": "new",
-                    "container": { "window_id": window.raw() }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Window,
-                    IpcMessage::event(EventType::Window, payload),
-                ))
-            }
-            WmEvent::WindowTitleChanged { window } => {
-                let payload = json!({
-                    "change": "title",
-                    "container": { "window_id": window.raw() }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Window,
-                    IpcMessage::event(EventType::Window, payload),
-                ))
-            }
-            WmEvent::WindowClosed { window } => {
-                let payload = json!({
-                    "change": "close",
-                    "container": { "window_id": window.raw() }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Window,
-                    IpcMessage::event(EventType::Window, payload),
-                ))
-            }
-            WmEvent::FocusChanged { window } => {
-                let payload = json!({
-                    "change": "focus",
-                    "container": { "window_id": window.map(poise_wm::WindowId::raw) }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Window,
-                    IpcMessage::event(EventType::Window, payload),
-                ))
-            }
-            WmEvent::OverviewToggled => {
-                let payload = json!({ "change": "overview" }).to_string().into_bytes();
-                Some((EventType::Mode, IpcMessage::event(EventType::Mode, payload)))
-            }
-            WmEvent::BindingModeChanged { mode } => {
-                let payload = json!({ "change": mode, "pango_markup": false })
-                    .to_string()
-                    .into_bytes();
-                Some((EventType::Mode, IpcMessage::event(EventType::Mode, payload)))
-            }
-            WmEvent::NopTriggered { payload: cmd } => {
-                let payload = json!({
-                    "change": "run",
-                    "binding": {
-                        "command": format!("nop {cmd}"),
-                        "event_state_mask": ["Mod4"],
-                        "input_code": 0,
-                        "symbol": "space",
-                        "input_type": "keyboard"
-                    }
-                })
-                .to_string()
-                .into_bytes();
-                Some((
-                    EventType::Binding,
-                    IpcMessage::event(EventType::Binding, payload),
-                ))
-            }
-            WmEvent::OutputAdded(_) | WmEvent::OutputRemoved(_) => {
-                let payload = json!({ "change": "unspecified" }).to_string().into_bytes();
-                Some((
-                    EventType::Output,
-                    IpcMessage::event(EventType::Output, payload),
-                ))
-            }
-            WmEvent::ReloadRequested => {
-                let payload = json!({ "first": false, "payload": "reload" })
-                    .to_string()
-                    .into_bytes();
-                Some((EventType::Tick, IpcMessage::event(EventType::Tick, payload)))
+/// Node of `window` now, or as it was when an event in `batch` closed it.
+fn window_or_closed(batch: &[WmEvent], wm: &WmState, window: WindowId) -> Option<IpcTreeNode> {
+    window_node(wm, window).or_else(|| {
+        batch.iter().find_map(|event| match event {
+            WmEvent::WindowClosed { window: w, last } if *w == window => {
+                Some(closed_window_node(last))
             }
             _ => None,
+        })
+    })
+}
+
+/// Node of `node` now, or as it was when an event in `batch` closed its window.
+fn container_or_closed(batch: &[WmEvent], wm: &WmState, node: NodeId) -> Option<IpcTreeNode> {
+    container_node(wm, node).or_else(|| {
+        batch.iter().find_map(|event| match event {
+            WmEvent::WindowClosed { last, .. } if last.container.id == node => {
+                Some(closed_window_node(last))
+            }
+            _ => None,
+        })
+    })
+}
+
+/// Node of `workspace` now, or as it was when an event in `batch` removed it.
+fn workspace_or_closed(
+    batch: &[WmEvent],
+    wm: &WmState,
+    workspace: WorkspaceId,
+) -> Option<IpcTreeNode> {
+    workspace_node(wm, workspace).or_else(|| {
+        batch.iter().find_map(|event| match event {
+            WmEvent::WorkspaceDestroyed {
+                workspace: w, last, ..
+            } if *w == workspace => Some(closed_workspace_node(last)),
+            _ => None,
+        })
+    })
+}
+
+fn encode_event(
+    event: &WmEvent,
+    batch: &[WmEvent],
+    wm: &WmState,
+) -> Option<(EventType, IpcMessage)> {
+    let window = |change: &str, container: IpcTreeNode| {
+        let payload = json!({ "change": change, "container": container });
+        (EventType::Window, payload)
+    };
+    let workspace = |change: &str, current: IpcTreeNode| {
+        let payload = json!({ "change": change, "current": current, "old": null });
+        (EventType::Workspace, payload)
+    };
+    let (event_type, payload) = match event {
+        WmEvent::WindowOpened { window: id, .. } => {
+            window("new", window_or_closed(batch, wm, *id)?)
         }
-    }
+        WmEvent::WindowClosed { last, .. } => window("close", closed_window_node(last)),
+        WmEvent::WindowTitleChanged { window: id } => {
+            window("title", window_or_closed(batch, wm, *id)?)
+        }
+        // As in sway, there is no `window` event when nothing gets the focus.
+        WmEvent::FocusChanged { window: id } => {
+            window("focus", window_or_closed(batch, wm, (*id)?)?)
+        }
+        WmEvent::ContainerChanged { node, change } => {
+            window(change.sway_name(), container_or_closed(batch, wm, *node)?)
+        }
+        WmEvent::WorkspaceChanged { workspace: id, .. } => {
+            workspace("focus", workspace_or_closed(batch, wm, *id)?)
+        }
+        WmEvent::WorkspaceDestroyed { last, .. } => workspace("empty", closed_workspace_node(last)),
+        WmEvent::WorkspaceRenamed { workspace: id, .. } => {
+            workspace("rename", workspace_or_closed(batch, wm, *id)?)
+        }
+        WmEvent::WorkspaceMoved { workspace: id, .. } => {
+            workspace("move", workspace_or_closed(batch, wm, *id)?)
+        }
+        WmEvent::OverviewToggled => (
+            EventType::Mode,
+            json!({ "change": "overview", "pango_markup": false }),
+        ),
+        WmEvent::BindingModeChanged { mode } => (
+            EventType::Mode,
+            json!({ "change": mode, "pango_markup": false }),
+        ),
+        WmEvent::NopTriggered { payload } => (
+            EventType::Binding,
+            json!({
+                "change": "run",
+                "binding": {
+                    "command": format!("nop {payload}"),
+                    "event_state_mask": ["Mod4"],
+                    "input_code": 0,
+                    "symbol": "space",
+                    "input_type": "keyboard"
+                }
+            }),
+        ),
+        WmEvent::OutputAdded(_) | WmEvent::OutputRemoved(_) => {
+            (EventType::Output, json!({ "change": "unspecified" }))
+        }
+        WmEvent::ReloadRequested => (
+            EventType::Tick,
+            json!({ "first": false, "payload": "reload" }),
+        ),
+        _ => return None,
+    };
+    let payload = payload.to_string().into_bytes();
+    Some((event_type, IpcMessage::event(event_type, payload)))
 }
 
 #[cfg(test)]
@@ -413,7 +363,6 @@ mod tests {
     use poise_math::Rect;
 
     use super::*;
-    use crate::types::IpcTreeNode;
 
     #[test]
     fn router_handles_tree_workspaces_and_commands() {

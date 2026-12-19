@@ -402,7 +402,7 @@ pub fn translate_wm_event(
                 }),
             })
         }
-        WmEvent::WindowClosed { window } => Some(AiEvent {
+        WmEvent::WindowClosed { window, .. } => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,
             topic: EventTopic::Window,
@@ -522,7 +522,9 @@ pub fn translate_wm_event(
                 "owner": owner,
             }),
         }),
-        WmEvent::WorkspaceDestroyed { workspace, name } => Some(AiEvent {
+        WmEvent::WorkspaceDestroyed {
+            workspace, name, ..
+        } => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,
             topic: EventTopic::Workspace,

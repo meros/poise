@@ -185,9 +185,8 @@ impl IpcServer {
         if events.is_empty() || !self.clients.iter().any(|c| !c.events.is_empty()) {
             return;
         }
-        let encoded: Vec<(EventType, Vec<u8>)> = events
-            .iter()
-            .filter_map(|ev| IpcRouter::encode_wm_event_with_state(ev, wm))
+        let encoded: Vec<(EventType, Vec<u8>)> = IpcRouter::encode_wm_events(events, wm)
+            .into_iter()
             .map(|(ty, msg)| (ty, msg.encode()))
             .collect();
         self.send_encoded(&encoded);

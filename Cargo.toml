@@ -79,6 +79,8 @@ wayland-protocols = { version = "0.32", features = ["client", "server", "staging
 wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 tempfile = "3"
+# The types that Rust IPC clients decode with: tests check our events against them.
+swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"

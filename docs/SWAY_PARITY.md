@@ -45,6 +45,9 @@ match nothing.
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
 announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
+`window` and `workspace` events always carry the full node. `close` and `empty` have it as it was
+before it went away. As in sway, there is no `window` event when nothing gets the focus.
+
 Windows that ask for fullscreen themselves (a video in a browser, F11, games, also through X11) get
 it as in sway: on their own workspace, or on the visible workspace of the output that they name. One
 that has the focus takes it along; one that opens fullscreen on another output does not take it
@@ -114,6 +117,7 @@ Not there yet:
 
 - `crates/poise-wm/tests/tree_commands.rs`: every command on small trees written as text, and random
   sequences with undo, agent windows and outputs that come and go.
+- `crates/poise-ipc/tests/events.rs`: every IPC event decodes with the types of the swayipc crate.
 - `crates/poise-harness/tests/tree_ipc.rs`: the same through a real `SWAYSOCK` with real windows.
 - `crates/poise-harness/tests/sway_parity.rs`: the same sequences in a real headless sway, comparing
   `get_tree` after every step. Run it with `dev/run-sway-parity.sh [random sequences] [seed]`.

@@ -560,6 +560,18 @@ fn sway_ipc_parity_for_waybar_modules_and_i3ipc_clients() {
     assert_eq!(ws_ev["current"]["type"], "workspace");
     assert_eq!(ws_ev["current"]["output"], "HEADLESS-1");
 
+    // What is gone still comes with its full node: swayipc clients reconnect without an `id`.
+    drop(app);
+    let close_ev = next_event_of(&mut sub, EventType::Window, "close");
+    assert_eq!(close_ev["container"]["id"], new_ev["container"]["id"]);
+    assert_eq!(close_ev["container"]["app_id"], "org.poise.ipc");
+    let _ = comp.run_command("workspace 4");
+    let empty_ev = next_event_where(&mut sub, EventType::Workspace, "empty", |ev| {
+        ev["current"]["name"] == "3"
+    });
+    assert_eq!(empty_ev["current"]["id"], ws_ev["current"]["id"]);
+    assert_eq!(empty_ev["current"]["output"], "HEADLESS-1");
+
     // waybar sway/workspaces parses GET_TREE workspace nodes.
     let tree = serde_json::to_value(comp.get_tree()).expect("tree");
     let ws_nodes: Vec<&serde_json::Value> = tree["nodes"]

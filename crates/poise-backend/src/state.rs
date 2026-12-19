@@ -1731,7 +1731,7 @@ impl PoiseState {
                     self.mode_stack
                         .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
                 }
-                WmEvent::WindowClosed { window } => {
+                WmEvent::WindowClosed { window, .. } => {
                     let closed_win = *window;
                     self.session_last_frames
                         .retain(|&(_, w), _| w != closed_win);
@@ -1816,7 +1816,7 @@ impl PoiseState {
                 WmEvent::WindowOpened { window, .. } => {
                     Some((8, format!("window:open:{}", window.raw())))
                 }
-                WmEvent::WindowClosed { window } => {
+                WmEvent::WindowClosed { window, .. } => {
                     Some((7, format!("window:close:{}", window.raw())))
                 }
                 WmEvent::WorkspaceCreated { name, .. } => {

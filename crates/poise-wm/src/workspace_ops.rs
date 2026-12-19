@@ -398,18 +398,21 @@ impl WmState {
             }
         }
         for ws_id in dead {
-            let Some(ws) = self.workspaces.remove(&ws_id) else {
+            let Some(last) = self.closing_workspace(ws_id) else {
                 continue;
             };
-            self.containers.remove(&ws.root);
+            let root = last.workspace.root;
+            self.workspaces.remove(&ws_id);
+            self.containers.remove(&root);
             self.workspace_home.remove(&ws_id);
             self.output_last_active.retain(|_, w| *w != ws_id);
-            if self.focused_node == Some(ws.root) {
+            if self.focused_node == Some(root) {
                 self.focused_node = None;
             }
             events.push(WmEvent::WorkspaceDestroyed {
                 workspace: ws_id,
-                name: ws.name,
+                name: last.workspace.name.clone(),
+                last: Box::new(last),
             });
         }
     }

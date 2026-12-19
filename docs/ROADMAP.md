@@ -241,3 +241,4 @@ Gaps closed so Poise can be the owner's daily-driver session (fan-out from the d
 | PoC tab system for tabbed and stacked modes | `main` (`7c56b53`) | Shipped |
 | Sway tree commands | `feat/tree-ops` | Shipped; hardware confirmation pending |
 | Fullscreen by the client | `feat/client-fullscreen` | Ready to land; hardware confirmation pending |
+| Full nodes in all Sway IPC events (swaypplet reconnects) | `fix/ipc-event-ids` | Ready to land; hardware confirmation pending |

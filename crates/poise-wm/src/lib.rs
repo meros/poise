@@ -64,7 +64,9 @@ pub use solver::{
     PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
     solve_spatial_constraints,
 };
-pub use state::{ContainerChange, WmEvent, WmState};
+pub use state::{
+    ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, WmEvent, WmState,
+};
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{

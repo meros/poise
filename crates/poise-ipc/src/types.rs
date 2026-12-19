@@ -1,5 +1,8 @@
 use poise_math::Rect;
-use poise_wm::{ContainerKind, LayoutMode, NodeId, Output, WmState, WorkspaceId};
+use poise_wm::{
+    ClosedWindow, ClosedWorkspace, Container, ContainerContext, ContainerKind, LayoutMode, NodeId,
+    Output, WmState, Workspace, WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,8 +331,12 @@ pub fn node_ipc_id(wm: &WmState, id: NodeId) -> u64 {
         {
             workspace_ipc_id(c.workspace)
         }
-        _ => id.raw() + 100_000,
+        _ => container_ipc_id(id),
     }
+}
+
+const fn container_ipc_id(id: NodeId) -> u64 {
+    id.raw() + 100_000
 }
 
 const fn workspace_ipc_id(id: WorkspaceId) -> u64 {
@@ -481,16 +488,31 @@ fn serialize_output(wm: &WmState, out: &Output) -> IpcTreeNode {
     node
 }
 
+/// What a workspace says without its containers, as a hidden one.
+fn describe_workspace(
+    ws: &Workspace,
+    layout: LayoutMode,
+    area: Rect,
+    output: Option<String>,
+) -> IpcTreeNode {
+    let name = Some(ws.name.clone());
+    let mut node = IpcTreeNode::new(workspace_ipc_id(ws.id), "workspace", name, area.into());
+    node.layout = layout.sway_name().to_string();
+    node.orientation = orientation(layout).to_string();
+    node.visible = Some(false);
+    node.fullscreen_mode = 1;
+    node.num = Some(ws.num.unwrap_or(-1));
+    node.output = output;
+    node
+}
+
 fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     let ws = wm.workspaces.get(&id)?;
     let root = wm.containers.get(&ws.root)?;
     let layout = root.layout_mode().unwrap_or(LayoutMode::SplitH);
-    let rect = IpcRect::from(wm.workspace_area(id));
     let output = ws.output.and_then(|o| wm.outputs.get(&o));
-    let name = Some(ws.name.clone());
-    let mut node = IpcTreeNode::new(workspace_ipc_id(id), "workspace", name, rect);
-    node.layout = layout.sway_name().to_string();
-    node.orientation = orientation(layout).to_string();
+    let output_name = output.map(|o| o.name.clone());
+    let mut node = describe_workspace(ws, layout, wm.workspace_area(id), output_name);
     node.focused = wm.active_workspace_id() == Some(id)
         && wm.focused_node.is_none_or(|focused| focused == ws.root);
     let children: Vec<NodeId> = root
@@ -509,44 +531,33 @@ fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     node.floating_nodes = describe(&ws.floating);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
-    node.fullscreen_mode = 1;
-    node.num = Some(ws.num.unwrap_or(-1));
-    node.output = output.map(|o| o.name.clone());
     Some(node)
 }
 
-pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
-    let c = wm.containers.get(&id)?;
+/// What a container says without its children.
+fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode {
     let rect = IpcRect::from(c.rect);
     let node_type = if c.floating { "floating_con" } else { "con" };
-    let parent = match c.parent {
-        Some(parent) => wm.containers.get(&parent)?.rect,
-        None => wm.workspace_area(c.workspace),
-    };
-    let mut node = IpcTreeNode::new(node_ipc_id(wm, id), node_type, None, rect);
+    let parent = context.parent_rect;
+    let mut node = IpcTreeNode::new(container_ipc_id(c.id), node_type, None, rect);
     node.percent = (!parent.is_empty())
         .then(|| f64::from(c.rect.w / parent.w) * f64::from(c.rect.h / parent.h));
-    node.deco_rect = wm
-        .deco_rect_for_node(id)
-        .map(IpcRect::from)
-        .unwrap_or_default();
+    node.deco_rect = context.deco_rect.map(IpcRect::from).unwrap_or_default();
     node.sticky = c.sticky;
     node.marks.clone_from(&c.marks);
-    node.focused = wm.focused_node == Some(id);
+    node.focused = context.focused;
     node.fullscreen_mode = c.fullscreen.sway_mode();
     node.floating = Some(if c.floating { "user_on" } else { "auto_off" }.to_string());
-    let in_scratchpad = wm.scratchpad.contains(&id);
-    node.scratchpad_state = Some(if in_scratchpad { "fresh" } else { "none" }.to_string());
+    let scratchpad_state = if context.in_scratchpad {
+        "fresh"
+    } else {
+        "none"
+    };
+    node.scratchpad_state = Some(scratchpad_state.to_string());
     match &c.kind {
-        ContainerKind::Branch { layout, children } => {
-            node.name = Some(representation(wm, id));
+        ContainerKind::Branch { layout, .. } => {
             node.layout = layout.sway_name().to_string();
             node.orientation = orientation(*layout).to_string();
-            node.focus = focus_ids(wm, children);
-            node.nodes = children
-                .iter()
-                .filter_map(|&child| serialize_container(wm, child))
-                .collect();
         }
         ContainerKind::Leaf(meta) => {
             let title = meta.title_format.as_ref().unwrap_or(&meta.title);
@@ -561,7 +572,7 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
             node.geometry = rect;
             node.app_id = meta.wayland_app_id().map(ToOwned::to_owned);
             node.pid = meta.pid;
-            node.visible = Some(wm.is_window_visible(meta.window));
+            node.visible = Some(context.visible);
             node.shell = Some(meta.shell.sway_name().to_string());
             node.window_id = Some(meta.window.raw());
             node.foreign_toplevel_identifier = Some(meta.foreign_toplevel_id.clone());
@@ -572,6 +583,22 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
                 title: meta.title.clone(),
             });
         }
+    }
+    node
+}
+
+pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNode> {
+    let c = wm.containers.get(&id)?;
+    let mut node = describe_container(c, &wm.container_context(id)?);
+    // The root of a workspace has the id of the workspace.
+    node.id = node_ipc_id(wm, id);
+    if let ContainerKind::Branch { children, .. } = &c.kind {
+        node.name = Some(representation(wm, id));
+        node.focus = focus_ids(wm, children);
+        node.nodes = children
+            .iter()
+            .filter_map(|&child| serialize_container(wm, child))
+            .collect();
     }
     Some(node)
 }
@@ -631,4 +658,16 @@ pub fn window_node(wm: &WmState, window: poise_wm::WindowId) -> Option<IpcTreeNo
 #[must_use]
 pub fn workspace_node(wm: &WmState, ws: poise_wm::WorkspaceId) -> Option<IpcTreeNode> {
     serialize_workspace(wm, ws)
+}
+
+/// Full IPC node of a window that is gone, as carried by Sway `window` events (`close`).
+#[must_use]
+pub fn closed_window_node(last: &ClosedWindow) -> IpcTreeNode {
+    describe_container(&last.container, &last.context)
+}
+
+/// Full IPC node of a workspace that is gone, as carried by Sway `workspace` events (`empty`).
+#[must_use]
+pub fn closed_workspace_node(last: &ClosedWorkspace) -> IpcTreeNode {
+    describe_workspace(&last.workspace, last.layout, last.area, last.output.clone())
 }

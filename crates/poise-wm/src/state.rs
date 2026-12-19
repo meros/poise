@@ -52,6 +52,8 @@ pub enum WmEvent {
     },
     WindowClosed {
         window: WindowId,
+        /// The window as it was, since the tree no longer has it.
+        last: Box<ClosedWindow>,
     },
     WindowCloseRequested {
         window: WindowId,
@@ -123,6 +125,8 @@ pub enum WmEvent {
     WorkspaceDestroyed {
         workspace: WorkspaceId,
         name: String,
+        /// The workspace as it was, since the tree no longer has it.
+        last: Box<ClosedWorkspace>,
     },
     /// `rename workspace`; `name` is the new name.
     WorkspaceRenamed {
@@ -142,6 +146,36 @@ pub enum WmEvent {
         label: String,
         is_redo: bool,
     },
+}
+
+/// What the tree around a container says about it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContainerContext {
+    /// Rect of the parent container, or the area of the workspace.
+    pub parent_rect: Rect,
+    /// Title bar in a tabbed or stacked parent.
+    pub deco_rect: Option<Rect>,
+    pub focused: bool,
+    pub in_scratchpad: bool,
+    /// Windows only.
+    pub visible: bool,
+}
+
+/// A window just before it left the tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedWindow {
+    pub container: Container,
+    pub context: ContainerContext,
+}
+
+/// A workspace just before it was removed. It was empty and not focused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedWorkspace {
+    pub workspace: Workspace,
+    pub layout: LayoutMode,
+    pub area: Rect,
+    /// Name of the output it was on.
+    pub output: Option<String>,
 }
 
 /// What [`WmEvent::ContainerChanged`] is about.
@@ -804,14 +838,16 @@ impl WmState {
                 self.rehome_hidden(id, fallback_ws);
             }
         }
+        let last = self.closing_workspace(ws_id).expect("checked above");
         self.containers.retain(|_, c| c.workspace != ws_id);
-        let ws = self.workspaces.remove(&ws_id).expect("checked above");
+        self.workspaces.remove(&ws_id);
         self.pending.dirty.remove(&ws_id);
         self.finish_changes(&mut events);
 
         events.push(WmEvent::WorkspaceDestroyed {
             workspace: ws_id,
-            name: ws.name,
+            name: last.workspace.name.clone(),
+            last: Box::new(last),
         });
         Ok(events)
     }
@@ -1876,19 +1912,61 @@ impl WmState {
         events
     }
 
+    /// What the tree around `id` says about it.
+    #[must_use]
+    pub fn container_context(&self, id: NodeId) -> Option<ContainerContext> {
+        let c = self.containers.get(&id)?;
+        let parent_rect = c
+            .parent
+            .and_then(|parent| self.containers.get(&parent))
+            .map_or_else(|| self.workspace_area(c.workspace), |parent| parent.rect);
+        Some(ContainerContext {
+            parent_rect,
+            deco_rect: self.deco_rect_for_node(id),
+            focused: self.focused_node == Some(id),
+            in_scratchpad: self.scratchpad.contains(&id),
+            visible: c
+                .as_leaf()
+                .is_some_and(|meta| self.is_window_visible(meta.window)),
+        })
+    }
+
+    /// What [`WmEvent::WorkspaceDestroyed`] tells about `id`. Call it before removing anything.
+    pub(crate) fn closing_workspace(&self, id: WorkspaceId) -> Option<ClosedWorkspace> {
+        let workspace = self.workspaces.get(&id)?.clone();
+        let output = workspace.output.and_then(|o| self.outputs.get(&o));
+        Some(ClosedWorkspace {
+            layout: self.layout_of(workspace.root).unwrap_or(LayoutMode::SplitH),
+            area: self.workspace_area(id),
+            output: output.map(|o| o.name.clone()),
+            workspace,
+        })
+    }
+
     /// Close and remove a window from the container tree, collapsing empty splits and restoring focus.
     pub fn close_window(&mut self, window: WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let Some(id) = self.window_to_node.remove(&window) else {
+        let Some(&id) = self.window_to_node.get(&window) else {
             return events;
         };
+        let last = self
+            .container_context(id)
+            .map(|context| ClosedWindow {
+                container: self.containers[&id].clone(),
+                context,
+            })
+            .expect("a window has a container in the tree");
+        self.window_to_node.remove(&window);
         self.configures.remove(window);
         let parent = self.parent(id);
         self.remove_container(id);
         if let Some(parent) = parent {
             self.reap_empty(parent);
         }
-        events.push(WmEvent::WindowClosed { window });
+        events.push(WmEvent::WindowClosed {
+            window,
+            last: Box::new(last),
+        });
         self.finish_changes(&mut events);
         events
     }

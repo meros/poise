@@ -1,0 +1,224 @@
+//! Every event we send must decode with the types of swayipc: a missing field ends the event
+//! stream of the client.
+
+use poise_ipc::{EventType, IpcRouter};
+use poise_math::{Rect, Size};
+use poise_wm::{WindowId, WmEvent, WmState};
+use swayipc_types::{
+    BindingEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent, WindowChange,
+    WindowEvent, WorkspaceChange, WorkspaceEvent,
+};
+
+#[derive(Debug)]
+enum Event {
+    Window(Box<WindowEvent>),
+    Workspace(Box<WorkspaceEvent>),
+    Other,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> T {
+    serde_json::from_slice(payload)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(payload)))
+}
+
+/// Encode `events` as one batch and decode them as a client does.
+fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
+    IpcRouter::encode_wm_events(events, wm)
+        .iter()
+        .map(|(event_type, msg)| {
+            assert_eq!(msg.msg_type, *event_type as u32);
+            let payload = &msg.payload;
+            match event_type {
+                EventType::Window => return Event::Window(parse(payload)),
+                EventType::Workspace => {
+                    let event: Box<WorkspaceEvent> = parse(payload);
+                    assert!(event.current.is_some(), "only `reload` has no workspace");
+                    return Event::Workspace(event);
+                }
+                EventType::Mode => drop(parse::<ModeEvent>(payload)),
+                EventType::Binding => drop(parse::<BindingEvent>(payload)),
+                EventType::Output => drop(parse::<OutputEvent>(payload)),
+                EventType::Tick => drop(parse::<TickEvent>(payload)),
+                other => panic!("unexpected event {other:?}"),
+            }
+            Event::Other
+        })
+        .collect()
+}
+
+fn windows(events: &[Event], change: WindowChange) -> Vec<&Node> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Window(e) if e.change == change => Some(&e.container),
+            _ => None,
+        })
+        .collect()
+}
+
+fn workspaces(events: &[Event], change: WorkspaceChange) -> Vec<&Node> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Workspace(e) if e.change == change => e.current.as_ref(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn find(node: &Node, id: i64) -> Option<&Node> {
+    if node.id == id {
+        return Some(node);
+    }
+    let mut children = node.nodes.iter().chain(&node.floating_nodes);
+    children.find_map(|n| find(n, id))
+}
+
+fn session() -> WmState {
+    let mut wm = WmState::new();
+    wm.add_output("HEADLESS-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    wm
+}
+
+fn open(wm: &mut WmState, app_id: &str) -> WindowId {
+    wm.open_window("title", app_id).0
+}
+
+fn run(wm: &mut WmState, line: &str) -> Vec<WmEvent> {
+    let (events, results) = wm.run_commands(line);
+    assert!(results.iter().all(Result::is_ok), "{line}: {results:?}");
+    events
+}
+
+#[test]
+fn close_has_the_window_as_it_was_in_the_tree() {
+    for setup in [
+        "mark m",
+        "layout tabbed",
+        "floating enable",
+        "fullscreen enable",
+    ] {
+        let mut wm = session();
+        open(&mut wm, "other");
+        let window = open(&mut wm, "foot");
+        run(&mut wm, setup);
+        let tree = poise_ipc::types::serialize_tree(&wm);
+        let tree: Node = parse(&serde_json::to_vec(&tree).expect("json"));
+        let id = poise_ipc::types::node_ipc_id(&wm, wm.window_to_node[&window]);
+        let before = find(&tree, id as i64).expect("the window in get_tree");
+
+        let closed = wm.close_window(window);
+        let events = decode(&wm, &closed);
+        let [last] = windows(&events, WindowChange::Close)[..] else {
+            panic!("one close event: {events:?}");
+        };
+        let json = |node: &Node| serde_json::to_value(node).expect("json");
+        assert_eq!(json(last), json(before), "{setup}");
+        assert!(last.focused);
+    }
+}
+
+#[test]
+fn no_window_event_says_that_nothing_has_the_focus() {
+    let mut wm = session();
+    let window = open(&mut wm, "foot");
+    let switched = run(&mut wm, "workspace 2");
+    assert!(switched.contains(&WmEvent::FocusChanged { window: None }));
+    let events = decode(&wm, &switched);
+    assert!(windows(&events, WindowChange::Focus).is_empty());
+    assert_eq!(workspaces(&events, WorkspaceChange::Focus).len(), 1);
+
+    run(&mut wm, "workspace 1");
+    let closed = wm.close_window(window);
+    let events = decode(&wm, &closed);
+    assert_eq!(windows(&events, WindowChange::Close).len(), 1);
+    assert!(windows(&events, WindowChange::Focus).is_empty());
+}
+
+#[test]
+fn empty_has_the_workspace_that_went_away() {
+    let mut wm = session();
+    run(&mut wm, "workspace 1:t1a");
+    let switched = run(&mut wm, "workspace 2");
+    let events = decode(&wm, &switched);
+    let [gone] = workspaces(&events, WorkspaceChange::Empty)[..] else {
+        panic!("one empty event: {events:?}");
+    };
+    assert_eq!(gone.name.as_deref(), Some("1:t1a"));
+    assert_eq!(gone.num, Some(1));
+    assert_eq!(gone.output.as_deref(), Some("HEADLESS-1"));
+    assert_eq!(gone.node_type, NodeType::Workspace);
+    assert_eq!(gone.layout, NodeLayout::SplitH);
+    assert_eq!((gone.rect.width, gone.rect.height), (1280, 720));
+    assert!(!gone.focused);
+    let [current] = workspaces(&events, WorkspaceChange::Focus)[..] else {
+        panic!("one focus event: {events:?}");
+    };
+    assert_ne!(gone.id, current.id);
+}
+
+/// The backend sends the events of a whole loop iteration with the state at its end.
+#[test]
+fn events_about_what_the_same_batch_removed_have_its_node() {
+    let mut wm = session();
+    open(&mut wm, "stays");
+    let batch = run(&mut wm, "workspace 5; rename workspace to 6; workspace 1");
+    let events = decode(&wm, &batch);
+    let gone = workspaces(&events, WorkspaceChange::Empty)[0].id;
+    assert_eq!(workspaces(&events, WorkspaceChange::Focus)[0].id, gone);
+    assert_eq!(workspaces(&events, WorkspaceChange::Rename)[0].id, gone);
+
+    let (window, mut batch) = wm.open_window("short", "lived");
+    batch.extend(run(&mut wm, "mark m"));
+    batch.extend(wm.close_window(window));
+    let events = decode(&wm, &batch);
+    let gone = windows(&events, WindowChange::Close)[0].id;
+    for change in [WindowChange::New, WindowChange::Focus, WindowChange::Mark] {
+        assert_eq!(windows(&events, change)[0].id, gone, "{change:?}");
+    }
+}
+
+#[test]
+fn every_event_of_a_session_decodes() {
+    let mut wm = session();
+    let mut log = Vec::new();
+    let mut step = |wm: &WmState, events: Vec<WmEvent>| {
+        // Both as they come and late, when later steps have changed the tree.
+        decode(wm, &events);
+        log.extend(events);
+        decode(wm, &log);
+    };
+    let (output, events) = wm.add_output("HEADLESS-2", Rect::new(1280.0, 0.0, 1280.0, 720.0), 1.0);
+    step(&wm, events);
+    let mut ids = Vec::new();
+    for app in ["a", "b", "c"] {
+        let (window, events) = wm.open_window(app, app);
+        ids.push(window);
+        step(&wm, events);
+    }
+    for line in [
+        "splitv; mark m; floating toggle; floating toggle; fullscreen; fullscreen",
+        "move scratchpad; scratchpad show; move scratchpad",
+        "focus parent; layout tabbed",
+        "workspace 7; workspace 8; workspace 1",
+        "move container to workspace 9; workspace 9; rename workspace to nine",
+        "move workspace to output right; workspace 4; nop hello",
+        "mode resize; mode default",
+        "reload",
+    ] {
+        let events = run(&mut wm, line);
+        step(&wm, events);
+    }
+    step(&wm, vec![WmEvent::OverviewToggled]);
+    for window in ids {
+        let events = wm.close_window(window);
+        step(&wm, events);
+    }
+    let size = Size::new(800.0, 600.0);
+    let agent = wm.create_agent_workspace("agent-1", "me", size);
+    step(&wm, agent.expect("created").1);
+    let destroyed = wm.destroy_agent_workspace("agent-1");
+    step(&wm, destroyed.expect("destroyed"));
+    let events = wm.remove_output(output);
+    step(&wm, events);
+}
