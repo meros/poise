@@ -140,7 +140,9 @@ pub trait PoiseLayerShellHandler: Sized {
         namespace: String,
     );
 
-    fn layer_destroyed(&mut self, wl_surface: WlSurface);
+    /// The role object is gone, by request or because its client died. Its `wl_surface` may be
+    /// dead already. Can be called more than once for the same object.
+    fn layer_destroyed(&mut self, shell_surface: &ZwlrLayerSurfaceV1);
 }
 
 fn ensure_slot(surface: &WlSurface) -> Arc<LayerSurfaceSlot> {
@@ -241,6 +243,8 @@ pub fn handle_layer_surface_request<D>(
 ) where
     D: PoiseLayerShellHandler,
 {
+    // Without a live `wl_surface` there is no state to change; `Destroy` is then handled by
+    // `handle_layer_surface_destroyed`.
     let Ok(surface) = data.surface.upgrade() else {
         return;
     };
@@ -321,33 +325,26 @@ pub fn handle_layer_surface_request<D>(
                 let mut guard = slot.0.lock().expect("layer slot lock");
                 guard.active = false;
             }
-            state.layer_destroyed(surface);
+            state.layer_destroyed(resource);
         }
         _ => {}
     }
 }
 
-pub fn handle_layer_surface_destroyed<D>(state: &mut D, data: &LayerSurfaceObjectData)
-where
+pub fn handle_layer_surface_destroyed<D>(
+    state: &mut D,
+    resource: &ZwlrLayerSurfaceV1,
+    data: &LayerSurfaceObjectData,
+) where
     D: PoiseLayerShellHandler,
 {
     if let Ok(surface) = data.surface.upgrade() {
-        let was_active = with_states(&surface, |states| {
-            states
-                .data_map
-                .get::<Arc<LayerSurfaceSlot>>()
-                .and_then(|s| s.0.lock().ok())
-                .map(|mut g| {
-                    let prev = g.active;
-                    g.active = false;
-                    prev
-                })
-                .unwrap_or(false)
-        });
-        if was_active {
-            state.layer_destroyed(surface);
-        }
+        let slot = ensure_slot(&surface);
+        slot.0.lock().expect("layer slot lock").active = false;
     }
+    // Never depend on the upgrade above: when a client disconnects, the backend drops the whole
+    // client before it runs the destructors, so every `Weak::upgrade` fails here.
+    state.layer_destroyed(resource);
 }
 
 fn decode_layer(layer: WEnum<shell::Layer>) -> Option<LayerPlane> {
@@ -435,10 +432,12 @@ macro_rules! delegate_poise_layer_shell {
             fn destroyed(
                 state: &mut Self,
                 _client: wayland_server::backend::ClientId,
-                _resource: &wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+                resource: &wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
                 data: &$crate::protocols::layer_shell::LayerSurfaceObjectData,
             ) {
-                $crate::protocols::layer_shell::handle_layer_surface_destroyed(state, data);
+                $crate::protocols::layer_shell::handle_layer_surface_destroyed(
+                    state, resource, data,
+                );
             }
         }
     };

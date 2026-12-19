@@ -245,7 +245,7 @@ impl PoiseState {
     }
 
     /// Drop the per-surface bookkeeping of a destroyed role surface.
-    fn forget_surface(&mut self, key: &ObjectId) {
+    pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         if let Some(sid) = self.surface_to_id.remove(key) {
             self.surface_id_to_wl.remove(&sid);
             if let Some(buf_id) = self.surface_latest_buffer.remove(&sid) {

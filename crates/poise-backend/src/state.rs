@@ -126,6 +126,7 @@ use crate::protocols::layer_shell::{
 };
 use crate::protocols::screencopy::ScreencopyState;
 use crate::{delegate_alpha_modifier, delegate_effect_shape, delegate_poise_layer_shell};
+use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
 
 /// Per-client Wayland state attached to each connected Wayland client.
 #[derive(Default)]
@@ -1951,6 +1952,35 @@ impl PoiseState {
         set_primary_focus(&self.display_handle, &self.seat, client);
     }
 
+    /// Drop a dead lock surface (Smithay has no callback for it). The session stays locked: a lock
+    /// client that dies must never reveal the desktop, so its output turns black instead.
+    fn forget_lock_surface(&mut self, surface: &WlSurface) {
+        let Some(surfaces) = self.session_lock.surfaces_mut() else {
+            return;
+        };
+        let before = surfaces.len();
+        surfaces.retain(|_, s| s.lock_surface.wl_surface() != surface);
+        if surfaces.len() == before {
+            return;
+        }
+        let next_focus = surfaces
+            .values()
+            .map(|s| s.lock_surface.wl_surface())
+            .find(|s| s.is_alive())
+            .cloned();
+        self.forget_surface(&surface.id());
+        let focus_lost = self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .is_none_or(|f| f == *surface);
+        if focus_lost {
+            self.set_lock_keyboard_focus(next_focus);
+        }
+        self.scene.damage.mark_full();
+        self.sync_scene(0.0);
+    }
+
     fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -3646,6 +3676,10 @@ impl CompositorHandler for PoiseState {
         });
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_lock_surface(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
         // BEFORE `on_commit_buffer_handler` consumes them.
@@ -4175,8 +4209,15 @@ impl PoiseLayerShellHandler for PoiseState {
         self.sync_scene(0.0);
     }
 
-    fn layer_destroyed(&mut self, wl_surface: WlSurface) {
-        let key = wl_surface.id();
+    fn layer_destroyed(&mut self, shell_surface: &ZwlrLayerSurfaceV1) {
+        let Some(key) = self
+            .layer_surfaces
+            .iter()
+            .find(|(_, l)| l.layer_surface.shell_surface() == shell_surface)
+            .map(|(k, _)| k.clone())
+        else {
+            return;
+        };
         if self.focused_layer_surface.as_ref() == Some(&key) {
             self.focused_layer_surface = None;
         }
@@ -4190,17 +4231,10 @@ impl PoiseLayerShellHandler for PoiseState {
                 }),
             );
             self.scene.remove_node(entry.scene_node);
-            self.surface_id_to_wl.remove(&entry.surface_id);
-            if let Some(buf_id) = self.surface_latest_buffer.remove(&entry.surface_id) {
-                self.committed_buffers.remove(&buf_id);
-                self.gles_textures.remove(&buf_id);
-            }
-            self.scene.surfaces.remove(entry.surface_id);
         }
-        self.surface_to_id.remove(&key);
+        self.forget_surface(&key);
         self.arrange_layer_surfaces();
         self.sync_scene(0.0);
-        self.prune_unused_textures();
     }
 }
 
