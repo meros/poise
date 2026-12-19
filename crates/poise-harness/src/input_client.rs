@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -84,6 +84,10 @@ pub struct InputClientState {
     pub pending_configure_serial: Option<u32>,
     pub configure_size: Option<(i32, i32)>,
     pub configure_count: usize,
+    /// The last configure had the `fullscreen` state.
+    pub fullscreen: bool,
+    /// Every `wl_output` by name.
+    pub outputs: Vec<(String, wl_output::WlOutput)>,
     pub mapped: bool,
 
     pub pointer_inside: bool,
@@ -148,17 +152,55 @@ impl InputTestClient {
 
     /// Map an `xdg_toplevel` with a solid buffer at the configured size.
     pub fn open_toplevel(&mut self, title: &str) {
-        self.map_toplevel(title, None);
+        self.map_toplevel(title, None, |_| {});
+    }
+
+    /// Map a toplevel that asks for fullscreen (on `output`) before its first commit.
+    pub fn open_fullscreen(&mut self, title: &str, output: Option<&str>) {
+        let output = output.map(|name| self.output(name));
+        self.open_with(title, |t| t.set_fullscreen(output.as_ref()));
+    }
+
+    /// Map a toplevel after `before_commit` sent its requests ahead of the first commit.
+    pub fn open_with(
+        &mut self,
+        title: &str,
+        before_commit: impl FnOnce(&xdg_toplevel::XdgToplevel),
+    ) {
+        self.map_toplevel(title, None, before_commit);
+    }
+
+    /// The `wl_output` called `name`.
+    pub fn output(&self, name: &str) -> wl_output::WlOutput {
+        let found = self.state.outputs.iter().find(|(n, _)| n == name);
+        found
+            .unwrap_or_else(|| panic!("no output {name}"))
+            .1
+            .clone()
+    }
+
+    /// Send requests on the toplevel and return how many configures answered them.
+    pub fn request(&mut self, send: impl FnOnce(&xdg_toplevel::XdgToplevel)) -> usize {
+        self.roundtrip();
+        let before = self.state.configure_count;
+        send(self.state.toplevel.as_ref().expect("toplevel"));
+        self.roundtrip();
+        self.state.configure_count - before
     }
 
     /// Map a second toplevel with the current one as its parent.
     pub fn open_dialog(&mut self, title: &str) {
         let parent = self.state.toplevel.clone();
         self.state.configure_count = 0;
-        self.map_toplevel(title, parent.as_ref());
+        self.map_toplevel(title, parent.as_ref(), |_| {});
     }
 
-    fn map_toplevel(&mut self, title: &str, parent: Option<&xdg_toplevel::XdgToplevel>) {
+    fn map_toplevel(
+        &mut self,
+        title: &str,
+        parent: Option<&xdg_toplevel::XdgToplevel>,
+        before_commit: impl FnOnce(&xdg_toplevel::XdgToplevel),
+    ) {
         let qh = self.qh();
         let surface = self
             .state
@@ -176,6 +218,7 @@ impl InputTestClient {
         toplevel.set_title(title.to_string());
         toplevel.set_app_id(title.to_string());
         toplevel.set_parent(parent);
+        before_commit(&toplevel);
         surface.commit();
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);
@@ -477,6 +520,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "wl_output" => {
+                let _: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+            }
             "zwp_relative_pointer_manager_v1" => {
                 state.relative_mgr = Some(registry.bind(name, 1, qh, ()));
             }
@@ -554,11 +600,34 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for InputClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event
-            && width > 0
-            && height > 0
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
         {
-            state.configure_size = Some((width, height));
+            if width > 0 && height > 0 {
+                state.configure_size = Some((width, height));
+            }
+            let fullscreen = xdg_toplevel::State::Fullscreen as u32;
+            state.fullscreen = states
+                .chunks_exact(4)
+                .any(|s| s == fullscreen.to_ne_bytes());
+        }
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        output: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            state.outputs.push((name, output.clone()));
         }
     }
 }

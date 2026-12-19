@@ -45,6 +45,12 @@ match nothing.
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
 announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
+Windows that ask for fullscreen themselves (a video in a browser, F11, games, also through X11) get
+it as in sway: on their own workspace, or on the visible workspace of the output that they name. One
+that has the focus takes it along; one that opens fullscreen on another output does not take it
+there. The client is told its state whatever changed it (a key, IPC, undo, another window). Maximize
+and minimize requests are answered and change nothing.
+
 ## Deliberate differences
 
 Sway does something that looks like a mistake:
@@ -77,7 +83,8 @@ Because Poise is different:
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window (`popup_during_fullscreen smart` is the only mode).
 - Agent workspaces have no output: commands on their windows never change the user's focus or
-  workspace, and `fullscreen global` covers their own workspace only.
+  workspace, and `fullscreen global` covers their own workspace only. A client that asks for
+  fullscreen on an output does not move to or from an agent workspace.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order, and
   `resize` gives an error.
 - On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
@@ -86,8 +93,6 @@ Because Poise is different:
 Not there yet:
 
 - `urgent`, `window_role`, `window_type`, `tag` and sandbox criteria give an error.
-- A window that asks for fullscreen itself (a video in a browser) does not get it yet; `fullscreen`
-  and taskbars do.
 - `workspace_auto_back_and_forth` is not read.
 - `for_window` runs `floating`, `sticky`, `border` and `title_format` only.
 

@@ -481,7 +481,11 @@ impl PoiseState {
         animate_layout: bool,
     ) -> Self {
         let compositor_state = CompositorState::new::<Self>(&display_handle);
-        let xdg_shell_state = XdgShellState::new::<Self>(&display_handle);
+        let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(
+            &display_handle,
+            // As sway: clients need not offer maximize, minimize or a window menu.
+            [xdg_toplevel::WmCapabilities::Fullscreen],
+        );
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&display_handle);
         let layer_shell_state = LayerShellGlobalState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
@@ -1776,6 +1780,7 @@ impl PoiseState {
                 _ => {}
             }
         }
+        self.sync_toplevel_fullscreen();
         self.record_timeline_from_events(&events);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
@@ -1898,6 +1903,7 @@ impl PoiseState {
             return;
         };
         let is_focused = self.wm.focused_window() == Some(window);
+        let is_fullscreen = self.wm.is_window_fullscreen(window);
         let (_, _, w, h) = rect.to_i32_rounded();
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w.max(1), h.max(1))));
@@ -1910,8 +1916,36 @@ impl PoiseState {
             } else {
                 state.states.unset(xdg_toplevel::State::Activated);
             }
+            if is_fullscreen {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+            } else {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+            }
         });
         toplevel.send_configure();
+    }
+
+    /// Tell every window whose fullscreen state changed and that got no configure with it yet,
+    /// because its size is the same. This looks at the tree, so it does not matter what made the
+    /// change: a key, IPC, undo, or another window that became fullscreen.
+    fn sync_toplevel_fullscreen(&self) {
+        for (&window, toplevel) in &self.window_toplevels {
+            // The first configure has the state in it.
+            if !toplevel.is_initial_configure_sent() {
+                continue;
+            }
+            let wanted = self.wm.is_window_fullscreen(window);
+            let changed = toplevel.with_pending_state(|state| {
+                if wanted {
+                    state.states.set(xdg_toplevel::State::Fullscreen)
+                } else {
+                    state.states.unset(xdg_toplevel::State::Fullscreen)
+                }
+            });
+            if changed {
+                toplevel.send_configure();
+            }
+        }
     }
 
     /// Resolve keyboard focus priority:
@@ -3854,7 +3888,7 @@ impl CompositorHandler for PoiseState {
             let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
             let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
 
-            let (window_id, events) = self.wm.open_window(title.clone(), app_id.clone());
+            let (window_id, mut events) = self.wm.open_window(title.clone(), app_id.clone());
 
             if let Ok(client) = self.display_handle.get_client(surface.id())
                 && let Ok(creds) = client.get_credentials(&self.display_handle)
@@ -3870,8 +3904,8 @@ impl CompositorHandler for PoiseState {
             self.reconciler.bind_surface(window_id, sid);
             self.surface_to_window.insert(surface.id(), window_id);
             self.window_toplevels.insert(window_id, toplevel);
+            events.extend(self.place_new_toplevel(window_id, surface));
             self.process_wm_events(events);
-            self.place_new_toplevel(window_id, surface);
 
             if let Some(rect) = self.wm.window_rect(window_id) {
                 self.send_toplevel_configure(window_id, rect);
@@ -4232,6 +4266,7 @@ impl XdgShellHandler for PoiseState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let key = surface.wl_surface().id();
         self.pending_toplevels.remove(&key);
+        self.toplevel_policy.forget_surface(&key);
         if let Some(window_id) = self.surface_to_window.remove(&key) {
             self.window_toplevels.remove(&window_id);
             self.session_last_frames.retain(|&(_, w), _| w != window_id);
@@ -4280,6 +4315,27 @@ impl XdgShellHandler for PoiseState {
         if let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) {
             self.toplevel_parent_changed(window, surface.parent().is_some());
         }
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        self.toplevel_fullscreen_requested(&surface, true, output.as_ref());
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.toplevel_fullscreen_requested(&surface, false, None);
+    }
+
+    // As in sway, windows are never maximized or minimized: the answer is what they have now.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        Self::answer_with_configure(&surface);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        Self::answer_with_configure(&surface);
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        Self::answer_with_configure(&surface);
     }
 }
 

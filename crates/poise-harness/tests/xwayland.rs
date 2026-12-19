@@ -15,7 +15,8 @@ use poise_wm::WindowRule;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
+    AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -196,6 +197,17 @@ impl X11Client {
         win
     }
 
+    /// `_NET_WM_STATE` with `_NET_WM_STATE_FULLSCREEN`: 1 adds it, 0 removes it.
+    fn request_fullscreen(&self, win: Window, action: u32) {
+        let root = self.conn.setup().roots[self.screen].root;
+        let state = self.atom("_NET_WM_STATE_FULLSCREEN");
+        let data = [action, state, 0, 1, 0];
+        let event = ClientMessageEvent::new(32, win, self.atom("_NET_WM_STATE"), data);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn.send_event(false, root, mask, event).unwrap();
+        self.conn.flush().unwrap();
+    }
+
     /// Drain events; the position of a button press on `win`, if one arrived.
     fn button_press_on(&self, win: Window) -> Option<(i16, i16)> {
         let mut found = None;
@@ -356,4 +368,16 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
         x11_window(&comp, "PoiseX11Float")
     });
     assert!(floating, "for_window [class=PoiseX11Float] floating enable");
+
+    // 6. A game asks for fullscreen the X11 way (EWMH), gets the whole output, and gives it back.
+    for (on, mode) in [(1, 1), (0, 0)] {
+        x.request_fullscreen(main, on);
+        wait_for("X11 fullscreen change", Duration::from_secs(20), || {
+            wl.pump(Duration::from_millis(10));
+            let (node, _) = x11_window(&comp, "PoiseX11Test")?;
+            let size = x.conn.get_geometry(main).unwrap().reply().unwrap();
+            let full = (size.width, size.height) == (1280, 720);
+            (node.fullscreen_mode == mode && full == (on == 1)).then_some(())
+        });
+    }
 }

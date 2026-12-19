@@ -1811,6 +1811,7 @@ impl WmState {
         let mut events = Vec::new();
         if let Some(&id) = self.window_to_node.get(&window)
             && self.is_window_fullscreen(window) != on
+            && !(on && self.is_scratchpad_hidden(id))
         {
             let mode = if on {
                 FullscreenMode::Workspace
@@ -1820,6 +1821,48 @@ impl WmState {
             self.set_fullscreen(id, mode, &mut events);
             self.finish_changes(&mut events);
         }
+        events
+    }
+
+    /// Make `window` fullscreen on `output`, as asked by its client: it moves to the workspace that
+    /// shows there. Focus goes along when the window has it and `follow` is set, and stays where
+    /// it is otherwise. Nothing moves to or from an agent workspace this way.
+    pub fn set_window_fullscreen_on(
+        &mut self,
+        window: WindowId,
+        output: OutputId,
+        follow: bool,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        if self.is_scratchpad_hidden(id) || self.fullscreen_mode(id) == FullscreenMode::Global {
+            return events;
+        }
+        let focused = self.focused_node == Some(id);
+        let is_user =
+            |ws: &WorkspaceId| self.workspaces.get(ws).is_some_and(|w| !w.kind.is_agent());
+        let from = self.workspace_of(id).filter(is_user);
+        let to = self
+            .outputs
+            .get(&output)
+            .map(|o| o.active_workspace)
+            .filter(is_user);
+        let moves = from.is_some() && to.is_some() && from != to;
+        if let Some(to) = to.filter(|_| moves) {
+            let parent = self.parent(id);
+            self.move_to_workspace_node(id, to);
+            if let Some(parent) = parent {
+                self.reap_empty(parent);
+            }
+            self.set_focus_inactive(id);
+        }
+        self.set_fullscreen(id, FullscreenMode::Workspace, &mut events);
+        if moves && focused && follow {
+            self.set_focus(id, &mut events);
+        }
+        self.finish_changes(&mut events);
         events
     }
 
