@@ -206,6 +206,34 @@ check "no flip timeouts" "$outputs | all(.stats.flip_timeouts == 0)"
 check "no present errors" "$outputs | all(.stats.present_errors == 0)"
 check "no DRM errors, session active" ".backend.state.drm_errors == 0 and .backend.state.session_active == true"
 
+# Client load: busy terminals plus pointer motion, so frames are rendered between a commit and the
+# next tick (bare-metal bug: such a frame drew the window as an empty placeholder, it flickered).
+TERM_BIN="$(command -v foot || command -v alacritty || true)"
+if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
+    CLIENTS=()
+    for _ in 1 2 3; do
+        env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 30 "$TERM_BIN" \
+            -e sh -c 'while :; do seq 1 200; done' >>"$OUT/clients.log" 2>&1 &
+        CLIENTS+=($!)
+    done
+    sleep 3
+    dump >"$OUT/dump-load-start.json"
+    for _ in $(seq 1 500); do
+        ipc seat - cursor move 1 1
+        sleep 0.01
+    done
+    dump >"$OUT/dump.json"
+    cp "$OUT/dump.json" "$OUT/dump-load.json"
+    load_frames="$(jq "[.backend.gpus[].outputs[].stats.frames_presented] | add" "$OUT/dump-load-start.json")"
+    check "busy clients present new frames" \
+        "[.backend.gpus[].outputs[].stats.frames_presented] | add > $load_frames + 100"
+    check "no window drawn before its texture was uploaded" "$outputs | all(.stats.missing_textures == 0)"
+    kill "${CLIENTS[@]}" 2>/dev/null || true
+    wait "${CLIENTS[@]}" 2>/dev/null || true
+else
+    say "skip client load: foot or alacritty not on PATH"
+fi
+
 # 5. Screenshots through the compositor's capture path (wlr-screencopy / ext-image-copy-capture).
 if [[ -n "$WAYLAND_NAME" ]]; then
     GRIM="$(command -v grim || true)"
