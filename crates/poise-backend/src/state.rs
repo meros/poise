@@ -355,6 +355,7 @@ pub struct PoiseState {
 
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
+    pub tab_scroll_accum: f64,
     pub current_modifiers: Modifiers,
     /// Which keys clients hold, and bindings that wait for a release or repeat.
     pub(crate) keys: crate::keys::KeyRouter,
@@ -529,6 +530,7 @@ impl PoiseState {
         wm.default_layout = config.layout.default_layout;
         wm.inner_gap = config.layout.inner_gap;
         wm.outer_gap = config.layout.outer_gap;
+        wm.tab_bar_height = config.appearance.tab_bar_height;
         wm.window_rules = config.window_rules.clone();
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
@@ -608,6 +610,7 @@ impl PoiseState {
             mode_stack: CompositionModeStack::new(),
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
+            tab_scroll_accum: 0.0,
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
@@ -1855,6 +1858,7 @@ impl PoiseState {
                 info!(path = %path.display(), "reloaded config");
                 self.wm.inner_gap = next.layout.inner_gap;
                 self.wm.outer_gap = next.layout.outer_gap;
+                self.wm.tab_bar_height = next.appearance.tab_bar_height;
                 self.wm.window_rules = next.window_rules.clone();
                 self.wm.workspace_outputs = next.workspace_outputs.clone();
                 self.wm.workspace_bindings = next.bound_workspaces();
@@ -3443,6 +3447,14 @@ impl PoiseState {
         let outcome = self.dispatch_input_event(InputEvent::PointerMotion {
             pos: self.pointer_pos,
         });
+        let hovered_tab = match poise_input::hit_test_scene(&self.scene, self.pointer_pos) {
+            Some(poise_input::SceneHit::Tab(tab)) => Some((tab.container_id, tab.child_id)),
+            _ => None,
+        };
+        if self.reconciler.set_hovered_tab(hovered_tab) {
+            self.tab_scroll_accum = 0.0;
+            self.sync_scene(0.0);
+        }
         if let ModeOutcome::ForwardToClient { hit } = outcome {
             // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
             if self.config.focus_follows_mouse
@@ -3629,6 +3641,32 @@ impl PoiseState {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
         self.wm.focus_guard.record_human_input(now_ms);
+
+        // Scroll wheel / touchpad swipe over a tab bar cycles active tabs without scrolling clients.
+        if !self.is_session_locked() && self.mode_stack.active_mode_name() == "normal" {
+            self.sync_scene(0.0);
+            if let Some(poise_input::SceneHit::Tab(tab)) =
+                poise_input::hit_test_scene(&self.scene, self.pointer_pos)
+            {
+                let (hx, vy) = frame.axis;
+                let primary = if vy.abs() >= hx.abs() { vy } else { hx };
+                if primary.abs() > 0.0 {
+                    self.tab_scroll_accum += primary;
+                    let threshold = 10.0;
+                    if self.tab_scroll_accum.abs() >= threshold {
+                        let delta = if self.tab_scroll_accum > 0.0 { 1 } else { -1 };
+                        self.tab_scroll_accum = 0.0;
+                        let events = self.wm.apply(WmCommand::CycleTab {
+                            container: tab.container_id,
+                            delta,
+                        });
+                        self.process_wm_events(events);
+                    }
+                }
+                return;
+            }
+        }
+
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.axis(self, frame);
             pointer.frame(self);

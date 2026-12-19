@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::{LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle};
-use poise_wm::{FillKey, LayerEffects, WindowId};
+use poise_wm::{FillKey, LayerEffects, NodeId, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageTracker;
@@ -57,6 +57,23 @@ pub enum SceneNodeKind {
         material: Box<poise_wm::LayerEffects>,
         radii: [f32; 4],
         feather: f32,
+    },
+    /// Interactive tab/stack header slot carrying its logical container/child target so Plane 3
+    /// (`poise-input`) hit-tests tabs in paint order alongside windows, floating layers, and overlays.
+    TabSlot {
+        container: NodeId,
+        child: NodeId,
+        window: Option<WindowId>,
+        is_leaf: bool,
+        active: bool,
+        focused: bool,
+        color: LinearRgba,
+    },
+    /// Crisp compositor-rendered single-line text label (used for tab titles and chrome).
+    TextLabel {
+        text: String,
+        color: LinearRgba,
+        font_size: f32,
     },
 }
 

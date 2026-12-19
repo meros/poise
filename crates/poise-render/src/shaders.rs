@@ -1258,6 +1258,30 @@ void main() {
 }
 "#;
 
+/// Crisp bitmap glyph atlas fragment shader (outputs premultiplied linear `F16`).
+pub const TEXT_GLYPH_FRAG_SHADER: &str = r#"#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+
+uniform sampler2D u_atlas;
+uniform vec4 u_uv_rect; // (u0, v0, u_span, v_span)
+uniform vec4 u_color;   // Linear RGBA (unpremultiplied)
+uniform float u_opacity;
+
+out vec4 frag_color;
+
+void main() {
+    vec2 uv = u_uv_rect.xy + v_uv * u_uv_rect.zw;
+    float glyph_a = texture(u_atlas, uv).a;
+    if (glyph_a <= 0.01) {
+        discard;
+    }
+    float a = clamp(u_color.a * u_opacity * glyph_a, 0.0, 1.0);
+    frag_color = vec4(u_color.rgb * a, a);
+}
+"#;
+
 /// Final linear `F16` -> sRGB output presentation shader with gentle highlight roll-off.
 pub const TONEMAP_PRESENT_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;

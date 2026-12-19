@@ -165,6 +165,8 @@ impl Default for LayoutConfig {
 pub struct AppearanceConfig {
     pub border_width: f32,
     pub corner_radius: f32,
+    /// Logical height in pixels of a single tab/stack title bar row (`0.0` disables tab bars).
+    pub tab_bar_height: f32,
     pub spring_stiffness: f32,
     pub animate_layout: bool,
     pub focused_border: Oklch,
@@ -176,6 +178,7 @@ impl Default for AppearanceConfig {
         Self {
             border_width: 2.0,
             corner_radius: 12.0,
+            tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
             spring_stiffness: 420.0,
             animate_layout: true,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
@@ -454,9 +457,12 @@ impl PoiseConfig {
         if self.layout.inner_gap < 0.0 || self.layout.outer_gap < 0.0 {
             return Err(ConfigError::Validation("gaps must be >= 0".to_string()));
         }
-        if self.appearance.border_width < 0.0 || self.appearance.corner_radius < 0.0 {
+        if self.appearance.border_width < 0.0
+            || self.appearance.corner_radius < 0.0
+            || self.appearance.tab_bar_height < 0.0
+        {
             return Err(ConfigError::Validation(
-                "border_width and corner_radius must be >= 0".to_string(),
+                "border_width, corner_radius, and tab_bar_height must be >= 0".to_string(),
             ));
         }
         if self.appearance.spring_stiffness < 10.0 {

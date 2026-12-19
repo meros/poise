@@ -6441,4 +6441,73 @@ mod tests {
         drop(shared_client);
         drop(human_client);
     }
+
+    #[test]
+    fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
+        let comp = HeadlessCompositor::start(1280, 720);
+
+        let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
+        c1.open_toplevel("Editor", "nvim");
+        assert_eq!(
+            c1.wait_for_size((1280, 720), Duration::from_secs(2)),
+            (1280, 720)
+        );
+
+        let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
+        c2.open_toplevel("Terminal", "foot");
+        assert_eq!(
+            c2.wait_for_size((640, 720), Duration::from_secs(2)),
+            (640, 720)
+        );
+
+        let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
+        c3.open_toplevel("Browser", "firefox");
+
+        // Switch workspace container into tabbed mode.
+        let layout_res: serde_json::Value =
+            serde_json::from_str(&comp.run_command("layout tabbed")).unwrap();
+        assert_eq!(layout_res[0]["success"], true);
+
+        // Windows inside tabbed mode must be configured with the 26px tab bar reserved at the top!
+        assert_eq!(
+            c3.wait_for_size((1280, 694), Duration::from_secs(2)),
+            (1280, 694)
+        );
+
+        // Verify Sway IPC get_tree reports layout=tabbed, accurate deco_rect, and visibility.
+        let tree = comp.get_tree();
+        let ws = &tree.nodes[0].nodes[0];
+        assert_eq!(ws.layout, "tabbed");
+        assert_eq!(ws.nodes.len(), 3);
+        for tab in &ws.nodes {
+            assert_eq!(tab.deco_rect.height, 26);
+            assert!(tab.deco_rect.width > 400);
+        }
+        assert_eq!(ws.nodes[0].visible, Some(false));
+        assert_eq!(ws.nodes[1].visible, Some(false));
+        assert_eq!(ws.nodes[2].visible, Some(true));
+        assert!(ws.nodes[2].focused);
+
+        // Click the first (inactive) tab slot in the top tab bar -> switches active tab to "Editor"!
+        let click_res: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_click 120 13")).unwrap();
+        assert_eq!(click_res[0]["success"], true);
+
+        let tree_after_click = comp.get_tree();
+        let tabs_after_click = &tree_after_click.nodes[0].nodes[0].nodes;
+        assert_eq!(tabs_after_click[0].name.as_deref(), Some("Editor"));
+        assert_eq!(tabs_after_click[0].visible, Some(true));
+        assert!(tabs_after_click[0].focused);
+        assert_eq!(tabs_after_click[2].visible, Some(false));
+
+        // `focus next` moves to "Terminal", and `focus right` twice wraps back to "Editor".
+        comp.run_command("focus next");
+        let tree_next = comp.get_tree();
+        assert!(tree_next.nodes[0].nodes[0].nodes[1].focused);
+
+        comp.run_command("focus right");
+        comp.run_command("focus right");
+        let tree_wrap = comp.get_tree();
+        assert!(tree_wrap.nodes[0].nodes[0].nodes[0].focused);
+    }
 }

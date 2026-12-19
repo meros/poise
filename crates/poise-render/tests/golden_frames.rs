@@ -2126,3 +2126,105 @@ fn golden_approval_queue_hud_overlay() {
         )
         .expect("approval queue HUD overlay golden match");
 }
+
+#[test]
+fn golden_tabbed_mode_tab_bar_and_titles() {
+    let mut gpu =
+        OffscreenGlesRenderer::new_software_sized(1280, 720).expect("headless llvmpipe EGL");
+
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", OUTPUT, 1.0);
+    wm.set_gaps(6.0, 6.0);
+
+    // Left pane: Tabbed container with 3 windows (active focused tab, hovered tab with AI status
+    // dot, and a long Swedish/Unicode title demonstrating proportional text + ellipsis truncation).
+    // Right pane: normal tiled terminal proving nested tabbed chrome stays cleanly scoped.
+    let (w_editor, _) = wm.open_window("nvim — reconciler.rs", "nvim");
+    let (w_side, _) = wm.open_window("logs", "foot");
+    wm.apply(WmCommand::FocusWindow(w_editor));
+    wm.apply(WmCommand::Split(SplitOrientation::Horizontal));
+    wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+    let (w_term, _) = wm.open_window("Alacritty — cargo test", "alacritty");
+    wm.annotate_window(
+        w_term,
+        AgentAnnotation {
+            badge: Some("TEST".into()),
+            status: Some("working".into()),
+            owner: Some("agent".into()),
+            ..AgentAnnotation::default()
+        },
+    );
+    let (w_browser, _) = wm.open_window(
+        "Firefox — Översikt & long title that truncates cleanly",
+        "firefox",
+    );
+    // Focus tab 0 (w_editor) and hover tab 1 (w_term) so all 3 visual states show in one frame.
+    wm.apply(WmCommand::FocusWindow(w_editor));
+
+    let bars = wm.visible_tab_bars();
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0].tabs.len(), 3);
+    let _ = w_browser;
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 2.0,
+        corner_radius: 10.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.set_hovered_tab(Some((bars[0].container_id, bars[0].tabs[1].child_id)));
+    reconciler.reconcile(&wm, &mut scene, 300);
+
+    let r_editor = wm.window_rect(w_editor).unwrap();
+    let r_side = wm.window_rect(w_side).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_editor,
+        201,
+        r_editor.w.round() as u32,
+        r_editor.h.round() as u32,
+        &make_editor_buffer(r_editor.w.round() as u32, r_editor.h.round() as u32),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w_side,
+        202,
+        r_side.w.round() as u32,
+        r_side.h.round() as u32,
+        &make_terminal_buffer(
+            r_side.w.round() as u32,
+            r_side.h.round() as u32,
+            [118, 206, 255],
+        ),
+    );
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let text_ops = graph
+        .passes
+        .iter()
+        .filter_map(|p| match &p.kind {
+            poise_render::PassKind::MainComposite { ops } => Some(ops),
+            _ => None,
+        })
+        .flatten()
+        .filter(|op| matches!(op, poise_render::DrawOp::Text { .. }))
+        .count();
+    assert_eq!(text_ops, 3, "expected 3 rendered tab title text ops");
+
+    let (frame, _stats) = gpu
+        .render_graph(&graph)
+        .expect("render tabbed mode golden frame");
+
+    frame
+        .assert_matches_golden(
+            golden_path("tabbed_mode_tab_bar"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("tabbed mode tab bar golden match");
+}

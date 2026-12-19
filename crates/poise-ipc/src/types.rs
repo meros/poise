@@ -494,7 +494,10 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
                 percent: Some(f64::from(c.weight)),
                 rect,
                 window_rect: IpcRect::default(),
-                deco_rect: IpcRect::default(),
+                deco_rect: wm
+                    .deco_rect_for_node(id)
+                    .map(IpcRect::from)
+                    .unwrap_or_default(),
                 geometry: IpcRect::default(),
                 urgent: false,
                 sticky: false,
@@ -549,7 +552,10 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
                     width: rect.width,
                     height: rect.height,
                 },
-                deco_rect: IpcRect::default(),
+                deco_rect: wm
+                    .deco_rect_for_node(id)
+                    .map(IpcRect::from)
+                    .unwrap_or_default(),
                 geometry: rect,
                 urgent: false,
                 sticky: meta.sticky,

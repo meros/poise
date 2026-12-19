@@ -4,6 +4,7 @@
 //! `llvmpipe` offscreen) backend.
 
 pub mod backend;
+pub mod font;
 #[cfg(feature = "gles")]
 pub mod gles;
 pub mod graph;
