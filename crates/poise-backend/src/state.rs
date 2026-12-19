@@ -49,6 +49,11 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{
     Mode as OutputMode, Output as SmithayOutput, PhysicalProperties, Scale as OutputScale, Subpixel,
 };
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{
@@ -58,7 +63,10 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch,
+    delegate_global_dispatch,
+};
 use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Size as SmithaySize};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::backend::renderer::sync::Fence;
@@ -94,7 +102,8 @@ use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
 use smithay::wayland::session_lock::{
-    LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+    ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+    SessionLockManagerState, SessionLockState, SessionLocker,
 };
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
@@ -111,7 +120,7 @@ use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
     delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
     delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
-    delegate_seat, delegate_session_lock, delegate_shm, delegate_single_pixel_buffer,
+    delegate_seat, delegate_shm, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use tracing::{debug, info, warn};
@@ -217,10 +226,12 @@ pub enum SessionLockStatus {
     /// Lock requested; waiting for outputs to present a cleared/lock frame before confirming.
     Locking {
         locker: Option<SessionLocker>,
+        owner: ExtSessionLockV1,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
+        owner: ExtSessionLockV1,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
     },
 }
@@ -231,18 +242,27 @@ impl SessionLockStatus {
         !matches!(self, Self::Unlocked)
     }
 
+    /// The lock object that holds the session. It can be dead: a crashed locker does not unlock.
+    #[must_use]
+    pub fn owner(&self) -> Option<&ExtSessionLockV1> {
+        match self {
+            Self::Unlocked => None,
+            Self::Locking { owner, .. } | Self::Locked { owner, .. } => Some(owner),
+        }
+    }
+
     #[must_use]
     pub fn surfaces(&self) -> Option<&HashMap<OutputId, TrackedLockSurface>> {
         match self {
             Self::Unlocked => None,
-            Self::Locking { surfaces, .. } | Self::Locked { surfaces } => Some(surfaces),
+            Self::Locking { surfaces, .. } | Self::Locked { surfaces, .. } => Some(surfaces),
         }
     }
 
     pub fn surfaces_mut(&mut self) -> Option<&mut HashMap<OutputId, TrackedLockSurface>> {
         match self {
             Self::Unlocked => None,
-            Self::Locking { surfaces, .. } | Self::Locked { surfaces } => Some(surfaces),
+            Self::Locking { surfaces, .. } | Self::Locked { surfaces, .. } => Some(surfaces),
         }
     }
 }
@@ -954,13 +974,20 @@ impl PoiseState {
 
     /// Confirm pending `ext-session-lock-v1` lock once outputs have presented a cleared/lock frame.
     pub fn confirm_session_lock_presented(&mut self) {
-        if let SessionLockStatus::Locking { locker, surfaces } = &mut self.session_lock {
+        if let SessionLockStatus::Locking {
+            locker,
+            owner,
+            surfaces,
+        } = &mut self.session_lock
+        {
             if let Some(l) = locker.take() {
                 l.lock();
                 info!("ext-session-lock-v1 confirmed locked after cleared frame presentation");
             }
-            let taken = std::mem::take(surfaces);
-            self.session_lock = SessionLockStatus::Locked { surfaces: taken };
+            self.session_lock = SessionLockStatus::Locked {
+                owner: owner.clone(),
+                surfaces: std::mem::take(surfaces),
+            };
         }
     }
 
@@ -1979,6 +2006,17 @@ impl PoiseState {
         }
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
+    }
+
+    fn drop_lock_surfaces(&mut self) {
+        if let Some(surfaces) = self.session_lock.surfaces_mut() {
+            for (_, entry) in surfaces.drain() {
+                self.surface_to_id
+                    .remove(&entry.lock_surface.wl_surface().id());
+                self.surface_id_to_wl.remove(&entry.surface_id);
+                self.scene.surfaces.remove(entry.surface_id);
+            }
+        }
     }
 
     fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
@@ -3908,17 +3946,25 @@ impl SessionLockHandler for PoiseState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        if self.is_session_locked() {
-            // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
-            // `confirmation`, which emits `ext_session_lock_v1.finished`.
-            warn!("rejecting duplicate ext-session-lock-v1 lock request");
-            drop(confirmation);
-            return;
+        match self.session_lock.owner() {
+            Some(owner) if owner.is_alive() => {
+                // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
+                // `confirmation`, which emits `ext_session_lock_v1.finished`.
+                warn!("rejecting duplicate ext-session-lock-v1 lock request");
+                drop(confirmation);
+                return;
+            }
+            // The spec lets a new client take over a lock whose client died. Nothing else could
+            // unlock the session. It goes from locked to locking, so the desktop stays hidden.
+            Some(_) => warn!("ext-session-lock-v1 lock client is gone; a new one takes over"),
+            None => info!(
+                "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
+            ),
         }
-
-        info!("ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene");
+        self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
         self.session_lock = SessionLockStatus::Locking {
+            owner: confirmation.ext_session_lock().clone(),
             locker: Some(confirmation),
             surfaces: HashMap::new(),
         };
@@ -3928,14 +3974,7 @@ impl SessionLockHandler for PoiseState {
 
     fn unlock(&mut self) {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
-        if let Some(surfaces) = self.session_lock.surfaces_mut() {
-            for (_, entry) in surfaces.drain() {
-                self.surface_to_id
-                    .remove(&entry.lock_surface.wl_surface().id());
-                self.surface_id_to_wl.remove(&entry.surface_id);
-                self.scene.surfaces.remove(entry.surface_id);
-            }
-        }
+        self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
@@ -3943,6 +3982,13 @@ impl SessionLockHandler for PoiseState {
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        // A rejected locker can ask for surfaces before it reads `finished`. They must not replace
+        // those of the client that holds the lock.
+        let owner = self.session_lock.owner().and_then(Resource::client);
+        if owner.is_none() || owner != surface.wl_surface().client() {
+            debug!("ignoring an ext-session-lock-v1 surface from a client without the lock");
+            return;
+        }
         let Some(output_id) = self
             .output_id_for_wl_output(&output)
             .or(self.primary_output_id)
@@ -3981,6 +4027,35 @@ impl SessionLockHandler for PoiseState {
         }
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
+    }
+}
+
+/// Stands in for this part of Smithay's `delegate_session_lock!`: Smithay 0.7.1 reports an
+/// `unlock_and_destroy` on a lock that was never confirmed as an error, but still calls
+/// [`SessionLockHandler::unlock`], so any client could unlock the session.
+impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        lock: &ExtSessionLockV1,
+        request: ext_session_lock_v1::Request,
+        data: &SessionLockState,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, ext_session_lock_v1::Request::UnlockAndDestroy)
+            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner, .. } if owner == lock)
+        {
+            warn!("rejecting ext-session-lock-v1 unlock from a client without the lock");
+            lock.post_error(
+                ext_session_lock_v1::Error::InvalidUnlock,
+                "This lock does not hold the session.",
+            );
+            return;
+        }
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Self>>::request(
+            state, client, lock, request, data, display, data_init,
+        );
     }
 }
 
@@ -4285,7 +4360,9 @@ delegate_shm!(PoiseState);
 delegate_dmabuf!(PoiseState);
 delegate_drm_syncobj!(PoiseState);
 delegate_single_pixel_buffer!(PoiseState);
-delegate_session_lock!(PoiseState);
+delegate_global_dispatch!(PoiseState: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
+delegate_dispatch!(PoiseState: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
+delegate_dispatch!(PoiseState: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
 delegate_fractional_scale!(PoiseState);
 delegate_viewporter!(PoiseState);
 delegate_cursor_shape!(PoiseState);

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 use serde_json::Value;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -144,38 +144,42 @@ fn dead_client_leaves_no_popup_behind() {
     assert!(nodes < window_only, "{nodes} nodes painted after the death");
 }
 
+/// Ask for the session lock with one lock surface, as swaylock does: without waiting for `locked`.
+fn request_lock(comp: &HeadlessCompositor) -> WaylandTestClient {
+    let mut locker = WaylandTestClient::connect(&comp.wayland_socket);
+    let qh = locker.queue.handle();
+    let state = &mut locker.state;
+    let lock = state.session_lock_mgr.as_ref().unwrap().lock(&qh, ());
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let lock_surface = lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
+    state.surface = Some(surface);
+    state.session_lock = Some(lock);
+    state.lock_surface = Some(lock_surface);
+    locker.pump(Duration::from_millis(120));
+    locker
+}
+
+/// Ack the lock surface's configure and draw it.
+fn draw_lock_surface(locker: &mut WaylandTestClient) {
+    let (serial, w, h) = locker.state.pending_lock_configure.take().unwrap();
+    assert_eq!((w, h), (1280, 720));
+    let lock_surface = locker.state.lock_surface.as_ref().unwrap();
+    lock_surface.ack_configure(serial);
+    locker.commit_solid_shm_buffer(0xFF10_1014);
+}
+
+fn paint_nodes(comp: &HeadlessCompositor) -> u64 {
+    inspect(comp, "poise_inspect_visuals")["paint_node_count"]
+        .as_u64()
+        .unwrap()
+}
+
 /// The session must stay locked when the locker dies, but its dead surface must go.
 #[test]
 fn dead_lock_client_loses_its_surface_but_the_session_stays_locked() {
     let comp = HeadlessCompositor::start(1280, 720);
-    let mut locker = WaylandTestClient::connect(&comp.wayland_socket);
-    let qh = locker.queue.handle();
-    let lock = locker
-        .state
-        .session_lock_mgr
-        .as_ref()
-        .unwrap()
-        .lock(&qh, ());
-    let surface = locker
-        .state
-        .compositor
-        .as_ref()
-        .unwrap()
-        .create_surface(&qh, ());
-    let lock_surface =
-        lock.get_lock_surface(&surface, locker.state.output.as_ref().unwrap(), &qh, ());
-    locker.state.surface = Some(surface);
-    locker.state.session_lock = Some(lock);
-    locker.state.lock_surface = Some(lock_surface);
-    locker.pump(Duration::from_millis(120));
-    let (serial, _, _) = locker.state.pending_lock_configure.take().unwrap();
-    locker
-        .state
-        .lock_surface
-        .as_ref()
-        .unwrap()
-        .ack_configure(serial);
-    locker.commit_solid_shm_buffer(0xFF10_1014);
+    let mut locker = request_lock(&comp);
+    draw_lock_surface(&mut locker);
     let locked = inspect(&comp, "poise_inspect_v2");
     assert_eq!(locked["session_locked"], true);
     assert_eq!(locked["lock_surface_count"], 1);
@@ -187,4 +191,91 @@ fn dead_lock_client_loses_its_surface_but_the_session_stays_locked() {
     let layers = inspect(&comp, "poise_inspect_layers");
     assert!(layers["keyboard_focus_surface_id"].is_null());
     assert_eq!(surface_count(&inspect(&comp, "poise_inspect_glass")), 0);
+}
+
+/// Without a takeover the user could never get back into the session.
+#[test]
+fn new_locker_takes_over_from_a_dead_one_and_unlocks() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("secret", "demo");
+
+    let mut first = request_lock(&comp);
+    draw_lock_surface(&mut first);
+    let nodes_locked = paint_nodes(&comp);
+    drop(first);
+    inspect_until(&comp, "poise_inspect_v2", |v| v["lock_surface_count"] == 0);
+    let nodes_blank = paint_nodes(&comp);
+    assert!(nodes_blank < nodes_locked);
+
+    // Twice: the one that takes over can crash as well.
+    for _ in 0..2 {
+        let mut crashing = request_lock(&comp);
+        assert!(crashing.state.session_locked_event);
+        assert!(!crashing.state.session_finished_event);
+        draw_lock_surface(&mut crashing);
+        drop(crashing);
+        let v = inspect_until(&comp, "poise_inspect_v2", |v| v["lock_surface_count"] == 0);
+        assert_eq!(v["session_locked"], true);
+        assert_eq!(paint_nodes(&comp), nodes_blank, "the desktop stays hidden");
+    }
+
+    let mut second = request_lock(&comp);
+    assert!(second.state.session_locked_event, "the new locker owns it");
+    assert!(!second.state.session_finished_event);
+    let v = inspect(&comp, "poise_inspect_v2");
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["lock_surface_count"], 1);
+    draw_lock_surface(&mut second);
+    assert_eq!(paint_nodes(&comp), nodes_locked, "only the lock surface");
+    assert!(
+        second
+            .state
+            .keyboard_events
+            .contains(&RecordedKeyboardEvent::Enter),
+        "the password has to reach the new locker"
+    );
+
+    let lock = second.state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    second.pump(Duration::from_millis(80));
+    let v = inspect(&comp, "poise_inspect_v2");
+    assert_eq!(v["session_locked"], false);
+    let layers = inspect(&comp, "poise_inspect_layers");
+    assert!(
+        !layers["keyboard_focus_surface_id"].is_null(),
+        "keyboard focus returns to the window"
+    );
+}
+
+/// While the owner of the lock lives, another locker gets `finished` and nothing else: neither
+/// its surface nor its unlock request may touch the lock.
+#[test]
+fn rejected_locker_cannot_cover_or_unlock_a_live_lock() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut owner = request_lock(&comp);
+    draw_lock_surface(&mut owner);
+    let focus = inspect(&comp, "poise_inspect_layers")["keyboard_focus_surface_id"].clone();
+    assert!(!focus.is_null());
+
+    let mut intruder = request_lock(&comp);
+    assert!(intruder.state.session_finished_event);
+    assert!(!intruder.state.session_locked_event);
+    let layers = inspect(&comp, "poise_inspect_layers");
+    assert_eq!(layers["keyboard_focus_surface_id"], focus);
+
+    let lock = intruder.state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    let _ = intruder.conn.flush();
+    std::thread::sleep(Duration::from_millis(80));
+    drop(intruder);
+    std::thread::sleep(Duration::from_millis(80));
+    let v = inspect(&comp, "poise_inspect_v2");
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["lock_surface_count"], 1, "the owner keeps its surface");
+
+    let lock = owner.state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    owner.pump(Duration::from_millis(80));
+    assert_eq!(inspect(&comp, "poise_inspect_v2")["session_locked"], false);
 }
