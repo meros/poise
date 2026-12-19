@@ -246,6 +246,23 @@ pub struct TransactionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_id: Option<u64>,
     pub diff: LayoutDiff,
+    /// Commands that had no effect, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<CommandFailure>,
+}
+
+/// A command of a transaction that could not be carried out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandFailure {
+    /// Place in the list of commands, from 0.
+    pub index: usize,
+    pub error: String,
+}
+
+impl From<(usize, String)> for CommandFailure {
+    fn from((index, error): (usize, String)) -> Self {
+        Self { index, error }
+    }
 }
 
 /// Result of `poise.apply_recipe`.
@@ -1161,7 +1178,11 @@ fn check_commands_workspace_scope(
     if caps.allowed_workspaces.is_none() {
         return Ok(());
     }
-    for cmd in commands {
+    for mut cmd in commands {
+        let mut selected = false;
+        while let WmCommand::WithCriteria { inner, .. } = cmd {
+            (cmd, selected) = (inner.as_ref(), true);
+        }
         match cmd {
             WmCommand::FocusWorkspace(ws)
             | WmCommand::FocusWorkspaceNumber(ws)
@@ -1181,7 +1202,9 @@ fn check_commands_workspace_scope(
                     require_window_in_scope(id, caps, wm, pane.window_id)?;
                 }
             }
-            WmCommand::FocusWindow(win) | WmCommand::AnnotateWindow { window: win, .. } => {
+            WmCommand::FocusWindow(win)
+            | WmCommand::CloseWindow(win)
+            | WmCommand::AnnotateWindow { window: win, .. } => {
                 require_window_in_scope(id, caps, wm, *win)?;
             }
             WmCommand::RenameWorkspace {
@@ -1205,10 +1228,7 @@ fn check_commands_workspace_scope(
                 }
                 require_workspace_scope(id, caps, new)?;
             }
-            WmCommand::WithCriteria { inner, .. } => {
-                check_commands_workspace_scope(id, caps, wm, std::slice::from_ref(inner.as_ref()))?;
-            }
-            WmCommand::Nop(_) | WmCommand::Exec(_) => {}
+            WmCommand::WithCriteria { .. } | WmCommand::Nop(_) | WmCommand::Exec(_) => {}
             // Ends the whole session, so it is never inside a workspace scope.
             WmCommand::Exit => {
                 return Err(Box::new(JsonRpcResponse::err(
@@ -1217,6 +1237,8 @@ fn check_commands_workspace_scope(
                     "`exit` ends the session and is not allowed for a workspace-scoped agent",
                 )));
             }
+            // Criteria say what this acts on; the preview below shows which workspaces that is.
+            _ if selected => {}
             _ => {
                 // Commands operating on the currently focused window/workspace must stay in scope.
                 if let Some(focused) = wm.focused_window() {
@@ -1231,28 +1253,10 @@ fn check_commands_workspace_scope(
         }
     }
 
-    // Double-check simulated diff to guarantee zero cross-workspace leakage.
-    let diff = wm.dry_run_transaction(commands);
-    for wc in &diff.window_changes {
-        if let Some(before_ws) = wc
-            .before_workspace
-            .and_then(|wid| wm.workspaces.get(&wid))
-            .map(|w| w.name.as_str())
-        {
-            require_workspace_scope(id, caps, before_ws)?;
-        }
-        if let Some(after_ws) = wc
-            .after_workspace
-            .and_then(|wid| wm.workspaces.get(&wid))
-            .map(|w| w.name.as_str())
-        {
-            require_workspace_scope(id, caps, after_ws)?;
-        }
-    }
-    for wsc in &diff.workspace_changes {
-        if let Some(after_ws) = &wsc.after {
-            require_workspace_scope(id, caps, after_ws)?;
-        }
+    // What the commands really do decides: any container can be selected with criteria, marks,
+    // directions or swaps, whatever is focused.
+    for workspace in &wm.preview_commands(commands).touched_workspaces {
+        require_workspace_scope(id, caps, workspace)?;
     }
     Ok(())
 }
@@ -2471,13 +2475,14 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 .label
                 .unwrap_or_else(|| format!("run_commands:{}", cmds.len()));
             if params.dry_run {
-                let diff = backend.wm().dry_run_transaction(&cmds);
+                let preview = backend.wm().preview_commands(&cmds);
                 Ok(json!(TransactionResult {
                     label,
                     dry_run: true,
-                    applied_commands: cmds.len(),
+                    applied_commands: cmds.len() - preview.failures.len(),
                     checkpoint_id: None,
-                    diff,
+                    diff: preview.diff,
+                    failures: preview.failures.into_iter().map(Into::into).collect(),
                 }))
             } else {
                 let (target_ws, target_wins) = collect_diff_target_windows(backend.wm(), &cmds);
@@ -2534,6 +2539,7 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                     applied_commands: plan.commands.len(),
                     checkpoint_id: None,
                     diff,
+                    failures: Vec::new(),
                 }))
             } else {
                 let (target_ws, target_wins) =
@@ -3124,10 +3130,10 @@ fn dispatch_rpc_inner<B: AiControlBackend>(
                 .iter()
                 .filter_map(|(&win, &nid)| {
                     let c = backend.wm().containers.get(&nid)?;
-                    if c.workspace != ws_id || backend.wm().scratchpad.contains(&nid) {
+                    if c.workspace != ws_id || backend.wm().is_scratchpad_hidden(nid) {
                         return None;
                     }
-                    if c.as_leaf().is_some_and(|m| m.floating) {
+                    if backend.wm().is_floating(nid) {
                         return None;
                     }
                     Some(win)
@@ -6417,6 +6423,7 @@ mod tests {
                 applied_commands: out.applied_commands,
                 checkpoint_id: out.checkpoint_id,
                 diff: out.diff,
+                failures: out.failures.into_iter().map(Into::into).collect(),
             })
         }
 
@@ -7904,7 +7911,8 @@ mod tests {
         let scoped =
             AgentCapabilities::full().with_allowed_workspaces(vec!["agent:alpha".to_string()]);
         let exit = [WmCommand::WithCriteria {
-            criteria: poise_wm::WindowCriteria::default(),
+            criteria: Box::default(),
+            same_match: false,
             inner: Box::new(WmCommand::Exit),
         }];
         let id = Value::from(1);

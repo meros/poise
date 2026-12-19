@@ -1178,7 +1178,8 @@ mod tests {
         // Verify GET_TREE reports all 3 windows with expected structure.
         let tree = comp.get_tree();
         assert_eq!(tree.node_type, "root");
-        assert_eq!(tree.nodes[0].nodes[0].nodes.len(), 2);
+        // The scratchpad output comes first, as in sway.
+        assert_eq!(tree.nodes[1].nodes[0].nodes.len(), 2);
 
         // Toggle overview, click left tile (c1), verify non-destructive overview exits & focuses c1!
         let _ = comp.run_command("poise_overview");
@@ -6463,7 +6464,7 @@ mod tests {
         let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
         c3.open_toplevel("Browser", "firefox");
 
-        // Switch workspace container into tabbed mode.
+        // Puts the windows of the workspace into one tabbed container, as in sway.
         let layout_res: serde_json::Value =
             serde_json::from_str(&comp.run_command("layout tabbed")).unwrap();
         assert_eq!(layout_res[0]["success"], true);
@@ -6476,17 +6477,17 @@ mod tests {
 
         // Verify Sway IPC get_tree reports layout=tabbed, accurate deco_rect, and visibility.
         let tree = comp.get_tree();
-        let ws = &tree.nodes[0].nodes[0];
-        assert_eq!(ws.layout, "tabbed");
-        assert_eq!(ws.nodes.len(), 3);
-        for tab in &ws.nodes {
+        let tabs = &tree.nodes[1].nodes[0].nodes[0];
+        assert_eq!(tabs.layout, "tabbed");
+        assert_eq!(tabs.nodes.len(), 3);
+        for tab in &tabs.nodes {
             assert_eq!(tab.deco_rect.height, 26);
             assert!(tab.deco_rect.width > 400);
         }
-        assert_eq!(ws.nodes[0].visible, Some(false));
-        assert_eq!(ws.nodes[1].visible, Some(false));
-        assert_eq!(ws.nodes[2].visible, Some(true));
-        assert!(ws.nodes[2].focused);
+        assert_eq!(tabs.nodes[0].visible, Some(false));
+        assert_eq!(tabs.nodes[1].visible, Some(false));
+        assert_eq!(tabs.nodes[2].visible, Some(true));
+        assert!(tabs.nodes[2].focused);
 
         // Click the first (inactive) tab slot in the top tab bar -> switches active tab to "Editor"!
         let click_res: serde_json::Value =
@@ -6494,7 +6495,7 @@ mod tests {
         assert_eq!(click_res[0]["success"], true);
 
         let tree_after_click = comp.get_tree();
-        let tabs_after_click = &tree_after_click.nodes[0].nodes[0].nodes;
+        let tabs_after_click = &tree_after_click.nodes[1].nodes[0].nodes[0].nodes;
         assert_eq!(tabs_after_click[0].name.as_deref(), Some("Editor"));
         assert_eq!(tabs_after_click[0].visible, Some(true));
         assert!(tabs_after_click[0].focused);
@@ -6503,11 +6504,11 @@ mod tests {
         // `focus next` moves to "Terminal", and `focus right` twice wraps back to "Editor".
         comp.run_command("focus next");
         let tree_next = comp.get_tree();
-        assert!(tree_next.nodes[0].nodes[0].nodes[1].focused);
+        assert!(tree_next.nodes[1].nodes[0].nodes[0].nodes[1].focused);
 
         comp.run_command("focus right");
         comp.run_command("focus right");
         let tree_wrap = comp.get_tree();
-        assert!(tree_wrap.nodes[0].nodes[0].nodes[0].focused);
+        assert!(tree_wrap.nodes[1].nodes[0].nodes[0].nodes[0].focused);
     }
 }

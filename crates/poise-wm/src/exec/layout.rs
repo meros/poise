@@ -1,0 +1,186 @@
+//! `split` and `layout`.
+
+use super::{CommandResult, Target};
+use crate::command::{CommandError, LayoutChoice, LayoutToggle};
+use crate::id::{NodeId, WorkspaceId};
+use crate::state::WmState;
+use crate::tree::{FullscreenMode, LayoutMode};
+
+impl WmState {
+    pub(super) fn split(&mut self, target: Target, layout: LayoutMode) -> CommandResult {
+        let Some(id) = target.container else {
+            self.split_workspace(target.workspace, layout);
+            return Ok(());
+        };
+        if self.is_scratchpad_hidden(id) && self.fullscreen_mode(id) != FullscreenMode::Global {
+            return Err(CommandError::failed(
+                "Cannot split a hidden scratchpad container",
+            ));
+        }
+        // Like i3, an only child in a split changes that split instead of getting another one.
+        if let Some(parent) = self.parent(id)
+            && self.children(parent).len() == 1
+            && self.layout_of(parent).is_some_and(LayoutMode::is_split)
+        {
+            self.set_layout(parent, layout);
+        } else {
+            self.wrap(id, layout);
+        }
+        Ok(())
+    }
+
+    fn split_workspace(&mut self, ws: WorkspaceId, layout: LayoutMode) {
+        let Some(root) = self.root_of(ws) else {
+            return;
+        };
+        match self.wrap_children(ws) {
+            Some(middle) => {
+                if self.focused_node == Some(root) {
+                    self.raw_focus(middle);
+                    self.focused_node = Some(middle);
+                }
+            }
+            // Sway remembers the layout of an empty workspace also when it is no split.
+            None => {
+                let layout = self.layout_of(root);
+                if let Some(c) = self.containers.get_mut(&root) {
+                    c.prev_split_layout = layout;
+                }
+            }
+        }
+        self.set_layout(root, layout);
+    }
+
+    pub(super) fn split_toggle(&mut self, target: Target) -> CommandResult {
+        let vertical_now =
+            target.container.and_then(|id| self.parent_layout(id)) == Some(LayoutMode::SplitV);
+        let layout = if vertical_now {
+            LayoutMode::SplitH
+        } else {
+            LayoutMode::SplitV
+        };
+        self.split(target, layout)
+    }
+
+    pub(super) fn split_none(&mut self, target: Target) -> CommandResult {
+        let parent = target
+            .container
+            .and_then(|id| self.parent_container(id))
+            .filter(|p| self.children(*p).len() == 1)
+            .ok_or_else(|| {
+                CommandError::failed("Can only flatten a child container with no siblings")
+            })?;
+        self.flatten(parent);
+        Ok(())
+    }
+
+    pub(super) fn toggle_layout(&mut self, target: Target, toggle: &LayoutToggle) -> CommandResult {
+        let portrait = self
+            .workspaces
+            .get(&target.workspace)
+            .and_then(|w| self.outputs.get(&w.output?))
+            .is_some_and(|o| o.rect.h > o.rect.w);
+        let other_split = |now: LayoutMode, previous: Option<LayoutMode>| match now {
+            LayoutMode::SplitH => LayoutMode::SplitV,
+            LayoutMode::SplitV => LayoutMode::SplitH,
+            _ => previous.unwrap_or(if portrait {
+                LayoutMode::SplitV
+            } else {
+                LayoutMode::SplitH
+            }),
+        };
+        self.change_layout(target, |now, previous| match toggle {
+            LayoutToggle::Split => Some(other_split(now, previous)),
+            LayoutToggle::All => Some(match now {
+                LayoutMode::SplitH => LayoutMode::SplitV,
+                LayoutMode::SplitV => LayoutMode::Stacked,
+                LayoutMode::Stacked => LayoutMode::Tabbed,
+                LayoutMode::Tabbed => LayoutMode::SplitH,
+            }),
+            LayoutToggle::Cycle(choices) => {
+                let resolve = |choice: &LayoutChoice| match choice {
+                    LayoutChoice::Split => other_split(now, previous),
+                    LayoutChoice::Mode(mode) => *mode,
+                };
+                let current = choices.iter().position(|choice| match choice {
+                    LayoutChoice::Split => now.is_split(),
+                    LayoutChoice::Mode(mode) => *mode == now,
+                });
+                match current {
+                    Some(_) if choices.len() == 1 => None,
+                    Some(at) => choices.get((at + 1) % choices.len()).map(resolve),
+                    None => choices.first().map(resolve),
+                }
+            }
+        })
+    }
+
+    /// Change the layout that the target is in. `pick` gets the layout now and the last split
+    /// layout, and returns the new one.
+    pub(super) fn change_layout(
+        &mut self,
+        target: Target,
+        pick: impl FnOnce(LayoutMode, Option<LayoutMode>) -> Option<LayoutMode>,
+    ) -> CommandResult {
+        if target
+            .container
+            .is_some_and(|id| self.is_floating_toplevel(id))
+        {
+            return Err(CommandError::failed(
+                "Unable to change layout of floating windows",
+            ));
+        }
+        let mut branch = target.container.and_then(|id| self.parent_container(id));
+        // Like i3, one of two nested containers around an only child goes away.
+        let mut redundant = None;
+        if let Some(inner) = branch
+            && let [only] = *self.children(inner)
+            && let Some(outer) = self.parent_container(inner)
+            && self.children(outer).len() == 1
+        {
+            redundant = Some((inner, only));
+            branch = Some(outer);
+        }
+        let Some(root) = self.root_of(target.workspace) else {
+            return Ok(());
+        };
+        let container = &self.containers[&branch.unwrap_or(root)];
+        let (Some(now), previous) = (container.layout_mode(), container.prev_split_layout) else {
+            return Ok(());
+        };
+        let next = pick(now, previous)
+            .ok_or_else(|| CommandError::invalid("There is no other layout to change to"))?;
+        if let Some((inner, only)) = redundant {
+            self.dissolve(inner, only);
+        }
+        if next == now {
+            return Ok(());
+        }
+        let changed = match branch {
+            Some(branch) => {
+                self.remember_split(branch);
+                branch
+            }
+            // Like i3, a container directly on the workspace gets a new one around it and its
+            // siblings; the workspace keeps its layout.
+            None if target.container.is_some() => {
+                self.wrap_children(target.workspace).unwrap_or(root)
+            }
+            None => {
+                self.remember_split(root);
+                root
+            }
+        };
+        self.set_layout(changed, next);
+        Ok(())
+    }
+
+    /// Keep the split layout of `id` for `layout default` and `layout toggle split`.
+    fn remember_split(&mut self, id: NodeId) {
+        if let Some(c) = self.containers.get_mut(&id)
+            && let Some(layout) = c.layout_mode().filter(|l| l.is_split())
+        {
+            c.prev_split_layout = Some(layout);
+        }
+    }
+}

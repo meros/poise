@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,21 @@ pub struct TransactionOutcome {
     pub checkpoint_id: Option<u64>,
     pub diff: LayoutDiff,
     pub events: Vec<WmEvent>,
+    /// How many of the commands succeeded.
     pub applied_commands: usize,
+    /// The commands that had no effect: their place in the list, and why.
+    pub failures: Vec<(usize, String)>,
+}
+
+/// What a list of commands would do (see `WmState::preview_commands`).
+#[derive(Debug, Clone)]
+pub struct CommandPreview {
+    pub diff: LayoutDiff,
+    /// The commands that would have no effect: their place in the list, and why.
+    pub failures: Vec<(usize, String)>,
+    /// Names of the workspaces that anything would change on, that windows would leave or enter,
+    /// or that would get focus.
+    pub touched_workspaces: BTreeSet<String>,
 }
 
 /// Result of stepping backwards (`undo`) or forwards (`redo`) through `WmHistory`.
@@ -86,6 +100,7 @@ pub struct WmSnapshot {
     pub next_workspace_id: u64,
     pub next_node_id: u64,
     pub next_window_id: u64,
+    pub next_focus_seq: u64,
     pub outputs: BTreeMap<OutputId, Output>,
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub containers: BTreeMap<NodeId, Container>,
@@ -108,6 +123,7 @@ impl WmSnapshot {
             next_workspace_id: wm.next_workspace_id_raw(),
             next_node_id: wm.next_node_id_raw(),
             next_window_id: wm.next_window_id_raw(),
+            next_focus_seq: wm.next_focus_seq_raw(),
             outputs: wm.outputs.clone(),
             workspaces: wm.workspaces.clone(),
             containers: wm.containers.clone(),
@@ -175,7 +191,7 @@ impl WmSnapshot {
             .iter()
             .filter_map(|(&win, &nid)| {
                 let c = self.containers.get(&nid)?;
-                if c.workspace != workspace || self.scratchpad.contains(&nid) || c.rect.is_empty() {
+                if c.workspace != workspace || self.is_hidden(nid) || c.rect.is_empty() {
                     return None;
                 }
                 Some((win, c.rect))
@@ -183,6 +199,40 @@ impl WmSnapshot {
             .collect();
         out.sort_by_key(|(w, _)| w.raw());
         out
+    }
+
+    /// The container directly on the workspace or in the scratchpad that `id` is in.
+    fn toplevel(&self, id: NodeId) -> NodeId {
+        let mut top = id;
+        while let Some(parent) = self.containers.get(&top).and_then(|c| c.parent)
+            && self
+                .containers
+                .get(&parent)
+                .is_some_and(|p| p.parent.is_some())
+        {
+            top = parent;
+        }
+        top
+    }
+
+    /// Whether `id` floats, itself or as part of a floating container.
+    #[must_use]
+    pub fn is_floating(&self, id: NodeId) -> bool {
+        self.containers
+            .get(&self.toplevel(id))
+            .is_some_and(|c| c.floating)
+    }
+
+    /// Whether `id` is in the scratchpad and not shown.
+    #[must_use]
+    pub fn is_hidden(&self, id: NodeId) -> bool {
+        let top = self.toplevel(id);
+        self.scratchpad.contains(&top)
+            && self
+                .containers
+                .get(&top)
+                .and_then(|c| self.workspaces.get(&c.workspace))
+                .is_none_or(|ws| !ws.floating.contains(&top))
     }
 
     #[must_use]
@@ -201,6 +251,54 @@ impl WmSnapshot {
             && self.layer_effects == other.layer_effects
     }
 
+    fn workspace_name(&self, id: WorkspaceId) -> Option<String> {
+        self.workspaces.get(&id).map(|w| w.name.clone())
+    }
+
+    /// See [`CommandPreview::touched_workspaces`]. Focus order alone does not count.
+    pub(crate) fn touched_workspaces(&self, after: &Self, diff: &LayoutDiff) -> BTreeSet<String> {
+        let mut touched = BTreeSet::new();
+        let nodes: BTreeSet<&NodeId> = self
+            .containers
+            .keys()
+            .chain(after.containers.keys())
+            .collect();
+        for id in nodes {
+            let (old, new) = (self.containers.get(id), after.containers.get(id));
+            let same = match (old, new) {
+                (Some(old), Some(new)) => {
+                    let mut old = old.clone();
+                    old.focus_seq = new.focus_seq;
+                    old == *new
+                }
+                _ => false,
+            };
+            if !same {
+                touched.extend(old.and_then(|c| self.workspace_name(c.workspace)));
+                touched.extend(new.and_then(|c| after.workspace_name(c.workspace)));
+            }
+        }
+        for id in self.workspaces.keys().chain(after.workspaces.keys()) {
+            let (old, new) = (self.workspace_name(*id), after.workspace_name(*id));
+            if old != new {
+                touched.extend(old);
+                touched.extend(new);
+            }
+        }
+        for change in &diff.workspace_changes {
+            touched.extend(change.after.clone());
+        }
+        if self.focused_node != after.focused_node {
+            let focused = after.focused_node.and_then(|n| after.containers.get(&n));
+            touched.extend(focused.and_then(|c| after.workspace_name(c.workspace)));
+        }
+        for window in &diff.close_requests {
+            let ws = self.window_workspace(*window);
+            touched.extend(ws.and_then(|ws| self.workspace_name(ws)));
+        }
+        touched
+    }
+
     #[must_use]
     pub fn diff_against(&self, after: &Self, events: &[WmEvent]) -> LayoutDiff {
         let mut window_changes = Vec::new();
@@ -216,12 +314,10 @@ impl WmSnapshot {
                     let Some(after_c) = after.containers.get(&after_node_id) else {
                         continue;
                     };
-                    let before_leaf = before_c.as_leaf();
-                    let after_leaf = after_c.as_leaf();
-                    let before_floating = before_leaf.is_some_and(|m| m.floating);
-                    let after_floating = after_leaf.is_some_and(|m| m.floating);
-                    let before_fullscreen = before_leaf.is_some_and(|m| m.fullscreen);
-                    let after_fullscreen = after_leaf.is_some_and(|m| m.fullscreen);
+                    let before_floating = self.is_floating(before_node_id);
+                    let after_floating = after.is_floating(after_node_id);
+                    let before_fullscreen = before_c.fullscreen.is_fullscreen();
+                    let after_fullscreen = after_c.fullscreen.is_fullscreen();
 
                     let rect_changed = !before_c.rect.approx_eq(after_c.rect, 0.25);
                     let ws_changed = before_c.workspace != after_c.workspace;

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use poise_math::{Rect, Size};
 use serde::{Deserialize, Serialize};
 
+use crate::command::Direction;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 
@@ -16,6 +17,33 @@ pub enum LayoutMode {
 }
 
 impl LayoutMode {
+    /// Whether children are laid out along the axis of `dir` (tabs run left to right, stacks top
+    /// to bottom).
+    #[must_use]
+    pub const fn is_parallel_to(self, dir: Direction) -> bool {
+        self.is_horizontal() == dir.is_horizontal()
+    }
+
+    /// The split layout that runs along `dir`.
+    #[must_use]
+    pub const fn along(dir: Direction) -> Self {
+        if dir.is_horizontal() {
+            Self::SplitH
+        } else {
+            Self::SplitV
+        }
+    }
+
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::SplitH | Self::Tabbed)
+    }
+
+    #[must_use]
+    pub const fn is_split(self) -> bool {
+        matches!(self, Self::SplitH | Self::SplitV)
+    }
+
     #[must_use]
     pub const fn sway_name(self) -> &'static str {
         match self {
@@ -104,8 +132,8 @@ pub struct Workspace {
     #[serde(default)]
     pub kind: WorkspaceKind,
     pub root: NodeId,
+    /// Floating containers, bottom to top. Each one is the root of its own small tree.
     pub floating: Vec<NodeId>,
-    pub focus_history: Vec<NodeId>,
     pub layout_engine: LayoutEngineKind,
 }
 
@@ -140,17 +168,16 @@ pub struct WindowMeta {
     pub app_id: String,
     pub pid: Option<i32>,
     pub foreign_toplevel_id: String,
-    pub floating: bool,
-    pub fullscreen: bool,
-    pub sticky: bool,
     pub border_none: bool,
     pub title_format: Option<String>,
-    pub floating_rect: Rect,
     #[serde(default)]
     pub annotation: AgentAnnotation,
     /// Which protocol the client speaks (`xdg_shell` or X11 through `xwayland`).
     #[serde(default)]
     pub shell: WindowShell,
+    /// The window this one is a dialog of (`xdg_toplevel.set_parent`).
+    #[serde(default)]
+    pub transient_for: Option<WindowId>,
 }
 
 impl WindowMeta {
@@ -197,32 +224,6 @@ impl WindowShell {
     }
 }
 
-/// Sway criteria matching shared by `for_window [...]` rules and `[...] command` prefixes.
-///
-/// Follows Sway: `app_id` only matches Wayland-native windows and `class` only matches X11
-/// windows; at least one of `app_id`, `class`, `title` or `shell` must be given.
-#[must_use]
-pub fn criteria_match(
-    meta: &WindowMeta,
-    app_id: Option<&str>,
-    class: Option<&str>,
-    title: Option<&str>,
-    shell: Option<WindowShell>,
-) -> bool {
-    fn field_ok(value: Option<&str>, pat: Option<&str>) -> bool {
-        match (pat, value) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(pat), Some(v)) => v == pat || v.contains(pat),
-        }
-    }
-    let any = app_id.is_some() || class.is_some() || title.is_some() || shell.is_some();
-    any && field_ok(meta.wayland_app_id(), app_id)
-        && field_ok(meta.x11_class(), class)
-        && field_ok(Some(meta.title.as_str()), title)
-        && shell.is_none_or(|s| s == meta.shell)
-}
-
 /// Rule matched against newly opened or updated windows (`for_window [...]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowRule {
@@ -252,7 +253,7 @@ impl WindowRule {
 
     #[must_use]
     pub fn matches(&self, meta: &WindowMeta) -> bool {
-        criteria_match(
+        crate::criteria::criteria_match(
             meta,
             self.app_id.as_deref(),
             self.class.as_deref(),
@@ -263,27 +264,116 @@ impl WindowRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all containers are windows"
+)]
 pub enum ContainerKind {
     Branch {
         layout: LayoutMode,
         children: Vec<NodeId>,
-        active_child: Option<NodeId>,
     },
     Leaf(WindowMeta),
 }
 
+/// Fullscreen state of a container (Sway IPC `fullscreen_mode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenMode {
+    #[default]
+    None,
+    /// Covers the output of its workspace.
+    Workspace,
+    /// Covers every output.
+    Global,
+}
+
+impl FullscreenMode {
+    #[must_use]
+    pub const fn is_fullscreen(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    #[must_use]
+    pub const fn sway_mode(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Workspace => 1,
+            Self::Global => 2,
+        }
+    }
+}
+
+/// A node of the container tree: a window (leaf) or a split/tabbed/stacked container (branch).
+///
+/// Every workspace owns one root branch, which stands for the workspace itself: its children are
+/// what Sway calls the workspace's tiling list and its layout is the workspace layout. Links and
+/// flags are only changed by the primitives in [`crate::tree_ops`], which keep them consistent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Container {
     pub id: NodeId,
     pub parent: Option<NodeId>,
     pub workspace: WorkspaceId,
     pub kind: ContainerKind,
-    pub weight: f32,
+    /// Share of the parent's width. `0` means "new": layout gives it the average share.
+    pub width_fraction: f32,
+    /// Share of the parent's height. `0` means "new": layout gives it the average share.
+    pub height_fraction: f32,
     pub rect: Rect,
     pub marks: Vec<String>,
+    /// This container itself floats (it is in its workspace's floating list or the scratchpad).
+    /// For "floats, or is inside something that floats" use [`crate::WmState::is_floating`].
+    pub floating: bool,
+    pub floating_rect: Rect,
+    /// For scratchpad containers: the output that `floating_rect` was last placed on. Showing it
+    /// on another output scales the position accordingly.
+    pub scratchpad_area: Rect,
+    pub sticky: bool,
+    pub fullscreen: FullscreenMode,
+    /// Position in the focus stack: the larger, the more recently focused; `0` is never.
+    pub focus_seq: u64,
+    /// Split layout to return to with `layout default` / `layout toggle split`.
+    pub prev_split_layout: Option<LayoutMode>,
 }
 
 impl Container {
+    fn new(id: NodeId, workspace: WorkspaceId, kind: ContainerKind) -> Self {
+        Self {
+            id,
+            parent: None,
+            workspace,
+            kind,
+            width_fraction: 0.0,
+            height_fraction: 0.0,
+            rect: Rect::ZERO,
+            marks: Vec::new(),
+            floating: false,
+            floating_rect: Rect::ZERO,
+            scratchpad_area: Rect::ZERO,
+            sticky: false,
+            fullscreen: FullscreenMode::None,
+            focus_seq: 0,
+            prev_split_layout: None,
+        }
+    }
+
+    #[must_use]
+    pub fn new_branch(id: NodeId, workspace: WorkspaceId, layout: LayoutMode) -> Self {
+        Self::new(
+            id,
+            workspace,
+            ContainerKind::Branch {
+                layout,
+                children: Vec::new(),
+            },
+        )
+    }
+
+    #[must_use]
+    pub fn new_leaf(id: NodeId, workspace: WorkspaceId, meta: WindowMeta) -> Self {
+        Self::new(id, workspace, ContainerKind::Leaf(meta))
+    }
+
     #[must_use]
     pub fn is_leaf(&self) -> bool {
         matches!(self.kind, ContainerKind::Leaf(_))

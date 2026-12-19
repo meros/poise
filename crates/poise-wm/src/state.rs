@@ -1,30 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{Rect, Size};
+use poise_math::{Point, Rect, Size};
 
 use crate::command::{
-    CommandError, CursorWarp, Direction, OutputPowerAction, SplitOrientation, WindowCriteria,
-    WmCommand, parse_workspace_num,
+    CommandError, CursorWarp, OutputPowerAction, WmCommand, parse_command_list, parse_workspace_num,
 };
+use crate::exec::FocusWrapping;
 use crate::focus_guard::FocusGuard;
 use crate::glass::LayerEffects;
 use crate::history::{
-    HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory, WmRollbackToken,
-    WmSnapshot,
+    CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
+    WmRollbackToken, WmSnapshot,
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, TabBarLayout, TabSlotLayout,
-    arrange_workspace_with_tab_bar, tab_bar_metrics,
+    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, Spacing, arrange_workspace, layout_subtree,
 };
 use crate::profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore};
 use crate::rules::{EvaluatedRuleAction, FocusPolicy, RuleError, SemanticRule, SemanticRuleEngine};
 use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
-    AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
-    Workspace, WorkspaceKind,
+    AgentAnnotation, Container, ContainerKind, FullscreenMode, LayoutMode, Output, WindowMeta,
+    WindowRule, Workspace, WorkspaceKind,
 };
+use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, OutputNames, WorkspaceAssignment};
 
 /// Events emitted by `WmState` mutations for downstream planes (Scene, IPC, Backend).
@@ -80,6 +80,12 @@ pub enum WmEvent {
     },
     NopTriggered {
         payload: String,
+    },
+    /// Something about a container that the events about windows do not say (Sway IPC `window`
+    /// events `move`, `floating`, `fullscreen_mode` and `mark`).
+    ContainerChanged {
+        node: NodeId,
+        change: ContainerChange,
     },
     SpawnRequested(String),
     OverviewToggled,
@@ -138,6 +144,27 @@ pub enum WmEvent {
     },
 }
 
+/// What [`WmEvent::ContainerChanged`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerChange {
+    Move,
+    Floating,
+    FullscreenMode,
+    Mark,
+}
+
+impl ContainerChange {
+    #[must_use]
+    pub const fn sway_name(self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Floating => "floating",
+            Self::FullscreenMode => "fullscreen_mode",
+            Self::Mark => "mark",
+        }
+    }
+}
+
 /// Pure, deterministic window manager state (Plane 1).
 #[derive(Debug, Clone)]
 pub struct WmState {
@@ -150,10 +177,23 @@ pub struct WmState {
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub containers: BTreeMap<NodeId, Container>,
     pub window_to_node: BTreeMap<WindowId, NodeId>,
+    /// Containers in the scratchpad, hidden or shown, next one to show first. Use
+    /// [`Self::is_scratchpad_hidden`] to tell whether one is on a workspace now.
     pub scratchpad: Vec<NodeId>,
 
     pub focused_output: Option<OutputId>,
+    /// The focused container; the root of the workspace when that itself is focused (after
+    /// `focus parent`), and `None` on a workspace without windows.
     pub focused_node: Option<NodeId>,
+    /// Next value of [`Container::focus_seq`].
+    pub(crate) next_focus_seq: u64,
+    /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
+    pub focus_wrapping: FocusWrapping,
+    /// Where the pointer is, for `move position pointer`. Set by the backend.
+    pub pointer: Option<Point>,
+    pub(crate) pending: PendingChanges,
+    /// What the last `[criteria]` selected, for the commands after a `,`.
+    criteria_matches: Vec<NodeId>,
     pub inner_gap: f32,
     pub outer_gap: f32,
     /// Reserved logical height for a single tab/stack title bar row (`0.0` disables tab bars).
@@ -209,6 +249,11 @@ impl WmState {
             scratchpad: Vec::new(),
             focused_output: None,
             focused_node: None,
+            next_focus_seq: 1,
+            focus_wrapping: FocusWrapping::default(),
+            pointer: None,
+            pending: PendingChanges::default(),
+            criteria_matches: Vec::new(),
             inner_gap: 0.0,
             outer_gap: 0.0,
             tab_bar_height: DEFAULT_TAB_BAR_HEIGHT,
@@ -241,6 +286,10 @@ impl WmState {
 
     pub(crate) const fn next_node_id_raw(&self) -> u64 {
         self.next_node_id
+    }
+
+    pub(crate) const fn next_focus_seq_raw(&self) -> u64 {
+        self.next_focus_seq
     }
 
     pub(crate) const fn next_window_id_raw(&self) -> u64 {
@@ -288,7 +337,7 @@ impl WmState {
         id
     }
 
-    fn alloc_node_id(&mut self) -> NodeId {
+    pub(crate) fn alloc_node_id(&mut self) -> NodeId {
         let id = NodeId(self.next_node_id);
         self.next_node_id += 1;
         id
@@ -501,7 +550,7 @@ impl WmState {
 
     /// Find which output contains logical point `pos`, if any.
     #[must_use]
-    pub fn output_at(&self, pos: poise_math::Point) -> Option<OutputId> {
+    pub fn output_at(&self, pos: Point) -> Option<OutputId> {
         self.outputs
             .values()
             .find(|o| o.rect.contains(pos))
@@ -600,6 +649,19 @@ impl WmState {
         events
     }
 
+    /// Layout of a new workspace. With `workspace_layout tabbed|stacking` the workspace is split
+    /// and the containers in it get that layout (see `insert_tiling`), as in sway.
+    fn initial_layout(&self, output: Option<OutputId>) -> LayoutMode {
+        let portrait = output
+            .and_then(|o| self.outputs.get(&o))
+            .is_some_and(|o| o.rect.h > o.rect.w);
+        match self.default_layout {
+            LayoutMode::SplitV => LayoutMode::SplitV,
+            _ if portrait => LayoutMode::SplitV,
+            _ => LayoutMode::SplitH,
+        }
+    }
+
     fn create_workspace_internal(&mut self, name: String, output: Option<OutputId>) -> WorkspaceId {
         let ws_id = self.alloc_workspace_id();
         let root_id = self.alloc_node_id();
@@ -608,19 +670,7 @@ impl WmState {
 
         self.containers.insert(
             root_id,
-            Container {
-                id: root_id,
-                parent: None,
-                workspace: ws_id,
-                kind: ContainerKind::Branch {
-                    layout: self.default_layout,
-                    children: Vec::new(),
-                    active_child: None,
-                },
-                weight: 1.0,
-                rect: Rect::ZERO,
-                marks: Vec::new(),
-            },
+            Container::new_branch(root_id, ws_id, self.initial_layout(resolved_output)),
         );
         self.workspaces.insert(
             ws_id,
@@ -632,7 +682,6 @@ impl WmState {
                 kind: WorkspaceKind::User,
                 root: root_id,
                 floating: Vec::new(),
-                focus_history: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
             },
         );
@@ -691,19 +740,7 @@ impl WmState {
         let num = parse_workspace_num(&name);
         self.containers.insert(
             root_id,
-            Container {
-                id: root_id,
-                parent: None,
-                workspace: ws_id,
-                kind: ContainerKind::Branch {
-                    layout: self.default_layout,
-                    children: Vec::new(),
-                    active_child: None,
-                },
-                weight: 1.0,
-                rect: Rect::new(0.0, 0.0, clamped_size.w, clamped_size.h),
-                marks: Vec::new(),
-            },
+            Container::new_branch(root_id, ws_id, self.initial_layout(None)),
         );
         self.workspaces.insert(
             ws_id,
@@ -718,7 +755,6 @@ impl WmState {
                 },
                 root: root_id,
                 floating: Vec::new(),
-                focus_history: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
             },
         );
@@ -751,53 +787,27 @@ impl WmState {
         }
 
         let mut events = Vec::new();
-        let ws = self.workspaces.remove(&ws_id).expect("checked above");
-
-        // Collect all nodes belonging to this workspace.
-        let mut leaf_nodes = Vec::new();
-        let mut branch_nodes = Vec::new();
-        for (&nid, container) in &self.containers {
-            if container.workspace == ws_id {
-                if container.is_leaf() {
-                    leaf_nodes.push(nid);
-                } else {
-                    branch_nodes.push(nid);
-                }
-            }
-        }
-
-        // Remove all branch containers (including root).
-        for bid in branch_nodes {
-            if self.focused_node == Some(bid) {
-                self.focused_node = None;
-            }
-            self.containers.remove(&bid);
-        }
-
-        // Park any remaining leaf windows in the hidden scratchpad (never stealing user focus).
         let fallback_ws = self
             .active_workspace_id()
-            .or_else(|| self.workspaces.keys().next().copied())
-            .unwrap_or(ws_id);
-        for lid in leaf_nodes {
-            if self.focused_node == Some(lid) {
-                self.focused_node = None;
-            }
-            if let Some(node) = self.containers.get_mut(&lid) {
-                node.parent = None;
-                node.workspace = fallback_ws;
-                if let Some(meta) = node.as_leaf_mut() {
-                    meta.floating = true;
-                }
-            }
-            if !self.scratchpad.contains(&lid) {
-                self.scratchpad.push(lid);
+            .or_else(|| self.workspaces.keys().copied().find(|w| *w != ws_id))
+            .ok_or_else(|| format!("no other workspace can take the windows of `{name}`"))?;
+        let remaining = self.workspace_nodes(ws_id);
+        for id in remaining
+            .into_iter()
+            .filter(|id| self.containers[id].as_leaf().is_some())
+            .collect::<Vec<_>>()
+        {
+            self.park_in_scratchpad(id, fallback_ws);
+        }
+        for id in self.scratchpad.clone() {
+            if self.workspace_of(id) == Some(ws_id) {
+                self.rehome_hidden(id, fallback_ws);
             }
         }
-
-        if self.focused_node.is_none() {
-            self.sync_focus_to_active_workspace(&mut events);
-        }
+        self.containers.retain(|_, c| c.workspace != ws_id);
+        let ws = self.workspaces.remove(&ws_id).expect("checked above");
+        self.pending.dirty.remove(&ws_id);
+        self.finish_changes(&mut events);
 
         events.push(WmEvent::WorkspaceDestroyed {
             workspace: ws_id,
@@ -808,97 +818,79 @@ impl WmState {
 
     /// Open a new window directly on a specific workspace (including offscreen Agent Workspaces).
     ///
-    /// When `ws_id` is an Agent Workspace, the window is tiled and tracked inside that workspace's
-    /// focus history WITHOUT switching the user's active workspace or stealing human focus.
+    /// When `ws_id` is an Agent Workspace, the window is tiled and focused inside that workspace
+    /// WITHOUT switching the user's active workspace or stealing human focus.
     pub fn open_window_on_workspace(
         &mut self,
         ws_id: WorkspaceId,
         title: impl Into<String>,
         app_id: impl Into<String>,
     ) -> Result<(WindowId, Vec<WmEvent>), String> {
-        let Some(is_agent) = self.workspaces.get(&ws_id).map(|w| w.kind.is_agent()) else {
+        if !self.workspaces.contains_key(&ws_id) {
             return Err(format!("workspace {ws_id} not found"));
-        };
+        }
         let mut events = Vec::new();
-        let title = title.into();
-        let app_id = app_id.into();
-        let window_id = self.alloc_window_id();
-        let node_id = self.alloc_node_id();
-        let area = self.workspace_area(ws_id);
-        let default_float = Rect::new(
-            area.x + area.w * 0.15,
-            area.y + area.h * 0.15,
-            (area.w * 0.7).max(200.0),
-            (area.h * 0.7).max(150.0),
-        );
-
-        let (parent_id, insert_idx) = if is_agent {
-            let root_id = self.workspaces[&ws_id].root;
-            let len = self.containers[&root_id].children().len();
-            (root_id, len)
-        } else {
-            self.insertion_target(ws_id)
-        };
-
-        self.containers.insert(
-            node_id,
-            Container {
-                id: node_id,
-                parent: Some(parent_id),
-                workspace: ws_id,
-                kind: ContainerKind::Leaf(WindowMeta {
-                    window: window_id,
-                    title,
-                    app_id,
-                    pid: None,
-                    foreign_toplevel_id: format!("poise-win-{}", window_id.raw()),
-                    floating: false,
-                    fullscreen: false,
-                    sticky: false,
-                    border_none: false,
-                    title_format: None,
-                    floating_rect: default_float,
-                    annotation: AgentAnnotation::default(),
-                    shell: crate::tree::WindowShell::XdgShell,
-                }),
-                weight: 1.0,
-                rect: Rect::ZERO,
-                marks: Vec::new(),
-            },
-        );
-        self.window_to_node.insert(window_id, node_id);
-
-        if let Some(Container {
-            kind:
-                ContainerKind::Branch {
-                    children,
-                    active_child,
-                    ..
-                },
-            ..
-        }) = self.containers.get_mut(&parent_id)
-        {
-            let idx = insert_idx.min(children.len());
-            children.insert(idx, node_id);
-            *active_child = Some(node_id);
-        }
-
-        if is_agent {
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.focus_history.retain(|&id| id != node_id);
-                ws.focus_history.push(node_id);
-            }
-        } else {
-            self.set_focus_node(Some(node_id), &mut events);
-        }
-
+        let meta = self.new_window_meta(title.into(), app_id.into());
+        let window_id = meta.window;
+        let node_id = self.insert_new_window(ws_id, meta);
+        self.focus_new_window(node_id, &mut events);
         events.push(WmEvent::WindowOpened {
             window: window_id,
             workspace: ws_id,
         });
         self.apply_rules_for_window(window_id, &mut events);
-        self.relayout_workspace(ws_id, &mut events);
+        self.finish_changes(&mut events);
         Ok((window_id, events))
+    }
+
+    fn new_window_meta(&mut self, title: String, app_id: String) -> WindowMeta {
+        let window = self.alloc_window_id();
+        WindowMeta {
+            window,
+            title,
+            app_id,
+            pid: None,
+            foreign_toplevel_id: format!("poise-win-{}", window.raw()),
+            border_none: false,
+            title_format: None,
+            annotation: AgentAnnotation::default(),
+            shell: crate::tree::WindowShell::XdgShell,
+            transient_for: None,
+        }
+    }
+
+    /// Put a new window on `ws`: after the container that was last focused there, and tiled even
+    /// when that one floats, unless it is inside a floating split.
+    fn insert_new_window(&mut self, ws: WorkspaceId, meta: WindowMeta) -> NodeId {
+        let window = meta.window;
+        let id = self.alloc_node_id();
+        self.containers
+            .insert(id, Container::new_leaf(id, ws, meta));
+        self.window_to_node.insert(window, id);
+        let root = self.workspaces[&ws].root;
+        let focused = match self.focused_node {
+            Some(f) if self.is_workspace_root(f) && self.active_workspace_id() == Some(ws) => root,
+            _ => self.focus_inactive(root),
+        };
+        let near = if self.is_floating_toplevel(focused) {
+            self.focus_inactive_layer(ws, false)
+                .map(|t| self.focus_inactive_window(t).unwrap_or(t))
+        } else {
+            Some(focused).filter(|f| *f != root && *f != id)
+        };
+        match near {
+            Some(near) => self.add_sibling(near, id, true),
+            None => {
+                self.add_tiling(ws, id);
+            }
+        }
+        id
+    }
+
+    fn focus_new_window(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        if self.obstructing_fullscreen(id).is_none() {
+            self.set_focus(id, events);
+        }
     }
 
     /// Move `window` to `workspace_name` without switching the user's active workspace or
@@ -910,78 +902,30 @@ impl WmState {
         match_by_number: bool,
     ) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let Some(&node_id) = self.window_to_node.get(&window) else {
+        let Some(&id) = self.window_to_node.get(&window) else {
             return events;
         };
-        let Some((src_ws, parent_id, is_floating)) = self
-            .containers
-            .get(&node_id)
-            .and_then(|c| c.as_leaf().map(|m| (c.workspace, c.parent, m.floating)))
-        else {
-            return events;
-        };
-        let dst_ws = self.find_or_create_workspace(workspace_name, match_by_number);
-        let was_scratchpad = self.scratchpad.contains(&node_id);
-        if src_ws == dst_ws && !was_scratchpad {
+        let dst = self.find_or_create_workspace(workspace_name, match_by_number);
+        let hidden = self.is_scratchpad_hidden(id);
+        if self.workspace_of(id) == Some(dst) && !hidden {
             return events;
         }
-
-        self.scratchpad.retain(|&id| id != node_id);
-        if let Some(ws) = self.workspaces.get_mut(&src_ws) {
-            ws.floating.retain(|&id| id != node_id);
-            ws.focus_history.retain(|&id| id != node_id);
-        }
-        if let Some(pid) = parent_id {
-            self.detach_from_parent(pid, node_id);
-            self.collapse_empty_branches(pid);
-        }
-
-        let dst_root = self.workspaces[&dst_ws].root;
-        if let Some(node) = self.containers.get_mut(&node_id) {
-            node.workspace = dst_ws;
-            node.parent = if is_floating { None } else { Some(dst_root) };
-        }
-        if is_floating {
-            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
-                ws.floating.push(node_id);
-                ws.focus_history.retain(|&id| id != node_id);
-                ws.focus_history.push(node_id);
-            }
+        let parent = self.parent(id);
+        let top = self.toplevel(id);
+        if hidden && top != id {
+            // Take it out of the hidden container that it is in.
+            self.add_tiling(dst, id);
+        } else if hidden {
+            self.scratchpad.retain(|n| *n != id);
+            self.add_floating(dst, id);
         } else {
-            if let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        children,
-                        active_child,
-                        ..
-                    },
-                ..
-            }) = self.containers.get_mut(&dst_root)
-            {
-                children.push(node_id);
-                *active_child = Some(node_id);
-            }
-            if let Some(ws) = self.workspaces.get_mut(&dst_ws) {
-                ws.focus_history.retain(|&id| id != node_id);
-                ws.focus_history.push(node_id);
-            }
+            self.move_to_workspace_node(id, dst);
         }
-
-        // Only restore focus on the user's active workspace if the moved window WAS focused.
-        if self.focused_node == Some(node_id) {
-            self.focused_node = None;
-            self.sync_focus_to_active_workspace(&mut events);
+        if let Some(parent) = parent {
+            self.reap_empty(parent);
         }
-
-        events.push(WmEvent::WindowMoved {
-            window,
-            from_workspace: src_ws,
-            to_workspace: dst_ws,
-        });
-        if src_ws != dst_ws {
-            self.relayout_workspace(src_ws, &mut events);
-        }
-        self.relayout_workspace(dst_ws, &mut events);
+        self.set_focus_inactive(id);
+        self.finish_changes(&mut events);
         events
     }
 
@@ -1025,266 +969,38 @@ impl WmState {
 
     #[must_use]
     pub fn is_window_visible(&self, window: WindowId) -> bool {
-        let Some(&node_id) = self.window_to_node.get(&window) else {
+        let Some(&id) = self.window_to_node.get(&window) else {
             return false;
         };
-        if self.scratchpad.contains(&node_id) {
+        let ws = self.containers[&id].workspace;
+        if self.is_scratchpad_hidden(id) || self.obstructing_fullscreen(id).is_some() {
             return false;
         }
-        let Some(node) = self.containers.get(&node_id) else {
-            return false;
-        };
-        let ws_id = node.workspace;
-        let Some(ws) = self.workspaces.get(&ws_id) else {
-            return false;
-        };
-        // Sticky floating windows stay visible on their output regardless of active workspace.
-        let is_sticky = node.as_leaf().is_some_and(|m| m.sticky && m.floating);
-        let on_active_output = ws
-            .output
-            .and_then(|oid| self.outputs.get(&oid))
-            .is_some_and(|o| o.active_workspace == ws_id || is_sticky);
-        if !on_active_output {
+        // Nothing that is covered gets here.
+        let covers_all = self.global_fullscreen().is_some();
+        let on_screen = self
+            .workspaces
+            .get(&ws)
+            .and_then(|w| self.outputs.get(&w.output?))
+            .is_some_and(|o| o.active_workspace == ws);
+        if !covers_all && !on_screen {
             return false;
         }
-        // If inside a tabbed/stacked ancestor, must be on the active branch path.
-        let mut cursor = node_id;
-        while let Some(parent_id) = self.containers.get(&cursor).and_then(|c| c.parent) {
-            if let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        layout,
-                        active_child,
-                        ..
-                    },
-                ..
-            }) = self.containers.get(&parent_id)
-                && matches!(layout, LayoutMode::Tabbed | LayoutMode::Stacked)
-                && *active_child != Some(cursor)
+        // Below tabs and stacks, only the active branch of each shows. Nothing outside of a
+        // fullscreen container matters to what is in it.
+        let top = self.fullscreen_ancestor(id);
+        let mut child = id;
+        while Some(child) != top
+            && let Some(parent) = self.parent(child)
+        {
+            if self.layout_of(parent).is_some_and(|l| !l.is_split())
+                && self.active_child(parent) != Some(child)
             {
                 return false;
             }
-            cursor = parent_id;
+            child = parent;
         }
         true
-    }
-
-    /// Returns `true` if `descendant` is `ancestor` itself or lies anywhere inside its subtree.
-    #[must_use]
-    pub fn is_node_ancestor_or_self(&self, ancestor: NodeId, descendant: NodeId) -> bool {
-        let mut cursor = Some(descendant);
-        while let Some(id) = cursor {
-            if id == ancestor {
-                return true;
-            }
-            cursor = self.containers.get(&id).and_then(|c| c.parent);
-        }
-        false
-    }
-
-    /// Human-readable `(title, app_id)` label for a container shown in a tab or stacked header.
-    #[must_use]
-    pub fn container_tab_label(&self, node_id: NodeId) -> (String, String) {
-        let Some(node) = self.containers.get(&node_id) else {
-            return ("window".to_string(), String::new());
-        };
-        match &node.kind {
-            ContainerKind::Leaf(meta) => {
-                let raw = meta
-                    .title_format
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| (!meta.title.trim().is_empty()).then_some(meta.title.as_str()))
-                    .or_else(|| (!meta.app_id.trim().is_empty()).then_some(meta.app_id.as_str()))
-                    .unwrap_or("window");
-                (raw.to_string(), meta.app_id.clone())
-            }
-            ContainerKind::Branch {
-                layout, children, ..
-            } => {
-                let prefix = match layout {
-                    LayoutMode::SplitH => "H",
-                    LayoutMode::SplitV => "V",
-                    LayoutMode::Tabbed => "T",
-                    LayoutMode::Stacked => "S",
-                };
-                let parts: Vec<String> = children
-                    .iter()
-                    .take(4)
-                    .map(|&cid| self.container_tab_label(cid).0)
-                    .collect();
-                let suffix = if children.len() > 4 { ", ..." } else { "" };
-                (
-                    format!("{prefix}[{}{suffix}]", parts.join(", ")),
-                    String::new(),
-                )
-            }
-        }
-    }
-
-    /// Compute the tab/stack header `deco_rect` (relative to parent) for `node_id` if its
-    /// immediate parent is a `Tabbed` or `Stacked` container.
-    #[must_use]
-    pub fn deco_rect_for_node(&self, node_id: NodeId) -> Option<Rect> {
-        let parent_id = self.containers.get(&node_id)?.parent?;
-        let parent = self.containers.get(&parent_id)?;
-        let ContainerKind::Branch {
-            layout, children, ..
-        } = &parent.kind
-        else {
-            return None;
-        };
-        if !matches!(layout, LayoutMode::Tabbed | LayoutMode::Stacked) || children.is_empty() {
-            return None;
-        }
-        let idx = children.iter().position(|&id| id == node_id)?;
-        let (total_bar_h, row_h) =
-            tab_bar_metrics(*layout, children.len(), parent.rect, self.tab_bar_height);
-        if total_bar_h <= 0.5 {
-            return None;
-        }
-        match layout {
-            LayoutMode::Tabbed => {
-                let count = children.len();
-                let slot_w = parent.rect.w / (count as f32);
-                let x = (idx as f32) * slot_w;
-                let w = if idx + 1 == count {
-                    (parent.rect.w - x).max(0.0)
-                } else {
-                    slot_w
-                };
-                Some(Rect::new(x, 0.0, w, total_bar_h))
-            }
-            LayoutMode::Stacked => Some(Rect::new(0.0, (idx as f32) * row_h, parent.rect.w, row_h)),
-            LayoutMode::SplitH | LayoutMode::SplitV => None,
-        }
-    }
-
-    /// Project all visible `Tabbed` and `Stacked` container header bars on active user outputs.
-    #[must_use]
-    pub fn visible_tab_bars(&self) -> Vec<TabBarLayout> {
-        if self.tab_bar_height <= 0.0 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for output in self.outputs.values() {
-            let ws_id = output.active_workspace;
-            let Some(ws) = self.workspaces.get(&ws_id) else {
-                continue;
-            };
-            if ws.kind.is_agent() || ws.layout_engine != LayoutEngineKind::ManualTree {
-                continue;
-            }
-            // Fullscreen window covers the entire output, hiding all tab bars on this workspace.
-            let has_fullscreen = self.containers.values().any(|c| {
-                c.workspace == ws_id
-                    && c.as_leaf().is_some_and(|m| m.fullscreen)
-                    && self.is_window_visible(c.as_leaf().expect("leaf").window)
-            });
-            if has_fullscreen {
-                continue;
-            }
-            self.collect_tab_bars_in_subtree(ws_id, ws.root, &mut out);
-        }
-        out
-    }
-
-    fn collect_tab_bars_in_subtree(
-        &self,
-        ws_id: WorkspaceId,
-        node_id: NodeId,
-        out: &mut Vec<TabBarLayout>,
-    ) {
-        let Some(node) = self.containers.get(&node_id) else {
-            return;
-        };
-        let ContainerKind::Branch {
-            layout,
-            children,
-            active_child,
-        } = &node.kind
-        else {
-            return;
-        };
-        if children.is_empty() {
-            return;
-        }
-
-        if matches!(layout, LayoutMode::Tabbed | LayoutMode::Stacked) {
-            let (total_bar_h, row_h) =
-                tab_bar_metrics(*layout, children.len(), node.rect, self.tab_bar_height);
-            let effective_active = active_child.or_else(|| children.first().copied());
-            if total_bar_h > 0.5 && !node.rect.is_empty() {
-                let bar_rect = Rect::new(node.rect.x, node.rect.y, node.rect.w, total_bar_h);
-                let is_focused_container = self
-                    .focused_node
-                    .is_some_and(|f| self.is_node_ancestor_or_self(node_id, f));
-                let count = children.len();
-                let mut tabs = Vec::with_capacity(count);
-                for (idx, &child_id) in children.iter().enumerate() {
-                    let rect = match layout {
-                        LayoutMode::Tabbed => {
-                            let slot_w = node.rect.w / (count as f32);
-                            let x = node.rect.x + (idx as f32) * slot_w;
-                            let w = if idx + 1 == count {
-                                (node.rect.right() - x).max(0.0)
-                            } else {
-                                slot_w
-                            };
-                            Rect::new(x, node.rect.y, w, total_bar_h)
-                        }
-                        LayoutMode::Stacked => Rect::new(
-                            node.rect.x,
-                            node.rect.y + (idx as f32) * row_h,
-                            node.rect.w,
-                            row_h,
-                        ),
-                        LayoutMode::SplitH | LayoutMode::SplitV => Rect::ZERO,
-                    };
-                    let target_window = self
-                        .first_leaf_in_subtree(child_id)
-                        .and_then(|nid| self.containers.get(&nid))
-                        .and_then(Container::as_leaf)
-                        .map(|m| m.window);
-                    let is_leaf = self
-                        .containers
-                        .get(&child_id)
-                        .is_some_and(Container::is_leaf);
-                    let (title, app_id) = self.container_tab_label(child_id);
-                    let is_active = effective_active == Some(child_id);
-                    let is_focused = self
-                        .focused_node
-                        .is_some_and(|f| self.is_node_ancestor_or_self(child_id, f));
-                    tabs.push(TabSlotLayout {
-                        container_id: node_id,
-                        child_id,
-                        target_window,
-                        is_leaf,
-                        rect,
-                        title,
-                        app_id,
-                        index: idx,
-                        is_active,
-                        is_focused,
-                    });
-                }
-                out.push(TabBarLayout {
-                    container_id: node_id,
-                    workspace_id: ws_id,
-                    layout: *layout,
-                    bar_rect,
-                    tabs,
-                    is_focused_container,
-                });
-            }
-            if let Some(active) = effective_active {
-                self.collect_tab_bars_in_subtree(ws_id, active, out);
-            }
-        } else {
-            for &child_id in children {
-                self.collect_tab_bars_in_subtree(ws_id, child_id, out);
-            }
-        }
     }
 
     /// Open a new managed window, applying any matching [`SemanticRule`]s (including offscreen
@@ -1320,78 +1036,21 @@ impl WmState {
             .get(&ws_id)
             .is_some_and(|w| w.kind.is_agent());
 
-        let window_id = self.alloc_window_id();
-        let node_id = self.alloc_node_id();
-        let area = self.workspace_area(ws_id);
-        let default_float = Rect::new(
-            area.x + area.w * 0.15,
-            area.y + area.h * 0.15,
-            (area.w * 0.7).max(200.0),
-            (area.h * 0.7).max(150.0),
-        );
-
-        let (parent_id, insert_idx) = if is_agent || ws_id != active_ws_id {
-            let root_id = self.workspaces[&ws_id].root;
-            let len = self.containers[&root_id].children().len();
-            (root_id, len)
-        } else {
-            self.insertion_target(ws_id)
-        };
-
-        let initial_annotation = semantic_eval.annotation.clone().unwrap_or_default();
-        let has_initial_annotation = !initial_annotation.is_empty();
-        let initial_marks = semantic_eval.marks.clone();
-
-        self.containers.insert(
-            node_id,
-            Container {
-                id: node_id,
-                parent: Some(parent_id),
-                workspace: ws_id,
-                kind: ContainerKind::Leaf(WindowMeta {
-                    window: window_id,
-                    title: title.clone(),
-                    app_id: app_id.clone(),
-                    pid: None,
-                    foreign_toplevel_id: format!("poise-win-{}", window_id.raw()),
-                    floating: false,
-                    fullscreen: false,
-                    sticky: false,
-                    border_none: false,
-                    title_format: None,
-                    floating_rect: default_float,
-                    annotation: initial_annotation,
-                    shell: crate::tree::WindowShell::XdgShell,
-                }),
-                weight: 1.0,
-                rect: Rect::ZERO,
-                marks: initial_marks,
-            },
-        );
-        self.window_to_node.insert(window_id, node_id);
-
-        if let Some(Container {
-            kind:
-                ContainerKind::Branch {
-                    children,
-                    active_child,
-                    ..
-                },
-            ..
-        }) = self.containers.get_mut(&parent_id)
-        {
-            let idx = insert_idx.min(children.len());
-            children.insert(idx, node_id);
-            *active_child = Some(node_id);
+        let mut meta = self.new_window_meta(title, app_id);
+        let window_id = meta.window;
+        meta.annotation = semantic_eval.annotation.clone().unwrap_or_default();
+        let has_initial_annotation = !meta.annotation.is_empty();
+        let node_id = self.insert_new_window(ws_id, meta);
+        if let Some(c) = self.containers.get_mut(&node_id) {
+            c.marks = semantic_eval.marks.clone();
         }
 
         let should_focus =
             !is_agent && ws_id == active_ws_id && semantic_eval.focus_policy == FocusPolicy::Focus;
         if should_focus {
-            self.set_focus_node(Some(node_id), &mut events);
-        } else if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.focus_history.retain(|&id| id != node_id);
-            ws.focus_history.push(node_id);
+            self.focus_new_window(node_id, &mut events);
+        } else {
+            self.set_focus_inactive(node_id);
         }
 
         events.push(WmEvent::WindowOpened {
@@ -1402,7 +1061,7 @@ impl WmState {
             events.push(WmEvent::WindowAnnotated { window: window_id });
         }
         if let Some(want_float) = semantic_eval.floating {
-            self.set_node_floating(node_id, want_float, &mut events);
+            self.set_floating(node_id, want_float, &mut events);
         }
         if semantic_eval.focus_policy == FocusPolicy::Peek
             && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
@@ -1410,7 +1069,7 @@ impl WmState {
             events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
         }
         self.apply_rules_for_window(window_id, &mut events);
-        self.relayout_workspace(ws_id, &mut events);
+        self.finish_changes(&mut events);
         (window_id, events)
     }
 
@@ -1454,36 +1113,6 @@ impl WmState {
     #[must_use]
     pub fn list_semantic_rules(&self) -> Vec<SemanticRule> {
         self.semantic_rules.list_rules()
-    }
-
-    fn insertion_target(&self, ws_id: WorkspaceId) -> (NodeId, usize) {
-        let root_id = self.workspaces[&ws_id].root;
-        let Some(focused) = self.focused_node else {
-            let len = self.containers[&root_id].children().len();
-            return (root_id, len);
-        };
-        let Some(focused_container) = self.containers.get(&focused) else {
-            let len = self.containers[&root_id].children().len();
-            return (root_id, len);
-        };
-        if focused_container.workspace != ws_id {
-            let len = self.containers[&root_id].children().len();
-            return (root_id, len);
-        }
-        if !focused_container.is_leaf() {
-            return (focused, focused_container.children().len());
-        }
-        if let Some(parent_id) = focused_container.parent {
-            let siblings = self.containers[&parent_id].children();
-            let pos = siblings
-                .iter()
-                .position(|&id| id == focused)
-                .map_or(siblings.len(), |i| i + 1);
-            (parent_id, pos)
-        } else {
-            let len = self.containers[&root_id].children().len();
-            (root_id, len)
-        }
     }
 
     pub fn set_window_pid(&mut self, window: WindowId, pid: Option<i32>) {
@@ -1531,14 +1160,31 @@ impl WmState {
     /// returning a structured [`LayoutDiff`] describing every window, focus, and workspace change.
     #[must_use]
     pub fn dry_run_transaction(&self, commands: &[WmCommand]) -> LayoutDiff {
+        self.preview_commands(commands).diff
+    }
+
+    /// Run `commands` on a copy and report what they do, without changing anything.
+    #[must_use]
+    pub fn preview_commands(&self, commands: &[WmCommand]) -> CommandPreview {
         let before = WmSnapshot::capture(self);
         let mut preview = self.clone_without_history();
         let mut events = Vec::new();
-        for cmd in commands {
-            events.extend(preview.apply(cmd.clone()));
+        let mut failures = Vec::new();
+        for (index, cmd) in commands.iter().enumerate() {
+            let (changes, result) = preview.try_apply(cmd.clone());
+            events.extend(changes);
+            if let Err(error) = result {
+                failures.push((index, error.to_string()));
+            }
         }
         let after = WmSnapshot::capture(&preview);
-        before.diff_against(&after, &events)
+        let diff = before.diff_against(&after, &events);
+        let touched_workspaces = before.touched_workspaces(&after, &diff);
+        CommandPreview {
+            diff,
+            failures,
+            touched_workspaces,
+        }
     }
 
     /// Evaluate a constraint-solved [`SolvedLayout`] on `workspace` without mutating live state,
@@ -1576,11 +1222,16 @@ impl WmState {
         commands: Vec<WmCommand>,
     ) -> TransactionOutcome {
         let label = label.into();
-        let applied_commands = commands.len();
+        let command_count = commands.len();
         let before = WmSnapshot::capture(self);
         let mut events = Vec::new();
-        for cmd in commands {
-            events.extend(self.apply(cmd));
+        let mut failures = Vec::new();
+        for (index, cmd) in commands.into_iter().enumerate() {
+            let (changes, result) = self.try_apply(cmd);
+            events.extend(changes);
+            if let Err(error) = result {
+                failures.push((index, error.to_string()));
+            }
         }
         let after = WmSnapshot::capture(self);
         let diff = before.diff_against(&after, &events);
@@ -1588,7 +1239,7 @@ impl WmState {
         let checkpoint_id = if !before.structural_eq(&after) {
             Some(
                 self.history
-                    .push_undo(label.clone(), applied_commands, self.clock_ms, before),
+                    .push_undo(label.clone(), command_count, self.clock_ms, before),
             )
         } else {
             None
@@ -1606,7 +1257,8 @@ impl WmState {
             checkpoint_id,
             diff,
             events,
-            applied_commands,
+            applied_commands: command_count - failures.len(),
+            failures,
         }
     }
 
@@ -1712,6 +1364,7 @@ impl WmState {
             diff,
             events,
             applied_commands: 1,
+            failures: Vec::new(),
         }
     }
 
@@ -1763,14 +1416,14 @@ impl WmState {
         // Track currently live windows so restoring a snapshot never resurrects destroyed Wayland
         // clients or orphans windows opened after the checkpoint was captured.
         let live_windows: BTreeSet<WindowId> = self.window_to_node.keys().copied().collect();
-        let added_since: Vec<(WindowId, WindowMeta, Vec<String>, WorkspaceId)> = self
+        let added_since: Vec<(WindowId, Container)> = self
             .window_to_node
             .iter()
             .filter(|(w, _)| !snapshot.window_to_node.contains_key(w))
             .filter_map(|(&w, &nid)| {
-                let c = self.containers.get(&nid)?;
-                let meta = c.as_leaf()?.clone();
-                Some((w, meta, c.marks.clone(), c.workspace))
+                let mut c = self.containers.get(&nid)?.clone();
+                c.floating = self.is_floating(nid);
+                Some((w, c))
             })
             .collect();
 
@@ -1779,6 +1432,7 @@ impl WmState {
         self.next_workspace_id = self.next_workspace_id.max(snapshot.next_workspace_id);
         self.next_node_id = self.next_node_id.max(snapshot.next_node_id);
         self.next_window_id = self.next_window_id.max(snapshot.next_window_id);
+        self.next_focus_seq = self.next_focus_seq.max(snapshot.next_focus_seq);
 
         self.outputs = snapshot.outputs;
         self.workspaces = snapshot.workspaces;
@@ -1805,53 +1459,33 @@ impl WmState {
         }
 
         // Re-attach windows opened since the checkpoint so they are never lost.
-        for (win_id, meta, marks, preferred_ws) in added_since {
-            let target_ws = if self.workspaces.contains_key(&preferred_ws) {
-                preferred_ws
-            } else if let Some(active) = self.active_workspace_id() {
-                active
-            } else if let Some(&first_ws) = self.workspaces.keys().next() {
-                first_ws
-            } else {
+        for (window, mut container) in added_since {
+            let Some(ws) = Some(container.workspace)
+                .filter(|ws| self.workspaces.contains_key(ws))
+                .or_else(|| self.active_workspace_id())
+                .or_else(|| self.workspaces.keys().next().copied())
+            else {
                 continue;
             };
-            let root_id = self.workspaces[&target_ws].root;
-            let node_id = self.alloc_node_id();
-            let is_floating = meta.floating;
-            let rect = meta.floating_rect;
-            self.containers.insert(
-                node_id,
-                Container {
-                    id: node_id,
-                    parent: if is_floating { None } else { Some(root_id) },
-                    workspace: target_ws,
-                    kind: ContainerKind::Leaf(meta),
-                    weight: 1.0,
-                    rect,
-                    marks,
-                },
-            );
-            self.window_to_node.insert(win_id, node_id);
-            if is_floating {
-                if let Some(ws) = self.workspaces.get_mut(&target_ws) {
-                    ws.floating.push(node_id);
-                }
-            } else if let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        children,
-                        active_child,
-                        ..
-                    },
-                ..
-            }) = self.containers.get_mut(&root_id)
-            {
-                children.push(node_id);
-                *active_child = Some(node_id);
+            let id = self.alloc_node_id();
+            let floats = container.floating;
+            container.id = id;
+            container.parent = None;
+            container.workspace = ws;
+            container.fullscreen = FullscreenMode::None;
+            container.focus_seq = 0;
+            self.containers.insert(id, container);
+            self.window_to_node.insert(window, id);
+            self.reset_size(id);
+            if floats {
+                self.add_floating(ws, id);
+            } else {
+                self.add_tiling(ws, id);
             }
-            let mut relayout_ev = Vec::new();
-            self.relayout_workspace(target_ws, &mut relayout_ev);
         }
+        // Outputs may have changed since the snapshot, and with them every size. The events for
+        // that follow below, from the comparison with `before`.
+        self.finish_changes(&mut Vec::new());
 
         // Emit downstream configure, focus, workspace, and layout events for every change.
         let mut events = Vec::new();
@@ -1927,7 +1561,37 @@ impl WmState {
             });
         if changed {
             self.apply_rules_for_window(window, &mut events);
+            self.finish_changes(&mut events);
         }
+        events
+    }
+
+    /// `window` is a dialog of `parent`. It shows above its parent when that is fullscreen, and
+    /// gets the focus that it could not have before this was known.
+    pub fn set_transient_for(
+        &mut self,
+        window: WindowId,
+        parent: Option<WindowId>,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let covered = self.obstructing_fullscreen(id);
+        if let Some(meta) = self
+            .containers
+            .get_mut(&id)
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.transient_for = parent.filter(|p| *p != window);
+        }
+        if covered.is_some()
+            && self.obstructing_fullscreen(id).is_none()
+            && self.workspace_of(id) == self.active_workspace_id()
+        {
+            self.set_focus(id, &mut events);
+        }
+        self.finish_changes(&mut events);
         events
     }
 
@@ -1950,7 +1614,7 @@ impl WmState {
             Some(c) => c.workspace,
             None => return events,
         };
-        self.set_node_floating(node_id, true, &mut events);
+        self.set_floating(node_id, true, &mut events);
         if let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
             let area = self.workspace_area(ws_id);
             let (w, h) = (w.min(area.w), h.min(area.h));
@@ -1960,8 +1624,9 @@ impl WmState {
                 w,
                 h,
             );
-            events.extend(self.set_floating_rect(window, rect));
+            self.place_floating(node_id, rect, &mut events);
         }
+        self.finish_changes(&mut events);
         events
     }
 
@@ -2001,6 +1666,7 @@ impl WmState {
             events.push(WmEvent::WindowMetadataChanged { window });
             self.apply_semantic_rules_on_update(window, &mut events);
             self.apply_rules_for_window(window, &mut events);
+            self.finish_changes(&mut events);
         }
         events
     }
@@ -2032,7 +1698,7 @@ impl WmState {
         }
 
         if let Some(want_float) = eval.floating {
-            self.set_node_floating(node_id, want_float, events);
+            self.set_floating(node_id, want_float, events);
         }
 
         if !eval.marks.is_empty()
@@ -2093,16 +1759,16 @@ impl WmState {
             .collect();
         for rule in matching {
             if let Some(want_float) = rule.floating {
-                self.set_node_floating(node_id, want_float, events);
+                self.set_floating(node_id, want_float, events);
+            }
+            if let Some(sticky) = rule.sticky {
+                self.set_sticky(node_id, sticky);
             }
             if let Some(meta) = self
                 .containers
                 .get_mut(&node_id)
                 .and_then(Container::as_leaf_mut)
             {
-                if let Some(sticky) = rule.sticky {
-                    meta.sticky = sticky;
-                }
                 if let Some(border_none) = rule.border_none {
                     meta.border_none = border_none;
                 }
@@ -2113,24 +1779,56 @@ impl WmState {
         }
     }
 
-    /// Move or resize a floating window directly (e.g. `Mod4`+drag).
+    /// Move or resize the floating container that `window` is in (e.g. `Mod4`+drag). `rect` is
+    /// that of the whole container.
     pub fn set_floating_rect(&mut self, window: WindowId, rect: Rect) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let Some(&node_id) = self.window_to_node.get(&window) else {
-            return events;
-        };
-        let ws_id = if let Some(node) = self.containers.get_mut(&node_id)
-            && let Some(meta) = node.as_leaf_mut()
-            && meta.floating
+        if let Some(&id) = self.window_to_node.get(&window) {
+            self.place_floating(self.toplevel(id), rect, &mut events);
+            self.finish_changes(&mut events);
+        }
+        events
+    }
+
+    /// The rectangle of the floating container that `window` is in.
+    #[must_use]
+    pub fn floating_rect(&self, window: WindowId) -> Option<Rect> {
+        let top = self.toplevel(*self.window_to_node.get(&window)?);
+        let c = self.containers.get(&top)?;
+        c.floating.then_some(c.floating_rect)
+    }
+
+    /// Fullscreen state of the window itself; a window inside a fullscreen container is not.
+    #[must_use]
+    pub fn is_window_fullscreen(&self, window: WindowId) -> bool {
+        self.window_to_node
+            .get(&window)
+            .is_some_and(|id| self.fullscreen_mode(*id).is_fullscreen())
+    }
+
+    /// Make `window` fullscreen on its workspace or not, as asked by its client or a taskbar.
+    pub fn set_window_fullscreen(&mut self, window: WindowId, on: bool) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        if let Some(&id) = self.window_to_node.get(&window)
+            && self.is_window_fullscreen(window) != on
         {
-            meta.floating_rect = rect;
-            node.rect = rect;
-            Some(node.workspace)
-        } else {
-            None
-        };
-        if let Some(ws) = ws_id {
-            self.relayout_workspace(ws, &mut events);
+            let mode = if on {
+                FullscreenMode::Workspace
+            } else {
+                FullscreenMode::None
+            };
+            self.set_fullscreen(id, mode, &mut events);
+            self.finish_changes(&mut events);
+        }
+        events
+    }
+
+    /// Bring the floating container that `window` is in to the front, as on a click.
+    pub fn raise_window(&mut self, window: WindowId) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        if let Some(&id) = self.window_to_node.get(&window) {
+            self.raise_floating(id);
+            self.finish_changes(&mut events);
         }
         events
     }
@@ -2138,73 +1836,18 @@ impl WmState {
     /// Close and remove a window from the container tree, collapsing empty splits and restoring focus.
     pub fn close_window(&mut self, window: WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let Some(node_id) = self.window_to_node.remove(&window) else {
+        let Some(id) = self.window_to_node.remove(&window) else {
             return events;
         };
         self.configures.remove(window);
-
-        let Some(node) = self.containers.remove(&node_id) else {
-            return events;
-        };
-        let ws_id = node.workspace;
-
-        self.scratchpad.retain(|&id| id != node_id);
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.floating.retain(|&id| id != node_id);
-            ws.focus_history.retain(|&id| id != node_id);
+        let parent = self.parent(id);
+        self.remove_container(id);
+        if let Some(parent) = parent {
+            self.reap_empty(parent);
         }
-
-        if let Some(parent_id) = node.parent {
-            self.detach_from_parent(parent_id, node_id);
-            self.collapse_empty_branches(parent_id);
-        }
-
-        if self.focused_node == Some(node_id) {
-            self.focused_node = None;
-            self.sync_focus_to_active_workspace(&mut events);
-        }
-
         events.push(WmEvent::WindowClosed { window });
-        self.relayout_workspace(ws_id, &mut events);
-        self.reap_empty_workspaces(&mut events);
+        self.finish_changes(&mut events);
         events
-    }
-
-    fn detach_from_parent(&mut self, parent_id: NodeId, child_id: NodeId) {
-        if let Some(Container {
-            kind:
-                ContainerKind::Branch {
-                    children,
-                    active_child,
-                    ..
-                },
-            ..
-        }) = self.containers.get_mut(&parent_id)
-        {
-            if let Some(pos) = children.iter().position(|&id| id == child_id) {
-                children.remove(pos);
-                if *active_child == Some(child_id) {
-                    *active_child = children
-                        .get(pos.saturating_sub(1))
-                        .or_else(|| children.first())
-                        .copied();
-                }
-            }
-        }
-    }
-
-    fn collapse_empty_branches(&mut self, mut branch_id: NodeId) {
-        while let Some(branch) = self.containers.get(&branch_id) {
-            let Some(parent_id) = branch.parent else {
-                break;
-            };
-            if !branch.children().is_empty() {
-                break;
-            }
-            self.containers.remove(&branch_id);
-            self.detach_from_parent(parent_id, branch_id);
-            branch_id = parent_id;
-        }
     }
 
     /// Execute a `WmCommand` atomically.
@@ -2216,14 +1859,57 @@ impl WmState {
     /// valid in both cases: a command can fail after it changed something.
     pub fn try_apply(&mut self, cmd: WmCommand) -> (Vec<WmEvent>, Result<(), CommandError>) {
         let mut events = Vec::new();
-        let result = self.run_command(cmd, &mut events);
-        self.reap_empty_workspaces(&mut events);
+        let result = self.run_command(cmd, None, &mut events);
+        self.finish_changes(&mut events);
         (events, result)
     }
 
+    /// Run a line of sway commands as sway does: each one has a result, and the list ends at the
+    /// first command that is not valid. What comes before that one still runs.
+    pub fn run_commands(&mut self, line: &str) -> (Vec<WmEvent>, Vec<Result<(), CommandError>>) {
+        let (commands, parse_error) = parse_command_list(line);
+        let mut events = Vec::new();
+        let mut results = Vec::with_capacity(commands.len());
+        for command in commands {
+            let (changes, result) = self.try_apply(command);
+            events.extend(changes);
+            let ends_list = result.as_ref().is_err_and(CommandError::ends_list);
+            results.push(result);
+            if ends_list {
+                return (events, results);
+            }
+        }
+        if let Some(error) = parse_error {
+            results.push(Err(CommandError::invalid(error.to_string())));
+        }
+        (events, results)
+    }
+
+    /// Bring everything in line with the changed tree: focus, empty workspaces, and the layout
+    /// of the workspaces that were touched.
+    pub(crate) fn finish_changes(&mut self, events: &mut Vec<WmEvent>) {
+        self.refresh_focus(events);
+        self.reap_empty_workspaces(events);
+        let changes = std::mem::take(&mut self.pending);
+        for (window, from) in changes.moved {
+            if let Some(to) = self.window_workspace(window).filter(|to| *to != from) {
+                events.push(WmEvent::WindowMoved {
+                    window,
+                    from_workspace: from,
+                    to_workspace: to,
+                });
+            }
+        }
+        for ws in changes.dirty {
+            self.relayout_workspace(ws, events);
+        }
+    }
+
+    /// Run `cmd`; tree commands act on `selected`, or on what is focused.
     fn run_command(
         &mut self,
         cmd: WmCommand,
+        selected: Option<NodeId>,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
         match cmd {
@@ -2255,145 +1941,22 @@ impl WmState {
                     events.push(WmEvent::LayerEffectsUpdated { namespace });
                 }
             }
-            WmCommand::WithCriteria { criteria, inner } => {
-                if let Some(target_node) = self.match_criteria(&criteria) {
-                    let prev_focus = self.focused_node;
-                    let is_focus_only = matches!(inner.as_ref(), WmCommand::Nop(None));
-                    if let Some(ws_id) = self.containers.get(&target_node).map(|c| c.workspace) {
-                        let is_agent = self
-                            .workspaces
-                            .get(&ws_id)
-                            .is_some_and(|w| w.kind.is_agent());
-                        if is_focus_only {
-                            if is_agent {
-                                self.focus_node_in_agent_workspace(ws_id, target_node, events);
-                            } else {
-                                self.activate_workspace_by_id(ws_id, events);
-                                self.set_focus_node(Some(target_node), events);
-                            }
-                        } else {
-                            self.focused_node = Some(target_node);
-                            let result = self.run_command(*inner, events);
-                            if is_agent
-                                && prev_focus.is_some_and(|p| self.containers.contains_key(&p))
-                            {
-                                self.focused_node = prev_focus;
-                            }
-                            result?;
-                        }
-                    }
+            WmCommand::WithCriteria {
+                criteria,
+                same_match,
+                inner,
+            } => {
+                if !same_match {
+                    self.criteria_matches = self.match_criteria(&criteria);
                 }
+                return self.run_on_matches(*inner, events);
             }
-            WmCommand::FocusWindow(win) => {
-                if let Some(&node_id) = self.window_to_node.get(&win)
-                    && !self.scratchpad.contains(&node_id)
-                    && let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace)
-                {
-                    if self
-                        .workspaces
-                        .get(&ws_id)
-                        .is_some_and(|w| w.kind.is_agent())
-                    {
-                        self.focus_node_in_agent_workspace(ws_id, node_id, events);
-                    } else {
-                        self.activate_workspace_by_id(ws_id, events);
-                        self.set_focus_node(Some(node_id), events);
-                    }
-                }
-            }
-            WmCommand::FocusDirection(dir) => self.focus_direction(dir, events),
-            WmCommand::FocusParent => {
-                if let Some(cur) = self.focused_node
-                    && let Some(parent_id) = self.containers.get(&cur).and_then(|c| c.parent)
-                {
-                    self.set_focus_node(Some(parent_id), events);
-                }
-            }
-            WmCommand::FocusChild => {
-                if let Some(cur) = self.focused_node
-                    && let Some(child) = self.containers.get(&cur).and_then(|c| match &c.kind {
-                        ContainerKind::Branch {
-                            active_child,
-                            children,
-                            ..
-                        } => active_child.or_else(|| children.first().copied()),
-                        ContainerKind::Leaf(_) => None,
-                    })
-                {
-                    self.set_focus_node(Some(child), events);
-                }
-            }
-            WmCommand::ActivateTab { container, child } => {
-                self.activate_tab(container, child, events);
-            }
-            WmCommand::CycleTab { container, delta } => {
-                self.cycle_tab(container, delta, events);
-            }
-            WmCommand::FocusSibling { delta } => {
-                self.focus_sibling(delta, events);
-            }
-            WmCommand::CloseWindow(window) => {
-                if self.window_to_node.contains_key(&window) {
-                    events.push(WmEvent::WindowCloseRequested { window });
-                }
-            }
-            WmCommand::Split(orient) => self.split_focused(orient, events),
-            WmCommand::SetLayout(mode) => self.set_focused_layout(mode, events),
-            WmCommand::ToggleSplitLayout => self.toggle_split_layout(events),
             WmCommand::SetWorkspaceEngine(engine) => {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
                     }
-                    self.relayout_workspace(ws_id, events);
-                }
-            }
-            WmCommand::MoveDirection(dir) => self.move_focused_direction(dir, events),
-            WmCommand::ToggleFloating => self.toggle_floating(events),
-            WmCommand::SetFloating(want) => {
-                if let Some(node_id) = self.focused_node {
-                    self.set_node_floating(node_id, want, events);
-                }
-            }
-            WmCommand::ToggleFullscreen => self.toggle_fullscreen(events),
-            WmCommand::ToggleSticky => {
-                if let Some(node_id) = self.focused_node
-                    && let Some(meta) = self
-                        .containers
-                        .get_mut(&node_id)
-                        .and_then(Container::as_leaf_mut)
-                {
-                    meta.sticky = !meta.sticky;
-                }
-            }
-            WmCommand::SetSticky(sticky) => {
-                if let Some(node_id) = self.focused_node
-                    && let Some(meta) = self
-                        .containers
-                        .get_mut(&node_id)
-                        .and_then(Container::as_leaf_mut)
-                {
-                    meta.sticky = sticky;
-                }
-            }
-            WmCommand::SetBorderNone(none) => {
-                if let Some(node_id) = self.focused_node
-                    && let Some(meta) = self
-                        .containers
-                        .get_mut(&node_id)
-                        .and_then(Container::as_leaf_mut)
-                {
-                    meta.border_none = none;
-                }
-            }
-            WmCommand::SetTitleFormat(fmt) => {
-                if let Some(node_id) = self.focused_node
-                    && let Some(meta) = self
-                        .containers
-                        .get_mut(&node_id)
-                        .and_then(Container::as_leaf_mut)
-                {
-                    meta.title_format = Some(fmt);
+                    self.mark_dirty(ws_id);
                 }
             }
             WmCommand::FocusWorkspace(name) => {
@@ -2401,12 +1964,6 @@ impl WmState {
             }
             WmCommand::FocusWorkspaceNumber(name) => {
                 self.focus_workspace(&name, true, events)?;
-            }
-            WmCommand::MoveToWorkspace(name) => {
-                self.move_focused_to_workspace(&name, false, events);
-            }
-            WmCommand::MoveToWorkspaceNumber(name) => {
-                self.move_focused_to_workspace(&name, true, events);
             }
             WmCommand::MoveWorkspaceToOutput(target) => {
                 self.move_active_workspace_to_output(&target, events)?;
@@ -2418,52 +1975,19 @@ impl WmState {
             } => {
                 self.rename_workspace(old.as_deref(), old_is_number, &new, events)?;
             }
-            WmCommand::MoveToScratchpad => self.move_focused_to_scratchpad(events),
-            WmCommand::ToggleScratchpad => self.toggle_scratchpad(events),
-            WmCommand::KillFocused => {
-                if let Some(win) = self.focused_window() {
-                    events.push(WmEvent::WindowCloseRequested { window: win });
-                }
-            }
-            WmCommand::MarkFocused(mark) => {
-                if let Some(node_id) = self.focused_node {
-                    for c in self.containers.values_mut() {
-                        c.marks.retain(|m| m != &mark);
-                    }
-                    if let Some(c) = self.containers.get_mut(&node_id) {
-                        c.marks.push(mark);
-                    }
-                }
-            }
-            WmCommand::FocusMark(mark) => {
-                if let Some(target) = self
-                    .containers
-                    .values()
-                    .find(|c| c.marks.iter().any(|m| m == &mark))
-                    .map(|c| (c.id, c.workspace))
-                {
-                    self.activate_workspace_by_id(target.1, events);
-                    self.set_focus_node(Some(target.0), events);
-                }
-            }
-            WmCommand::ResizeFocused { dw, dh } => self.resize_focused(dw, dh, events),
             WmCommand::SetGaps { inner, outer } => {
                 let next_inner = inner.unwrap_or(self.inner_gap);
                 let next_outer = outer.unwrap_or(self.outer_gap);
                 events.extend(self.set_gaps(next_inner, next_outer));
             }
             WmCommand::FocusOutput(out_id) => {
-                if self.outputs.contains_key(&out_id) {
-                    self.focused_output = Some(out_id);
-                    self.sync_focus_to_active_workspace(events);
-                }
+                self.focus_output(out_id, events);
             }
             WmCommand::FocusOutputName(name) => {
                 let out_id = self
                     .resolve_output_target(&name)
                     .ok_or_else(|| CommandError::invalid("There is no output with that name."))?;
-                self.focused_output = Some(out_id);
-                self.sync_focus_to_active_workspace(events);
+                self.focus_output(out_id, events);
             }
             WmCommand::OutputPower { target, action } => {
                 let target_ids: Vec<OutputId> = if target == "*" {
@@ -2528,8 +2052,43 @@ impl WmState {
             WmCommand::OutputConfig { target, directives } => {
                 events.push(WmEvent::OutputConfigRequested { target, directives });
             }
+            tree_command => return self.run_tree_command(tree_command, selected, events),
         }
         Ok(())
+    }
+
+    /// Run `cmd` on everything in `criteria_matches`. The last failure is the result.
+    fn run_on_matches(
+        &mut self,
+        cmd: WmCommand,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let matches = self.criteria_matches.clone();
+        if matches.is_empty() {
+            return Err(CommandError::failed("No matching node."));
+        }
+        let mut result = Ok(());
+        for id in matches {
+            if !self.containers.contains_key(&id) {
+                continue;
+            }
+            if let Err(error) = self.run_command(cmd.clone(), Some(id), events) {
+                let ends_list = error.ends_list();
+                result = Err(error);
+                if ends_list {
+                    break;
+                }
+            }
+            self.finish_changes(events);
+        }
+        result
+    }
+
+    /// Focus what was last focused on the visible workspace of `output`.
+    pub(crate) fn focus_output(&mut self, output: OutputId, events: &mut Vec<WmEvent>) {
+        if let Some(ws) = self.outputs.get(&output).map(|o| o.active_workspace) {
+            self.focus_workspace_by_id(ws, events);
+        }
     }
 
     /// Materialize a [`SolvedLayout`] container tree onto `workspace_name`, moving referenced
@@ -2549,186 +2108,87 @@ impl WmState {
             return events;
         };
 
-        // 1. Ensure every existing window referenced by `solved` lives on `ws_id` as a tiled leaf.
-        let mut solved_windows: Vec<WindowId> = Vec::with_capacity(solved.placements.len());
-        for pane in &solved.placements {
-            let win = pane.window_id;
-            let Some(&node_id) = self.window_to_node.get(&win) else {
-                continue;
-            };
-            solved_windows.push(win);
-
-            // Pull out of scratchpad if needed.
-            if let Some(pos) = self.scratchpad.iter().position(|&id| id == node_id) {
-                self.scratchpad.remove(pos);
-                if let Some(c) = self.containers.get_mut(&node_id) {
-                    c.workspace = ws_id;
-                    c.parent = None;
-                    if let Some(meta) = c.as_leaf_mut() {
-                        meta.floating = false;
-                        meta.fullscreen = false;
-                    }
-                }
-            } else if self.window_workspace(win) != Some(ws_id) {
-                events.extend(self.assign_window_to_workspace(win, workspace_name, false));
-            }
-
-            // Ensure tiled (not floating / not fullscreen).
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.floating.retain(|&id| id != node_id);
-            }
-            if let Some(c) = self.containers.get_mut(&node_id)
-                && let Some(meta) = c.as_leaf_mut()
-            {
-                meta.floating = false;
-                meta.fullscreen = false;
-            }
-        }
-
-        if solved_windows.is_empty() {
+        // Take the windows of the solution out of wherever they are, then build the new tree from
+        // them. What else is tiled here keeps its windows, after the solved ones.
+        let solved_nodes: Vec<NodeId> = solved
+            .placements
+            .iter()
+            .filter_map(|pane| self.window_to_node.get(&pane.window_id).copied())
+            .collect();
+        if solved_nodes.is_empty() {
             return events;
         }
-
-        let root_id = self.workspaces[&ws_id].root;
-
-        // 2. Collect existing tiled leaves and non-root branches under `root_id`.
-        let mut existing_leaves = Vec::new();
-        let mut old_branches = Vec::new();
-        self.collect_subtree_nodes(root_id, true, &mut existing_leaves, &mut old_branches);
-
-        let solved_node_set: BTreeSet<NodeId> = solved_windows
-            .iter()
-            .filter_map(|w| self.window_to_node.get(w).copied())
-            .collect();
-        let leftover_leaves: Vec<NodeId> = existing_leaves
+        let Some(root_id) = self.root_of(ws_id) else {
+            return events;
+        };
+        let was_focused = self.focused_node;
+        for &id in &solved_nodes {
+            let parent = self.parent(id);
+            self.scratchpad.retain(|n| *n != id);
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.fullscreen = FullscreenMode::None;
+            }
+            self.add_child(root_id, id);
+            if let Some(parent) = parent.filter(|p| *p != root_id) {
+                self.reap_empty(parent);
+            }
+        }
+        let leftover: Vec<NodeId> = self
+            .subtree(root_id)
             .into_iter()
-            .filter(|nid| !solved_node_set.contains(nid))
+            .filter(|id| self.is_window(*id) && !solved_nodes.contains(id))
             .collect();
-
-        // 3. Remove old intermediate branch containers belonging to `ws_id`.
-        let old_branch_set: BTreeSet<NodeId> = old_branches.iter().copied().collect();
-        for branch_id in old_branches {
-            self.containers.remove(&branch_id);
+        for &id in &leftover {
+            let parent = self.parent(id);
+            self.add_child(root_id, id);
+            if let Some(parent) = parent.filter(|p| *p != root_id) {
+                self.reap_empty(parent);
+            }
         }
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.focus_history.retain(|id| !old_branch_set.contains(id));
             ws.layout_engine = LayoutEngineKind::ManualTree;
         }
-        if let Some(focused) = self.focused_node
-            && old_branch_set.contains(&focused)
-        {
-            self.focused_node = solved_windows
-                .first()
-                .and_then(|w| self.window_to_node.get(w).copied());
-        }
-
-        // 4. Materialize `root_solved` directly under `root_id`.
         match root_solved {
-            SolvedNode::Leaf {
-                window_id, weight, ..
-            } => {
-                let mut children = Vec::new();
-                if let Some(&leaf_id) = self.window_to_node.get(window_id) {
-                    if let Some(c) = self.containers.get_mut(&leaf_id) {
-                        c.parent = Some(root_id);
-                        c.workspace = ws_id;
-                        c.weight = weight.max(0.01);
-                    }
-                    children.push(leaf_id);
-                }
-                for leaf_id in leftover_leaves {
-                    if let Some(c) = self.containers.get_mut(&leaf_id) {
-                        c.parent = Some(root_id);
-                        c.workspace = ws_id;
-                        c.weight = 1.0;
-                    }
-                    children.push(leaf_id);
-                }
-                let active_child = children.first().copied();
-                if let Some(root) = self.containers.get_mut(&root_id) {
-                    root.kind = ContainerKind::Branch {
-                        layout: LayoutMode::SplitH,
-                        children,
-                        active_child,
-                    };
-                }
+            SolvedNode::Leaf { .. } => {
+                self.set_layout(root_id, LayoutMode::SplitH);
+                self.materialize_solved_node(root_id, root_solved);
             }
             SolvedNode::Branch {
                 layout, children, ..
             } => {
-                let mut root_children = Vec::with_capacity(children.len() + leftover_leaves.len());
+                self.set_layout(root_id, *layout);
                 for child in children {
-                    if let Some(child_id) = self.materialize_solved_node(ws_id, root_id, child) {
-                        root_children.push(child_id);
-                    }
-                }
-                for leaf_id in leftover_leaves {
-                    if let Some(c) = self.containers.get_mut(&leaf_id) {
-                        c.parent = Some(root_id);
-                        c.workspace = ws_id;
-                        c.weight = 1.0;
-                    }
-                    root_children.push(leaf_id);
-                }
-                let active_child = root_children.first().copied();
-                if let Some(root) = self.containers.get_mut(&root_id) {
-                    root.kind = ContainerKind::Branch {
-                        layout: *layout,
-                        children: root_children,
-                        active_child,
-                    };
+                    self.materialize_solved_node(root_id, child);
                 }
             }
         }
-
-        // 5. Recompute workspace geometry, emit Wayland configures, and keep active focus valid.
-        self.relayout_workspace(ws_id, &mut events);
-        if self.active_workspace_id() == Some(ws_id) && self.focused_node.is_none() {
-            self.focused_node = self.first_leaf_in_workspace(ws_id);
+        // Solved weights are relative to each other; the rest gets an average share.
+        for &id in &leftover {
+            self.add_child(root_id, id);
+            self.reset_size(id);
         }
+        // Focus a window of the solution, unless the user was on another one.
+        if self.active_workspace_id() == Some(ws_id)
+            && was_focused.is_none_or(|f| !self.containers.contains_key(&f))
+            && let Some(&first) = solved_nodes.first()
+        {
+            self.set_focus(first, &mut events);
+        }
+        self.finish_changes(&mut events);
         events
     }
 
-    fn collect_subtree_nodes(
-        &self,
-        node_id: NodeId,
-        is_root: bool,
-        leaves: &mut Vec<NodeId>,
-        branches: &mut Vec<NodeId>,
-    ) {
-        let Some(node) = self.containers.get(&node_id) else {
-            return;
-        };
-        match &node.kind {
-            ContainerKind::Leaf(_) => leaves.push(node_id),
-            ContainerKind::Branch { children, .. } => {
-                if !is_root {
-                    branches.push(node_id);
-                }
-                for &child in children {
-                    self.collect_subtree_nodes(child, false, leaves, branches);
-                }
-            }
-        }
-    }
-
-    fn materialize_solved_node(
-        &mut self,
-        ws_id: WorkspaceId,
-        parent_id: NodeId,
-        node: &SolvedNode,
-    ) -> Option<NodeId> {
-        match node {
+    /// Append the tree of `node` to `parent`. Its windows are on the workspace already.
+    fn materialize_solved_node(&mut self, parent: NodeId, node: &SolvedNode) {
+        let (id, weight) = match node {
             SolvedNode::Leaf {
                 window_id, weight, ..
             } => {
-                let leaf_id = *self.window_to_node.get(window_id)?;
-                if let Some(c) = self.containers.get_mut(&leaf_id) {
-                    c.parent = Some(parent_id);
-                    c.workspace = ws_id;
-                    c.weight = weight.max(0.01);
-                }
-                Some(leaf_id)
+                let Some(&id) = self.window_to_node.get(window_id) else {
+                    return;
+                };
+                self.add_child(parent, id);
+                (id, *weight)
             }
             SolvedNode::Branch {
                 layout,
@@ -2736,614 +2196,28 @@ impl WmState {
                 children,
                 ..
             } => {
-                let branch_id = self.alloc_node_id();
-                self.containers.insert(
-                    branch_id,
-                    Container {
-                        id: branch_id,
-                        parent: Some(parent_id),
-                        workspace: ws_id,
-                        kind: ContainerKind::Branch {
-                            layout: *layout,
-                            children: Vec::new(),
-                            active_child: None,
-                        },
-                        weight: weight.max(0.01),
-                        rect: Rect::ZERO,
-                        marks: Vec::new(),
-                    },
-                );
-                let mut child_ids = Vec::with_capacity(children.len());
+                let id = self.add_branch(parent, *layout);
                 for child in children {
-                    if let Some(cid) = self.materialize_solved_node(ws_id, branch_id, child) {
-                        child_ids.push(cid);
-                    }
+                    self.materialize_solved_node(id, child);
                 }
-                if child_ids.is_empty() {
-                    self.containers.remove(&branch_id);
-                    return None;
-                }
-                if child_ids.len() == 1 {
-                    let only = child_ids[0];
-                    self.containers.remove(&branch_id);
-                    if let Some(c) = self.containers.get_mut(&only) {
-                        c.parent = Some(parent_id);
-                        c.weight = weight.max(0.01);
-                    }
-                    return Some(only);
-                }
-                let active_child = child_ids.first().copied();
-                if let Some(b) = self.containers.get_mut(&branch_id) {
-                    b.kind = ContainerKind::Branch {
-                        layout: *layout,
-                        children: child_ids,
-                        active_child,
-                    };
-                }
-                Some(branch_id)
-            }
-        }
-    }
-
-    fn match_criteria(&self, c: &WindowCriteria) -> Option<NodeId> {
-        if let Some(con_id) = c.con_id {
-            // Match either raw NodeId or IPC-serialized node id (raw + 100_000).
-            if self.containers.contains_key(&NodeId(con_id)) {
-                return Some(NodeId(con_id));
-            }
-            if con_id >= 100_000 && self.containers.contains_key(&NodeId(con_id - 100_000)) {
-                return Some(NodeId(con_id - 100_000));
-            }
-        }
-        for container in self.containers.values() {
-            if let Some(meta) = container.as_leaf()
-                && crate::tree::criteria_match(
-                    meta,
-                    c.app_id.as_deref(),
-                    c.class.as_deref(),
-                    c.title.as_deref(),
-                    c.shell,
-                )
-            {
-                return Some(container.id);
-            }
-        }
-        None
-    }
-
-    fn set_focus_node(&mut self, target: Option<NodeId>, events: &mut Vec<WmEvent>) {
-        if self.focused_node == target {
-            return;
-        }
-        self.focused_node = target;
-        if let Some(node_id) = target {
-            let mut child = node_id;
-            while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
-                if let Some(Container {
-                    kind: ContainerKind::Branch { active_child, .. },
-                    ..
-                }) = self.containers.get_mut(&parent_id)
-                {
-                    *active_child = Some(child);
-                }
-                child = parent_id;
-            }
-            if let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace)
-                && let Some(ws) = self.workspaces.get_mut(&ws_id)
-            {
-                ws.focus_history.retain(|&id| id != node_id);
-                ws.focus_history.push(node_id);
-            }
-        }
-        events.push(WmEvent::FocusChanged {
-            window: self.focused_window(),
-        });
-    }
-
-    fn sync_focus_to_active_workspace(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(ws_id) = self.active_workspace_id() else {
-            self.set_focus_node(None, events);
-            return;
-        };
-        let candidate =
-            self.workspaces
-                .get(&ws_id)
-                .and_then(|ws| {
-                    ws.focus_history.iter().rev().copied().find(|id| {
-                        self.containers.contains_key(id) && !self.scratchpad.contains(id)
-                    })
-                })
-                .or_else(|| self.first_leaf_in_workspace(ws_id));
-        self.set_focus_node(candidate, events);
-    }
-
-    fn first_leaf_in_workspace(&self, ws_id: WorkspaceId) -> Option<NodeId> {
-        let ws = self.workspaces.get(&ws_id)?;
-        if let Some(leaf) = self.first_leaf_in_subtree(ws.root) {
-            return Some(leaf);
-        }
-        ws.floating.first().copied()
-    }
-
-    fn first_leaf_in_subtree(&self, node_id: NodeId) -> Option<NodeId> {
-        let node = self.containers.get(&node_id)?;
-        match &node.kind {
-            ContainerKind::Leaf(_) => Some(node_id),
-            ContainerKind::Branch {
-                children,
-                active_child,
-                ..
-            } => {
-                if let Some(active) = active_child
-                    && let Some(leaf) = self.first_leaf_in_subtree(*active)
-                {
-                    return Some(leaf);
-                }
-                for &child in children {
-                    if let Some(leaf) = self.first_leaf_in_subtree(child) {
-                        return Some(leaf);
-                    }
-                }
-                None
-            }
-        }
-    }
-
-    fn split_focused(&mut self, orient: SplitOrientation, events: &mut Vec<WmEvent>) {
-        let layout = match orient {
-            SplitOrientation::Horizontal => LayoutMode::SplitH,
-            SplitOrientation::Vertical => LayoutMode::SplitV,
-        };
-        let Some(focused_id) = self.focused_node else {
-            if let Some(ws_id) = self.active_workspace_id() {
-                let root_id = self.workspaces[&ws_id].root;
-                if let Some(Container {
-                    kind: ContainerKind::Branch { layout: l, .. },
-                    ..
-                }) = self.containers.get_mut(&root_id)
-                {
-                    *l = layout;
-                }
-                self.relayout_workspace(ws_id, events);
-            }
-            return;
-        };
-
-        let Some(focused) = self.containers.get(&focused_id) else {
-            return;
-        };
-        let ws_id = focused.workspace;
-        let Some(parent_id) = focused.parent else {
-            return;
-        };
-
-        let parent_single_child = self
-            .containers
-            .get(&parent_id)
-            .is_some_and(|p| p.children().len() == 1);
-        if parent_single_child {
-            if let Some(Container {
-                kind: ContainerKind::Branch { layout: l, .. },
-                ..
-            }) = self.containers.get_mut(&parent_id)
-            {
-                *l = layout;
-            }
-            self.relayout_workspace(ws_id, events);
-            return;
-        }
-
-        let new_branch_id = self.alloc_node_id();
-        let old_weight = self.containers[&focused_id].weight;
-        let old_rect = self.containers[&focused_id].rect;
-
-        self.containers.insert(
-            new_branch_id,
-            Container {
-                id: new_branch_id,
-                parent: Some(parent_id),
-                workspace: ws_id,
-                kind: ContainerKind::Branch {
-                    layout,
-                    children: vec![focused_id],
-                    active_child: Some(focused_id),
-                },
-                weight: old_weight,
-                rect: old_rect,
-                marks: Vec::new(),
-            },
-        );
-
-        if let Some(f) = self.containers.get_mut(&focused_id) {
-            f.parent = Some(new_branch_id);
-            f.weight = 1.0;
-        }
-
-        if let Some(Container {
-            kind:
-                ContainerKind::Branch {
-                    children,
-                    active_child,
-                    ..
-                },
-            ..
-        }) = self.containers.get_mut(&parent_id)
-        {
-            if let Some(slot) = children.iter_mut().find(|id| **id == focused_id) {
-                *slot = new_branch_id;
-            }
-            if *active_child == Some(focused_id) {
-                *active_child = Some(new_branch_id);
-            }
-        }
-
-        self.relayout_workspace(ws_id, events);
-    }
-
-    fn set_focused_layout(&mut self, mode: LayoutMode, events: &mut Vec<WmEvent>) {
-        let Some(ws_id) = self.active_workspace_id() else {
-            return;
-        };
-        let target_branch = self
-            .focused_node
-            .and_then(|id| self.containers.get(&id))
-            .and_then(|c| if c.is_leaf() { c.parent } else { Some(c.id) })
-            .unwrap_or_else(|| self.workspaces[&ws_id].root);
-
-        if let Some(Container {
-            kind: ContainerKind::Branch { layout, .. },
-            ..
-        }) = self.containers.get_mut(&target_branch)
-        {
-            *layout = mode;
-            self.relayout_workspace(ws_id, events);
-        }
-    }
-
-    fn toggle_split_layout(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(ws_id) = self.active_workspace_id() else {
-            return;
-        };
-        let target_branch = self
-            .focused_node
-            .and_then(|id| self.containers.get(&id))
-            .and_then(|c| if c.is_leaf() { c.parent } else { Some(c.id) })
-            .unwrap_or_else(|| self.workspaces[&ws_id].root);
-
-        let next = self
-            .containers
-            .get(&target_branch)
-            .and_then(Container::layout_mode)
-            .map(|m| match m {
-                LayoutMode::SplitH => LayoutMode::SplitV,
-                _ => LayoutMode::SplitH,
-            });
-        if let Some(mode) = next {
-            self.set_focused_layout(mode, events);
-        }
-    }
-
-    fn focus_direction(&mut self, dir: Direction, events: &mut Vec<WmEvent>) {
-        let Some(start) = self.focused_node else {
-            self.sync_focus_to_active_workspace(events);
-            return;
-        };
-        let Some(start_node) = self.containers.get(&start) else {
-            return;
-        };
-        let ws_id = start_node.workspace;
-
-        let mut child = start;
-        while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
-            let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        layout, children, ..
-                    },
-                ..
-            }) = self.containers.get(&parent_id)
-            else {
-                break;
-            };
-            let step: Option<isize> = match (layout, dir) {
-                (LayoutMode::SplitH | LayoutMode::Tabbed, Direction::Left) => Some(-1),
-                (LayoutMode::SplitH | LayoutMode::Tabbed, Direction::Right) => Some(1),
-                (LayoutMode::SplitV | LayoutMode::Stacked, Direction::Up) => Some(-1),
-                (LayoutMode::SplitV | LayoutMode::Stacked, Direction::Down) => Some(1),
-                _ => None,
-            };
-            if let Some(delta) = step
-                && let Some(pos) = children.iter().position(|&id| id == child)
-            {
-                let next_idx = pos as isize + delta;
-                if next_idx >= 0 && (next_idx as usize) < children.len() {
-                    let sibling = children[next_idx as usize];
-                    if let Some(target_leaf) = self.first_leaf_in_subtree(sibling) {
-                        self.set_focus_node(Some(target_leaf), events);
-                        self.relayout_workspace(ws_id, events);
+                let id = match *self.children(id) {
+                    [] => {
+                        self.reap_empty(id);
                         return;
                     }
-                }
+                    [only] => {
+                        self.dissolve(id, only);
+                        only
+                    }
+                    _ => id,
+                };
+                (id, *weight)
             }
-            child = parent_id;
-        }
-
-        // Cross-output focus when reaching edge of current output.
-        let dir_name = match dir {
-            Direction::Left => "left",
-            Direction::Right => "right",
-            Direction::Up => "up",
-            Direction::Down => "down",
         };
-        if let Some(next_out) = self.resolve_output_target(dir_name) {
-            self.focused_output = Some(next_out);
-            self.sync_focus_to_active_workspace(events);
-            return;
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.width_fraction = weight.max(0.01);
+            c.height_fraction = weight.max(0.01);
         }
-
-        // Sway-style focus wrapping inside a Tabbed/Stacked container when at the outer edge.
-        let mut child = start;
-        while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
-            let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        layout, children, ..
-                    },
-                ..
-            }) = self.containers.get(&parent_id)
-            else {
-                break;
-            };
-            let step: Option<isize> = match (layout, dir) {
-                (LayoutMode::Tabbed, Direction::Left) => Some(-1),
-                (LayoutMode::Tabbed, Direction::Right) => Some(1),
-                (LayoutMode::Stacked, Direction::Up) => Some(-1),
-                (LayoutMode::Stacked, Direction::Down) => Some(1),
-                _ => None,
-            };
-            if let Some(delta) = step
-                && children.len() > 1
-                && let Some(pos) = children.iter().position(|&id| id == child)
-            {
-                let wrapped = (pos as isize + delta).rem_euclid(children.len() as isize) as usize;
-                let sibling = children[wrapped];
-                if let Some(target_leaf) = self.first_leaf_in_subtree(sibling) {
-                    self.set_focus_node(Some(target_leaf), events);
-                    self.relayout_workspace(ws_id, events);
-                    return;
-                }
-            }
-            child = parent_id;
-        }
-    }
-
-    fn activate_tab(&mut self, container_id: NodeId, child_id: NodeId, events: &mut Vec<WmEvent>) {
-        let Some((ws_id, valid)) = self.containers.get(&container_id).map(|c| {
-            let has_child = match &c.kind {
-                ContainerKind::Branch { children, .. } => children.contains(&child_id),
-                ContainerKind::Leaf(_) => false,
-            };
-            (c.workspace, has_child)
-        }) else {
-            return;
-        };
-        if !valid {
-            return;
-        }
-
-        if let Some(Container {
-            kind: ContainerKind::Branch { active_child, .. },
-            ..
-        }) = self.containers.get_mut(&container_id)
-        {
-            *active_child = Some(child_id);
-        }
-
-        let target = self.first_leaf_in_subtree(child_id).unwrap_or(child_id);
-        if self
-            .workspaces
-            .get(&ws_id)
-            .is_some_and(|w| w.kind.is_agent())
-        {
-            self.focus_node_in_agent_workspace(ws_id, target, events);
-        } else {
-            self.activate_workspace_by_id(ws_id, events);
-            self.set_focus_node(Some(target), events);
-        }
-        self.relayout_workspace(ws_id, events);
-    }
-
-    fn cycle_tab(&mut self, container_id: NodeId, delta: i32, events: &mut Vec<WmEvent>) {
-        if delta == 0 {
-            return;
-        }
-        let Some((children, active_child)) =
-            self.containers
-                .get(&container_id)
-                .and_then(|c| match &c.kind {
-                    ContainerKind::Branch {
-                        children,
-                        active_child,
-                        ..
-                    } => Some((children.clone(), *active_child)),
-                    ContainerKind::Leaf(_) => None,
-                })
-        else {
-            return;
-        };
-        if children.len() < 2 {
-            return;
-        }
-        let cur_idx = active_child
-            .and_then(|ac| children.iter().position(|&id| id == ac))
-            .unwrap_or(0);
-        let next_idx =
-            (cur_idx as isize + delta as isize).rem_euclid(children.len() as isize) as usize;
-        self.activate_tab(container_id, children[next_idx], events);
-    }
-
-    fn focus_sibling(&mut self, delta: i32, events: &mut Vec<WmEvent>) {
-        if delta == 0 {
-            return;
-        }
-        let Some(start) = self.focused_node else {
-            return;
-        };
-        let mut cursor = start;
-        while let Some(parent_id) = self.containers.get(&cursor).and_then(|c| c.parent) {
-            let Some(children) = self
-                .containers
-                .get(&parent_id)
-                .map(|c| c.children().to_vec())
-            else {
-                break;
-            };
-            if children.len() > 1
-                && let Some(pos) = children.iter().position(|&id| id == cursor)
-            {
-                let next_idx =
-                    (pos as isize + delta as isize).rem_euclid(children.len() as isize) as usize;
-                self.activate_tab(parent_id, children[next_idx], events);
-                return;
-            }
-            cursor = parent_id;
-        }
-    }
-
-    fn move_focused_direction(&mut self, dir: Direction, events: &mut Vec<WmEvent>) {
-        let Some(node_id) = self.focused_node else {
-            return;
-        };
-        let Some(parent_id) = self.containers.get(&node_id).and_then(|c| c.parent) else {
-            return;
-        };
-        let ws_id = self.containers[&node_id].workspace;
-        let Some(Container {
-            kind: ContainerKind::Branch {
-                layout, children, ..
-            },
-            ..
-        }) = self.containers.get_mut(&parent_id)
-        else {
-            return;
-        };
-
-        let delta: Option<isize> = match (*layout, dir) {
-            (LayoutMode::SplitH | LayoutMode::Tabbed, Direction::Left) => Some(-1),
-            (LayoutMode::SplitH | LayoutMode::Tabbed, Direction::Right) => Some(1),
-            (LayoutMode::SplitV | LayoutMode::Stacked, Direction::Up) => Some(-1),
-            (LayoutMode::SplitV | LayoutMode::Stacked, Direction::Down) => Some(1),
-            _ => None,
-        };
-        if let Some(d) = delta
-            && let Some(pos) = children.iter().position(|&id| id == node_id)
-        {
-            let target = pos as isize + d;
-            if target >= 0 && (target as usize) < children.len() {
-                children.swap(pos, target as usize);
-                self.relayout_workspace(ws_id, events);
-            }
-        }
-    }
-
-    fn toggle_floating(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(node_id) = self.focused_node else {
-            return;
-        };
-        let Some(is_floating) = self
-            .containers
-            .get(&node_id)
-            .and_then(Container::as_leaf)
-            .map(|m| m.floating)
-        else {
-            return;
-        };
-        self.set_node_floating(node_id, !is_floating, events);
-    }
-
-    fn set_node_floating(&mut self, node_id: NodeId, want_float: bool, events: &mut Vec<WmEvent>) {
-        let Some((ws_id, parent_id, is_floating, current_rect)) =
-            self.containers.get(&node_id).and_then(|c| {
-                c.as_leaf()
-                    .map(|m| (c.workspace, c.parent, m.floating, c.rect))
-            })
-        else {
-            return;
-        };
-        if is_floating == want_float {
-            return;
-        }
-
-        if !want_float {
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.floating.retain(|&id| id != node_id);
-            }
-            let root_id = self.workspaces[&ws_id].root;
-            if let Some(node) = self.containers.get_mut(&node_id) {
-                node.parent = Some(root_id);
-                if let Some(meta) = node.as_leaf_mut() {
-                    meta.floating = false;
-                }
-            }
-            if let Some(Container {
-                kind:
-                    ContainerKind::Branch {
-                        children,
-                        active_child,
-                        ..
-                    },
-                ..
-            }) = self.containers.get_mut(&root_id)
-            {
-                children.push(node_id);
-                *active_child = Some(node_id);
-            }
-        } else {
-            if let Some(pid) = parent_id {
-                self.detach_from_parent(pid, node_id);
-                self.collapse_empty_branches(pid);
-            }
-            let ws_area = self.workspace_area(ws_id);
-            let float_rect = if current_rect.is_empty() {
-                Rect::new(
-                    ws_area.x + ws_area.w * 0.15,
-                    ws_area.y + ws_area.h * 0.15,
-                    (ws_area.w * 0.7).max(200.0),
-                    (ws_area.h * 0.7).max(150.0),
-                )
-            } else {
-                current_rect.inset(24.0)
-            };
-            if let Some(node) = self.containers.get_mut(&node_id) {
-                node.parent = None;
-                node.rect = float_rect;
-                if let Some(meta) = node.as_leaf_mut() {
-                    meta.floating = true;
-                    meta.floating_rect = float_rect;
-                }
-            }
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.floating.push(node_id);
-            }
-        }
-        self.relayout_workspace(ws_id, events);
-    }
-
-    fn toggle_fullscreen(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(node_id) = self.focused_node else {
-            return;
-        };
-        let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace) else {
-            return;
-        };
-        if let Some(meta) = self
-            .containers
-            .get_mut(&node_id)
-            .and_then(Container::as_leaf_mut)
-        {
-            meta.fullscreen = !meta.fullscreen;
-        }
-        self.relayout_workspace(ws_id, events);
     }
 
     pub(crate) fn find_or_create_workspace(
@@ -3368,166 +2242,26 @@ impl WmState {
         match_by_number: bool,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
+        if self.global_fullscreen().is_some() {
+            return Err(CommandError::failed(
+                "Can't switch workspaces while fullscreen global",
+            ));
+        }
         let target_ws_id = self.resolve_workspace_target(name, match_by_number)?;
         self.activate_workspace_by_id(target_ws_id, events);
         Ok(())
     }
 
-    fn focus_node_in_agent_workspace(
-        &mut self,
-        ws_id: WorkspaceId,
-        node_id: NodeId,
-        events: &mut Vec<WmEvent>,
-    ) {
-        let mut child = node_id;
-        while let Some(parent_id) = self.containers.get(&child).and_then(|c| c.parent) {
-            if let Some(Container {
-                kind: ContainerKind::Branch { active_child, .. },
-                ..
-            }) = self.containers.get_mut(&parent_id)
-            {
-                *active_child = Some(child);
-            }
-            child = parent_id;
-        }
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.focus_history.retain(|&id| id != node_id);
-            ws.focus_history.push(node_id);
-        }
-        self.relayout_workspace(ws_id, events);
-    }
-
     fn activate_workspace_by_id(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
-        let Some((ws_name, is_agent)) = self
-            .workspaces
-            .get(&ws_id)
-            .map(|w| (w.name.clone(), w.kind.is_agent()))
-        else {
-            return;
-        };
         // Offscreen Agent Workspaces are strictly decoupled from physical outputs and never
         // hijack the user's active output workspace or human keyboard focus.
-        if is_agent {
-            return;
-        }
-        if let Some(previous) = self.active_workspace_id().filter(|p| *p != ws_id) {
-            self.previous_workspace = self.workspaces.get(&previous).map(|w| w.name.clone());
-        }
-        let output_id = self
+        if self
             .workspaces
             .get(&ws_id)
-            .and_then(|w| w.output)
-            .or(self.focused_output)
-            .or_else(|| self.outputs.keys().next().copied());
-
-        if let Some(out_id) = output_id {
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.output = Some(out_id);
-            }
-            if let Some(out) = self.outputs.get_mut(&out_id) {
-                out.active_workspace = ws_id;
-            }
-            self.focused_output = Some(out_id);
+            .is_some_and(|w| !w.kind.is_agent())
+        {
+            self.focus_workspace_by_id(ws_id, events);
         }
-        self.sync_focus_to_active_workspace(events);
-        self.relayout_workspace(ws_id, events);
-        events.push(WmEvent::WorkspaceChanged {
-            workspace: ws_id,
-            name: ws_name,
-        });
-    }
-
-    fn move_focused_to_workspace(
-        &mut self,
-        name: &str,
-        match_by_number: bool,
-        events: &mut Vec<WmEvent>,
-    ) {
-        let Some(window) = self.focused_window() else {
-            return;
-        };
-        events.extend(self.assign_window_to_workspace(window, name, match_by_number));
-    }
-
-    fn move_focused_to_scratchpad(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(node_id) = self.focused_node else {
-            return;
-        };
-        let Some((ws_id, parent_id)) = self
-            .containers
-            .get(&node_id)
-            .and_then(|c| c.is_leaf().then_some((c.workspace, c.parent)))
-        else {
-            return;
-        };
-        if let Some(pid) = parent_id {
-            self.detach_from_parent(pid, node_id);
-            self.collapse_empty_branches(pid);
-        }
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.floating.retain(|&id| id != node_id);
-            ws.focus_history.retain(|&id| id != node_id);
-        }
-        if let Some(node) = self.containers.get_mut(&node_id) {
-            node.parent = None;
-            if let Some(meta) = node.as_leaf_mut() {
-                meta.floating = true;
-            }
-        }
-        self.scratchpad.push(node_id);
-        self.focused_node = None;
-        self.sync_focus_to_active_workspace(events);
-        self.relayout_workspace(ws_id, events);
-    }
-
-    fn toggle_scratchpad(&mut self, events: &mut Vec<WmEvent>) {
-        let Some(ws_id) = self.active_workspace_id() else {
-            return;
-        };
-        let Some(node_id) = self.scratchpad.pop() else {
-            return;
-        };
-        if let Some(node) = self.containers.get_mut(&node_id) {
-            node.workspace = ws_id;
-            node.parent = None;
-            if let Some(meta) = node.as_leaf_mut() {
-                meta.floating = true;
-            }
-        }
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.floating.push(node_id);
-        }
-        self.set_focus_node(Some(node_id), events);
-        self.relayout_workspace(ws_id, events);
-    }
-
-    fn resize_focused(&mut self, dw: f32, dh: f32, events: &mut Vec<WmEvent>) {
-        let Some(node_id) = self.focused_node else {
-            return;
-        };
-        let Some(ws_id) = self.containers.get(&node_id).map(|c| c.workspace) else {
-            return;
-        };
-        let is_floating = self
-            .containers
-            .get(&node_id)
-            .and_then(Container::as_leaf)
-            .is_some_and(|m| m.floating);
-
-        if is_floating {
-            if let Some(meta) = self
-                .containers
-                .get_mut(&node_id)
-                .and_then(Container::as_leaf_mut)
-            {
-                meta.floating_rect.w = (meta.floating_rect.w + dw).max(120.0);
-                meta.floating_rect.h = (meta.floating_rect.h + dh).max(80.0);
-            }
-        } else if let Some(node) = self.containers.get_mut(&node_id) {
-            let delta = (dw + dh) * 0.004;
-            node.weight = (node.weight + delta).clamp(0.15, 8.0);
-        }
-        self.relayout_workspace(ws_id, events);
     }
 
     #[must_use]
@@ -3572,22 +2306,31 @@ impl WmState {
             .filter_map(|c| c.as_leaf().map(|m| (m.window, c.rect)))
             .collect();
 
-        arrange_workspace_with_tab_bar(
-            &ws,
-            area,
-            self.inner_gap,
-            self.tab_bar_height,
-            &mut self.containers,
-        );
-
-        for c in self.containers.values_mut() {
-            if c.workspace == ws_id
-                && let ContainerKind::Leaf(meta) = &c.kind
-                && meta.fullscreen
-            {
-                c.rect = full_output_rect;
+        // Floating containers keep their relative place when the workspace moves or changes size.
+        let old_area = self.containers.get(&ws.root).map_or(area, |c| c.rect);
+        if !old_area.is_empty() && old_area != area {
+            for &id in &ws.floating {
+                self.carry_over(id, old_area, area);
             }
         }
+
+        let spacing = Spacing {
+            inner_gap: self.inner_gap.max(0.0),
+            tab_bar_height: self.tab_bar_height.max(0.0),
+        };
+        arrange_workspace(&ws, area, spacing, &mut self.containers);
+        if let Some(id) = self.fullscreen_on(ws_id) {
+            layout_subtree(id, full_output_rect, spacing, &mut self.containers);
+        }
+        if let Some(id) = self
+            .global_fullscreen()
+            .filter(|id| self.workspace_of(*id) == Some(ws_id))
+        {
+            let all = self.total_output_bounds().unwrap_or(full_output_rect);
+            layout_subtree(id, all, spacing, &mut self.containers);
+        }
+        // `carry_over` is part of this layout, not a reason for another one.
+        self.pending.dirty.remove(&ws_id);
 
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
@@ -3612,163 +2355,6 @@ impl WmState {
         }
         events.push(WmEvent::LayoutChanged { workspace: ws_id });
     }
-
-    /// Audit all structural and geometric invariants of the WM tree.
-    pub fn check_invariants(&self) -> Result<(), String> {
-        let mut reachable = BTreeSet::new();
-
-        for (ws_id, ws) in &self.workspaces {
-            if ws.kind.is_agent() && ws.output.is_some() {
-                return Err(format!(
-                    "agent workspace {ws_id} (`{}`) must not be bound to a physical output",
-                    ws.name
-                ));
-            }
-            let Some(root) = self.containers.get(&ws.root) else {
-                return Err(format!("workspace {ws_id} missing root {}", ws.root));
-            };
-            if root.parent.is_some() {
-                return Err(format!("workspace {ws_id} root has non-None parent"));
-            }
-            if root.is_leaf() {
-                return Err(format!("workspace {ws_id} root is not a Branch"));
-            }
-            self.audit_subtree(ws.root, None, *ws_id, &mut reachable)?;
-
-            for &fid in &ws.floating {
-                if !reachable.insert(fid) {
-                    return Err(format!("duplicate floating node {fid}"));
-                }
-                let f = self
-                    .containers
-                    .get(&fid)
-                    .ok_or_else(|| format!("missing floating node {fid}"))?;
-                if f.parent.is_some() {
-                    return Err(format!("floating node {fid} has parent {:?}", f.parent));
-                }
-                if !f.is_leaf() {
-                    return Err(format!("floating node {fid} is not a leaf"));
-                }
-            }
-
-            for &hid in &ws.focus_history {
-                if !self.containers.contains_key(&hid) {
-                    return Err(format!("stale node {hid} in focus_history of {ws_id}"));
-                }
-            }
-        }
-
-        for &sid in &self.scratchpad {
-            if !reachable.insert(sid) {
-                return Err(format!("scratchpad node {sid} also reachable elsewhere"));
-            }
-            if !self.containers.contains_key(&sid) {
-                return Err(format!("missing scratchpad node {sid}"));
-            }
-        }
-
-        if reachable.len() != self.containers.len() {
-            return Err(format!(
-                "orphan containers detected: {} reachable vs {} total",
-                reachable.len(),
-                self.containers.len()
-            ));
-        }
-
-        let mut leaf_count = 0usize;
-        for c in self.containers.values() {
-            if let Some(meta) = c.as_leaf() {
-                leaf_count += 1;
-                if self.window_to_node.get(&meta.window) != Some(&c.id) {
-                    return Err(format!("window_to_node mismatch for {}", meta.window));
-                }
-            }
-        }
-        if leaf_count != self.window_to_node.len() {
-            return Err("window_to_node count does not match leaf count".to_string());
-        }
-
-        if let Some(ws_id) = self.active_workspace_id() {
-            let has_windows = self.first_leaf_in_workspace(ws_id).is_some();
-            if has_windows {
-                let Some(f_id) = self.focused_node else {
-                    return Err("active workspace has windows but focused_node is None".to_string());
-                };
-                if !self.containers.contains_key(&f_id) {
-                    return Err(format!("focused_node {f_id} does not exist"));
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn audit_subtree(
-        &self,
-        node_id: NodeId,
-        expected_parent: Option<NodeId>,
-        expected_ws: WorkspaceId,
-        reachable: &mut BTreeSet<NodeId>,
-    ) -> Result<(), String> {
-        if !reachable.insert(node_id) {
-            return Err(format!("cycle or duplicate reference to {node_id}"));
-        }
-        let node = self
-            .containers
-            .get(&node_id)
-            .ok_or_else(|| format!("dangling child pointer {node_id}"))?;
-        if node.parent != expected_parent {
-            return Err(format!(
-                "node {node_id} parent mismatch: {:?} != {:?}",
-                node.parent, expected_parent
-            ));
-        }
-        if node.workspace != expected_ws {
-            return Err(format!("node {node_id} workspace mismatch"));
-        }
-
-        if let ContainerKind::Branch {
-            layout, children, ..
-        } = &node.kind
-        {
-            if expected_parent.is_some() && children.is_empty() {
-                return Err(format!("empty non-root branch {node_id}"));
-            }
-            for &child_id in children {
-                self.audit_subtree(child_id, Some(node_id), expected_ws, reachable)?;
-            }
-            let is_manual = self
-                .workspaces
-                .get(&expected_ws)
-                .is_some_and(|w| w.layout_engine == LayoutEngineKind::ManualTree);
-            if is_manual
-                && matches!(layout, LayoutMode::SplitH | LayoutMode::SplitV)
-                && !node.rect.is_empty()
-                && children.len() > 1
-            {
-                let rects: Vec<Rect> = children
-                    .iter()
-                    .filter_map(|id| self.containers.get(id))
-                    .filter(|c| c.as_leaf().is_none_or(|m| !m.fullscreen))
-                    .map(|c| c.rect)
-                    .collect();
-                for i in 0..rects.len() {
-                    for j in (i + 1)..rects.len() {
-                        if let Some(ov) = rects[i].intersection(rects[j])
-                            && ov.w > 0.5
-                            && ov.h > 0.5
-                        {
-                            return Err(format!(
-                                "overlapping tiled siblings in {node_id}: {:?} vs {:?}",
-                                rects[i], rects[j]
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -3776,6 +2362,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::command::{Direction, SplitOrientation};
 
     #[test]
     fn splith_tiles_two_windows_side_by_side() {
@@ -3885,11 +2472,9 @@ mod tests {
         assert_eq!(wm.workspaces.len(), 1);
 
         let (w_float, _) = wm.open_window("Volume", "pwvucontrol");
-        let meta = wm.containers[&wm.window_to_node[&w_float]]
-            .as_leaf()
-            .unwrap();
-        assert!(meta.floating);
-        assert!(meta.sticky);
+        let container = &wm.containers[&wm.window_to_node[&w_float]];
+        assert!(container.floating);
+        assert!(container.sticky);
         assert!(wm.check_invariants().is_ok());
     }
 
@@ -4054,7 +2639,10 @@ mod tests {
             TxOp::FocusDir(d) => WmCommand::FocusDirection(*d),
             TxOp::MoveDir(d) => WmCommand::MoveDirection(*d),
             TxOp::ToggleFloat => WmCommand::ToggleFloating,
-            TxOp::ToggleFullscreen => WmCommand::ToggleFullscreen,
+            TxOp::ToggleFullscreen => WmCommand::SetFullscreen {
+                enable: None,
+                global: false,
+            },
             TxOp::SwitchWs(n) => WmCommand::FocusWorkspace(n.to_string()),
             TxOp::MoveToWs(n) => WmCommand::MoveToWorkspace(n.to_string()),
             TxOp::SetLayout(l) => WmCommand::SetLayout(*l),
@@ -4190,7 +2778,10 @@ mod tests {
                     Op::FocusDir(d) => { wm.apply(WmCommand::FocusDirection(d)); }
                     Op::MoveDir(d) => { wm.apply(WmCommand::MoveDirection(d)); }
                     Op::ToggleFloat => { wm.apply(WmCommand::ToggleFloating); }
-                    Op::ToggleFullscreen => { wm.apply(WmCommand::ToggleFullscreen); }
+                    Op::ToggleFullscreen => { wm.apply(WmCommand::SetFullscreen {
+                        enable: None,
+                        global: false,
+                    }); }
                     Op::SwitchWs(n) => { wm.apply(WmCommand::FocusWorkspace(n.to_string())); }
                     Op::MoveToWs(n) => { wm.apply(WmCommand::MoveToWorkspace(n.to_string())); }
                     Op::SetLayout(l) => { wm.apply(WmCommand::SetLayout(l)); }
@@ -4262,7 +2853,7 @@ mod tests {
         let _ = wm.apply(WmCommand::FocusWindow(a1));
         assert_eq!(wm.active_workspace_id(), Some(user_ws));
         assert_eq!(wm.focused_window(), Some(user_win));
-        let agent_focus_node = *wm.workspaces[&agent_ws].focus_history.last().unwrap();
+        let agent_focus_node = wm.focus_inactive(wm.workspaces[&agent_ws].root);
         assert_eq!(
             wm.containers[&agent_focus_node].as_leaf().unwrap().window,
             a1
@@ -4551,120 +3142,5 @@ mod tests {
             e,
             WmEvent::AgentPeekRequested { workspace } if workspace == "agent:web"
         )));
-    }
-
-    #[test]
-    fn tabbed_mode_reserves_tab_bar_activates_cycles_wraps_and_hides_in_fullscreen() {
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let (w1, _) = wm.open_window("Editor", "nvim");
-        let (w2, _) = wm.open_window("Terminal", "foot");
-        let (w3, _) = wm.open_window("Browser", "firefox");
-
-        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
-        assert!(wm.check_invariants().is_ok());
-
-        // Every tab child sits strictly below the 26px reserved tab bar.
-        let r3 = wm.window_rect(w3).unwrap();
-        assert!(r3.approx_eq(Rect::new(0.0, 26.0, 1280.0, 694.0), 0.5));
-        assert!(wm.is_window_visible(w3));
-        assert!(!wm.is_window_visible(w1));
-        assert!(!wm.is_window_visible(w2));
-
-        let bars = wm.visible_tab_bars();
-        assert_eq!(bars.len(), 1);
-        let bar = &bars[0];
-        assert_eq!(bar.layout, LayoutMode::Tabbed);
-        assert!(
-            bar.bar_rect
-                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 26.0), 0.5)
-        );
-        assert_eq!(bar.tabs.len(), 3);
-        assert_eq!(bar.tabs[0].title, "Editor");
-        assert_eq!(bar.tabs[1].title, "Terminal");
-        assert_eq!(bar.tabs[2].title, "Browser");
-        assert!(!bar.tabs[0].is_active && !bar.tabs[0].is_focused);
-        assert!(bar.tabs[2].is_active && bar.tabs[2].is_focused);
-
-        // deco_rect matches the tab slot geometry.
-        let n1 = wm.window_to_node[&w1];
-        let deco1 = wm.deco_rect_for_node(n1).expect("tab deco_rect");
-        assert!((deco1.h - 26.0).abs() < 0.5);
-        assert!((deco1.x - 0.0).abs() < 0.5);
-
-        // ActivateTab switches active & focused window to w1.
-        wm.apply(WmCommand::ActivateTab {
-            container: bar.container_id,
-            child: bar.tabs[0].child_id,
-        });
-        assert_eq!(wm.focused_window(), Some(w1));
-        assert!(wm.is_window_visible(w1));
-        assert!(!wm.is_window_visible(w3));
-
-        // CycleTab +1 moves to w2; FocusDirection Left/Right wraps cleanly.
-        wm.apply(WmCommand::CycleTab {
-            container: bar.container_id,
-            delta: 1,
-        });
-        assert_eq!(wm.focused_window(), Some(w2));
-        wm.apply(WmCommand::FocusDirection(Direction::Right));
-        assert_eq!(wm.focused_window(), Some(w3));
-        wm.apply(WmCommand::FocusDirection(Direction::Right));
-        assert_eq!(wm.focused_window(), Some(w1));
-
-        // FocusSibling cycles siblings as well.
-        wm.apply(WmCommand::FocusSibling { delta: -1 });
-        assert_eq!(wm.focused_window(), Some(w3));
-
-        // CloseWindow emits WindowCloseRequested for a specific tab window without stealing focus.
-        let close_ev = wm.apply(WmCommand::CloseWindow(w1));
-        assert!(close_ev.contains(&WmEvent::WindowCloseRequested { window: w1 }));
-
-        // Fullscreen hides tab bars; unfullscreen restores them.
-        wm.apply(WmCommand::ToggleFullscreen);
-        assert!(wm.visible_tab_bars().is_empty());
-        assert!(
-            wm.window_rect(w3)
-                .unwrap()
-                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5)
-        );
-        wm.apply(WmCommand::ToggleFullscreen);
-        assert_eq!(wm.visible_tab_bars().len(), 1);
-    }
-
-    #[test]
-    fn stacked_mode_reserves_rows_and_nested_container_tab_label() {
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let (w1, _) = wm.open_window("Alpha", "foot");
-        let (w2, _) = wm.open_window("Beta", "foot");
-        wm.apply(WmCommand::SetLayout(LayoutMode::Stacked));
-
-        let r2 = wm.window_rect(w2).unwrap();
-        // 2 stacked rows * 26px = 52px reserved at top.
-        assert!(r2.approx_eq(Rect::new(0.0, 52.0, 1280.0, 668.0), 0.5));
-        let bars = wm.visible_tab_bars();
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0].tabs.len(), 2);
-        assert!(
-            bars[0].tabs[0]
-                .rect
-                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 26.0), 0.5)
-        );
-        assert!(
-            bars[0].tabs[1]
-                .rect
-                .approx_eq(Rect::new(0.0, 26.0, 1280.0, 26.0), 0.5)
-        );
-
-        // Split inside tab 2 to verify nested container label ("H[Beta, Gamma]").
-        wm.apply(WmCommand::Split(SplitOrientation::Horizontal));
-        let (_w3, _) = wm.open_window("Gamma", "foot");
-        let bars_nested = wm.visible_tab_bars();
-        assert_eq!(bars_nested.len(), 1);
-        assert_eq!(bars_nested[0].tabs[0].title, "Alpha");
-        assert_eq!(bars_nested[0].tabs[1].title, "H[Beta, Gamma]");
-        assert!(!bars_nested[0].tabs[1].is_leaf);
-        assert_eq!(bars_nested[0].tabs[0].target_window, Some(w1));
     }
 }

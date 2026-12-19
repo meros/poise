@@ -243,13 +243,15 @@ impl PoiseState {
                 unmapped.push(window);
                 continue;
             }
-            let Some(meta) = self
+            let Some(container) = self
                 .wm
                 .window_to_node
                 .get(&window)
                 .and_then(|n| self.wm.containers.get(n))
-                .and_then(|c| c.as_leaf())
             else {
+                continue;
+            };
+            let Some(meta) = container.as_leaf() else {
                 continue;
             };
             let output = self
@@ -265,7 +267,7 @@ impl PoiseState {
                 activated: focused == Some(window),
                 maximized: false,
                 minimized: false,
-                fullscreen: meta.fullscreen,
+                fullscreen: container.fullscreen.is_fullscreen(),
             };
             snapshot.push((window, info, output));
         }
@@ -318,17 +320,8 @@ impl WlrForeignToplevelHandler for PoiseState {
 
     fn foreign_set_fullscreen(&mut self, key: u64, fullscreen: bool) {
         let window = Self::compat_window(key);
-        let current = self
-            .wm
-            .window_to_node
-            .get(&window)
-            .and_then(|n| self.wm.containers.get(n))
-            .and_then(|c| c.as_leaf())
-            .map(|m| m.fullscreen);
-        if current.is_some_and(|c| c != fullscreen) {
-            self.apply_compat_command(WmCommand::FocusWindow(window));
-            self.apply_compat_command(WmCommand::ToggleFullscreen);
-        }
+        let events = self.wm.set_window_fullscreen(window, fullscreen);
+        self.process_wm_events(events);
     }
 }
 

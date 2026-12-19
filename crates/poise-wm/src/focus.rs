@@ -1,0 +1,318 @@
+//! Focus: one stack over all containers, as in sway.
+//!
+//! [`Container::focus_seq`] is a container's place in the stack (the largest is the most recent)
+//! and a workspace's root branch stands for the workspace. Everything else derives from it: the
+//! visible tab is the child with the largest number, and switching to a workspace focuses the
+//! container with the largest number on it. There is no second list to keep in step.
+
+use std::cmp::Reverse;
+
+use crate::id::{NodeId, OutputId, WorkspaceId};
+use crate::state::{WmEvent, WmState};
+use crate::tree::{Container, FullscreenMode};
+
+impl WmState {
+    /// The most recently focused of `ids`; among never focused ones, the oldest.
+    fn most_recent(&self, ids: impl IntoIterator<Item = NodeId>) -> Option<NodeId> {
+        ids.into_iter()
+            .filter_map(|id| self.containers.get(&id))
+            .max_by_key(|c| (c.focus_seq, Reverse(c.id)))
+            .map(|c| c.id)
+    }
+
+    /// The child that a tabbed or stacked container shows and that `focus child` goes to.
+    #[must_use]
+    pub fn active_child(&self, branch: NodeId) -> Option<NodeId> {
+        self.most_recent(self.children(branch).iter().copied())
+    }
+
+    /// Children of `branch`, most recently focused first (sway IPC `focus`).
+    #[must_use]
+    pub fn focus_order(&self, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut ids: Vec<&Container> = ids.iter().filter_map(|n| self.containers.get(n)).collect();
+        ids.sort_by_key(|c| (Reverse(c.focus_seq), c.id));
+        ids.into_iter().map(|c| c.id).collect()
+    }
+
+    /// What was last focused at or below `id`: a window is itself, a branch gives a container
+    /// inside it, and the root of a workspace includes its floating containers.
+    pub(crate) fn focus_inactive(&self, id: NodeId) -> NodeId {
+        if self.is_window(id) {
+            return id;
+        }
+        self.most_recent(self.nodes_below(id)).unwrap_or(id)
+    }
+
+    /// The window that was last focused at or below `id`.
+    #[must_use]
+    pub fn focus_inactive_window(&self, id: NodeId) -> Option<NodeId> {
+        if self.is_window(id) {
+            return Some(id);
+        }
+        let windows = self
+            .nodes_below(id)
+            .into_iter()
+            .filter(|n| self.is_window(*n));
+        self.most_recent(windows)
+    }
+
+    fn nodes_below(&self, id: NodeId) -> Vec<NodeId> {
+        match self.workspace_of(id) {
+            Some(ws) if self.is_workspace_root(id) => self.workspace_nodes(ws),
+            _ => self.subtree(id).into_iter().skip(1).collect(),
+        }
+    }
+
+    /// The container on `ws` that was last focused among the tiled or the floating ones.
+    pub(crate) fn focus_inactive_layer(&self, ws: WorkspaceId, floating: bool) -> Option<NodeId> {
+        let w = self.workspaces.get(&ws)?;
+        if floating {
+            self.most_recent(w.floating.iter().flat_map(|f| self.subtree(*f)))
+        } else {
+            self.most_recent(self.subtree(w.root).into_iter().skip(1))
+        }
+    }
+
+    /// What gets focus when `ws` does. `None` when the workspace has no windows.
+    pub(crate) fn workspace_focus(&self, ws: WorkspaceId) -> Option<NodeId> {
+        if self.is_workspace_empty(ws) {
+            return None;
+        }
+        // What a fullscreen container covers cannot have focus.
+        let from = self.fullscreen_on(ws).or_else(|| self.root_of(ws))?;
+        Some(self.focus_inactive(from))
+    }
+
+    /// Put `id` on top of the focus stack and do nothing else.
+    pub(crate) fn raw_focus(&mut self, id: NodeId) {
+        let seq = self.next_focus_seq;
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.focus_seq = seq;
+            let ws = c.workspace;
+            self.next_focus_seq += 1;
+            self.mark_dirty(ws);
+        }
+    }
+
+    /// Put `id` on the stack after its parents and its workspace.
+    fn raw_focus_path(&mut self, id: NodeId) {
+        let above: Vec<NodeId> =
+            std::iter::successors(self.parent_container(id), |n| self.parent_container(*n))
+                .collect();
+        for n in above {
+            self.raw_focus(n);
+        }
+        if let Some(root) = self.workspace_of(id).and_then(|ws| self.root_of(ws))
+            && root != id
+        {
+            self.raw_focus(root);
+        }
+        self.raw_focus(id);
+    }
+
+    /// Remember `id` as what is focused on its workspace, without taking focus from the user.
+    pub(crate) fn set_focus_inactive(&mut self, id: NodeId) {
+        let previous = self.focused_node;
+        self.raw_focus_path(id);
+        if let Some(previous) = previous.filter(|p| self.containers.contains_key(p)) {
+            self.raw_focus_path(previous);
+        }
+    }
+
+    /// Focus `id` (a container, or a workspace by its root) and show its workspace.
+    ///
+    /// Does nothing when a fullscreen container hides it, or when it is not on a workspace.
+    /// Agent workspaces only remember the focus: they never take it from the user.
+    pub(crate) fn set_focus(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        if self.is_scratchpad_hidden(id) || self.obstructing_fullscreen(id).is_some() {
+            return;
+        }
+        let Some(workspace) = self.workspaces.get(&ws) else {
+            return;
+        };
+        if workspace.kind.is_agent() {
+            self.set_focus_inactive(id);
+            return;
+        }
+        let output = workspace
+            .output
+            .filter(|o| self.outputs.contains_key(o))
+            .or(self.focused_output)
+            .or_else(|| self.outputs.keys().next().copied());
+        // An empty workspace is focused as such; nothing in it can be.
+        let target = (!self.is_workspace_empty(ws)).then_some(id);
+        let before = self.active_workspace_id();
+        if self.focused_node == target && before == Some(ws) {
+            return;
+        }
+        self.raw_focus_path(id);
+        let window_before = self.focused_window();
+        let node_before = self.focused_node;
+        self.focused_node = target;
+        if let Some(output) = output {
+            self.show_workspace(output, ws);
+            self.focused_output = Some(output);
+            // Sticky containers that came along do not get the focus.
+            if target.is_none() && !self.is_workspace_empty(ws) {
+                self.focused_node = self.root_of(ws);
+            }
+        }
+        if node_before != target || window_before != self.focused_window() {
+            events.push(WmEvent::FocusChanged {
+                window: self.focused_window(),
+            });
+        }
+        if before != Some(ws) {
+            let name_of = |id: &WorkspaceId| self.workspaces.get(id).map(|w| w.name.clone());
+            let previous = before.as_ref().and_then(name_of);
+            let name = name_of(&ws).unwrap_or_default();
+            if previous.is_some() {
+                self.previous_workspace = previous;
+            }
+            events.push(WmEvent::WorkspaceChanged {
+                workspace: ws,
+                name,
+            });
+        }
+    }
+
+    /// Make `ws` the visible workspace of `output`. Sticky containers come along.
+    fn show_workspace(&mut self, output: OutputId, ws: WorkspaceId) {
+        if let Some(w) = self.workspaces.get_mut(&ws) {
+            w.output = Some(output);
+        }
+        let Some(out) = self.outputs.get_mut(&output) else {
+            return;
+        };
+        let last = std::mem::replace(&mut out.active_workspace, ws);
+        if last == ws {
+            return;
+        }
+        self.mark_dirty(ws);
+        self.move_sticky(last, ws);
+    }
+
+    /// Move the sticky containers of `from` to `to`.
+    pub(crate) fn move_sticky(&mut self, from: WorkspaceId, to: WorkspaceId) {
+        let floating = self
+            .workspaces
+            .get(&from)
+            .map(|w| w.floating.clone())
+            .unwrap_or_default();
+        for id in floating {
+            if self.is_sticky(id) {
+                self.add_floating(to, id);
+            }
+        }
+    }
+
+    /// Focus whatever was last focused on the active workspace.
+    pub(crate) fn sync_focus_to_active_workspace(&mut self, events: &mut Vec<WmEvent>) {
+        match self.active_workspace_id() {
+            Some(ws) => self.focus_workspace_by_id(ws, events),
+            None => {
+                if self.focused_node.take().is_some() {
+                    events.push(WmEvent::FocusChanged { window: None });
+                }
+            }
+        }
+    }
+
+    /// Switch to `ws` and focus what was last focused there.
+    pub(crate) fn focus_workspace_by_id(&mut self, ws: WorkspaceId, events: &mut Vec<WmEvent>) {
+        if let Some(id) = self.workspace_focus(ws).or_else(|| self.root_of(ws)) {
+            self.set_focus(id, events);
+        }
+    }
+
+    /// Give focus away when what has it is gone, hidden, or covered by a fullscreen container.
+    pub(crate) fn refresh_focus(&mut self, events: &mut Vec<WmEvent>) {
+        if let Some(global) = self.global_fullscreen() {
+            let uncovered = self
+                .focused_node
+                .is_some_and(|n| self.obstructing_fullscreen(n).is_none());
+            if !uncovered {
+                self.set_focus(self.focus_inactive(global), events);
+            }
+            return;
+        }
+        let Some(ws) = self.active_workspace_id() else {
+            return;
+        };
+        let valid = self.focused_node.is_some_and(|n| {
+            self.workspace_of(n) == Some(ws)
+                && !self.is_scratchpad_hidden(n)
+                && self.obstructing_fullscreen(n).is_none()
+        }) && !self.is_workspace_empty(ws);
+        if valid {
+            self.reveal_focus();
+        } else if self.focused_node.is_some() || !self.is_workspace_empty(ws) {
+            match self.workspace_focus(ws) {
+                Some(id) => self.set_focus(id, events),
+                None => {
+                    self.focused_node = None;
+                    events.push(WmEvent::FocusChanged { window: None });
+                }
+            }
+        }
+    }
+
+    /// The focused container may have moved: make sure it is in the visible tab of its parents.
+    fn reveal_focus(&mut self) {
+        let Some(focused) = self.focused_node else {
+            return;
+        };
+        let hidden = std::iter::successors(Some(focused), |n| self.parent_container(*n)).any(|n| {
+            self.parent_container(n)
+                .is_some_and(|p| self.active_child(p) != Some(n))
+        });
+        if hidden {
+            self.raw_focus_path(focused);
+        }
+    }
+
+    /// After `removed` is gone: focus the last used window of the nearest of the containers that
+    /// were `above` it, or remember that window there when `removed` was not focused.
+    pub(crate) fn focus_after_removal(&mut self, removed: NodeId, above: &[NodeId]) {
+        let next = above
+            .iter()
+            .filter(|n| self.containers.contains_key(n))
+            .find_map(|n| {
+                self.focus_inactive_window(*n)
+                    .or_else(|| self.is_workspace_root(*n).then_some(*n))
+            });
+        if self.focused_node == Some(removed) {
+            self.focused_node = None;
+            // `refresh_focus` then finds it on top of the stack.
+            if let Some(next) = next {
+                self.raw_focus_path(next);
+            }
+        } else if let Some(next) = next.filter(|n| !self.is_workspace_root(*n)) {
+            self.set_focus_inactive(next);
+        }
+    }
+
+    /// Bring the floating container that `id` is in to the front.
+    pub(crate) fn raise_floating(&mut self, id: NodeId) {
+        let top = self.toplevel(id);
+        if let Some(ws) = self.workspace_of(top)
+            && let Some(w) = self.workspaces.get_mut(&ws)
+            && let Some(at) = w.floating.iter().position(|n| *n == top)
+            && at + 1 < w.floating.len()
+        {
+            w.floating.remove(at);
+            w.floating.push(top);
+            self.mark_dirty(ws);
+        }
+    }
+
+    /// End fullscreen of whatever hides `id`, so that it can be focused.
+    pub(crate) fn uncover(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        if let Some(cover) = self.obstructing_fullscreen(id) {
+            self.set_fullscreen(cover, FullscreenMode::None, events);
+        }
+    }
+}

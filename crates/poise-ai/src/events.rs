@@ -416,6 +416,8 @@ pub fn translate_wm_event(
         }),
         // Sway-IPC-only `window title` signal; `WindowMetadataChanged` carries it for agents.
         WmEvent::WindowTitleChanged { .. } => None,
+        // Also for Sway IPC; `layout.changed` and `window.moved` tell agents.
+        WmEvent::ContainerChanged { .. } => None,
         WmEvent::WindowMetadataChanged { window } => {
             let (app_id, title, ws_name, annotation_status) = window_fields(wm, *window);
             Some(AiEvent {

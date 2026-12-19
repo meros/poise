@@ -23,6 +23,7 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
      - Tiling geometry verification (actual `xdg_toplevel.configure` sizes match `poise-wm` layout).
      - Synthetic pointer/keyboard input injection verifying focus, clicks, drags, and Exposé/cloned-surface hit-testing.
      - `SWAYSOCK` IPC queries (`get_tree`, `get_workspaces`, `get_outputs`) and commands (`split`, `focus`, `move`, `layout`, `floating`).
+     - The same command sequences in Poise and in a real headless sway, comparing `get_tree` after every step (`tests/sway_parity.rs`). Needs a sway binary, so it only runs through `dev/run-sway-parity.sh [random sequences] [seed]`; see [SWAY_PARITY.md](SWAY_PARITY.md).
 
 4. **Tier 4 — Interactive Nested Dev Loop (`dev/run-nested.sh`)**
    - One-command nested Wayland window (`winit`/Wayland backend) with `RUST_LOG=poise=debug`, automatic test client spawning, live config reload, and sub-2-second edit-compile-run turnaround using `mold` + thin crates.

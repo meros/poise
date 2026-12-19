@@ -54,6 +54,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 
 # Heavy compositor/Wayland dependencies — quarantined in poise-render (optional gles),
 # poise-backend, poise-compositor, and poise-harness.

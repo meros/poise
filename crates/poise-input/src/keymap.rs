@@ -1,4 +1,4 @@
-use poise_wm::{Direction, LayoutMode, SplitOrientation, WindowId, WmCommand};
+use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::mode::AgentPeekStyle;
@@ -254,12 +254,15 @@ impl Keymap {
             Keybinding::simple(
                 Modifiers::SUPER,
                 "e",
-                InputAction::Wm(WmCommand::ToggleSplitLayout),
+                InputAction::Wm(WmCommand::LayoutToggle(LayoutToggle::Split)),
             ),
             Keybinding::simple(
                 Modifiers::SUPER,
                 "f",
-                InputAction::Wm(WmCommand::ToggleFullscreen),
+                InputAction::Wm(WmCommand::SetFullscreen {
+                    enable: None,
+                    global: false,
+                }),
             ),
             Keybinding::simple(
                 Modifiers::SUPER_SHIFT,

@@ -14,8 +14,8 @@ use poise_input::{
 };
 use poise_math::Srgba;
 use poise_wm::{
-    LayerEffects, WindowRule, WorkspaceAssignment, parse_output_directive, parse_sway_commands,
-    split_output_directives,
+    FocusWrapping, LayerEffects, LayoutMode, WindowRule, WorkspaceAssignment,
+    parse_output_directive, parse_sway_commands, split_output_directives,
 };
 
 use crate::{AccelProfile, PoiseConfig};
@@ -162,6 +162,19 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
             }
             "focus_follows_mouse" => {
                 cfg.focus_follows_mouse = tokens.get(1).map(String::as_str) != Some("no");
+            }
+            "focus_wrapping" => {
+                if let Some(wrapping) = tokens.get(1).and_then(|v| FocusWrapping::parse(v)) {
+                    cfg.focus_wrapping = wrapping;
+                }
+            }
+            // Layout of the containers that windows open in at the top of a workspace.
+            "workspace_layout" => {
+                cfg.layout.default_layout = match tokens.get(1).map(String::as_str) {
+                    Some("tabbed") => LayoutMode::Tabbed,
+                    Some("stacking" | "stacked") => LayoutMode::Stacked,
+                    _ => LayoutMode::SplitH,
+                };
             }
             "focus_on_window_activation" => {
                 cfg.focus_on_window_activation =

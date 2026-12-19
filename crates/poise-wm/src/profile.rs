@@ -453,7 +453,7 @@ impl ProfileStore {
             .iter()
             .filter_map(|(&win_id, &nid)| {
                 let c = wm.containers.get(&nid)?;
-                if wm.scratchpad.contains(&nid) {
+                if wm.is_scratchpad_hidden(nid) {
                     return None;
                 }
                 if let Some(ws_id) = target_ws_id
@@ -465,9 +465,9 @@ impl ProfileStore {
                 Some(CapturedWindow {
                     win_id,
                     rect: c.rect,
-                    weight: c.weight,
-                    floating: meta.floating,
-                    floating_rect: meta.floating_rect,
+                    weight: wm.relative_size(nid),
+                    floating: wm.is_floating(nid),
+                    floating_rect: if c.floating { c.floating_rect } else { c.rect },
                     app_id: meta.app_id.clone(),
                     title: meta.title.clone(),
                     marks: c.marks.clone(),
@@ -594,7 +594,7 @@ impl ProfileStore {
             .iter()
             .filter_map(|(&win_id, &nid)| {
                 let c = wm.containers.get(&nid)?;
-                if wm.scratchpad.contains(&nid) {
+                if wm.is_scratchpad_hidden(nid) {
                     return None;
                 }
                 let meta = c.as_leaf()?;
@@ -699,7 +699,11 @@ impl ProfileStore {
                 commands.push(WmCommand::FocusWindow(*win));
                 commands.push(WmCommand::SetFloating(slot.floating));
                 for mark in &slot.marks {
-                    commands.push(WmCommand::MarkFocused(mark.clone()));
+                    commands.push(WmCommand::Mark {
+                        mark: mark.clone(),
+                        add: true,
+                        toggle: false,
+                    });
                 }
             }
             if !slot.annotation.is_empty() {
@@ -985,7 +989,11 @@ mod tests {
         let (w_code, _) = wm.open_window("lib.rs - Helix", "helix");
         let (w_term, _) = wm.open_window("cargo test", "foot");
         wm.apply(WmCommand::FocusWindow(w_code));
-        wm.apply(WmCommand::MarkFocused("main-editor".to_string()));
+        wm.apply(WmCommand::Mark {
+            mark: "main-editor".to_string(),
+            add: true,
+            toggle: false,
+        });
         wm.annotate_window(
             w_term,
             AgentAnnotation {

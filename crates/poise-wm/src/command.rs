@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
 use crate::solver::SolvedLayout;
@@ -15,11 +16,55 @@ pub enum Direction {
     Down,
 }
 
+impl Direction {
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// Whether it goes towards the end of a list of siblings.
+    #[must_use]
+    pub const fn is_forward(self) -> bool {
+        matches!(self, Self::Right | Self::Down)
+    }
+
+    #[must_use]
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SplitOrientation {
     Horizontal,
     Vertical,
+}
+
+impl SplitOrientation {
+    #[must_use]
+    pub const fn layout(self) -> LayoutMode {
+        match self {
+            Self::Horizontal => LayoutMode::SplitH,
+            Self::Vertical => LayoutMode::SplitV,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,56 +82,163 @@ pub enum CursorWarp {
     Absolute { x: f32, y: f32 },
 }
 
-/// Optional Sway command target criteria prefix (`[con_id=100002]`, `[app_id="foot"]`, `[title="..."]`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowCriteria {
-    pub con_id: Option<u64>,
-    pub app_id: Option<String>,
-    pub title: Option<String>,
-    /// X11 `WM_CLASS` class (`[class="Steam"]`).
+/// Unit of a size or distance in `resize` and `move position`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unit {
+    /// None given: percent for tiled containers, pixels for floating ones.
+    #[default]
+    Default,
+    Px,
+    /// Percent of the parent or the workspace.
+    Ppt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Amount {
+    pub value: f32,
     #[serde(default)]
-    pub class: Option<String>,
-    /// `[shell="xwayland"]` / `[shell="xdg_shell"]`.
-    #[serde(default)]
-    pub shell: Option<crate::tree::WindowShell>,
+    pub unit: Unit,
+}
+
+impl Amount {
+    #[must_use]
+    pub const fn px(value: f32) -> Self {
+        Self {
+            value,
+            unit: Unit::Px,
+        }
+    }
+}
+
+/// Which edges `resize grow|shrink` moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResizeEdge {
+    /// `width`: both the left and the right edge.
+    Width,
+    /// `height`: both the top and the bottom edge.
+    Height,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// `focus tiling|floating|mode_toggle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusLayer {
+    Tiling,
+    Floating,
+    Toggle,
+}
+
+/// One entry of `layout toggle split tabbed ...`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutChoice {
+    /// The split layout that is not shown now, or the last one used.
+    Split,
+    Mode(LayoutMode),
+}
+
+/// `layout toggle ...`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutToggle {
+    Split,
+    All,
+    Cycle(Vec<LayoutChoice>),
+}
+
+/// `move [absolute] position ...`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PositionTarget {
+    At { x: Amount, y: Amount },
+    Center,
+    Pointer,
+}
+
+/// `swap container with con_id|id|mark <arg>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwapTarget {
+    ConId(u64),
+    /// An X11 window id. Poise does not know these.
+    Id(String),
+    Mark(String),
 }
 
 /// Atomic commands accepted by `WmState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WmCommand {
+    /// `focus` without arguments: focus the container that criteria selected.
+    Focus,
     FocusDirection(Direction),
+    /// `focus next|prev [sibling]` along the layout of the parent. `descend` goes on to the last
+    /// used window inside, without it (`sibling`) the sibling itself is focused.
+    FocusSibling {
+        forward: bool,
+        descend: bool,
+    },
+    FocusLayer(FocusLayer),
     FocusParent,
     FocusChild,
     FocusWindow(WindowId),
-    /// Activate a specific child tab/slot inside a `Tabbed`/`Stacked` branch container and focus it.
+    /// Show `child` of a tabbed or stacked container and focus it (a click on its title).
     ActivateTab {
         container: NodeId,
         child: NodeId,
     },
-    /// Cycle the active child of a `Tabbed`/`Stacked` container by `delta` (wraps around).
+    /// Show the tab `delta` places after the active one, going round at the ends.
     CycleTab {
         container: NodeId,
         delta: i32,
     },
-    /// Focus the next/previous sibling of the focused node in its parent container (wraps around).
-    FocusSibling {
-        delta: i32,
-    },
-    /// Request close on a specific managed window (e.g. middle-click on a leaf tab).
+    /// Ask one window to close, whatever is focused (a middle click on its title).
     CloseWindow(WindowId),
-    /// Focus/target a container matching criteria, then execute the inner command.
+    /// Run the inner command on every container that matches, without moving focus to it.
     WithCriteria {
-        criteria: WindowCriteria,
+        criteria: Box<WindowCriteria>,
+        /// This command follows another one after a `,`: use the containers that were selected
+        /// for that one, even if they no longer match.
+        #[serde(default)]
+        same_match: bool,
         inner: Box<WmCommand>,
     },
     Split(SplitOrientation),
+    /// `split toggle`: split across the direction the parent has now.
+    SplitToggle,
+    /// `split none`: undo a split around a single container.
+    SplitNone,
     SetLayout(LayoutMode),
-    ToggleSplitLayout,
+    /// `layout default`: back to the split layout from before `tabbed` or `stacking`.
+    LayoutDefault,
+    LayoutToggle(LayoutToggle),
     SetWorkspaceEngine(LayoutEngineKind),
     MoveDirection(Direction),
+    /// `move <direction> <px>`: the distance only matters for floating containers.
+    MoveDirectionBy {
+        direction: Direction,
+        px: f32,
+    },
+    MovePosition {
+        target: PositionTarget,
+        /// Relative to all outputs instead of the workspace.
+        #[serde(default)]
+        absolute: bool,
+    },
     ToggleFloating,
     SetFloating(bool),
-    ToggleFullscreen,
+    /// `fullscreen [enable|disable|toggle] [global]`; `enable: None` toggles.
+    SetFullscreen {
+        #[serde(default)]
+        enable: Option<bool>,
+        #[serde(default)]
+        global: bool,
+    },
     ToggleSticky,
     SetSticky(bool),
     SetBorderNone(bool),
@@ -95,6 +247,10 @@ pub enum WmCommand {
     FocusWorkspaceNumber(String),
     MoveToWorkspace(String),
     MoveToWorkspaceNumber(String),
+    /// `move container to output <name|direction>`.
+    MoveToOutput(String),
+    /// `move container to mark <mark>`.
+    MoveToMark(String),
     MoveWorkspaceToOutput(String),
     RenameWorkspace {
         /// `None` is the focused workspace.
@@ -107,11 +263,29 @@ pub enum WmCommand {
     MoveToScratchpad,
     ToggleScratchpad,
     KillFocused,
-    MarkFocused(String),
+    Mark {
+        mark: String,
+        /// Keep the other marks of the container.
+        #[serde(default)]
+        add: bool,
+        /// Remove the mark if the container has it already.
+        #[serde(default)]
+        toggle: bool,
+    },
+    /// `unmark [<mark>]`; `None` removes all marks.
+    Unmark(Option<String>),
     FocusMark(String),
-    ResizeFocused {
-        dw: f32,
-        dh: f32,
+    SwapContainer(SwapTarget),
+    /// `resize grow|shrink <edge> [<amount> [or <amount>]]`; shrinking is a negative amount.
+    Resize {
+        edge: ResizeEdge,
+        amount: Amount,
+        #[serde(default)]
+        or: Option<Amount>,
+    },
+    ResizeSet {
+        width: Option<Amount>,
+        height: Option<Amount>,
     },
     SetGaps {
         inner: Option<f32>,
@@ -198,6 +372,9 @@ pub enum ParseCommandError {
     Unknown(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
+    /// The command is known, but not with these arguments.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Why a command that parsed could not be carried out. The text is what the client sees.
@@ -240,21 +417,55 @@ pub fn parse_workspace_num(name: &str) -> Option<i32> {
     prefix.parse::<i32>().ok()
 }
 
-/// Parse Sway/i3-compatible command strings (semicolon-separated, respecting double/single quotes
-/// so `layer_effects "swaypplet" "liquid_glass_refraction 1.4; liquid_glass_frost 0.3"` stays intact).
+/// Parse a list of commands as sway and i3 write them.
+///
+/// `;` separates commands and ends the scope of `[criteria]`; `,` separates commands that share
+/// the criteria before them. Neither counts inside quotes or brackets, so
+/// `layer_effects "swaypplet" "liquid_glass_refraction 1.4; liquid_glass_frost 0.3"` is one.
 pub fn parse_sway_commands(input: &str) -> Result<Vec<WmCommand>, ParseCommandError> {
+    let (cmds, error) = parse_command_list(input);
+    match error {
+        Some(error) => Err(error),
+        None if cmds.is_empty() => Err(ParseCommandError::Empty),
+        None => Ok(cmds),
+    }
+}
+
+/// Like [`parse_sway_commands`], but also returns the commands before the first error: sway runs
+/// those.
+#[must_use]
+pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandError>) {
     let mut cmds = Vec::new();
-    for segment in split_unquoted(input, ';') {
-        let trimmed = segment.trim();
-        if trimmed.is_empty() {
-            continue;
+    for group in split_unquoted(input, ';') {
+        let (criteria, rest) = match parse_criteria_prefix(group) {
+            Ok(Some((criteria, rest))) => (Some(criteria), rest),
+            Ok(None) => (None, group),
+            Err(error) => return (cmds, Some(error)),
+        };
+        let mut same_match = false;
+        for segment in split_unquoted(rest, ',') {
+            let segment = segment.trim();
+            if segment.is_empty() {
+                continue;
+            }
+            let cmd = match parse_single_command(segment) {
+                Ok(cmd) => cmd,
+                Err(error) => return (cmds, Some(error)),
+            };
+            cmds.push(match &criteria {
+                Some(criteria) => WmCommand::WithCriteria {
+                    criteria: Box::new(criteria.clone()),
+                    same_match: std::mem::replace(&mut same_match, true),
+                    inner: Box::new(cmd),
+                },
+                None => cmd,
+            });
         }
-        cmds.push(parse_single_command(trimmed)?);
+        if criteria.is_some() && !same_match {
+            return (cmds, Some(ParseCommandError::MissingArg("criteria")));
+        }
     }
-    if cmds.is_empty() {
-        return Err(ParseCommandError::Empty);
-    }
-    Ok(cmds)
+    (cmds, None)
 }
 
 fn split_unquoted(input: &str, delim: char) -> Vec<&str> {
@@ -336,59 +547,38 @@ pub(crate) fn split_shell_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
-fn parse_criteria_prefix(cmd: &str) -> Option<(WindowCriteria, &str)> {
-    let trimmed = cmd.trim_start();
-    if !trimmed.starts_with('[') {
-        return None;
-    }
+/// A leading `[criteria]` and what comes after it.
+fn parse_criteria_prefix(cmd: &str) -> Result<Option<(WindowCriteria, &str)>, ParseCommandError> {
+    let Some(inside) = cmd.trim_start().strip_prefix('[') else {
+        return Ok(None);
+    };
     let mut quote: Option<char> = None;
-    let mut close_idx = None;
-    for (i, ch) in trimmed.char_indices() {
+    let mut escaped = false;
+    for (i, ch) in inside.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match ch {
+            '\\' if quote == Some('"') => escaped = true,
             '"' | '\'' => match quote {
                 Some(q) if q == ch => quote = None,
                 None => quote = Some(ch),
                 _ => {}
             },
             ']' if quote.is_none() => {
-                close_idx = Some(i);
-                break;
+                let criteria =
+                    WindowCriteria::parse(&inside[..i]).map_err(ParseCommandError::Invalid)?;
+                return Ok(Some((criteria, &inside[i + 1..])));
             }
             _ => {}
         }
     }
-    let end = close_idx?;
-    let body = &trimmed[1..end];
-    let rest = trimmed[end + 1..].trim();
-    let mut criteria = WindowCriteria::default();
-    for tok in split_shell_tokens(body) {
-        if let Some((k, v)) = tok.split_once('=') {
-            let v = v.trim_matches('"').trim_matches('\'');
-            match k {
-                "con_id" => criteria.con_id = v.parse::<u64>().ok(),
-                "app_id" => criteria.app_id = Some(v.to_string()),
-                "title" => criteria.title = Some(v.to_string()),
-                "class" => criteria.class = Some(v.to_string()),
-                "shell" => criteria.shell = crate::tree::WindowShell::parse(v),
-                _ => {}
-            }
-        }
-    }
-    Some((criteria, rest))
+    Err(ParseCommandError::Invalid(
+        "Unable to parse criteria: no closing bracket".to_string(),
+    ))
 }
 
 fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
-    if let Some((criteria, rest)) = parse_criteria_prefix(cmd) {
-        if rest.is_empty() {
-            return Err(ParseCommandError::MissingArg("criteria command"));
-        }
-        let inner = parse_single_command(rest)?;
-        return Ok(WmCommand::WithCriteria {
-            criteria,
-            inner: Box::new(inner),
-        });
-    }
-
     let tokens = split_shell_tokens(cmd);
     let head = tokens.first().ok_or(ParseCommandError::Empty)?;
     let rest: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
@@ -418,49 +608,36 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             let name = rest.first().ok_or(ParseCommandError::MissingArg("mode"))?;
             Ok(WmCommand::SetBindingMode((*name).to_string()))
         }
-        "split" => match rest.first().copied() {
-            Some("h" | "horizontal" | "splith") => {
-                Ok(WmCommand::Split(SplitOrientation::Horizontal))
-            }
-            Some("v" | "vertical" | "splitv") => Ok(WmCommand::Split(SplitOrientation::Vertical)),
-            Some("t" | "toggle") => Ok(WmCommand::ToggleSplitLayout),
-            _ => Err(ParseCommandError::MissingArg("split")),
+        "split" => match lower(&rest).as_slice() {
+            ["h" | "horizontal"] => Ok(WmCommand::Split(SplitOrientation::Horizontal)),
+            ["v" | "vertical"] => Ok(WmCommand::Split(SplitOrientation::Vertical)),
+            ["t" | "toggle"] => Ok(WmCommand::SplitToggle),
+            ["n" | "none"] => Ok(WmCommand::SplitNone),
+            _ => Err(expected("split horizontal|vertical|toggle|none")),
         },
-        "splith" => Ok(WmCommand::Split(SplitOrientation::Horizontal)),
-        "splitv" => Ok(WmCommand::Split(SplitOrientation::Vertical)),
-        "focus" => match rest.as_slice() {
-            [] => Ok(WmCommand::Nop(None)),
-            ["left"] => Ok(WmCommand::FocusDirection(Direction::Left)),
-            ["right"] => Ok(WmCommand::FocusDirection(Direction::Right)),
-            ["up"] => Ok(WmCommand::FocusDirection(Direction::Up)),
-            ["down"] => Ok(WmCommand::FocusDirection(Direction::Down)),
-            ["parent"] => Ok(WmCommand::FocusParent),
-            ["child"] => Ok(WmCommand::FocusChild),
-            ["next"] | ["next", "sibling"] => Ok(WmCommand::FocusSibling { delta: 1 }),
-            ["prev"] | ["prev", "sibling"] => Ok(WmCommand::FocusSibling { delta: -1 }),
-            ["output", name, ..] => Ok(WmCommand::FocusOutputName((*name).to_string())),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
-        "layout" => match rest.as_slice() {
-            ["splith"] => Ok(WmCommand::SetLayout(LayoutMode::SplitH)),
-            ["splitv"] => Ok(WmCommand::SetLayout(LayoutMode::SplitV)),
-            ["tabbed"] => Ok(WmCommand::SetLayout(LayoutMode::Tabbed)),
-            ["stacking" | "stacked"] => Ok(WmCommand::SetLayout(LayoutMode::Stacked)),
-            ["toggle", "split"] | ["toggle"] => Ok(WmCommand::ToggleSplitLayout),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
-        "floating" => match rest.first().copied() {
-            Some("enable") => Ok(WmCommand::SetFloating(true)),
-            Some("disable") => Ok(WmCommand::SetFloating(false)),
-            Some("toggle") | None => Ok(WmCommand::ToggleFloating),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
-        "sticky" => match rest.first().copied() {
-            Some("enable") => Ok(WmCommand::SetSticky(true)),
-            Some("disable") => Ok(WmCommand::SetSticky(false)),
-            Some("toggle") | None => Ok(WmCommand::ToggleSticky),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
+        "splith" => no_args(
+            &rest,
+            "splith",
+            WmCommand::Split(SplitOrientation::Horizontal),
+        ),
+        "splitv" => no_args(
+            &rest,
+            "splitv",
+            WmCommand::Split(SplitOrientation::Vertical),
+        ),
+        "splitt" => no_args(&rest, "splitt", WmCommand::SplitToggle),
+        "focus" => parse_focus_command(&rest),
+        "layout" => parse_layout_command(&lower(&rest)),
+        "floating" => Ok(
+            match parse_toggle(&rest, "floating enable|disable|toggle")? {
+                Some(on) => WmCommand::SetFloating(on),
+                None => WmCommand::ToggleFloating,
+            },
+        ),
+        "sticky" => Ok(match parse_toggle(&rest, "sticky enable|disable|toggle")? {
+            Some(on) => WmCommand::SetSticky(on),
+            None => WmCommand::ToggleSticky,
+        }),
         "border" => match rest.first().copied() {
             Some("none") => Ok(WmCommand::SetBorderNone(true)),
             Some("pixel" | "normal" | "csd" | "toggle") => Ok(WmCommand::SetBorderNone(false)),
@@ -470,7 +647,20 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             let fmt = rest.join(" ");
             Ok(WmCommand::SetTitleFormat(fmt))
         }
-        "fullscreen" => Ok(WmCommand::ToggleFullscreen),
+        "fullscreen" => {
+            const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
+            let args = lower(&rest);
+            let (args, global) = match args.as_slice() {
+                [args @ .., "global"] => (args, true),
+                args => (args, false),
+            };
+            let enable = if args.is_empty() {
+                None
+            } else {
+                parse_toggle(args, SYNTAX)?
+            };
+            Ok(WmCommand::SetFullscreen { enable, global })
+        }
         "workspace" => {
             let args = match rest.as_slice() {
                 ["--no-auto-back-and-forth", args @ ..] => args,
@@ -505,19 +695,41 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             })
         }
         "move" => parse_move_command(&rest, cmd),
-        "resize" => parse_resize_command(&rest, cmd),
+        "resize" => parse_resize_command(&rest),
         "gaps" => parse_gaps_command(&rest, cmd),
         "output" => parse_output_command(&rest, cmd),
         "scratchpad" => match rest.first().copied() {
-            Some("show") | None => Ok(WmCommand::ToggleScratchpad),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+            Some("show") if rest.len() == 1 => Ok(WmCommand::ToggleScratchpad),
+            _ => Err(expected("scratchpad show")),
         },
         "mark" => {
-            let Some(mark) = rest.first() else {
-                return Err(ParseCommandError::MissingArg("mark"));
-            };
-            Ok(WmCommand::MarkFocused((*mark).to_string()))
+            const SYNTAX: &str = "mark [--add|--replace] [--toggle] <identifier>";
+            let (mut add, mut toggle) = (false, false);
+            let mut args = rest.as_slice();
+            while let [flag, tail @ ..] = args
+                && flag.starts_with("--")
+            {
+                match *flag {
+                    "--add" => add = true,
+                    "--replace" => add = false,
+                    "--toggle" => toggle = true,
+                    _ => return Err(expected(SYNTAX)),
+                }
+                args = tail;
+            }
+            if args.is_empty() {
+                return Err(expected(SYNTAX));
+            }
+            Ok(WmCommand::Mark {
+                mark: args.join(" "),
+                add,
+                toggle,
+            })
         }
+        "unmark" => Ok(WmCommand::Unmark(
+            (!rest.is_empty()).then(|| rest.join(" ")),
+        )),
+        "swap" => parse_swap_command(&rest),
         "layer_effects" => {
             if tokens.len() < 3 {
                 return Err(ParseCommandError::MissingArg("layer_effects"));
@@ -579,57 +791,371 @@ fn strip_outer_quotes(s: &str) -> &str {
     }
 }
 
+fn expected(syntax: &str) -> ParseCommandError {
+    ParseCommandError::Invalid(format!("Expected '{syntax}'"))
+}
+
+fn no_args(
+    rest: &[&str],
+    name: &'static str,
+    cmd: WmCommand,
+) -> Result<WmCommand, ParseCommandError> {
+    if rest.is_empty() {
+        Ok(cmd)
+    } else {
+        Err(ParseCommandError::Invalid(format!(
+            "Invalid {name} command (expected 0 arguments, got {})",
+            rest.len()
+        )))
+    }
+}
+
+/// Keywords in sway do not care about case; arguments that are names do.
+fn lower<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    const KEYWORDS: [&str; 50] = [
+        "left",
+        "right",
+        "up",
+        "down",
+        "parent",
+        "child",
+        "next",
+        "prev",
+        "sibling",
+        "floating",
+        "tiling",
+        "mode_toggle",
+        "output",
+        "splith",
+        "splitv",
+        "tabbed",
+        "stacking",
+        "stacked",
+        "default",
+        "toggle",
+        "split",
+        "all",
+        "h",
+        "v",
+        "t",
+        "n",
+        "horizontal",
+        "vertical",
+        "none",
+        "workspace",
+        "container",
+        "window",
+        "to",
+        "mark",
+        "scratchpad",
+        "position",
+        "absolute",
+        "center",
+        "cursor",
+        "mouse",
+        "pointer",
+        "global",
+        "enable",
+        "disable",
+        "grow",
+        "shrink",
+        "set",
+        "width",
+        "height",
+        "number",
+    ];
+    args.iter()
+        .map(|arg| {
+            KEYWORDS
+                .into_iter()
+                .find(|k| k.eq_ignore_ascii_case(arg))
+                .unwrap_or(arg)
+        })
+        .collect()
+}
+
+/// A sway boolean, or `None` for `toggle`.
+fn parse_toggle(args: &[&str], syntax: &str) -> Result<Option<bool>, ParseCommandError> {
+    let [arg] = args else {
+        return Err(expected(syntax));
+    };
+    match arg.to_ascii_lowercase().as_str() {
+        "toggle" => Ok(None),
+        "enable" | "enabled" | "on" | "yes" | "true" | "1" | "active" => Ok(Some(true)),
+        "disable" | "disabled" | "off" | "no" | "false" | "0" | "inactive" => Ok(Some(false)),
+        _ => Err(expected(syntax)),
+    }
+}
+
+fn parse_focus_command(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let args = lower(rest);
+    if let [dir] = args.as_slice()
+        && let Some(dir) = Direction::parse(dir)
+    {
+        return Ok(WmCommand::FocusDirection(dir));
+    }
+    match args.as_slice() {
+        [] => Ok(WmCommand::Focus),
+        ["output", _, ..] => Ok(WmCommand::FocusOutputName(rest[1..].join(" "))),
+        ["parent"] => Ok(WmCommand::FocusParent),
+        ["child"] => Ok(WmCommand::FocusChild),
+        ["tiling"] => Ok(WmCommand::FocusLayer(FocusLayer::Tiling)),
+        ["floating"] => Ok(WmCommand::FocusLayer(FocusLayer::Floating)),
+        ["mode_toggle"] => Ok(WmCommand::FocusLayer(FocusLayer::Toggle)),
+        [which @ ("next" | "prev")] => Ok(WmCommand::FocusSibling {
+            forward: *which == "next",
+            descend: true,
+        }),
+        [which @ ("next" | "prev"), "sibling"] => Ok(WmCommand::FocusSibling {
+            forward: *which == "next",
+            descend: false,
+        }),
+        _ => Err(ParseCommandError::Invalid(
+            "Expected 'focus <direction|next|prev|parent|child|mode_toggle|floating|tiling>' \
+             or 'focus output <direction|name>'"
+                .to_string(),
+        )),
+    }
+}
+
+fn parse_layout_choice(arg: &str) -> Option<LayoutChoice> {
+    Some(match arg {
+        "split" => LayoutChoice::Split,
+        "splith" => LayoutChoice::Mode(LayoutMode::SplitH),
+        "splitv" => LayoutChoice::Mode(LayoutMode::SplitV),
+        "tabbed" => LayoutChoice::Mode(LayoutMode::Tabbed),
+        "stacking" | "stacked" => LayoutChoice::Mode(LayoutMode::Stacked),
+        _ => return None,
+    })
+}
+
+fn parse_layout_command(args: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let error = || {
+        ParseCommandError::Invalid(
+            "Expected 'layout default|tabbed|stacking|splitv|splith' or 'layout toggle \
+             [split|all]' or 'layout toggle [split|tabbed|stacking|splitv|splith] \
+             [split|tabbed|stacking|splitv|splith]...'"
+                .to_string(),
+        )
+    };
+    match args {
+        ["default"] => Ok(WmCommand::LayoutDefault),
+        ["toggle"] | ["toggle", "split"] => Ok(WmCommand::LayoutToggle(LayoutToggle::Split)),
+        ["toggle", "all"] => Ok(WmCommand::LayoutToggle(LayoutToggle::All)),
+        ["toggle", choices @ ..] if choices.len() > 1 => {
+            // Sway skips the words it does not know here.
+            let choices: Vec<_> = choices
+                .iter()
+                .filter_map(|c| parse_layout_choice(c))
+                .collect();
+            if choices.is_empty() {
+                return Err(error());
+            }
+            Ok(WmCommand::LayoutToggle(LayoutToggle::Cycle(choices)))
+        }
+        [mode] => match parse_layout_choice(mode) {
+            Some(LayoutChoice::Mode(mode)) => Ok(WmCommand::SetLayout(mode)),
+            _ => Err(error()),
+        },
+        _ => Err(error()),
+    }
+}
+
+/// Take `10`, `10px`, `10 px`, `10ppt` or `10 ppt` from the front of `args`.
+fn take_amount(args: &mut &[&str]) -> Option<Amount> {
+    let unit_of = |s: &str| match s.to_ascii_lowercase().as_str() {
+        "px" => Some(Unit::Px),
+        "ppt" => Some(Unit::Ppt),
+        _ => None,
+    };
+    let (&first, rest) = args.split_first()?;
+    let digits = first
+        .char_indices()
+        .find(|(i, c)| !(c.is_ascii_digit() || (*i == 0 && matches!(c, '-' | '+'))))
+        .map_or(first.len(), |(i, _)| i);
+    let value = first[..digits].parse::<i32>().ok()? as f32;
+    *args = rest;
+    if digits < first.len() {
+        let unit = unit_of(&first[digits..])?;
+        return Some(Amount { value, unit });
+    }
+    let unit = rest.first().and_then(|u| unit_of(u));
+    if unit.is_some() {
+        *args = &rest[1..];
+    }
+    Some(Amount {
+        value,
+        unit: unit.unwrap_or_default(),
+    })
+}
+
 fn parse_move_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest {
-        ["left"] => Ok(WmCommand::MoveDirection(Direction::Left)),
-        ["right"] => Ok(WmCommand::MoveDirection(Direction::Right)),
-        ["up"] => Ok(WmCommand::MoveDirection(Direction::Up)),
-        ["down"] => Ok(WmCommand::MoveDirection(Direction::Down)),
+    let args = lower(rest);
+    if let Some(direction) = args.first().and_then(|a| Direction::parse(a)) {
+        let mut tail = &args[1..];
+        if tail.is_empty() {
+            return Ok(WmCommand::MoveDirection(direction));
+        }
+        return match take_amount(&mut tail) {
+            Some(Amount {
+                value,
+                unit: Unit::Px | Unit::Default,
+            }) if tail.is_empty() => Ok(WmCommand::MoveDirectionBy {
+                direction,
+                px: value,
+            }),
+            _ => Err(ParseCommandError::Invalid(
+                "Invalid distance specified".to_string(),
+            )),
+        };
+    }
+    // `move workspace [to] [output] <output>`.
+    if let ["workspace", "to" | "output", ..] = args.as_slice() {
+        let skip = if args.get(2) == Some(&"output") { 3 } else { 2 };
+        return match rest.get(skip..) {
+            Some(name @ [_, ..]) => Ok(WmCommand::MoveWorkspaceToOutput(name.join(" "))),
+            _ => Err(expected("move workspace to [output] <output>")),
+        };
+    }
+
+    let mut skip = usize::from(args.first() == Some(&"--no-auto-back-and-forth"));
+    let only_workspace = skip == 1;
+    skip += usize::from(matches!(args.get(skip), Some(&("window" | "container"))));
+    skip += usize::from(args.get(skip) == Some(&"to"));
+    let (args, rest) = (&args[skip..], &rest[skip..]);
+    let name = |from: usize| rest[from..].join(" ");
+    if only_workspace && args.first() != Some(&"workspace") {
+        return Err(ParseCommandError::Unknown(full.to_string()));
+    }
+    match args {
+        ["workspace", "number", _, ..] => Ok(WmCommand::MoveToWorkspaceNumber(name(2))),
+        ["workspace", "number"] => Err(expected("move container to workspace number <number>")),
+        ["workspace", _, ..] => Ok(WmCommand::MoveToWorkspace(name(1))),
+        ["output", _, ..] => Ok(WmCommand::MoveToOutput(name(1))),
+        ["mark", _, ..] => Ok(WmCommand::MoveToMark(name(1))),
         ["scratchpad"] => Ok(WmCommand::MoveToScratchpad),
-        ["workspace", "to", "output", target, ..] | ["workspace", "output", target, ..] => {
-            Ok(WmCommand::MoveWorkspaceToOutput((*target).to_string()))
-        }
-        ["container", "to", "workspace", "number", name, ..]
-        | ["to", "workspace", "number", name, ..]
-        | ["workspace", "number", name, ..] => {
-            Ok(WmCommand::MoveToWorkspaceNumber((*name).to_string()))
-        }
-        ["container", "to", "workspace", name, ..]
-        | ["to", "workspace", name, ..]
-        | ["workspace", name, ..] => Ok(WmCommand::MoveToWorkspace((*name).to_string())),
+        ["absolute", "position", tail @ ..] => parse_move_position(tail, true),
+        ["position", tail @ ..] => parse_move_position(tail, false),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
 }
 
-fn parse_resize_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    if rest.len() < 2 {
-        return Err(ParseCommandError::Unknown(full.to_string()));
-    }
-    let sign = match rest[0] {
-        "grow" => 1.0_f32,
-        "shrink" => -1.0_f32,
-        _ => return Err(ParseCommandError::Unknown(full.to_string())),
+fn parse_move_position(mut args: &[&str], absolute: bool) -> Result<WmCommand, ParseCommandError> {
+    const SYNTAX: &str = "move [absolute] position <x> [px|ppt] <y> [px|ppt]' or \
+                          'move [absolute] position center' or \
+                          'move position cursor|mouse|pointer";
+    let target = match args {
+        ["center"] => PositionTarget::Center,
+        ["cursor" | "mouse" | "pointer"] if !absolute => PositionTarget::Pointer,
+        _ => {
+            let x = take_amount(&mut args).ok_or_else(|| expected(SYNTAX))?;
+            let y = take_amount(&mut args).ok_or_else(|| expected(SYNTAX))?;
+            if !args.is_empty() {
+                return Err(expected(SYNTAX));
+            }
+            PositionTarget::At { x, y }
+        }
     };
-    let amount = rest
-        .get(2)
-        .and_then(|raw| {
-            raw.trim_end_matches("px")
-                .trim_end_matches("ppt")
-                .parse::<f32>()
-                .ok()
-        })
-        .unwrap_or(20.0);
-    match rest[1] {
-        "width" => Ok(WmCommand::ResizeFocused {
-            dw: sign * amount,
-            dh: 0.0,
-        }),
-        "height" => Ok(WmCommand::ResizeFocused {
-            dw: 0.0,
-            dh: sign * amount,
-        }),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    Ok(WmCommand::MovePosition { target, absolute })
+}
+
+fn parse_swap_command(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    const SYNTAX: &str = "swap container with id|con_id|mark <arg>";
+    let [container, with, kind, value @ ..] = rest else {
+        return Err(expected(SYNTAX));
+    };
+    if !container.eq_ignore_ascii_case("container")
+        || !with.eq_ignore_ascii_case("with")
+        || value.is_empty()
+    {
+        return Err(expected(SYNTAX));
     }
+    let value = value.join(" ");
+    Ok(WmCommand::SwapContainer(
+        match kind.to_ascii_lowercase().as_str() {
+            "con_id" => SwapTarget::ConId(value.parse().map_err(|_| expected(SYNTAX))?),
+            "id" => SwapTarget::Id(value),
+            "mark" => SwapTarget::Mark(value),
+            _ => return Err(expected(SYNTAX)),
+        },
+    ))
+}
+
+fn parse_resize_command(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    const SYNTAX: &str = "resize grow|shrink <width|height|up|down|left|right> \
+                          [<amount> px|ppt [or <amount> px|ppt]]' or \
+                          'resize set [width] <width> [px|ppt] [height] <height> [px|ppt]";
+    let args = lower(rest);
+    let (sign, mut tail) = match args.as_slice() {
+        ["set", tail @ ..] => return parse_resize_set(tail).ok_or_else(|| expected(SYNTAX)),
+        ["grow", tail @ ..] => (1.0, tail),
+        ["shrink", tail @ ..] => (-1.0, tail),
+        _ => return Err(expected(SYNTAX)),
+    };
+    let edge = match tail.first() {
+        Some(&("width" | "horizontal")) => ResizeEdge::Width,
+        Some(&("height" | "vertical")) => ResizeEdge::Height,
+        Some(&"up") => ResizeEdge::Up,
+        Some(&"down") => ResizeEdge::Down,
+        Some(&"left") => ResizeEdge::Left,
+        Some(&"right") => ResizeEdge::Right,
+        _ => return Err(expected(SYNTAX)),
+    };
+    tail = &tail[1..];
+    let signed = |tail: &mut &[&str]| {
+        take_amount(tail)
+            .map(|a| Amount {
+                value: a.value * sign,
+                ..a
+            })
+            .ok_or_else(|| expected(SYNTAX))
+    };
+    let amount = if tail.is_empty() {
+        Amount {
+            value: 10.0 * sign,
+            unit: Unit::Default,
+        }
+    } else {
+        signed(&mut tail)?
+    };
+    let or = match tail {
+        [] => None,
+        ["or", ..] => {
+            tail = &tail[1..];
+            Some(signed(&mut tail)?)
+        }
+        _ => return Err(expected(SYNTAX)),
+    };
+    if !tail.is_empty() {
+        return Err(expected(SYNTAX));
+    }
+    Ok(WmCommand::Resize { edge, amount, or })
+}
+
+fn parse_resize_set(mut args: &[&str]) -> Option<WmCommand> {
+    if args.is_empty() {
+        return None;
+    }
+    let mut width = None;
+    if args[0] != "height" {
+        if args[0] == "width" {
+            args = &args[1..];
+        }
+        width = Some(take_amount(&mut args)?);
+    }
+    let mut height = None;
+    if !args.is_empty() {
+        if args[0] == "height" {
+            args = &args[1..];
+        }
+        height = Some(take_amount(&mut args)?);
+    }
+    // Nothing is asked of a dimension that is not positive.
+    let positive = |a: &Amount| a.value > 0.0;
+    args.is_empty().then(|| WmCommand::ResizeSet {
+        width: width.filter(positive),
+        height: height.filter(positive),
+    })
 }
 
 fn parse_gaps_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {

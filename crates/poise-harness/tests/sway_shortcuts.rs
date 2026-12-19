@@ -263,7 +263,7 @@ fn super_ctrl_arrows_move_the_workspace_between_outputs() {
     assert_eq!(s.workspaces(), ["*1:t1a@HEADLESS-1", "17:w3@DP-1"]);
 
     // The other output is to the right, also where its center is lower than ours.
-    for key in [UP, DOWN, LEFT] {
+    for key in [UP, DOWN] {
         s.press(&[SUPER, CTRL, key]);
         assert_eq!(s.workspaces(), ["*1:t1a@HEADLESS-1", "17:w3@DP-1"]);
     }
@@ -272,6 +272,9 @@ fn super_ctrl_arrows_move_the_workspace_between_outputs() {
     assert_eq!(s.workspace_of("traveller"), "1:t1a");
     s.press(&[SUPER, CTRL, LEFT]);
     assert_eq!(s.workspaces(), ["*1:t1a@HEADLESS-1", "17:w3@DP-1"]);
+    // Nothing is further left, so it goes on from the other end, as in sway.
+    s.press(&[SUPER, CTRL, LEFT]);
+    assert_eq!(s.workspaces(), ["*1:t1a@DP-1", "33:wp@HEADLESS-1"]);
 }
 
 #[test]

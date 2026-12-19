@@ -863,6 +863,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             applied_commands: outcome.applied_commands,
             checkpoint_id: outcome.checkpoint_id,
             diff: outcome.diff,
+            failures: outcome.failures.into_iter().map(Into::into).collect(),
         })
     }
 

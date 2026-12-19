@@ -2,7 +2,7 @@
 //!
 //! Every fallible operation returns `Err` with the message sway gives, and changes nothing then.
 
-use poise_math::Rect;
+use poise_math::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{CommandError, Direction, parse_workspace_num};
@@ -192,7 +192,8 @@ impl WmState {
     }
 
     /// Workspaces on `output` in the order sway lists them: by number, then unnumbered ones.
-    fn workspaces_on_output(&self, output: OutputId) -> Vec<WorkspaceId> {
+    #[must_use]
+    pub fn workspaces_on_output(&self, output: OutputId) -> Vec<WorkspaceId> {
         let mut list: Vec<_> = self
             .workspaces
             .values()
@@ -203,19 +204,23 @@ impl WmState {
         list.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// One step from the active workspace; past the end it wraps, or goes on to the next output.
+    /// One step from the active workspace, going round at the ends. Across outputs, numbered
+    /// workspaces come first, by number, and then the others, as in sway.
     fn neighbour_workspace(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
-        let output = self.focused_output?;
-        let mut outputs = vec![output];
-        if across_outputs {
-            let all: Vec<OutputId> = self.outputs.keys().copied().collect();
-            let at = all.iter().position(|o| *o == output)?;
-            outputs = all[at..].iter().chain(&all[..at]).copied().collect();
-        }
-        let list: Vec<WorkspaceId> = outputs
-            .into_iter()
-            .flat_map(|o| self.workspaces_on_output(o))
-            .collect();
+        let list = if across_outputs {
+            let mut all: Vec<WorkspaceId> = self
+                .outputs
+                .keys()
+                .flat_map(|o| self.workspaces_on_output(*o))
+                .collect();
+            all.sort_by_key(|id| {
+                let num = self.workspaces.get(id).and_then(|ws| ws.num);
+                (num.is_none(), num)
+            });
+            all
+        } else {
+            self.workspaces_on_output(self.focused_output?)
+        };
         let active = self.active_workspace_id()?;
         let at = list.iter().position(|w| *w == active)?;
         let len = isize::try_from(list.len()).ok()?;
@@ -286,49 +291,73 @@ impl WmState {
         if let Some(out) = self.outputs.get_mut(&dst) {
             out.active_workspace = ws_id;
         }
-        // Frees the name of an empty workspace this one now covers before the source output
-        // picks a replacement, as in sway.
-        self.reap_empty_workspaces(events);
+        // As in sway, the source output picks a replacement before an empty workspace that this
+        // one now covers goes away, so it does not get that name.
         if let Some(src) = src {
             self.ensure_output_has_active_workspace(src, events);
         }
+        self.reap_empty_workspaces(events);
         self.focused_output = Some(dst);
         self.relayout_workspace(ws_id, events);
         events.push(WmEvent::WorkspaceMoved {
             workspace: ws_id,
             name,
         });
+        self.focus_workspace_by_id(ws_id, events);
         Ok(())
     }
 
-    /// An output by name or identifier, or relative to the focused one.
+    /// An output by name or identifier, or relative to the focused one. Past the last output in a
+    /// direction it goes on from the other end, as in sway.
     pub(crate) fn resolve_output_target(&self, target: &str) -> Option<OutputId> {
-        if let Some(exact) = self.find_output_by_name(target) {
-            return Some(exact);
+        match self.focused_output {
+            Some(current) => self.output_by_name_or_direction(target, current, None),
+            None => self.find_output_by_name(target),
         }
-        let current = self.focused_output?;
-        let dir = match target.to_ascii_lowercase().as_str() {
-            "current" => return Some(current),
-            "left" => Direction::Left,
-            "right" => Direction::Right,
-            "up" => Direction::Up,
-            "down" => Direction::Down,
-            _ => return None,
-        };
-        self.output_in_direction(current, dir)
     }
 
     /// The closest output that lies entirely beyond the `dir` edge of `from`.
     pub(crate) fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
-        let from_rect = self.outputs.get(&from)?.rect;
-        let center = from_rect.center();
-        let distance = |r: Rect| {
-            let dx = center.x - center.x.clamp(r.x, r.right());
-            let dy = center.y - center.y.clamp(r.y, r.bottom());
-            dx.hypot(dy)
+        let center = self.outputs.get(&from)?.rect.center();
+        let found = self.outputs_beyond(from, center, dir);
+        found
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    /// Like [`Self::output_in_direction`] with the distance measured from `point`, and past the
+    /// last output it goes on from the opposite end, as in sway.
+    pub(crate) fn output_from_point(
+        &self,
+        from: OutputId,
+        point: Point,
+        dir: Direction,
+    ) -> Option<OutputId> {
+        let nearest = self
+            .outputs_beyond(from, point, dir)
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let farthest_behind = || {
+            self.outputs_beyond(from, point, dir.opposite())
+                .into_iter()
+                .max_by(|a, b| a.0.total_cmp(&b.0))
         };
+        nearest.or_else(farthest_behind).map(|(_, id)| id)
+    }
+
+    /// Outputs entirely beyond the `dir` edge of `from`, with their distance from `point`.
+    fn outputs_beyond(&self, from: OutputId, point: Point, dir: Direction) -> Vec<(f32, OutputId)> {
         // Logical positions come from scaled modes, so touching edges can differ by a rounding.
         const SLACK: f32 = 1.0;
+        let Some(from_rect) = self.outputs.get(&from).map(|o| o.rect) else {
+            return Vec::new();
+        };
+        let distance = |r: Rect| {
+            let dx = point.x - point.x.clamp(r.x, r.right());
+            let dy = point.y - point.y.clamp(r.y, r.bottom());
+            dx.hypot(dy)
+        };
         self.outputs
             .values()
             .filter(|o| o.id != from)
@@ -338,8 +367,8 @@ impl WmState {
                 Direction::Up => o.rect.bottom() <= from_rect.y + SLACK,
                 Direction::Down => o.rect.y >= from_rect.bottom() - SLACK,
             })
-            .min_by(|a, b| distance(a.rect).total_cmp(&distance(b.rect)))
-            .map(|o| o.id)
+            .map(|o| (distance(o.rect), o.id))
+            .collect()
     }
 
     /// Remove workspaces that are empty and not shown on any output.
@@ -362,11 +391,9 @@ impl WmState {
         }
         // Scratchpad windows remember the workspace they left; point them at a live one.
         if let Some(active) = self.active_workspace_id() {
-            for node in &self.scratchpad {
-                if let Some(c) = self.containers.get_mut(node)
-                    && dead.contains(&c.workspace)
-                {
-                    c.workspace = active;
+            for node in self.scratchpad.clone() {
+                if self.workspace_of(node).is_some_and(|ws| dead.contains(&ws)) {
+                    self.rehome_hidden(node, active);
                 }
             }
         }
@@ -526,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn next_and_prev_walk_the_outputs() {
+    fn next_and_prev_go_by_number() {
         let mut wm = WmState::new();
         output(&mut wm, "A", 0.0, 0.0);
         wm.open_window("app", "one");
@@ -538,10 +565,10 @@ mod tests {
             let id = wm.active_workspace_id().expect("active");
             wm.workspaces[&id].name.clone()
         };
-        assert_eq!(visit("workspace next"), "2");
         assert_eq!(visit("workspace next"), "1");
-        assert_eq!(visit("workspace prev"), "2");
-        assert_eq!(visit("workspace next_on_output"), "2");
-        assert_eq!(visit("workspace back_and_forth"), "1");
+        assert_eq!(visit("workspace next"), "2");
+        assert_eq!(visit("workspace prev"), "1");
+        assert_eq!(visit("workspace next_on_output"), "1");
+        assert_eq!(visit("workspace back_and_forth"), "2");
     }
 }

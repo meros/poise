@@ -1,0 +1,295 @@
+//! `focus`: in a direction, between siblings, up and down the tree, and between layers.
+
+use serde::{Deserialize, Serialize};
+
+use super::{CommandResult, Target};
+use crate::command::{CommandError, Direction, FocusLayer};
+use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
+use crate::state::{WmEvent, WmState};
+use crate::tree::FullscreenMode;
+
+/// What `focus <direction>` does at the edge of a container (sway `focus_wrapping`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusWrapping {
+    /// Stop at the edge.
+    No,
+    /// Wrap when there is no container or output further on.
+    #[default]
+    Yes,
+    /// Always wrap inside the container.
+    Force,
+    /// Wrap inside the workspace, never going to another output.
+    Workspace,
+}
+
+impl FocusWrapping {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "no" | "disable" | "off" | "false" | "0" => Some(Self::No),
+            "yes" | "enable" | "on" | "true" | "1" => Some(Self::Yes),
+            "force" => Some(Self::Force),
+            "workspace" => Some(Self::Workspace),
+            _ => None,
+        }
+    }
+}
+
+impl WmState {
+    /// `[criteria] focus`.
+    pub(super) fn focus_target(
+        &mut self,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let id = target.container_or("No container to focus was specified.")?;
+        self.focus_container(id, events);
+        Ok(())
+    }
+
+    pub(super) fn focus_window(
+        &mut self,
+        window: WindowId,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let id = self
+            .window_to_node
+            .get(&window)
+            .copied()
+            .filter(|id| !self.is_scratchpad_hidden(*id))
+            .ok_or_else(|| CommandError::failed("No such window on a workspace"))?;
+        // Unlike a command by the user, this must not end a fullscreen window's fullscreen.
+        self.set_focus(id, events);
+        Ok(())
+    }
+
+    /// Focus `id` whatever it takes: show it from the scratchpad, end the fullscreen of what
+    /// covers it, switch to its workspace and raise it.
+    pub(super) fn focus_container(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        let on_agent_workspace = self
+            .workspace_of(id)
+            .and_then(|ws| self.workspaces.get(&ws))
+            .is_some_and(|ws| ws.kind.is_agent());
+        if self.is_scratchpad_hidden(id) {
+            self.show_from_scratchpad(id, events);
+        }
+        if !on_agent_workspace {
+            self.uncover(id, events);
+        }
+        self.set_focus(id, events);
+        self.raise_floating(id);
+    }
+
+    pub(super) fn focus_parent(
+        &mut self,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        if let Some(id) = target.container
+            && !self.fullscreen_mode(id).is_fullscreen()
+            && let Some(parent) = self.parent(id).or_else(|| self.root_of(target.workspace))
+        {
+            self.set_focus(parent, events);
+        }
+        Ok(())
+    }
+
+    pub(super) fn focus_child(
+        &mut self,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let from = target.container.or_else(|| self.root_of(target.workspace));
+        if let Some(child) = from.and_then(|id| self.active_child(id)) {
+            self.set_focus(child, events);
+        }
+        Ok(())
+    }
+
+    pub(super) fn focus_layer(
+        &mut self,
+        target: Target,
+        layer: FocusLayer,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let floating = match layer {
+            FocusLayer::Floating => true,
+            FocusLayer::Tiling => false,
+            FocusLayer::Toggle => !target.container.is_some_and(|id| self.is_floating(id)),
+        };
+        let id = self
+            .focus_inactive_layer(target.workspace, floating)
+            .ok_or_else(|| {
+                CommandError::Failed(format!(
+                    "Failed to find a {} container in workspace.",
+                    if floating { "floating" } else { "tiling" }
+                ))
+            })?;
+        self.set_focus(self.focus_inactive_window(id).unwrap_or(id), events);
+        Ok(())
+    }
+
+    pub(super) fn focus_sibling(
+        &mut self,
+        target: Target,
+        forward: bool,
+        descend: bool,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let Some(layout) = target.container.and_then(|id| self.parent_layout(id)) else {
+            return Ok(());
+        };
+        let dir = match (layout.is_horizontal(), forward) {
+            (true, true) => Direction::Right,
+            (true, false) => Direction::Left,
+            (false, true) => Direction::Down,
+            (false, false) => Direction::Up,
+        };
+        self.focus_direction(target, dir, descend, events)
+    }
+
+    pub(super) fn focus_direction(
+        &mut self,
+        target: Target,
+        dir: Direction,
+        descend: bool,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let next = match target.container {
+            None => self
+                .next_output(target.workspace, dir)
+                .and_then(|output| self.entry_of_output(output, dir)),
+            Some(id)
+                if self.is_floating_toplevel(id) && !self.fullscreen_mode(id).is_fullscreen() =>
+            {
+                self.floating_neighbour(id, dir)
+            }
+            Some(id) => self.tiled_neighbour(id, dir, descend),
+        };
+        if let Some(next) = next {
+            self.set_focus(next, events);
+            self.raise_floating(next);
+        }
+        Ok(())
+    }
+
+    fn next_output(&self, ws: WorkspaceId, dir: Direction) -> Option<OutputId> {
+        self.output_in_direction(self.workspaces.get(&ws)?.output?, dir)
+    }
+
+    /// What to focus on `output` when focus gets there in direction `dir`.
+    fn entry_of_output(&self, output: OutputId, dir: Direction) -> Option<NodeId> {
+        let ws = self.outputs.get(&output)?.active_workspace;
+        if let Some(fullscreen) = self.fullscreen_on(ws) {
+            return Some(self.focus_inactive(fullscreen));
+        }
+        let root = self.root_of(ws)?;
+        let entry = if self.layout_of(root)?.is_parallel_to(dir) {
+            let children = self.children(root);
+            if dir.is_forward() {
+                children.first()
+            } else {
+                children.last()
+            }
+            .copied()
+        } else {
+            self.focus_inactive_layer(ws, false)
+        };
+        Some(entry.map_or(root, |id| self.focus_inactive_window(id).unwrap_or(id)))
+    }
+
+    /// Sway `node_get_in_direction_tiling`.
+    fn tiled_neighbour(&self, id: NodeId, dir: Direction, descend: bool) -> Option<NodeId> {
+        let ws = self.workspace_of(id)?;
+        let into = |id: NodeId| self.focus_inactive_window(id).unwrap_or(id);
+        let mut wrap_to = None;
+        if self.is_flat(ws) && !self.is_floating(id) {
+            match self.fullscreen_mode(id) {
+                FullscreenMode::None => {
+                    if let Some(next) = self.flat_neighbour(id, dir) {
+                        return Some(next);
+                    }
+                }
+                FullscreenMode::Workspace => {}
+                FullscreenMode::Global => return None,
+            }
+        } else {
+            let mut current = Some(id);
+            while let Some(id) = current {
+                match self.fullscreen_mode(id) {
+                    FullscreenMode::None => {}
+                    FullscreenMode::Workspace => {
+                        let output = self.next_output(ws, dir)?;
+                        return self.entry_of_output(output, dir);
+                    }
+                    FullscreenMode::Global => return None,
+                }
+                if self.parent_layout(id)?.is_parallel_to(dir) {
+                    let siblings = self.siblings(id);
+                    let at = self.sibling_index(id)?;
+                    let next = if dir.is_forward() {
+                        siblings.get(at + 1)
+                    } else {
+                        at.checked_sub(1).and_then(|i| siblings.get(i))
+                    };
+                    if let Some(&next) = next {
+                        return Some(if descend { into(next) } else { next });
+                    }
+                    if self.focus_wrapping != FocusWrapping::No
+                        && wrap_to.is_none()
+                        && siblings.len() > 1
+                    {
+                        wrap_to = if dir.is_forward() {
+                            siblings.first()
+                        } else {
+                            siblings.last()
+                        }
+                        .copied();
+                        if self.focus_wrapping == FocusWrapping::Force {
+                            return wrap_to.map(into);
+                        }
+                    }
+                }
+                current = self.parent_container(id);
+            }
+        }
+        if self.focus_wrapping != FocusWrapping::Workspace
+            && let Some(output) = self.next_output(ws, dir)
+        {
+            return self.entry_of_output(output, dir);
+        }
+        wrap_to.map(into)
+    }
+
+    /// The floating container whose center is the closest one in direction `dir`.
+    fn floating_neighbour(&self, id: NodeId, dir: Direction) -> Option<NodeId> {
+        let along = |n: NodeId| {
+            let center = self.containers[&n].floating_rect.center();
+            if dir.is_horizontal() {
+                center.x
+            } else {
+                center.y
+            }
+        };
+        let from = along(id);
+        self.siblings(id)
+            .iter()
+            .copied()
+            .filter(|n| *n != id)
+            .map(|n| {
+                let distance = along(n) - from;
+                (
+                    n,
+                    if dir.is_forward() {
+                        distance
+                    } else {
+                        -distance
+                    },
+                )
+            })
+            .filter(|(_, distance)| *distance >= 0.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(n, _)| n)
+    }
+}

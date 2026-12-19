@@ -216,9 +216,9 @@ pub fn build_semantic_snapshot(
             title_format: meta.title_format.clone(),
             pid: meta.pid,
             rect: container.rect,
-            floating: meta.floating,
-            fullscreen: meta.fullscreen,
-            sticky: meta.sticky,
+            floating: wm.is_floating(node_id),
+            fullscreen: container.fullscreen.is_fullscreen(),
+            sticky: container.sticky,
             focused: focused_window_id == Some(win_id),
             visible: wm.is_window_visible(win_id),
             marks: container.marks.clone(),
@@ -245,11 +245,10 @@ pub fn build_semantic_snapshot(
                 .unwrap_or(LayoutMode::SplitH)
                 .sway_name()
                 .to_string();
-            let ws_focused_window = ws
-                .focus_history
-                .iter()
-                .rev()
-                .find_map(|nid| wm.containers.get(nid)?.as_leaf().map(|m| m.window.0));
+            let ws_focused_window = wm
+                .focus_inactive_window(ws.root)
+                .and_then(|node| wm.containers.get(&node)?.as_leaf())
+                .map(|m| m.window.0);
             SemanticWorkspace {
                 id: ws.id.0,
                 name: ws.name.clone(),

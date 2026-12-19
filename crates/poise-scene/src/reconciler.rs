@@ -302,6 +302,7 @@ pub struct SceneReconciler {
     tab_bar_nodes: Vec<SceneNodeId>,
     hovered_tab: Option<(NodeId, NodeId)>,
     last_tab_bars: Vec<TabBarLayout>,
+    last_tab_heights: Vec<i32>,
     last_tab_hover: Option<(NodeId, NodeId)>,
     last_tab_style: Option<(Oklch, Oklch, f32)>,
 }
@@ -322,6 +323,7 @@ impl SceneReconciler {
             tab_bar_nodes: Vec::new(),
             hovered_tab: None,
             last_tab_bars: Vec::new(),
+            last_tab_heights: Vec::new(),
             last_tab_hover: None,
             last_tab_style: None,
         }
@@ -578,7 +580,6 @@ impl SceneReconciler {
             self.provenance_pulses.remove(&win);
         }
 
-        let focused_win = wm.focused_window();
         let focused_color = self.config.focused_border.to_linear_rgba();
         let unfocused_color = self.config.unfocused_border.to_linear_rgba();
 
@@ -597,27 +598,23 @@ impl SceneReconciler {
                 .or_insert_with(|| scene.surfaces.create_surface());
 
             let use_frozen = wm.configures.should_hold_snapshot(win, now_ms);
-            let is_focused = focused_win == Some(win);
-            let spotlight_boost = if spotlight_active
-                && !meta.fullscreen
-                && self.overlays.spotlight.touches_window(win)
+            let is_focused = wm
+                .focused_node
+                .is_some_and(|f| f == node_id || wm.has_ancestor(node_id, f));
+            // Covers its output alone, and is drawn without any decoration.
+            let is_fullscreen = container.fullscreen.is_fullscreen();
+            let spotlight_boost = if spotlight_active && self.overlays.spotlight.touches_window(win)
             {
                 260
             } else {
                 0
             };
-            let base_z = if meta.fullscreen {
-                500
-            } else if meta.floating {
-                100 + if is_focused { 10 } else { 0 } + spotlight_boost
-            } else {
-                10 + spotlight_boost
-            };
+            let base_z = container_z(wm, node_id, spotlight_boost);
 
             let agent_status = AgentStatus::from_annotation(&meta.annotation);
             let active_pulse = self.active_provenance_pulse(win, now_ms);
 
-            let border_w = if meta.fullscreen {
+            let border_w = if is_fullscreen {
                 0.0
             } else if agent_status.is_some() {
                 self.config.border_width.max(3.0)
@@ -629,13 +626,13 @@ impl SceneReconciler {
             } else {
                 target_rect
             };
-            let outer_clip = if self.config.corner_radius > 0.0 && !meta.fullscreen {
+            let outer_clip = if self.config.corner_radius > 0.0 && !is_fullscreen {
                 Some(Squircle::smooth(self.config.corner_radius))
             } else {
                 None
             };
             let inner_radius = (self.config.corner_radius - border_w).max(0.0);
-            let inner_clip = if inner_radius > 0.0 && !meta.fullscreen {
+            let inner_clip = if inner_radius > 0.0 && !is_fullscreen {
                 Some(Squircle::smooth(inner_radius))
             } else {
                 None
@@ -719,7 +716,7 @@ impl SceneReconciler {
 
             // Reconcile Living Oklch Agent Presence Halo & Liquid Glass Corner Badge Pill.
             if let Some(status) = agent_status
-                && !meta.fullscreen
+                && !is_fullscreen
             {
                 let phase = status.breath_phase(now_ms);
                 let (halo_expand, halo_opacity) = match status {
@@ -992,7 +989,7 @@ impl SceneReconciler {
             self.window_nodes.insert(win, entry);
         }
 
-        // Reconcile Tabbed / Stacked container header bars (between tiled and floating z-layers).
+        // Reconcile Tabbed / Stacked container header bars (each above its own windows).
         self.reconcile_tab_bars(wm, scene, now_ms);
 
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
@@ -1007,6 +1004,14 @@ impl SceneReconciler {
 
     fn reconcile_tab_bars(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
         let bars = wm.visible_tab_bars();
+        // Above the windows of the same container, below the next one that floats.
+        let heights: Vec<i32> = bars
+            .iter()
+            .map(|bar| match container_z(wm, bar.container_id, 0) {
+                base @ 100..500 => base + 4,
+                base => base + 8,
+            })
+            .collect();
         let style_key = (
             self.config.focused_border,
             self.config.unfocused_border,
@@ -1027,6 +1032,7 @@ impl SceneReconciler {
 
         let unchanged = !has_animated_tab_badge
             && bars == self.last_tab_bars
+            && heights == self.last_tab_heights
             && self.hovered_tab == self.last_tab_hover
             && self.last_tab_style == Some(style_key)
             && self.tab_bar_nodes.iter().all(|id| scene.get(*id).is_some());
@@ -1036,6 +1042,7 @@ impl SceneReconciler {
 
         self.clear_tab_bar_nodes(scene);
         self.last_tab_bars = bars.clone();
+        self.last_tab_heights.clone_from(&heights);
         self.last_tab_hover = self.hovered_tab;
         self.last_tab_style = Some(style_key);
 
@@ -1067,15 +1074,15 @@ impl SceneReconciler {
         let track_radius = self.config.corner_radius.min(6.0);
         let tab_radius = self.config.corner_radius.clamp(3.0, 5.0);
 
-        for bar in &bars {
-            // Subtle recessed track behind all tabs in this container (`z = 18`).
+        for (bar, &z) in bars.iter().zip(&heights) {
+            // Subtle recessed track behind all tabs in this container (`z`).
             let track_id = scene.add_node(
                 scene.root,
                 SceneNodeKind::SolidRect { color: track_color },
                 bar.bar_rect,
             );
             if let Some(tn) = scene.get_mut(track_id) {
-                tn.z_index = 18;
+                tn.z_index = z;
                 tn.opacity = 1.0;
                 tn.clip = (track_radius > 0.5).then(|| Squircle::smooth(track_radius));
             }
@@ -1101,7 +1108,7 @@ impl SceneReconciler {
                     inactive_fill
                 };
 
-                // Interactive TabSlot node (`z = 19`): rendered AND hit-tested by `poise-input`.
+                // Interactive TabSlot node (`z + 1`): rendered AND hit-tested by `poise-input`.
                 let slot_id = scene.add_node(
                     scene.root,
                     SceneNodeKind::TabSlot {
@@ -1116,13 +1123,13 @@ impl SceneReconciler {
                     slot_rect,
                 );
                 if let Some(sn) = scene.get_mut(slot_id) {
-                    sn.z_index = 19;
+                    sn.z_index = z + 1;
                     sn.opacity = 1.0;
                     sn.clip = Some(Squircle::smooth(tab_radius));
                 }
                 self.tab_bar_nodes.push(slot_id);
 
-                // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z = 20`).
+                // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z + 2`).
                 if tab.is_active || tab.is_focused {
                     let ind_color = if tab.is_focused {
                         focused_indicator
@@ -1143,7 +1150,7 @@ impl SceneReconciler {
                         ind_rect,
                     );
                     if let Some(in_node) = scene.get_mut(ind_id) {
-                        in_node.z_index = 20;
+                        in_node.z_index = z + 2;
                         in_node.opacity = 1.0;
                         in_node.clip = Some(Squircle::new(ind_h * 0.5, 2.0));
                     }
@@ -1160,7 +1167,7 @@ impl SceneReconciler {
                             slot_rect,
                         );
                         if let Some(rn) = scene.get_mut(rim_id) {
-                            rn.z_index = 20;
+                            rn.z_index = z + 2;
                             rn.opacity = 0.65;
                             rn.clip = Some(Squircle::smooth(tab_radius));
                         }
@@ -1168,7 +1175,7 @@ impl SceneReconciler {
                     }
                 }
 
-                // Optional AI agent status dot inside left edge of tab slot (`z = 21`).
+                // Optional AI agent status dot inside left edge of tab slot (`z + 3`).
                 let mut text_left_pad = 10.0_f32;
                 let agent_status = tab
                     .target_window
@@ -1194,7 +1201,7 @@ impl SceneReconciler {
                         dot_rect,
                     );
                     if let Some(dn) = scene.get_mut(dot_id) {
-                        dn.z_index = 21;
+                        dn.z_index = z + 3;
                         dn.opacity = 1.0;
                         dn.clip = Some(Squircle::new(dot_sz * 0.5, 2.0));
                     }
@@ -1202,7 +1209,7 @@ impl SceneReconciler {
                     text_left_pad = 20.0;
                 }
 
-                // Crisp single-line tab title (`z = 21`).
+                // Crisp single-line tab title (`z + 3`).
                 let text_w = (slot_rect.w - text_left_pad - 8.0).max(0.0);
                 if text_w >= 8.0 && slot_rect.h >= 10.0 {
                     let text_rect = Rect::new(
@@ -1229,7 +1236,7 @@ impl SceneReconciler {
                         text_rect,
                     );
                     if let Some(ln) = scene.get_mut(label_id) {
-                        ln.z_index = 21;
+                        ln.z_index = z + 3;
                         ln.opacity = 1.0;
                     }
                     self.tab_bar_nodes.push(label_id);
@@ -1933,6 +1940,30 @@ fn project_walkthrough_hud(
     // Ensure clamp helper stays referenced even if unused elsewhere in this module.
     let _ = clamp_local_rect;
     ids
+}
+
+/// Height at which the container `id` is drawn. `boost` lifts it unless it covers its output.
+fn container_z(wm: &WmState, id: NodeId, boost: i32) -> i32 {
+    if wm.fullscreen_ancestor(id).is_some() {
+        return 500;
+    }
+    match floating_z(wm, id) {
+        // A dialog of a fullscreen window goes above it.
+        Some(z) if wm.is_above_fullscreen(id) => z + 410,
+        Some(z) => z + boost,
+        None => 10 + boost,
+    }
+}
+
+/// Height of what floats, by the place of its container in the workspace's list. The band from
+/// 100 to 240 is shared by all of them.
+fn floating_z(wm: &WmState, id: NodeId) -> Option<i32> {
+    let top = wm.toplevel(id);
+    let container = wm.containers.get(&top).filter(|c| c.floating)?;
+    let order = &wm.workspaces.get(&container.workspace)?.floating;
+    let index = order.iter().position(|n| *n == top)?;
+    let step = (140 / order.len()).clamp(1, 10);
+    i32::try_from(100 + (index * step).min(140)).ok()
 }
 
 fn ensure_aux_node(

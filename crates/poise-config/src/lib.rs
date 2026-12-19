@@ -303,6 +303,8 @@ impl OutputConfig {
 pub struct PoiseConfig {
     pub terminal: String,
     pub focus_follows_mouse: bool,
+    /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
+    pub focus_wrapping: poise_wm::FocusWrapping,
     pub focus_on_window_activation: bool,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
@@ -355,6 +357,7 @@ impl Default for PoiseConfig {
         Self {
             terminal: "alacritty".to_string(),
             focus_follows_mouse: true,
+            focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: true,
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),

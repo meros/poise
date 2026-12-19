@@ -1,10 +1,10 @@
-use poise_wm::{CommandError, WmCommand, WmEvent, WmState, WorkspaceId, parse_sway_commands};
+use poise_wm::{WmCommand, WmEvent, WmState, WorkspaceId};
 use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
-    CommandReply, IpcVersion, SubscribeReply, default_inputs, default_seats, serialize_outputs,
-    serialize_tree, serialize_workspaces, window_node, workspace_node,
+    CommandReply, IpcVersion, SubscribeReply, container_node, default_inputs, default_seats,
+    serialize_outputs, serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
 /// Compositor session facts the router needs beyond `WmState`.
@@ -68,25 +68,9 @@ impl IpcRouter {
         match kind {
             MessageType::RunCommand => {
                 let text = msg.payload_str()?;
-                let mut wm_events = Vec::new();
-                let replies = match parse_sway_commands(text) {
-                    Ok(cmds) => {
-                        let mut replies = Vec::with_capacity(cmds.len());
-                        for cmd in cmds {
-                            let (events, result) = wm.try_apply(cmd);
-                            wm_events.extend(events);
-                            let ends_list = result.as_ref().is_err_and(CommandError::ends_list);
-                            replies.push(CommandReply::from(result));
-                            if ends_list {
-                                break;
-                            }
-                        }
-                        replies
-                    }
-                    Err(err) => vec![CommandReply::from(Err(CommandError::invalid(
-                        err.to_string(),
-                    )))],
-                };
+                let (wm_events, results) = wm.run_commands(text);
+                let replies: Vec<CommandReply> =
+                    results.into_iter().map(CommandReply::from).collect();
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::RunCommand, serde_json::to_vec(&replies)?),
                     wm_events,
@@ -273,6 +257,16 @@ impl IpcRouter {
             ))
         };
         match event {
+            WmEvent::ContainerChanged { node, change } => {
+                let container = container_node(wm, *node)?;
+                let payload = json!({ "change": change.sway_name(), "container": container })
+                    .to_string()
+                    .into_bytes();
+                Some((
+                    EventType::Window,
+                    IpcMessage::event(EventType::Window, payload),
+                ))
+            }
             WmEvent::WorkspaceChanged { workspace, name } => {
                 workspace_event("focus", *workspace, name)
             }
@@ -435,8 +429,9 @@ mod tests {
         .expect("get_tree");
         let tree: IpcTreeNode = serde_json::from_slice(&tree_out.reply.payload).expect("json");
         assert_eq!(tree.node_type, "root");
-        assert_eq!(tree.nodes.len(), 1);
-        assert_eq!(tree.nodes[0].nodes[0].nodes.len(), 1);
+        // The scratchpad comes first, as in sway.
+        assert_eq!(tree.nodes.len(), 2);
+        assert_eq!(tree.nodes[1].nodes[0].nodes.len(), 1);
 
         let cmd_out = IpcRouter::handle_message(
             &IpcMessage::new(MessageType::RunCommand, b"workspace 2".to_vec()),

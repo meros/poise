@@ -1,0 +1,972 @@
+//! Tier 1: every sway tree command on the pure window manager, with trees written as text.
+//!
+//! `H[a V[b c*]]` is a horizontal split of `a` and a vertical split of `b` and the focused `c`;
+//! `T[..]` is tabbed, `S[..]` stacked, ` ~ x` floats, `x!` is fullscreen and `x$` sticky.
+//! `poise-harness/tests/sway_parity.rs` checks the same commands against a real sway.
+
+use poise_math::{Point, Rect, Size};
+use poise_wm::{
+    ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent, WmState,
+    WorkspaceId, parse_sway_commands,
+};
+use proptest::prelude::*;
+
+struct Desk {
+    wm: WmState,
+    windows: Vec<WindowId>,
+}
+
+impl Desk {
+    /// Outputs of 1000x500, side by side.
+    fn new(outputs: usize) -> Self {
+        let mut wm = WmState::new();
+        for i in 0..outputs {
+            let rect = Rect::new(1000.0 * i as f32, 0.0, 1000.0, 500.0);
+            wm.add_output(format!("O{i}"), rect, 1.0);
+        }
+        if let Some(first) = wm.find_output_by_name("O0") {
+            wm.apply(WmCommand::FocusOutput(first));
+        }
+        Self {
+            wm,
+            windows: Vec::new(),
+        }
+    }
+
+    /// `script` is commands separated by `;`, where `open <name>` opens a window.
+    fn build(script: &str) -> Self {
+        let mut desk = Self::new(2);
+        desk.run(script);
+        desk
+    }
+
+    fn open(&mut self, name: &str) -> WindowId {
+        let (window, _) = self.wm.open_window(name, name);
+        self.windows.push(window);
+        window
+    }
+
+    fn run(&mut self, script: &str) {
+        for command in script.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+            if let Some(name) = command.strip_prefix("open ") {
+                self.open(name);
+            } else {
+                let (_, results) = self.wm.run_commands(command);
+                assert!(results.iter().all(Result::is_ok), "{command}: {results:?}");
+            }
+            self.check(command);
+        }
+    }
+
+    /// Run a command that must fail and change nothing.
+    fn error(&mut self, command: &str) -> String {
+        let before = self.all();
+        let (_, results) = self.wm.run_commands(command);
+        let error = results
+            .into_iter()
+            .find_map(Result::err)
+            .unwrap_or_else(|| panic!("{command} should fail"));
+        assert_eq!(self.all(), before, "{command} failed but changed the tree");
+        self.check(command);
+        error.to_string()
+    }
+
+    fn check(&self, after: &str) {
+        if let Err(error) = self.wm.check_invariants() {
+            panic!("after `{after}`: {error}\n{}", self.all());
+        }
+    }
+
+    fn node(&self, name: &str) -> NodeId {
+        self.wm
+            .containers
+            .values()
+            .find(|c| c.as_leaf().is_some_and(|m| m.title == name))
+            .map(|c| c.id)
+            .unwrap_or_else(|| panic!("no window {name}"))
+    }
+
+    fn rect(&self, name: &str) -> Rect {
+        self.wm.containers[&self.node(name)].rect
+    }
+
+    fn width(&self, name: &str) -> i32 {
+        self.rect(name).w.round() as i32
+    }
+
+    fn describe(&self, id: NodeId) -> String {
+        let c = &self.wm.containers[&id];
+        let mut text = match &c.kind {
+            ContainerKind::Leaf(meta) => meta.title.clone(),
+            ContainerKind::Branch { layout, children } => {
+                let letter = match layout {
+                    LayoutMode::SplitH => 'H',
+                    LayoutMode::SplitV => 'V',
+                    LayoutMode::Tabbed => 'T',
+                    LayoutMode::Stacked => 'S',
+                };
+                let inside: Vec<_> = children.iter().map(|n| self.describe(*n)).collect();
+                format!("{letter}[{}]", inside.join(" "))
+            }
+        };
+        if c.fullscreen.is_fullscreen() {
+            text.push('!');
+        }
+        if c.sticky {
+            text.push('$');
+        }
+        if self.wm.focused_node == Some(id) {
+            text.push('*');
+        }
+        text
+    }
+
+    fn workspace(&self, id: WorkspaceId) -> String {
+        let ws = &self.wm.workspaces[&id];
+        let mut text = self.describe(ws.root);
+        for id in &ws.floating {
+            text += &format!(" ~ {}", self.describe(*id));
+        }
+        text
+    }
+
+    /// The focused workspace.
+    fn tree(&self) -> String {
+        self.workspace(self.wm.active_workspace_id().expect("workspace"))
+    }
+
+    fn named(&self, name: &str) -> String {
+        self.workspace(self.wm.find_workspace_by_name(name).expect("workspace"))
+    }
+
+    fn all(&self) -> String {
+        let mut text = String::new();
+        for ws in self.wm.workspaces.values() {
+            text += &format!("{}: {}\n", ws.name, self.workspace(ws.id));
+        }
+        for id in &self.wm.scratchpad {
+            text += &format!("pad: {}\n", self.describe(*id));
+        }
+        text
+    }
+}
+
+/// Run `script` and compare the focused workspace.
+#[track_caller]
+fn gives(script: &str, tree: &str) {
+    assert_eq!(Desk::build(script).tree(), tree, "{script}");
+}
+
+const CROSS: &str = "open a; open b; splitv; open c"; // H[a V[b c*]]
+
+#[test]
+fn windows_open_next_to_the_focused_one() {
+    gives("open a; open b; focus left; open c", "H[a c* b]");
+    gives(CROSS, "H[a V[b c*]]");
+    // Next to a floating window, a new one is tiled after the last tiled one.
+    gives("open a; open b; floating enable; open c", "H[a c*] ~ b");
+    // Inside a floating split, it joins that.
+    gives("open a; floating enable; splitv; open b", "H[] ~ V[a b*]");
+    gives("open a; open b; focus parent; open c", "H[a b c*]");
+}
+
+#[test]
+fn move_swaps_with_a_sibling_window() {
+    gives("open a; open b; open c; move left", "H[a c* b]");
+    gives("open a; open b; open c; move left; move right", "H[a b c*]");
+}
+
+#[test]
+fn move_leaves_a_nested_split() {
+    gives(&format!("{CROSS}; move left"), "H[a c* V[b]]");
+    gives(&format!("{CROSS}; move up"), "H[a V[c* b]]");
+    gives(&format!("{CROSS}; move up; move up"), "V[c* H[a V[b]]]");
+    gives(&format!("{CROSS}; move down"), "V[H[a V[b]] c*]");
+}
+
+#[test]
+fn move_enters_a_split() {
+    gives(&format!("{CROSS}; focus left; move right"), "H[V[b a* c]]");
+    gives(
+        "open a; splitv; open b; focus right; focus parent; focus parent; splith; open c; \
+         move left",
+        "V[a b c*]",
+    );
+    gives(
+        "open a; open b; layout tabbed; splitv; open c; move up",
+        "H[T[a V[c* b]]]",
+    );
+}
+
+#[test]
+fn move_turns_the_workspace_when_no_split_runs_that_way() {
+    gives("open a; open b; move up", "V[b* H[a]]");
+    gives("open a; open b; move down", "V[H[a] b*]");
+    gives("open a; open b; open c; move down; move left", "H[c* a b]");
+}
+
+#[test]
+fn move_works_on_whole_containers() {
+    gives(&format!("{CROSS}; focus parent; move left"), "H[V[b c]* a]");
+    gives(
+        &format!("{CROSS}; focus parent; move up"),
+        "V[V[b c]* H[a]]",
+    );
+}
+
+#[test]
+fn move_goes_on_to_the_next_output() {
+    let mut desk = Desk::build("open a; open b; move right");
+    assert_eq!(desk.named("1"), "H[a]");
+    assert_eq!(desk.named("2"), "H[b*]");
+    desk.run("move left");
+    assert_eq!(desk.tree(), "H[a b*]");
+    // Nothing is left of the first output.
+    desk.run("move left; move left");
+    assert_eq!(desk.tree(), "H[b* a]");
+    // An only child is at the edge of the workspace itself.
+    gives("open a; splitv; move right", "H[a*]");
+}
+
+#[test]
+fn move_of_floating_windows_is_in_pixels() {
+    let mut desk = Desk::build("open a; open b; floating enable");
+    let start = desk.rect("b");
+    desk.run("move left; move down 30 px");
+    let end = desk.rect("b");
+    assert_eq!((end.x - start.x, end.y - start.y), (-10.0, 30.0));
+}
+
+#[test]
+fn move_position_places_floating_windows() {
+    let mut desk = Desk::build("open a; floating enable; resize set 200 px 100 px");
+    let corner = |desk: &Desk| (desk.rect("a").x, desk.rect("a").y);
+    desk.run("move position 20 30");
+    assert_eq!(corner(&desk), (20.0, 30.0));
+    desk.run("move position 10 ppt 10 ppt");
+    assert_eq!(corner(&desk), (100.0, 50.0));
+    desk.run("move position center");
+    assert_eq!(corner(&desk), (400.0, 200.0));
+    desk.run("move absolute position 1100 20");
+    assert_eq!(corner(&desk), (1100.0, 20.0));
+    assert_eq!(
+        desk.named("2"),
+        "H[] ~ a*",
+        "its center is on the other output"
+    );
+    assert!(desk.error("move position pointer").contains("cursor"));
+    desk.wm.pointer = Some(Point::new(5.0, 250.0));
+    desk.run("move position pointer");
+    assert_eq!(corner(&desk), (0.0, 200.0), "kept on the output");
+    desk.run("floating disable");
+    desk.error("move position 1 1");
+}
+
+#[test]
+fn move_to_workspaces_and_back() {
+    let mut desk = Desk::build(&format!("{CROSS}; move container to workspace 3"));
+    assert_eq!(desk.tree(), "H[a V[b*]]");
+    assert_eq!(desk.named("3"), "H[c]");
+    desk.run("focus parent; move container to workspace number 3:name; workspace 3");
+    assert_eq!(desk.tree(), "H[c V[b]*]");
+    desk.run("[title=a] move window to workspace current");
+    assert_eq!(desk.tree(), "H[c V[b a]*]");
+    desk.run("workspace 4; workspace back_and_forth; move container to workspace back_and_forth");
+    assert_eq!(desk.tree(), "H[c*]");
+    // A split fills an empty workspace with its own children.
+    assert_eq!(desk.named("4"), "V[b a]");
+    // The whole workspace, when that is focused.
+    desk.run("workspace 4; focus parent; move container to workspace 3; workspace 3");
+    assert_eq!(desk.tree(), "H[c V[b a*]]");
+}
+
+#[test]
+fn move_to_outputs_and_marks() {
+    let mut desk = Desk::build("open a; mark here; open b; open c; move container to output right");
+    assert_eq!(
+        (desk.tree(), desk.named("2")),
+        ("H[a b*]".into(), "H[c]".into())
+    );
+    desk.run("move container to output O1");
+    assert_eq!(desk.named("2"), "H[c b]");
+    desk.run("focus output right; move container to mark here");
+    assert_eq!(desk.named("1"), "H[a b]");
+    assert!(
+        desk.error("move container to mark nowhere")
+            .contains("nowhere")
+    );
+    assert!(
+        desk.error("move container to output nowhere")
+            .contains("nowhere")
+    );
+}
+
+#[test]
+fn a_workspace_that_moves_focuses_its_last_window() {
+    let mut desk = Desk::new(2);
+    desk.run("open a; focus parent; move workspace to output right");
+    assert_eq!(desk.tree(), "H[a*]");
+}
+
+#[test]
+fn focus_walks_the_tree() {
+    let mut desk = Desk::build(CROSS);
+    for (command, tree) in [
+        ("focus up", "H[a V[b* c]]"),
+        ("focus left", "H[a* V[b c]]"),
+        // Back to the one in the split that had focus last.
+        ("focus right", "H[a V[b* c]]"),
+        ("focus parent", "H[a V[b c]*]"),
+        ("focus parent", "H[a V[b c]]*"),
+        ("focus child", "H[a V[b c]*]"),
+        ("focus child", "H[a V[b* c]]"),
+        ("focus next", "H[a V[b c*]]"),
+        ("focus next", "H[a V[b* c]]"),
+        ("focus prev", "H[a V[b c*]]"),
+        ("focus parent; focus prev sibling", "H[a* V[b c]]"),
+    ] {
+        desk.run(command);
+        assert_eq!(desk.tree(), tree, "{command}");
+    }
+}
+
+#[test]
+fn focus_wraps_as_configured() {
+    use poise_wm::FocusWrapping;
+    let mut desk = Desk::build("focus output right; open z; focus output left; open a; open b");
+    let mut right_of_b = |wrapping| {
+        desk.wm.focus_wrapping = wrapping;
+        desk.run("[title=b] focus; focus right");
+        let focused = desk.wm.focused_node.expect("focus");
+        desk.describe(focused).replace('*', "")
+    };
+    assert_eq!(right_of_b(FocusWrapping::Yes), "z");
+    assert_eq!(right_of_b(FocusWrapping::No), "z");
+    assert_eq!(right_of_b(FocusWrapping::Force), "a");
+    assert_eq!(right_of_b(FocusWrapping::Workspace), "a");
+    let mut desk = Desk::new(1);
+    desk.run("open a; open b; focus right");
+    assert_eq!(desk.tree(), "H[a* b]");
+    desk.wm.focus_wrapping = FocusWrapping::No;
+    desk.run("focus left");
+    assert_eq!(desk.tree(), "H[a* b]");
+}
+
+#[test]
+fn a_window_that_opens_in_a_fullscreen_container_gets_the_focus() {
+    let mut desk = Desk::build("open a; open b; fullscreen enable; splitv; open c");
+    assert_eq!(desk.tree(), "H[a V[b c*]!]");
+    desk.run("focus parent; fullscreen disable; focus left; fullscreen enable; open d");
+    assert!(desk.tree().contains("a!*"), "{}", desk.tree());
+}
+
+#[test]
+fn dialogs_of_a_fullscreen_window_show_above_it() {
+    for mode in ["", " global"] {
+        let mut desk = Desk::build(&format!("open a; open b; fullscreen enable{mode}"));
+        let owner = desk.windows[1];
+        let stranger = desk.open("stranger");
+        let dialog = desk.open("dialog");
+        let nested = desk.open("nested");
+        assert_eq!(desk.wm.focused_window(), Some(owner));
+        for (window, parent) in [(dialog, owner), (nested, dialog)] {
+            desk.wm
+                .apply_initial_placement(window, poise_wm::Placement::Floating, None);
+            assert!(!desk.wm.is_window_visible(window));
+            desk.wm.set_transient_for(window, Some(parent));
+            assert!(desk.wm.is_window_visible(window));
+            assert_eq!(desk.wm.focused_window(), Some(window));
+        }
+        // A loop of parents must not hang.
+        desk.wm.set_transient_for(dialog, Some(nested));
+        assert!(!desk.wm.is_window_visible(dialog));
+        desk.wm.set_transient_for(dialog, Some(owner));
+        desk.check("dialogs");
+        assert!(!desk.wm.is_window_visible(stranger));
+        desk.wm.close_window(nested);
+        desk.wm.close_window(dialog);
+        assert_eq!(desk.wm.focused_window(), Some(owner));
+        desk.check("closed");
+    }
+}
+
+#[test]
+fn focus_changes_layers() {
+    let mut desk = Desk::build("open a; open b; floating enable; focus mode_toggle");
+    assert_eq!(desk.tree(), "H[a*] ~ b");
+    desk.run("focus mode_toggle");
+    assert_eq!(desk.tree(), "H[a] ~ b*");
+    desk.run("focus tiling");
+    assert_eq!(desk.tree(), "H[a*] ~ b");
+    desk.run("focus floating");
+    assert_eq!(desk.tree(), "H[a] ~ b*");
+    desk.run("floating disable; focus left");
+    assert!(desk.error("focus floating").contains("floating"));
+}
+
+#[test]
+fn tabs_show_the_child_that_had_focus_last() {
+    let desk = Desk::build(&format!("{CROSS}; layout tabbed; focus left; focus left"));
+    assert_eq!(desk.tree(), "H[a* T[b c]]");
+    let visible = |name: &str| {
+        let i = ["a", "b", "c"]
+            .iter()
+            .position(|n| *n == name)
+            .expect("window");
+        desk.wm.is_window_visible(desk.windows[i])
+    };
+    assert_eq!(
+        (visible("a"), visible("b"), visible("c")),
+        (true, true, false)
+    );
+}
+
+#[test]
+fn split_wraps_one_container() {
+    gives("open a; splitv", "V[a*]");
+    gives("open a; open b; split v; split h", "H[a H[b*]]");
+    gives("open a; open b; split toggle", "H[a V[b*]]");
+    gives("open a; open b; splitt; splitt", "H[a H[b*]]");
+    gives("open a; open b; splitv; split none", "H[a b*]");
+    gives(
+        &format!("{CROSS}; focus parent; split horizontal; open d"),
+        "H[a H[V[b c] d*]]",
+    );
+    Desk::build(CROSS).error("split sideways");
+}
+
+#[test]
+fn layout_changes_the_parent_split() {
+    gives(&format!("{CROSS}; layout tabbed"), "H[a T[b c*]]");
+    gives(&format!("{CROSS}; layout stacking"), "H[a S[b c*]]");
+    gives(
+        &format!("{CROSS}; layout tabbed; layout default"),
+        "H[a V[b c*]]",
+    );
+    gives(&format!("{CROSS}; layout toggle split"), "H[a H[b c*]]");
+    gives(
+        &format!("{CROSS}; layout toggle tabbed splith"),
+        "H[a T[b c*]]",
+    );
+    gives(
+        &format!("{CROSS}; layout toggle splitv tabbed"),
+        "H[a T[b c*]]",
+    );
+    gives(&format!("{CROSS}; layout toggle all"), "H[a S[b c*]]");
+    gives(
+        &format!("{CROSS}; focus parent; layout splitv"),
+        "H[V[a V[b c]*]]",
+    );
+    let mut desk = Desk::build(CROSS);
+    desk.error("layout");
+    desk.error("layout bogus");
+    desk.run("floating enable");
+    assert!(desk.error("layout tabbed").contains("floating"));
+}
+
+#[test]
+fn swap_exchanges_places_and_focus() {
+    let mut desk = Desk::build(&format!("{CROSS}; [title=a] mark a"));
+    desk.run("swap container with mark a");
+    assert_eq!(desk.tree(), "H[c* V[b a]]");
+    let id = desk.node("b").raw() + 100_000;
+    desk.run(&format!("swap container with con_id {id}"));
+    assert_eq!(desk.tree(), "H[b V[c* a]]");
+    desk.run("focus parent");
+    assert!(
+        desk.error("swap container with mark a")
+            .contains("ancestor")
+    );
+    desk.error("swap container with mark nowhere");
+    desk.run("focus child; move container to workspace 3; [title=c] swap container with mark a");
+    assert_eq!(
+        (desk.tree(), desk.named("3")),
+        ("H[b V[c*]]".into(), "H[a]".into())
+    );
+}
+
+#[test]
+fn resize_takes_from_the_neighbours_in_the_right_split() {
+    let mut desk = Desk::build(CROSS);
+    desk.run("resize grow width 100 px");
+    assert_eq!(
+        (desk.width("a"), desk.width("c")),
+        (400, 600),
+        "the split around c grows"
+    );
+    desk.run("resize shrink left 100 px");
+    assert_eq!(desk.width("a"), 500);
+    desk.run("resize grow up 50 px");
+    assert_eq!(desk.rect("c").h.round(), 300.0);
+    desk.run("resize grow width 10 ppt");
+    assert_eq!(desk.width("a"), 400);
+    desk.run("resize set width 25 ppt");
+    assert_eq!(desk.width("c"), 250);
+    desk.run("resize set 500 px 100 px");
+    assert_eq!((desk.width("c"), desk.rect("c").h.round()), (500, 100.0));
+    assert!(desk.error("resize grow right 10 px").contains("further"));
+    desk.error("resize grow width 5000 px");
+    desk.error("resize");
+    desk.error("resize grow sideways 10");
+    // Sizes survive a layout change and a new neighbour gets an average share.
+    desk.run("focus left; resize set width 800 px; open d");
+    assert_eq!(desk.width("d"), 333);
+}
+
+#[test]
+fn resize_floating_containers() {
+    let mut desk = Desk::build(&format!("{CROSS}; focus parent; floating enable"));
+    desk.run("resize set 400 px 200 px; move position 0 0; resize grow right 50 px");
+    let top = desk.wm.toplevel(desk.node("c"));
+    assert_eq!(
+        desk.wm.containers[&top].rect,
+        Rect::new(0.0, 0.0, 450.0, 200.0)
+    );
+    assert_eq!(desk.width("b"), 450);
+    desk.run("resize shrink width 50 px or 5 ppt");
+    assert_eq!(desk.width("b"), 400);
+}
+
+#[test]
+fn floating_takes_containers_out_of_the_tree() {
+    gives("open a; open b; floating toggle", "H[a] ~ b*");
+    gives(
+        "open a; open b; floating toggle; floating toggle",
+        "H[a b*]",
+    );
+    gives(
+        &format!("{CROSS}; focus parent; floating enable"),
+        "H[a] ~ V[b c]*",
+    );
+    // A command on a window in a floating split is about the split.
+    gives(
+        &format!("{CROSS}; focus parent; floating enable; focus child; floating disable"),
+        "H[a V[b c*]]",
+    );
+    // The workspace itself.
+    gives(
+        &format!("{CROSS}; focus parent; focus parent; floating enable"),
+        "H[] ~ H[a V[b c]]*",
+    );
+    let mut desk = Desk::build("open a; move scratchpad");
+    desk.error("[title=a] floating toggle");
+}
+
+#[test]
+fn moves_stay_inside_a_floating_split() {
+    gives(
+        &format!("{CROSS}; focus parent; floating enable; focus child; move up; move left"),
+        "H[a] ~ V[c* b]",
+    );
+}
+
+#[test]
+fn sticky_containers_come_along() {
+    let mut desk = Desk::build("open a; open b; floating enable; sticky enable; workspace 3");
+    assert_eq!(desk.tree(), "H[]* ~ b$");
+    desk.run("workspace 1; [title=b] sticky toggle; workspace 3");
+    assert_eq!(desk.tree(), "H[]");
+    desk.run("workspace 1; [title=b] sticky enable");
+    assert!(
+        desk.error("[title=b] move container to workspace 3")
+            .contains("sticky")
+    );
+}
+
+#[test]
+fn fullscreen_works_on_any_container() {
+    let mut desk = Desk::build(&format!("{CROSS}; focus parent; fullscreen; focus child"));
+    assert_eq!(desk.tree(), "H[a V[b c*]!]");
+    assert_eq!(desk.rect("b"), Rect::new(0.0, 0.0, 1000.0, 250.0));
+    assert!(!desk.wm.is_window_visible(desk.windows[0]));
+    desk.run("focus left");
+    assert_eq!(
+        desk.tree(),
+        "H[a V[b c*]!]",
+        "focus stays in what covers the screen"
+    );
+    // A second one ends the first.
+    desk.run("fullscreen enable");
+    assert_eq!(desk.tree(), "H[a V[b c!*]]");
+    // Focusing what is covered ends it too.
+    desk.run("[title=a] focus");
+    assert_eq!(desk.tree(), "H[a* V[b c]]");
+    desk.run("fullscreen toggle global");
+    assert_eq!(desk.rect("a"), Rect::new(0.0, 0.0, 2000.0, 500.0));
+    assert!(desk.error("workspace 3").contains("global"));
+    desk.run("fullscreen disable; focus output right; open d; focus output left; fullscreen");
+    // Windows that open behind it do not take the focus.
+    desk.run("open e");
+    assert_eq!(desk.tree(), "H[a!* e V[b c]]");
+    // It moves by output.
+    desk.run("move right");
+    assert_eq!(desk.named("2"), "H[d a!*]");
+}
+
+#[test]
+fn scratchpad_cycles_and_keeps_whole_containers() {
+    let mut desk =
+        Desk::build("open a; open b; open c; move scratchpad; [title=b] move scratchpad");
+    assert_eq!(desk.tree(), "H[a*]");
+    for shown in ["c", "", "b", "", "c"] {
+        desk.run("scratchpad show");
+        let expected = if shown.is_empty() {
+            "H[a*]".to_string()
+        } else {
+            format!("H[a] ~ {shown}*")
+        };
+        assert_eq!(desk.tree(), expected);
+    }
+    // On another workspace, it comes over.
+    desk.run("focus output right; scratchpad show");
+    assert_eq!(desk.named("2"), "H[] ~ c*");
+    assert!(desk.rect("c").x >= 1000.0);
+    // Tiled again, it is out of the scratchpad.
+    desk.run("floating disable");
+    assert_eq!(desk.wm.scratchpad.len(), 1);
+
+    let mut desk = Desk::build(&format!("{CROSS}; focus parent; move scratchpad"));
+    assert_eq!(desk.tree(), "H[a*]");
+    desk.run("[title=b] scratchpad show");
+    assert_eq!(desk.tree(), "H[a] ~ V[b c*]");
+    let mut empty = Desk::build("open a");
+    assert!(empty.error("scratchpad show").contains("empty"));
+    assert!(empty.error("[title=a] scratchpad show").contains("empty"));
+}
+
+#[test]
+fn marks_are_unique_and_toggle() {
+    let mut desk = Desk::build("open a; mark x; mark --add y; open b");
+    let marks = |desk: &Desk, name: &str| desk.wm.containers[&desk.node(name)].marks.clone();
+    assert_eq!(marks(&desk, "a"), ["x", "y"]);
+    desk.run("mark y");
+    assert_eq!(
+        (marks(&desk, "a"), marks(&desk, "b")),
+        (vec!["x".into()], vec!["y".into()])
+    );
+    desk.run("mark --toggle y");
+    assert!(marks(&desk, "b").is_empty());
+    desk.run("mark --add --toggle z; mark z2; focus parent");
+    assert_eq!(marks(&desk, "b"), ["z2"]);
+    assert!(desk.error("mark root").contains("containers"));
+}
+
+#[test]
+fn unmark_clears_one_mark_or_all() {
+    let mut desk = Desk::build("open a; mark x; open b; mark y; mark --add z; unmark y");
+    let count = |desk: &Desk| {
+        desk.wm
+            .containers
+            .values()
+            .map(|c| c.marks.len())
+            .sum::<usize>()
+    };
+    assert_eq!(count(&desk), 2);
+    desk.run("[title=b] unmark");
+    assert_eq!(count(&desk), 1);
+    desk.run("unmark");
+    assert_eq!(count(&desk), 0);
+}
+
+#[test]
+fn criteria_select_windows_and_containers() {
+    let mut desk = Desk::build(&format!(
+        "{CROSS}; focus parent; mark split; [title=a] focus"
+    ));
+    desk.run("[con_mark=split] move left");
+    assert_eq!(desk.tree(), "H[V[b c] a*]");
+    // Every match, and `,` goes on with the same ones.
+    desk.run("[title=\"^[bc]$\"] mark --add m, floating enable, move position 0 0");
+    assert!(desk.tree().contains("~"), "{}", desk.tree());
+    assert!(
+        desk.error("[title=nobody] kill")
+            .contains("No matching node")
+    );
+    desk.error("[bogus=1] focus");
+    desk.error("[title=\"(\"] focus");
+    let id = desk.node("a").raw() + 100_000;
+    desk.run(&format!("[con_id={id}] fullscreen"));
+    assert!(desk.tree().contains("a!"), "{}", desk.tree());
+}
+
+#[test]
+fn kill_asks_every_window_of_a_container_to_close() {
+    let mut desk = Desk::build(&format!("{CROSS}; focus parent"));
+    let (events, _) = desk.wm.run_commands("kill");
+    let asked: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            WmEvent::WindowCloseRequested { window } => Some(*window),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, desk.windows[1..]);
+}
+
+#[test]
+fn a_list_stops_at_an_invalid_command_only() {
+    let mut desk = Desk::build("open a; open b");
+    let (_, results) = desk
+        .wm
+        .run_commands("move container to mark none; focus left; nonsense; focus right");
+    let ok: Vec<bool> = results.iter().map(Result::is_ok).collect();
+    assert_eq!(ok, [false, true, false]);
+    assert_eq!(desk.tree(), "H[a* b]");
+}
+
+#[test]
+fn changes_are_announced() {
+    let mut desk = Desk::build("open a; open b");
+    let id = desk.node("b");
+    for (command, change) in [
+        ("move left", ContainerChange::Move),
+        ("mark m", ContainerChange::Mark),
+        ("fullscreen", ContainerChange::FullscreenMode),
+        ("floating enable", ContainerChange::Floating),
+        ("move scratchpad", ContainerChange::Move),
+    ] {
+        let (events, _) = desk.wm.run_commands(command);
+        let expected = WmEvent::ContainerChanged { node: id, change };
+        assert!(events.contains(&expected), "{command}: {events:?}");
+    }
+    let (events, _) = desk
+        .wm
+        .run_commands("[title=a] move container to workspace 3");
+    assert!(
+        events.iter().any(
+            |e| matches!(e, WmEvent::WindowMoved { window, .. } if *window == desk.windows[0])
+        )
+    );
+}
+
+#[test]
+fn the_configured_workspace_layout_goes_around_new_windows() {
+    let mut desk = Desk::new(1);
+    desk.wm.default_layout = LayoutMode::Tabbed;
+    desk.run("open a; open b");
+    assert_eq!(desk.tree(), "H[T[a b*]]");
+}
+
+#[test]
+fn master_stack_keeps_one_flat_order() {
+    let mut desk = Desk::build("open a; open b; open c");
+    desk.run("poise_engine master-stack");
+    desk.run("move up; move up");
+    assert_eq!(desk.tree(), "H[c* a b]");
+    assert!(desk.rect("c").w > desk.rect("a").w);
+    desk.error("resize grow width 10 px");
+}
+
+#[test]
+fn agent_windows_never_take_the_focus() {
+    let mut desk = Desk::build("open a");
+    let (agent, _) = desk
+        .wm
+        .create_agent_workspace("agent:x", "x", Size::new(800.0, 600.0))
+        .expect("agent workspace");
+    for name in ["p", "q"] {
+        desk.wm
+            .open_window_on_workspace(agent, name, name)
+            .expect("open");
+    }
+    desk.run(
+        "[title=q] focus; [title=q] move left; [title=q] splitv; [title=q] fullscreen toggle global; \
+         [title=q] fullscreen disable; [title=p] floating enable",
+    );
+    assert_eq!(desk.tree(), "H[a*]");
+    assert_eq!(desk.named("agent:x"), "H[V[q]] ~ p");
+}
+
+#[test]
+fn undo_brings_the_tree_back() {
+    let mut desk = Desk::build(CROSS);
+    let before = desk.all();
+    let commands = parse_sway_commands("focus parent; move left; floating enable; move scratchpad")
+        .expect("commands");
+    let preview = desk.wm.preview_commands(&commands);
+    assert_eq!(desk.all(), before);
+    assert!(preview.failures.is_empty(), "{:?}", preview.failures);
+    desk.wm.apply_transaction("tree", commands);
+    let after = desk.all();
+    assert_ne!(after, before);
+    desk.wm.undo().expect("undo");
+    desk.check("undo");
+    assert_eq!(desk.all(), before);
+    desk.wm.redo().expect("redo");
+    desk.check("redo");
+    assert_eq!(desk.all(), after);
+}
+
+/// Everything a sequence can be made of. `%` is a window that may not exist.
+const COMMANDS: &[&str] = &[
+    "open",
+    "open",
+    "open",
+    "open",
+    "open",
+    "close",
+    "close",
+    "splith",
+    "splitv",
+    "split toggle",
+    "split none",
+    "layout tabbed",
+    "layout stacking",
+    "layout splitv",
+    "layout toggle all",
+    "layout toggle split",
+    "layout default",
+    "focus left",
+    "focus right",
+    "focus up",
+    "focus down",
+    "focus parent",
+    "focus parent",
+    "focus child",
+    "focus next",
+    "focus prev sibling",
+    "focus mode_toggle",
+    "focus output right",
+    "move left",
+    "move right",
+    "move up",
+    "move down",
+    "move left 50 px",
+    "floating toggle",
+    "sticky toggle",
+    "fullscreen",
+    "fullscreen",
+    "fullscreen toggle global",
+    "workspace 1",
+    "workspace 3",
+    "workspace back_and_forth",
+    "move container to workspace 1",
+    "move container to workspace 3",
+    "move scratchpad",
+    "scratchpad show",
+    "scratchpad show",
+    "mark m",
+    "mark --add --toggle n",
+    "unmark m",
+    "move container to mark m",
+    "swap container with mark m",
+    "swap container with mark n",
+    "move container to output right",
+    "move workspace to output right",
+    "move position center",
+    "move absolute position 900 100",
+    "resize grow width 10 ppt",
+    "resize shrink up 40 px",
+    "resize set 300 px 200 px",
+    "[title=%] focus",
+    "[title=%] move down",
+    "[title=%] move scratchpad",
+    "[title=%] floating toggle",
+    "[title=%] fullscreen toggle",
+    "[title=%] split toggle",
+    "[title=%] move container to workspace 3",
+    "[title=%] move container to workspace agent",
+    "[title=%] swap container with mark m",
+    "[title=%] scratchpad show",
+    "[tiling] focus next",
+    "[floating] move scratchpad",
+    "[con_mark=m] layout toggle all, move left, sticky toggle",
+    "undo",
+    "undo",
+    "redo",
+    "unplug",
+    "plug",
+    "master",
+    "manual",
+    "agent",
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// No sequence of commands, undo steps and output changes breaks the tree, and a command
+    /// that fails changes nothing.
+    #[test]
+    fn any_sequence_keeps_the_tree_sound(
+        steps in prop::collection::vec((0..COMMANDS.len(), 0usize..8), 1..80)
+    ) {
+        let mut desk = Desk::new(2);
+        let _ = desk.wm.create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
+        let mut names = 0;
+        let mut history = Vec::new();
+        for (step, pick) in steps {
+            let command = COMMANDS[step].replace('%', &format!("^w{pick}$"));
+            history.push(command.clone());
+            match command.as_str() {
+                "open" => {
+                    desk.open(&format!("w{names}"));
+                    names += 1;
+                }
+                "close" => {
+                    if !desk.windows.is_empty() {
+                        let window = desk.windows.remove(pick % desk.windows.len());
+                        desk.wm.close_window(window);
+                    }
+                }
+                "agent" => {
+                    if let Some(ws) = desk.wm.find_workspace_by_name("agent") {
+                        let user = desk.wm.focused_node;
+                        let (window, _) = desk
+                            .wm
+                            .open_window_on_workspace(ws, format!("w{names}"), "agent")
+                            .expect("agent window");
+                        desk.windows.push(window);
+                        names += 1;
+                        prop_assert_eq!(desk.wm.focused_node, user);
+                    }
+                }
+                "unplug" => {
+                    if let Some(o) = desk.wm.find_output_by_name("O1") {
+                        desk.wm.remove_output(o);
+                        // Its empty workspace waits for the next command, for a quick replug.
+                        desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
+                    }
+                }
+                "plug" => {
+                    if desk.wm.find_output_by_name("O1").is_none() {
+                        desk.wm.add_output("O1", Rect::new(1000.0, 0.0, 600.0, 900.0), 1.0);
+                    }
+                }
+                "master" | "manual" => {
+                    let engine = if command == "master" {
+                        poise_wm::LayoutEngineKind::MasterStack
+                    } else {
+                        poise_wm::LayoutEngineKind::ManualTree
+                    };
+                    desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
+                }
+                "undo" => {
+                    let before = desk.all();
+                    if desk.wm.undo().is_some() {
+                        prop_assert!(desk.wm.check_invariants().is_ok(), "{history:?}");
+                        desk.wm.redo();
+                        prop_assert_eq!(desk.all(), before, "redo after undo, {:?}", history);
+                        desk.wm.undo();
+                    }
+                }
+                "redo" => {
+                    desk.wm.redo();
+                }
+                text => {
+                    let before = desk.all();
+                    let commands = parse_sway_commands(text).expect("valid command");
+                    let single = commands.len() == 1 && !text.starts_with('[');
+                    let outcome = desk.wm.apply_transaction(text, commands);
+                    if single && !outcome.failures.is_empty() {
+                        prop_assert_eq!(desk.all(), before, "failed but changed: {:?}", history);
+                    }
+                }
+            }
+            if let Err(error) = desk.wm.check_invariants() {
+                prop_assert!(false, "{error}\nafter {history:?}\n{}", desk.all());
+            }
+            let open = desk.windows.iter().filter(|w| desk.wm.window_to_node.contains_key(w));
+            prop_assert_eq!(open.count(), desk.windows.len(), "lost a window: {:?}", history);
+        }
+    }
+}

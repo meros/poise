@@ -356,6 +356,8 @@ pub struct PoiseState {
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
     pub tab_scroll_accum: f64,
+    /// The window and the output that the pointer was last seen over (focus follows mouse).
+    pointer_over: (Option<WindowId>, Option<OutputId>),
     pub current_modifiers: Modifiers,
     /// Which keys clients hold, and bindings that wait for a release or repeat.
     pub(crate) keys: crate::keys::KeyRouter,
@@ -528,6 +530,7 @@ impl PoiseState {
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
+        wm.focus_wrapping = config.focus_wrapping;
         wm.inner_gap = config.layout.inner_gap;
         wm.outer_gap = config.layout.outer_gap;
         wm.tab_bar_height = config.appearance.tab_bar_height;
@@ -611,6 +614,7 @@ impl PoiseState {
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
             tab_scroll_accum: 0.0,
+            pointer_over: (None, None),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
@@ -1856,6 +1860,8 @@ impl PoiseState {
         match PoiseConfig::load_file(&path) {
             Ok(next) => {
                 info!(path = %path.display(), "reloaded config");
+                self.wm.default_layout = next.layout.default_layout;
+                self.wm.focus_wrapping = next.focus_wrapping;
                 self.wm.inner_gap = next.layout.inner_gap;
                 self.wm.outer_gap = next.layout.outer_gap;
                 self.wm.tab_bar_height = next.appearance.tab_bar_height;
@@ -2286,8 +2292,8 @@ impl PoiseState {
                     .filter_map(|(&win, &nid)| {
                         let c = self.wm.containers.get(&nid)?;
                         if c.workspace != ws_id
-                            || self.wm.scratchpad.contains(&nid)
-                            || c.as_leaf().is_some_and(|m| m.floating)
+                            || self.wm.is_scratchpad_hidden(nid)
+                            || self.wm.is_floating(nid)
                         {
                             return None;
                         }
@@ -3398,9 +3404,7 @@ impl PoiseState {
         let now_ms = self.now_ms();
         self.wm.focus_guard.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
-        if let Some(oid) = self.wm.output_at(self.pointer_pos) {
-            self.wm.focused_output = Some(oid);
-        }
+        self.wm.pointer = Some(self.pointer_pos);
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -3457,14 +3461,8 @@ impl PoiseState {
         }
         if let ModeOutcome::ForwardToClient { hit } = outcome {
             // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
-            if self.config.focus_follows_mouse
-                && self.focused_layer_surface.is_none()
-                && let Some(h) = hit
-                && let Some(win) = h.window_id
-                && self.wm.focused_window() != Some(win)
-            {
-                let events = self.wm.apply(WmCommand::FocusWindow(win));
-                self.process_wm_events(events);
+            if self.config.focus_follows_mouse && self.focused_layer_surface.is_none() {
+                self.focus_follows_pointer(hit.and_then(|h| h.window_id));
             }
 
             if let Some(pointer) = self.seat.get_pointer() {
@@ -3496,6 +3494,42 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// Focus what the pointer is over, when that changed. As in sway, moving the pointer inside a
+    /// window leaves focus where a key binding put it (`focus parent`, for one), and entering an
+    /// output between its windows focuses its workspace.
+    fn focus_follows_pointer(&mut self, window: Option<WindowId>) {
+        let output = self.wm.output_at(self.pointer_pos);
+        let under = (window, output);
+        if self.pointer_over == under {
+            return;
+        }
+        let entered_window = window.filter(|w| self.pointer_over.0 != Some(*w));
+        self.pointer_over = under;
+        let command = match (entered_window, output) {
+            (Some(win), _) => WmCommand::FocusWindow(win),
+            (None, Some(output)) if self.wm.focused_output != Some(output) => {
+                WmCommand::FocusOutput(output)
+            }
+            _ => return,
+        };
+        let events = self.wm.apply(command);
+        self.process_wm_events(events);
+    }
+
+    /// A click focuses the output it is on and brings a floating window to the front.
+    fn focus_on_press(&mut self) {
+        let window =
+            poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| hit.window_id);
+        let events = match (window, self.wm.output_at(self.pointer_pos)) {
+            (Some(window), _) => self.wm.raise_window(window),
+            (None, Some(output)) if self.wm.focused_output != Some(output) => {
+                self.wm.apply(WmCommand::FocusOutput(output))
+            }
+            _ => return,
+        };
+        self.process_wm_events(events);
     }
 
     fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
@@ -3559,15 +3593,14 @@ impl PoiseState {
             && matches!(button_code, 0x110 | 0x111)
             && let Some(hit) = poise_input::hit_test(&self.scene, self.pointer_pos)
             && let Some(win) = hit.window_id
-            && let Some(&nid) = self.wm.window_to_node.get(&win)
-            && let Some(c) = self.wm.containers.get(&nid)
-            && c.as_leaf().is_some_and(|m| m.floating)
+            && let Some(start_rect) = self.wm.floating_rect(win)
+            && !self.wm.is_window_fullscreen(win)
         {
             self.floating_drag = Some(FloatingDrag {
                 window: win,
                 resize: button_code == 0x111,
                 start_pointer: self.pointer_pos,
-                start_rect: c.rect,
+                start_rect,
             });
             return;
         }
@@ -3575,6 +3608,7 @@ impl PoiseState {
         // Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
         // outside of any layer surface).
         if pressed {
+            self.focus_on_press();
             let hit_layer_key =
                 poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
                     self.layer_surfaces.iter().find_map(|(key, l)| {

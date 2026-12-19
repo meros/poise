@@ -566,6 +566,7 @@ fn sway_ipc_parity_for_waybar_modules_and_i3ipc_clients() {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|o| o["name"] != "__i3")
         .flat_map(|o| o["nodes"].as_array().unwrap())
         .collect();
     assert!(

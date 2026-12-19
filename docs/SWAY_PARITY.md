@@ -1,0 +1,114 @@
+# Sway tree commands in Poise
+
+What Poise does with each i3/sway command that looks at or changes the container tree. The
+reference is sway 1.12: `sway(5)` and its source. Every command works from key bindings, from
+`SWAYSOCK` and through `poisectl`, on windows and on whole containers, and on what is focused or what
+`[criteria]` select.
+
+A command that cannot be carried out gives `success: false` with a reason and changes nothing.
+
+## Commands
+
+| Command | State in Poise |
+| --- | --- |
+| `focus left\|right\|up\|down` | As sway: through nested, tabbed and stacked containers, then to the next output, then `focus_wrapping` (`no`, `yes`, `force`, `workspace`). Among floating containers by distance. |
+| `focus parent\|child\|next\|prev [sibling]` | As sway, up to the workspace itself. |
+| `focus tiling\|floating\|mode_toggle` | As sway. |
+| `focus output <name\|direction>` | As sway; past the last output it goes on from the other end. |
+| `[criteria] focus` | As sway: shows a scratchpad container, ends fullscreen of what covers it, raises a floating one. |
+| `move left\|right\|up\|down [<px> px]` | As sway: past siblings, into and out of splits, around the whole workspace, to the next output. Floating containers move by pixels (default 10). |
+| `move [container\|window] [to] workspace <name>\|number <n>\|next\|prev\|next_on_output\|prev_on_output\|current\|back_and_forth` | As sway. `--no-auto-back-and-forth` is accepted. |
+| `move [container\|window] [to] output <name\|direction\|current>` | As sway. |
+| `move [container\|window] [to] mark <mark>` | As sway. |
+| `move [container\|window] [to] scratchpad`, `scratchpad show` | As sway, with whole containers and the same order of showing. |
+| `move [absolute] position <x> <y>\|center\|cursor\|mouse\|pointer` | As sway, in `px` and `ppt`. |
+| `move workspace [to] output <name\|direction\|current>` | As sway. |
+| `split h\|v\|t\|n` and the long forms, `splith`, `splitv`, `splitt` | As sway; `split none` removes the split around an only child. |
+| `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
+| `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
+| Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
+| `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
+| `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
+| `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
+| `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children. |
+| `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
+| `kill` | As sway: asks every window of the container to close. |
+| `workspace_layout`, `focus_wrapping` (config) | As sway. |
+| Lists with `;` and `,` | `;` ends the scope of criteria, `,` keeps the same matches. An invalid command ends the list, one that fails does not. |
+
+Criteria: `con_id`, `con_mark`, `app_id`, `class`, `instance`, `title`, `shell`, `workspace`, `pid`,
+`id`, `floating`, `tiling`, `all`, with regular expressions and `__focused__`. X11 ids are not known
+to Poise (xwayland-satellite is an ordinary Wayland client), so `id` and `swap container with id`
+match nothing.
+
+`get_tree` has sway's shape, with the focus order of every container, `floating`,
+`scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
+announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
+
+## Deliberate differences
+
+Sway does something that looks like a mistake:
+
+- After a move, sway removes a redundant pair of nested splits and puts their children back in
+  reverse order. Poise keeps the order, as i3 does.
+- `resize` in a direction that an outer split handles works in sway but reports "Cannot resize any
+  further". Poise reports success.
+- `move container to mark` with a wrong mark, and other failing moves of a whole workspace, leave a
+  new split behind in sway. In Poise a failed command changes nothing.
+- Commands that cannot do anything (`resize set` at the limit, for example) sometimes report
+  success in sway. Poise reports why not.
+- A container that goes to another output by itself does not count as a workspace switch in sway, so
+  `workspace back_and_forth` can stay where it is. Poise goes back to where the container came from.
+- While something is fullscreen on all outputs, `focus output` moves the focus to a workspace that
+  cannot be seen in sway. In Poise the focus stays.
+- A window that opens inside a fullscreen container, where it can be seen, gets the focus, as in i3.
+  In sway nothing that opens on a workspace with something fullscreen does.
+- A new split around existing containers takes over their place in the focus order. In sway it comes
+  last until it is focused.
+
+Because Poise is different:
+
+- A tiled window that starts to float keeps its place and shrinks a little. Sway uses the size that
+  the client first asked for.
+- Moving an unfocused window to the scratchpad leaves the focus where it is.
+- Focus inside a container that moves to another workspace stays on the workspace it left.
+- When a sticky container is split or flattened, the new outer container is sticky.
+- A hidden scratchpad container cannot be made fullscreen.
+- Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
+  window (`popup_during_fullscreen smart` is the only mode).
+- Agent workspaces have no output: commands on their windows never change the user's focus or
+  workspace, and `fullscreen global` covers their own workspace only.
+- `poise_engine master-stack` has no nested splits to act on: windows move in one flat order, and
+  `resize` gives an error.
+- On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
+  Anything else is an error; sway reads unknown words as `disable`.
+
+Not there yet:
+
+- `urgent`, `window_role`, `window_type`, `tag` and sandbox criteria give an error.
+- A window that asks for fullscreen itself (a video in a browser) does not get it yet; `fullscreen`
+  and taskbars do.
+- `workspace_auto_back_and_forth` is not read.
+- `for_window` runs `floating`, `sticky`, `border` and `title_format` only.
+
+## How it is built
+
+`poise-wm` has the tree and no Wayland or GPU code.
+
+- `tree_ops.rs` is the only place that changes links between containers. A few primitives
+  (`detach`, `insert_child`, `add_floating`, `replace`, `wrap`, `flatten`, `squash`, ...) keep the
+  invariants that `WmState::check_invariants` audits, and note which workspaces need a new layout.
+- `focus.rs` has one focus order over all containers, as sway's seat. The visible tab, the focus
+  order in `get_tree` and what a workspace focuses all come from it.
+- `tabs.rs` has the title bars of tabbed and stacked containers, which layout, scene and IPC share.
+- `exec/` has the commands. Each works on a `Target`: the focused container or workspace, or one that
+  criteria selected.
+- `criteria.rs` and `command.rs` parse. `WmState::run_commands` runs a line as sway does.
+
+## Tests
+
+- `crates/poise-wm/tests/tree_commands.rs`: every command on small trees written as text, and random
+  sequences with undo, agent windows and outputs that come and go.
+- `crates/poise-harness/tests/tree_ipc.rs`: the same through a real `SWAYSOCK` with real windows.
+- `crates/poise-harness/tests/sway_parity.rs`: the same sequences in a real headless sway, comparing
+  `get_tree` after every step. Run it with `dev/run-sway-parity.sh [random sequences] [seed]`.

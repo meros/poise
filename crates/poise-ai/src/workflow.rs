@@ -858,10 +858,10 @@ fn execute_single_step<B: AiControlBackend>(
                 .iter()
                 .filter_map(|(&win, &nid)| {
                     let c = backend.wm().containers.get(&nid)?;
-                    if c.workspace != ws_id || backend.wm().scratchpad.contains(&nid) {
+                    if c.workspace != ws_id || backend.wm().is_scratchpad_hidden(nid) {
                         return None;
                     }
-                    if c.as_leaf().is_some_and(|m| m.floating) {
+                    if backend.wm().is_floating(nid) {
                         return None;
                     }
                     Some(win)

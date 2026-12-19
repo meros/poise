@@ -1,0 +1,468 @@
+//! `floating`, `sticky`, `fullscreen` and the scratchpad.
+
+use poise_math::Rect;
+
+use super::{CommandResult, Target};
+use crate::command::CommandError;
+use crate::id::{NodeId, OutputId};
+use crate::state::{ContainerChange, WmEvent, WmState};
+use crate::tree::{FullscreenMode, LayoutMode};
+
+/// Smallest floating container (sway `floating_minimum_size`).
+pub(super) const FLOATING_MIN: (f32, f32) = (75.0, 50.0);
+
+/// A tiled window that starts to float shrinks by this much on each side, so that it can be told
+/// from the tiled ones.
+const FLOAT_INSET: f32 = 24.0;
+
+fn centered(within: Rect, w: f32, h: f32) -> Rect {
+    Rect::new(
+        within.x + (within.w - w) / 2.0,
+        within.y + (within.h - h) / 2.0,
+        w,
+        h,
+    )
+}
+
+impl WmState {
+    /// The smallest and largest size of a floating container.
+    pub(super) fn floating_limits(&self) -> ((f32, f32), (f32, f32)) {
+        let all = self
+            .total_output_bounds()
+            .map_or((f32::MAX, f32::MAX), |r| (r.w, r.h));
+        (
+            FLOATING_MIN,
+            (all.0.max(FLOATING_MIN.0), all.1.max(FLOATING_MIN.1)),
+        )
+    }
+
+    /// Where a container without a size of its own floats: half the width and three quarters of
+    /// the height of its workspace.
+    fn default_floating_rect(&self, id: NodeId) -> Rect {
+        let area = self
+            .workspace_of(id)
+            .map_or(Rect::ZERO, |ws| self.workspace_area(ws));
+        let (min, max) = self.floating_limits();
+        centered(
+            area,
+            (area.w * 0.5).clamp(min.0, max.0),
+            (area.h * 0.75).clamp(min.1, max.1),
+        )
+    }
+
+    /// Move a floating container to `rect`. It goes to the workspace of the output that its
+    /// center is on, or nearest to.
+    pub(crate) fn place_floating(&mut self, id: NodeId, rect: Rect, events: &mut Vec<WmEvent>) {
+        let Some(c) = self.containers.get_mut(&id).filter(|c| c.floating) else {
+            return;
+        };
+        c.floating_rect = rect;
+        let ws = c.workspace;
+        if self.is_scratchpad_hidden(id) {
+            return;
+        }
+        self.mark_dirty(ws);
+        let on_output = self.workspaces.get(&ws).is_some_and(|w| w.output.is_some());
+        if !on_output {
+            return;
+        }
+        let Some(to) = self
+            .output_nearest(rect)
+            .and_then(|o| self.outputs.get(&o))
+            .map(|o| o.active_workspace)
+        else {
+            return;
+        };
+        if to == ws {
+            return;
+        }
+        self.add_floating(to, id);
+        self.remember_area(id);
+        if let Some(focused) = self.focused_node
+            && (focused == id || self.has_ancestor(focused, id))
+        {
+            self.follow_focus(focused, events);
+        }
+    }
+
+    fn output_nearest(&self, rect: Rect) -> Option<OutputId> {
+        let center = rect.center();
+        self.outputs
+            .values()
+            .map(|o| {
+                let dx = center.x - center.x.clamp(o.rect.x, o.rect.right());
+                let dy = center.y - center.y.clamp(o.rect.y, o.rect.bottom());
+                (dx.hypot(dy), o.id)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    /// Keep the relative position of a floating container that goes from area `old` to `new`.
+    pub(crate) fn carry_over(&mut self, id: NodeId, old: Rect, new: Rect) {
+        let Some(c) = self.containers.get_mut(&id) else {
+            return;
+        };
+        let r = c.floating_rect;
+        c.floating_rect = if old.is_empty() {
+            centered(new, r.w, r.h)
+        } else {
+            let center = r.center();
+            Rect::new(
+                new.x + (center.x - old.x) * new.w / old.w - r.w / 2.0,
+                new.y + (center.y - old.y) * new.h / old.h - r.h / 2.0,
+                r.w,
+                r.h,
+            )
+        };
+        let ws = c.workspace;
+        self.mark_dirty(ws);
+    }
+
+    fn output_rect_of(&self, id: NodeId) -> Rect {
+        self.workspace_of(id)
+            .and_then(|ws| self.outputs.get(&self.workspaces.get(&ws)?.output?))
+            .map_or(Rect::ZERO, |o| o.rect)
+    }
+
+    /// Note which output a scratchpad container is on, for when it is shown on another one.
+    fn remember_area(&mut self, id: NodeId) {
+        let area = self.output_rect_of(id);
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.scratchpad_area = area;
+        }
+    }
+
+    pub(super) fn float_target(
+        &mut self,
+        target: Target,
+        want: Option<bool>,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let id = match target.container {
+            Some(id) => id,
+            None => {
+                let (Some(wrap), Some(root)) = (
+                    self.wrap_children(target.workspace),
+                    self.root_of(target.workspace),
+                ) else {
+                    return Err(CommandError::invalid("Can't float an empty workspace"));
+                };
+                self.set_layout(root, LayoutMode::SplitH);
+                self.set_focus(wrap, events);
+                wrap
+            }
+        };
+        if self.is_scratchpad_hidden(id) {
+            return Err(CommandError::invalid(
+                "Can't change floating on hidden scratchpad container",
+            ));
+        }
+        // Inside a floating container, this is about that container.
+        let id = if self.is_floating(id) {
+            self.toplevel(id)
+        } else {
+            id
+        };
+        let want = want.unwrap_or(!self.is_floating_toplevel(id));
+        self.set_floating(id, want, events);
+        Ok(())
+    }
+
+    /// Make a container that is on a workspace float, or tile it next to what was last focused
+    /// among the tiled ones.
+    pub(crate) fn set_floating(&mut self, id: NodeId, on: bool, events: &mut Vec<WmEvent>) {
+        let Some(c) = self.containers.get(&id) else {
+            return;
+        };
+        if c.floating == on || self.is_workspace_root(id) {
+            return;
+        }
+        let ws = c.workspace;
+        if on {
+            let (rect, was) = (c.rect, c.floating_rect);
+            let shown_tiled = !rect.is_empty() && !c.fullscreen.is_fullscreen();
+            let rect = if c.is_leaf() && shown_tiled {
+                rect.inset(FLOAT_INSET)
+            } else if c.is_leaf() && !was.is_empty() {
+                was
+            } else {
+                self.default_floating_rect(id)
+            };
+            let parent = self.parent_container(id);
+            self.add_floating(ws, id);
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.floating_rect = rect;
+            }
+            if let Some(parent) = parent {
+                if self.focused_node == Some(id) {
+                    self.raw_focus(parent);
+                    self.raw_focus(id);
+                }
+                self.reap_empty(parent);
+            }
+        } else {
+            self.scratchpad.retain(|n| *n != id);
+            self.reset_size(id);
+            match self.focus_inactive_layer(ws, false) {
+                Some(near) if self.is_window(near) => self.add_sibling(near, id, true),
+                Some(near) => self.add_child(near, id),
+                None => {
+                    self.add_tiling(ws, id);
+                }
+            }
+        }
+        self.announce(id, ContainerChange::Floating, events);
+    }
+
+    pub(super) fn sticky_target(&mut self, target: Target, want: Option<bool>) -> CommandResult {
+        let id = target.container_or("No current container")?;
+        let want = want.unwrap_or(!self.containers[&id].sticky);
+        self.set_sticky(id, want);
+        Ok(())
+    }
+
+    /// A sticky floating container is always on the visible workspace of its output.
+    pub(crate) fn set_sticky(&mut self, id: NodeId, sticky: bool) {
+        let Some(c) = self.containers.get_mut(&id) else {
+            return;
+        };
+        c.sticky = sticky;
+        let ws = c.workspace;
+        self.mark_dirty(ws);
+        if !self.is_sticky(id) || self.is_scratchpad_hidden(id) {
+            return;
+        }
+        let visible = self
+            .workspaces
+            .get(&ws)
+            .and_then(|w| self.outputs.get(&w.output?))
+            .map(|o| o.active_workspace);
+        if let Some(visible) = visible.filter(|v| *v != ws) {
+            self.add_floating(visible, self.toplevel(id));
+        }
+    }
+
+    pub(super) fn fullscreen_target(
+        &mut self,
+        target: Target,
+        enable: Option<bool>,
+        global: bool,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        // Sway ignores the command when the workspace itself is focused.
+        let Some(id) = target.container else {
+            return Ok(());
+        };
+        let enable = enable.unwrap_or(!self.fullscreen_mode(id).is_fullscreen());
+        let mode = match (enable, global) {
+            (false, _) => FullscreenMode::None,
+            (true, false) => FullscreenMode::Workspace,
+            (true, true) => FullscreenMode::Global,
+        };
+        if enable && self.is_scratchpad_hidden(id) {
+            return Err(CommandError::failed(
+                "Can't make a hidden scratchpad container fullscreen",
+            ));
+        }
+        self.set_fullscreen(id, mode, events);
+        Ok(())
+    }
+
+    pub(crate) fn set_fullscreen(
+        &mut self,
+        id: NodeId,
+        mode: FullscreenMode,
+        events: &mut Vec<WmEvent>,
+    ) {
+        let Some(c) = self.containers.get(&id) else {
+            return;
+        };
+        let ws = c.workspace;
+        // An agent's window must never cover the outputs of the user.
+        let offscreen = self.workspaces.get(&ws).is_some_and(|w| w.kind.is_agent());
+        let mode = if offscreen && mode == FullscreenMode::Global {
+            FullscreenMode::Workspace
+        } else {
+            mode
+        };
+        if c.fullscreen == mode || self.is_workspace_root(id) {
+            return;
+        }
+        if mode.is_fullscreen() && !offscreen {
+            let covering = [self.global_fullscreen(), self.fullscreen_on(ws)];
+            for other in covering.into_iter().flatten().filter(|o| *o != id) {
+                self.end_fullscreen(other, events);
+            }
+        } else if mode == FullscreenMode::Workspace
+            && let Some(other) = self.fullscreen_on(ws)
+        {
+            self.end_fullscreen(other, events);
+        }
+        if !mode.is_fullscreen() {
+            self.end_fullscreen(id, events);
+            return;
+        }
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.fullscreen = mode;
+        }
+        self.mark_dirty(ws);
+        if mode == FullscreenMode::Global || self.active_workspace_id() == Some(ws) {
+            self.set_focus(id, events);
+        } else {
+            self.set_focus_inactive(id);
+        }
+        self.announce(id, ContainerChange::FullscreenMode, events);
+    }
+
+    fn end_fullscreen(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        let Some(c) = self.containers.get_mut(&id) else {
+            return;
+        };
+        if !std::mem::take(&mut c.fullscreen).is_fullscreen() {
+            return;
+        }
+        let (ws, floats, rect) = (c.workspace, c.floating, c.floating_rect);
+        self.mark_dirty(ws);
+        if floats {
+            let output = self.workspaces.get(&ws).and_then(|w| w.output);
+            let rect = if rect.is_empty() {
+                self.default_floating_rect(id)
+            } else if output.is_some() && self.output_nearest(rect) != output {
+                centered(self.workspace_area(ws), rect.w, rect.h)
+            } else {
+                rect
+            };
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.floating_rect = rect;
+            }
+        }
+        self.announce(id, ContainerChange::FullscreenMode, events);
+    }
+
+    pub(super) fn move_to_scratchpad(
+        &mut self,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let id = match target.container {
+            Some(id) => id,
+            None => {
+                let (Some(wrap), Some(root)) = (
+                    self.wrap_children(target.workspace),
+                    self.root_of(target.workspace),
+                ) else {
+                    return Err(CommandError::invalid(
+                        "Can't move an empty workspace to the scratchpad",
+                    ));
+                };
+                self.set_layout(root, LayoutMode::SplitH);
+                wrap
+            }
+        };
+        let id = if self.is_floating(id) {
+            self.toplevel(id)
+        } else {
+            id
+        };
+        if !self.is_scratchpad_hidden(id) {
+            self.hide_in_scratchpad(id, events);
+        }
+        Ok(())
+    }
+
+    /// Take `id` off its workspace into the scratchpad, as the last one to be shown again.
+    pub(crate) fn hide_in_scratchpad(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        self.remember_area(id);
+        for n in self.subtree(id) {
+            self.end_fullscreen(n, events);
+        }
+        let parent = self.parent_container(id);
+        let covers_focus = match self.focused_node {
+            Some(f) if self.is_workspace_root(f) => self.workspace_of(f) == Some(ws),
+            Some(f) => f == id || self.has_ancestor(f, id),
+            None => false,
+        };
+        if !self.is_floating_toplevel(id) {
+            let rect = self.default_floating_rect(id);
+            self.set_floating(id, true, events);
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.floating_rect = rect;
+            }
+        }
+        self.detach_to_scratchpad(id);
+        if covers_focus {
+            let next = parent
+                .filter(|p| !self.children(*p).is_empty())
+                .map(|p| self.focus_inactive(p))
+                .or_else(|| self.workspace_focus(ws))
+                .or_else(|| self.root_of(ws));
+            if let Some(next) = next {
+                self.set_focus(next, events);
+            }
+        }
+        self.announce(id, ContainerChange::Move, events);
+    }
+
+    /// Show a scratchpad container on the focused workspace and focus it.
+    pub(crate) fn show_from_scratchpad(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        let id = self.toplevel(id);
+        let Some(ws) = self.active_workspace_id() else {
+            return;
+        };
+        let covering = [self.global_fullscreen(), self.fullscreen_on(ws)];
+        for cover in covering.into_iter().flatten() {
+            self.end_fullscreen(cover, events);
+        }
+        let old_area = self.containers[&id].scratchpad_area;
+        self.add_floating(ws, id);
+        let new_area = self.output_rect_of(id);
+        if !new_area.is_empty() && old_area != new_area {
+            self.carry_over(id, old_area, new_area);
+        }
+        self.remember_area(id);
+        self.set_focus(self.focus_inactive(id), events);
+    }
+
+    pub(super) fn scratchpad_show(
+        &mut self,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let Some(&first) = self.scratchpad.first() else {
+            return Err(CommandError::invalid("Scratchpad is empty"));
+        };
+        let top = target.container.map(|id| self.toplevel(id));
+        let member = top.filter(|id| self.scratchpad.contains(id));
+        let active = self.active_workspace_id();
+        if target.selected {
+            let id =
+                member.ok_or_else(|| CommandError::invalid("Container is not in scratchpad."))?;
+            if self.is_scratchpad_hidden(id) || self.workspace_of(id) != active {
+                self.show_from_scratchpad(id, events);
+                self.announce(id, ContainerChange::Move, events);
+            } else {
+                self.hide_in_scratchpad(id, events);
+            }
+            return Ok(());
+        }
+        if let Some(focused) = member {
+            self.hide_in_scratchpad(focused, events);
+            return Ok(());
+        }
+        // One that is on this workspace without focus comes first.
+        let here = self
+            .workspaces
+            .get(&target.workspace)
+            .and_then(|w| w.floating.iter().find(|n| self.scratchpad.contains(n)))
+            .copied();
+        self.show_from_scratchpad(here.unwrap_or(first), events);
+        if here.is_none() {
+            self.announce(first, ContainerChange::Move, events);
+        }
+        Ok(())
+    }
+}

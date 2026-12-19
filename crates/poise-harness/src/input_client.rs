@@ -148,6 +148,17 @@ impl InputTestClient {
 
     /// Map an `xdg_toplevel` with a solid buffer at the configured size.
     pub fn open_toplevel(&mut self, title: &str) {
+        self.map_toplevel(title, None);
+    }
+
+    /// Map a second toplevel with the current one as its parent.
+    pub fn open_dialog(&mut self, title: &str) {
+        let parent = self.state.toplevel.clone();
+        self.state.configure_count = 0;
+        self.map_toplevel(title, parent.as_ref());
+    }
+
+    fn map_toplevel(&mut self, title: &str, parent: Option<&xdg_toplevel::XdgToplevel>) {
         let qh = self.qh();
         let surface = self
             .state
@@ -164,6 +175,7 @@ impl InputTestClient {
         let toplevel = xdg.get_toplevel(&qh, ());
         toplevel.set_title(title.to_string());
         toplevel.set_app_id(title.to_string());
+        toplevel.set_parent(parent);
         surface.commit();
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);

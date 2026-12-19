@@ -1,0 +1,172 @@
+//! Tree commands. Each acts on a [`Target`]: what is focused, or a container that criteria
+//! selected. Running one on a selected container does not move focus to it.
+//!
+//! The commands follow sway 1.12; `docs/SWAY_PARITY.md` lists them and the deliberate
+//! differences. They change the tree through [`crate::tree_ops`] only.
+
+mod floating;
+mod layout;
+mod marks;
+mod movement;
+mod navigation;
+mod resize;
+
+pub use navigation::FocusWrapping;
+
+use crate::command::{CommandError, WmCommand};
+use crate::id::{NodeId, WorkspaceId};
+use crate::state::{ContainerChange, WmEvent, WmState};
+
+pub(crate) type CommandResult = Result<(), CommandError>;
+
+/// What a command acts on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Target {
+    /// The container, or `None` when the workspace itself is meant.
+    pub container: Option<NodeId>,
+    pub workspace: WorkspaceId,
+    /// Selected by criteria instead of being focused.
+    pub selected: bool,
+}
+
+impl Target {
+    fn container_or(self, error: &str) -> Result<NodeId, CommandError> {
+        self.container.ok_or_else(|| CommandError::failed(error))
+    }
+}
+
+impl WmState {
+    /// The target of a command without criteria.
+    fn focused_target(&self) -> Option<Target> {
+        let workspace = self.active_workspace_id()?;
+        let on_workspace = |n: &NodeId| self.workspace_of(*n) == Some(workspace);
+        let node = self
+            .focused_node
+            .filter(on_workspace)
+            .or_else(|| self.workspace_focus(workspace));
+        Some(Target {
+            container: node.filter(|n| !self.is_workspace_root(*n)),
+            workspace,
+            selected: false,
+        })
+    }
+
+    fn selected_target(&self, node: NodeId) -> Option<Target> {
+        Some(Target {
+            container: Some(node).filter(|n| !self.is_workspace_root(*n)),
+            workspace: self.workspace_of(node)?,
+            selected: true,
+        })
+    }
+
+    /// Run a tree command on `selected`, or on what is focused. `WmState::run_command` has
+    /// handled all other commands before this.
+    pub(crate) fn run_tree_command(
+        &mut self,
+        cmd: WmCommand,
+        selected: Option<NodeId>,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        let target = match selected {
+            Some(node) => self.selected_target(node),
+            None => self.focused_target(),
+        }
+        .filter(|_| !self.outputs.is_empty())
+        .ok_or_else(|| {
+            CommandError::invalid("Can't run this command while there's no outputs connected.")
+        })?;
+        match cmd {
+            WmCommand::Focus => self.focus_target(target, events),
+            WmCommand::FocusWindow(window) => self.focus_window(window, events),
+            WmCommand::FocusMark(mark) => {
+                let node = self
+                    .container_with_mark(&mark)
+                    .ok_or_else(|| CommandError::Failed(format!("Mark '{mark}' not found")))?;
+                self.focus_container(node, events);
+                Ok(())
+            }
+            WmCommand::FocusDirection(dir) => self.focus_direction(target, dir, true, events),
+            WmCommand::FocusSibling { forward, descend } => {
+                self.focus_sibling(target, forward, descend, events)
+            }
+            WmCommand::ActivateTab { container, child } => {
+                self.activate_tab(container, child, events)
+            }
+            WmCommand::CycleTab { container, delta } => self.cycle_tab(container, delta, events),
+            WmCommand::CloseWindow(window) => {
+                if !self.window_to_node.contains_key(&window) {
+                    return Err(CommandError::failed("No such window"));
+                }
+                events.push(WmEvent::WindowCloseRequested { window });
+                Ok(())
+            }
+            WmCommand::FocusLayer(layer) => self.focus_layer(target, layer, events),
+            WmCommand::FocusParent => self.focus_parent(target, events),
+            WmCommand::FocusChild => self.focus_child(target, events),
+            WmCommand::Split(orientation) => self.split(target, orientation.layout()),
+            WmCommand::SplitToggle => self.split_toggle(target),
+            WmCommand::SplitNone => self.split_none(target),
+            WmCommand::SetLayout(mode) => self.change_layout(target, |_, _| Some(mode)),
+            WmCommand::LayoutDefault => self.change_layout(target, |_, previous| previous),
+            WmCommand::LayoutToggle(toggle) => self.toggle_layout(target, &toggle),
+            WmCommand::MoveDirection(dir) => self.move_direction(target, dir, 10.0, events),
+            WmCommand::MoveDirectionBy { direction, px } => {
+                self.move_direction(target, direction, px, events)
+            }
+            WmCommand::MovePosition {
+                target: position,
+                absolute,
+            } => self.move_position(target, position, absolute, events),
+            WmCommand::MoveToWorkspace(name) => {
+                self.move_to_workspace(target, &name, false, events)
+            }
+            WmCommand::MoveToWorkspaceNumber(name) => {
+                self.move_to_workspace(target, &name, true, events)
+            }
+            WmCommand::MoveToOutput(name) => self.move_to_output(target, &name, events),
+            WmCommand::MoveToMark(mark) => self.move_to_mark(target, &mark, events),
+            WmCommand::MoveToScratchpad => self.move_to_scratchpad(target, events),
+            WmCommand::ToggleScratchpad => self.scratchpad_show(target, events),
+            WmCommand::ToggleFloating => self.float_target(target, None, events),
+            WmCommand::SetFloating(on) => self.float_target(target, Some(on), events),
+            WmCommand::SetFullscreen { enable, global } => {
+                self.fullscreen_target(target, enable, global, events)
+            }
+            WmCommand::ToggleSticky => self.sticky_target(target, None),
+            WmCommand::SetSticky(on) => self.sticky_target(target, Some(on)),
+            WmCommand::SetBorderNone(none) => {
+                self.edit_window(target, |meta| meta.border_none = none)
+            }
+            WmCommand::SetTitleFormat(format) => {
+                self.edit_window(target, |meta| meta.title_format = Some(format))
+            }
+            WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
+            WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
+            WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
+            WmCommand::Mark { mark, add, toggle } => self.mark(target, &mark, add, toggle, events),
+            WmCommand::Unmark(mark) => {
+                self.unmark(target, mark.as_deref(), events);
+                Ok(())
+            }
+            WmCommand::KillFocused => {
+                self.kill(target, events);
+                Ok(())
+            }
+            other => Err(CommandError::Invalid(format!(
+                "Not a tree command: {other:?}"
+            ))),
+        }
+    }
+
+    /// Tell IPC clients that `node` changed. Only containers that are windows have events in
+    /// sway, with a few exceptions that callers handle.
+    fn announce(&self, node: NodeId, change: ContainerChange, events: &mut Vec<WmEvent>) {
+        events.push(WmEvent::ContainerChanged { node, change });
+    }
+
+    fn announce_window(&self, node: NodeId, change: ContainerChange, events: &mut Vec<WmEvent>) {
+        if self.is_window(node) {
+            self.announce(node, change, events);
+        }
+    }
+}

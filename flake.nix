@@ -267,7 +267,7 @@
                 swaymsg -t get_version | jq -e '.major >= 0' > /dev/null
                 swaymsg -t get_inputs \
                   | jq -e '[.[] | select(.type == "keyboard")][0].xkb_layout_names[0] == "English (US)"' > /dev/null
-                swaymsg -t get_tree | jq -e '.nodes[0].nodes[0].num == 1' > /dev/null
+                swaymsg -t get_tree | jq -e '.nodes[] | select(.name != "__i3") | .nodes[0].num == 1' > /dev/null
                 # The wrapper's LD_LIBRARY_PATH must not reach launched apps: gone when it was unset,
                 # back to the caller's value when it was set.
                 dump_child_env() {
