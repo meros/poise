@@ -2,7 +2,7 @@
 //!
 //! Lets users dogfood Poise directly with their existing Sway/SwayFX config:
 //! `bindsym`, `bindswitch`, `mode { ... }`, `input { ... }`, `output { bg ... }`,
-//! `gaps`, `corner_radius`, `for_window`, `workspace ... output ...`, `layer_effects { ... }`,
+//! `gaps`, `corner_radius`, `blur*`, `shadow*`, `for_window`, `workspace ... output ...`, `layer_effects { ... }`,
 //! `exec` / `exec_always`, `client.focused` colors, `bindgesture`, and
 //! `seat * shortcuts_inhibitor enable|disable`.
 
@@ -149,6 +149,9 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                 if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
                     cfg.appearance.corner_radius = r.max(0.0);
                 }
+            }
+            name if name.starts_with("blur") || name.starts_with("shadow") => {
+                apply_window_effect(&mut cfg, name, &tokens[1..]);
             }
             "default_border" => {
                 if tokens.get(1).map(String::as_str) == Some("none") {
@@ -566,6 +569,59 @@ fn parse_for_window(line: &str) -> Option<WindowRule> {
     rule.has_criteria().then_some(rule)
 }
 
+/// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
+fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) {
+    let blur = &mut cfg.appearance.blur;
+    let shadow = &mut cfg.appearance.shadow;
+    let arg = args.first().map_or("", String::as_str);
+    let number = |index: usize, min: f32, max: f32| {
+        args.get(index)
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| (min..=max).contains(v))
+    };
+    let switch = matches!(
+        arg,
+        "1" | "yes" | "on" | "true" | "enable" | "enabled" | "active"
+    );
+    let set = |field: &mut f32, value: Option<f32>| {
+        if let Some(v) = value {
+            *field = v;
+        }
+    };
+    match name {
+        "blur" => blur.enabled = switch,
+        "blur_xray" => blur.xray = switch,
+        "blur_passes" => {
+            if let Some(n) = arg.parse().ok().filter(|n| *n <= 10) {
+                blur.passes = n;
+            }
+        }
+        "blur_radius" => set(&mut blur.radius, number(0, 0.0, 10.0)),
+        "blur_noise" => set(&mut blur.noise, number(0, 0.0, 1.0)),
+        "blur_brightness" => set(&mut blur.brightness, number(0, 0.0, 2.0)),
+        "blur_contrast" => set(&mut blur.contrast, number(0, 0.0, 2.0)),
+        "blur_saturation" => set(&mut blur.saturation, number(0, 0.0, 2.0)),
+        "shadows" => shadow.enabled = switch,
+        "shadow_blur_radius" => set(&mut shadow.blur_radius, number(0, 0.0, 99.0)),
+        "shadow_offset" => {
+            if let (Some(x), Some(y)) = (number(0, -99.9, 99.9), number(1, -99.9, 99.9)) {
+                shadow.offset = [x, y];
+            }
+        }
+        "shadow_color" => {
+            if let Some(c) = parse_hex_rgba(arg) {
+                shadow.color = c;
+            }
+        }
+        "shadow_inactive_color" => {
+            if let Some(c) = parse_hex_rgba(arg) {
+                shadow.inactive_color = Some(c);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn parse_hex_rgba(s: &str) -> Option<Srgba> {
     let hex = s.strip_prefix('#')?;
     if hex.len() != 6 && hex.len() != 8 {
@@ -629,7 +685,32 @@ fn child_border(tokens: &[String]) -> Option<Srgba> {
 
 #[cfg(test)]
 mod tests {
+    use poise_wm::{WindowBlur, WindowShadow};
+
     use super::*;
+
+    #[test]
+    fn window_effects_keep_swayfx_defaults_and_survive_toml() {
+        let cfg = parse_sway_config(
+            "blur enable\nblur_xray on\nblur_passes 11\nblur_radius x\nblur_noise 0\n\
+             shadows enable\nshadow_offset 0 -3\nshadow_inactive_color #11223344",
+        );
+        let blur = cfg.appearance.blur;
+        assert!(blur.enabled && blur.xray);
+        assert_eq!((blur.passes, blur.radius, blur.noise), (3, 5.0, 0.0));
+        let shadow = cfg.appearance.shadow;
+        assert_eq!((shadow.blur_radius, shadow.offset), (20.0, [0.0, -3.0]));
+        assert_eq!(shadow.color_for(true), WindowShadow::default().color);
+        assert_eq!(
+            shadow.color_for(false),
+            Srgba::from_u8(0x11, 0x22, 0x33, 0x44)
+        );
+
+        let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        assert_eq!(again.appearance, cfg.appearance);
+        assert!(!PoiseConfig::default().appearance.blur.enabled);
+        assert!(!parse_sway_config("blur disable").appearance.blur.enabled);
+    }
 
     #[test]
     fn parses_real_swayfx_swaypplet_config_subset() {
@@ -637,6 +718,12 @@ mod tests {
 gaps inner 4
 gaps outer 0
 corner_radius 14
+shadows enable
+shadow_blur_radius 4
+shadow_color #00000033
+blur enable
+blur_passes 1
+blur_radius 5
 default_border pixel 1
 focus_follows_mouse yes
 client.focused #689d6a99 #689d6a59 #ebdbb2 #689d6a #689d6a
@@ -685,6 +772,18 @@ layer_effects "swaypplet-bar" {
         assert_eq!(cfg.layout.inner_gap, 4.0);
         assert_eq!(cfg.appearance.corner_radius, 14.0);
         assert_eq!(cfg.appearance.corner_exponent, 2.0, "SwayFX draws arcs");
+        let blur = WindowBlur {
+            enabled: true,
+            passes: 1,
+            radius: 5.0,
+            ..WindowBlur::default()
+        };
+        assert_eq!(cfg.appearance.blur, blur);
+        assert_eq!(blur.reach(), 20.0);
+        let shadow = cfg.appearance.shadow;
+        assert!(shadow.enabled);
+        assert_eq!(shadow.blur_radius, 4.0);
+        assert_eq!(shadow.color_for(false), Srgba::from_u8(0, 0, 0, 0x33));
         let hex = |h| parse_hex_rgba(h).unwrap().to_linear().to_oklab().to_oklch();
         assert_eq!(cfg.appearance.focused_border, hex("#689d6a"));
         assert_eq!(cfg.appearance.unfocused_border, hex("#3c3836"));

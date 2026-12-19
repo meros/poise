@@ -16,7 +16,7 @@ use poise_input::{
 };
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
-use poise_render::{RenderGraph, RgbaFrame};
+use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{
     BufferHandle, CalloutAccent, CalloutKind, EffectShape, ProvenanceKind, ReconcilerConfig,
     SceneGraph, SceneNodeKind, SceneReconciler, SpatialCallout, SpotlightConfig,
@@ -24,7 +24,8 @@ use poise_scene::{
 };
 use poise_wm::{
     AgentAnnotation, LayerEffects, LayoutMode, PaneConstraint, PaneRole, PinnedEdge,
-    SplitOrientation, WmCommand, WmSnapshot, WmState, solve_spatial_constraints,
+    SplitOrientation, WindowBlur, WindowShadow, WmCommand, WmSnapshot, WmState,
+    solve_spatial_constraints,
 };
 
 const W: u32 = 640;
@@ -2227,4 +2228,163 @@ fn golden_tabbed_mode_tab_bar_and_titles() {
             MAX_DIFF_RATIO,
         )
         .expect("tabbed mode tab bar golden match");
+}
+
+/// A terminal that paints its background see-through, as foot does with `alpha=0.85`.
+fn make_translucent_terminal_buffer(w: u32, h: u32, accent: [u8; 3]) -> Vec<u8> {
+    let mut buf = make_terminal_buffer(w, h, accent);
+    for px in buf.chunks_exact_mut(4) {
+        if px[..3] == [20, 24, 34] {
+            for c in &mut px[..3] {
+                *c = (f32::from(*c) * 0.6).round() as u8;
+            }
+            px[3] = 153;
+        }
+    }
+    buf
+}
+
+#[test]
+fn golden_window_blur_and_shadows() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+    wm.set_gaps(12.0, 4.0);
+    let (left, _) = wm.open_window("left", "foot");
+    let (opaque, _) = wm.open_window("editor", "helix");
+    wm.apply(WmCommand::Split(SplitOrientation::Vertical));
+    let (below, _) = wm.open_window("below", "foot");
+    let (floating, _) = wm.open_window("floating", "foot");
+    wm.apply(WmCommand::ToggleFloating);
+    for cmd in
+        poise_wm::parse_sway_commands("resize set 260 px 170 px, move position 200 px 100 px")
+            .unwrap()
+    {
+        wm.apply(cmd);
+    }
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 1.0,
+        corner_radius: 14.0,
+        corner_exponent: 2.0,
+        animate_layout: false,
+        blur: WindowBlur {
+            enabled: true,
+            passes: 1,
+            radius: 5.0,
+            // The grain's hash is the one part that GPUs and Mesa versions disagree on.
+            noise: 0.0,
+            ..WindowBlur::default()
+        },
+        // Larger and darker than usual, to show in a small frame.
+        shadow: WindowShadow {
+            enabled: true,
+            blur_radius: 12.0,
+            color: Srgba::from_u8(0, 0, 0, 0xaa),
+            inactive_color: Some(Srgba::from_u8(0, 0, 0, 0x66)),
+            ..WindowShadow::default()
+        },
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    gpu.import_rgba(1, W, H, &make_dashboard_buffer(W, H, 205.0))
+        .expect("upload wallpaper");
+    let wallpaper = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        wallpaper,
+        Some(BufferHandle {
+            id: 1,
+            width: W,
+            height: H,
+            opaque: true,
+            generation: 1,
+        }),
+        vec![],
+    );
+    let wallpaper_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::LayerSurface {
+            surface: wallpaper,
+            namespace: "wallpaper".into(),
+        },
+        OUTPUT,
+    );
+    scene.get_mut(wallpaper_node).unwrap().z_index = -500;
+
+    for (win, id) in [(left, 2), (opaque, 3), (below, 4), (floating, 5)] {
+        let r = wm.window_rect(win).unwrap().inset(1.0);
+        let (w, h) = (r.w.round() as u32, r.h.round() as u32);
+        let rgba = if win == opaque {
+            make_editor_buffer(w, h)
+        } else {
+            make_translucent_terminal_buffer(w, h, [118, 206, 255])
+        };
+        attach_window_buffer(&mut gpu, &mut scene, &reconciler, win, id, w, h, &rgba);
+        let surface = reconciler.surface_for_window(win).unwrap();
+        let source = scene.surfaces.get_mut(surface).unwrap();
+        source.live_buffer.as_mut().unwrap().opaque = win == opaque;
+        source.frozen_snapshot = source.live_buffer;
+    }
+
+    let overlays = |graph: &RenderGraph| {
+        let Some(PassKind::MainComposite { ops }) = graph.passes.last().map(|p| &p.kind) else {
+            panic!("composited frame");
+        };
+        ops.iter()
+            .filter(|op| matches!(op, DrawOp::BackdropBlurOverlay { .. }))
+            .count()
+    };
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    assert_eq!(overlays(&graph), 3, "no blur behind the opaque editor");
+    let (frame, stats) = gpu.render_graph(&graph).expect("render blur and shadows");
+    assert_eq!(
+        stats.blur_passes, 2,
+        "one blur for the tiled terminals, one for the floating one"
+    );
+    let (again, stats) = gpu.render_graph(&graph).expect("render again");
+    assert_eq!(stats.blur_passes, 1, "the tiled blur is kept");
+    assert_eq!(again.diff(&frame, 0).unwrap().0.diff_ratio(), 0.0);
+
+    // Without blur, the stripes of the wallpaper show through the terminal's empty bottom.
+    let r = wm.window_rect(left).unwrap();
+    let contrast = |frame: &RgbaFrame| {
+        let y = (r.y + 30.0) as u32;
+        let lumas = (r.x as u32 + 20..r.right() as u32 - 20).map(|x| frame.luma(x, y));
+        lumas.fold((1.0f32, 0.0f32), |(lo, hi), l| (lo.min(l), hi.max(l)))
+    };
+    reconciler.config.blur.enabled = false;
+    reconciler.reconcile(&wm, &mut scene, 0);
+    let plain = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    assert_eq!(overlays(&plain), 0);
+    let (sharp, stats) = gpu.render_graph(&plain).expect("render without blur");
+    assert_eq!(stats.blur_passes, 0);
+    let ((lo, hi), (sharp_lo, sharp_hi)) = (contrast(&frame), contrast(&sharp));
+    assert!(
+        hi - lo < (sharp_hi - sharp_lo) * 0.8,
+        "blurred {lo}..{hi}, sharp {sharp_lo}..{sharp_hi}"
+    );
+
+    // The shadow darkens the desktop beside the window and nothing further out.
+    reconciler.config.shadow.enabled = false;
+    reconciler.reconcile(&wm, &mut scene, 0);
+    let bare = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (bare, _) = gpu.render_graph(&bare).expect("render without shadows");
+    let y = (r.y + r.h * 0.5) as u32;
+    let x = r.x as u32;
+    assert!(sharp.luma(x - 2, y) < bare.luma(x - 2, y) - 0.02);
+    assert_eq!(
+        sharp.pixel(x + 40, y),
+        bare.pixel(x + 40, y),
+        "no shadow may show through the window"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("window_blur_and_shadows"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("window blur and shadows golden match");
 }

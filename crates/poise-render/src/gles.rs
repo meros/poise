@@ -4,10 +4,11 @@
 //! 1. Render background, Oklch $C^2$ squircle borders, and sRGB->linear client surfaces
 //!    (`TEXTURE_2D` + zero-copy `TEXTURE_EXTERNAL_OES` DMA-BUFs) into an `F16` (`GL_RGBA16F`)
 //!    linear scene FBO.
-//! 2. Before each `LiquidGlassOverlay` or `BackdropBlurOverlay`, snapshot the current linear
-//!    scene into `backdrop_copy_fbo`, execute a multi-level Dual-Kawase blur pyramid scaled by
-//!    `scaled_frost_radius`, and shade authentic `liquid_glass` optics driven by
-//!    `wlrfx-background-effect-shape-v1` v2 + `wp-alpha-modifier-v1`.
+//! 2. Before each `LiquidGlassOverlay`, or `BackdropBlurOverlay` of a floating window, copy the
+//!    scene under it sRGB-encoded, run a Dual-Kawase blur pyramid over that region, and shade
+//!    `liquid_glass` optics driven by `wlrfx-background-effect-shape-v1` v2 +
+//!    `wp-alpha-modifier-v1`. Tiled windows share one blur of what lies below all windows
+//!    (`XrayBlur`), which is kept until that changes.
 //! 3. Present the linear `F16` scene to the output `GlesTarget` via Linear -> sRGB encoding.
 
 use std::collections::HashMap;
@@ -16,7 +17,9 @@ use std::ptr;
 
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
-use poise_wm::{FillKey, GlassSurfaceKind, LayerEffects, Wallpaper, parse_hex_rgb};
+use poise_wm::{
+    FillKey, GlassSurfaceKind, LayerEffects, MAX_BLUR_PASSES, Wallpaper, WindowBlur, parse_hex_rgb,
+};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -33,10 +36,10 @@ use crate::shaders::{
     BACKDROP_BLUR_FRAG_SHADER, ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER,
     KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER,
     SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER,
-    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER,
+    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
 };
 
-const MAX_KAWASE_LEVELS: usize = 5;
+const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
 #[derive(Debug, Clone)]
@@ -142,6 +145,39 @@ struct BackdropBlurProgram {
     u_output_size: GLint,
     u_blur_tex: GLint,
     u_opacity: GLint,
+    u_rect_size: GLint,
+    u_corner_radius: GLint,
+    u_squircle_exp: GLint,
+    u_effects: GLint,
+}
+
+struct ShadowProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_color: GLint,
+    u_window_size: GLint,
+    u_offset: GLint,
+    u_blur_radius: GLint,
+    u_corner_radius: GLint,
+    u_squircle_exp: GLint,
+}
+
+/// Everything that `XrayBlur` depends on. Buffer ids are never reused, so equal operations draw
+/// equal pixels.
+#[derive(Debug, PartialEq)]
+struct XrayKey {
+    blur: WindowBlur,
+    below: Vec<DrawOp>,
+    output_rect: Rect,
+    scale: f32,
+    clear_color: LinearRgba,
+    wallpaper: Option<GLuint>,
+}
+
+struct XrayBlurCache {
+    fbo: FboTarget,
+    key: Option<XrayKey>,
 }
 
 struct LiquidGlassProgram {
@@ -224,6 +260,7 @@ struct GlesPipeline {
     kawase_down_prog: KawaseProgram,
     kawase_up_prog: KawaseProgram,
     backdrop_blur_prog: BackdropBlurProgram,
+    shadow_prog: ShadowProgram,
     liquid_glass_prog: LiquidGlassProgram,
     encode_prog: EncodeProgram,
     text_prog: TextProgram,
@@ -233,11 +270,12 @@ struct GlesPipeline {
     output_w: i32,
     output_h: i32,
     scene_fbo: Option<FboTarget>,
-    backdrop_copy_fbo: Option<FboTarget>,
     kawase_down_fbos: Vec<FboTarget>,
     kawase_up_fbos: Vec<FboTarget>,
-    /// Allocated with the first frame that shows glass.
+    /// Allocated with the first frame that shows glass or blur.
     glass_fbos: Option<GlassFbos>,
+    /// Allocated with the first frame that has an `XrayBlur`.
+    xray: Option<XrayBlurCache>,
 }
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with `F16` FBOs,
@@ -282,6 +320,10 @@ impl GlesRenderBackend {
         }
         self.wallpaper = wanted.cloned();
         self.wallpaper_texture = None;
+        // The next texture may get the name of this one.
+        if let Some(xray) = self.pipeline.as_mut().and_then(|p| p.xray.as_mut()) {
+            xray.key = None;
+        }
         let (pixels, size) = match wanted {
             None => return,
             Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1)),
@@ -509,12 +551,20 @@ impl GlesRenderBackend {
             }
             let pipe = self.pipeline.as_mut().expect("pipeline initialized");
             pipe.ensure_fbos(gl, out_w, out_h)?;
+            if graph.passes.iter().any(|p| {
+                matches!(
+                    p.kind,
+                    PassKind::LiquidGlass { .. } | PassKind::BackdropBlur { .. }
+                )
+            }) {
+                pipe.ensure_glass_fbos(gl)?;
+            }
             if graph
                 .passes
                 .iter()
-                .any(|p| matches!(p.kind, PassKind::LiquidGlass { .. }))
+                .any(|p| matches!(p.kind, PassKind::BackdropBlur { xray: true, .. }))
             {
-                pipe.ensure_glass_fbos(gl)?;
+                pipe.ensure_xray_fbo(gl)?;
             }
 
             let scene_fbo_id = pipe.scene_fbo.as_ref().expect("scene_fbo").fbo;
@@ -583,11 +633,35 @@ impl GlesRenderBackend {
                     }
                     PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
                     PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
-                    PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
+                    // Counted below, where it runs.
+                    PassKind::BackdropBlur { .. } => {}
                     PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
                     PassKind::MainComposite { ops } => {
                         stats.draw_op_count += ops.len();
-                        for op in ops {
+                        for (index, op) in ops.iter().enumerate() {
+                            if let DrawOp::XrayBlur { blur } = op {
+                                let below = &ops[..index];
+                                let complete = below.iter().all(|op| match op {
+                                    DrawOp::Surface { buffer, .. } => {
+                                        textures.contains_key(&buffer.id)
+                                    }
+                                    _ => true,
+                                });
+                                let key = XrayKey {
+                                    blur: *blur,
+                                    below: below.to_vec(),
+                                    output_rect: graph.output_rect,
+                                    scale,
+                                    clear_color,
+                                    wallpaper: wallpaper_tex.as_ref().map(|t| t.texture.tex_id()),
+                                };
+                                stats.blur_passes +=
+                                    usize::from(pipe.update_xray(gl, key, complete));
+                                continue;
+                            }
+                            if matches!(op, DrawOp::BackdropBlurOverlay { xray: false, .. }) {
+                                stats.blur_passes += 1;
+                            }
                             if let DrawOp::Surface {
                                 buffer,
                                 world_bounds,
@@ -736,6 +810,7 @@ impl GlesPipeline {
         let kawase_down_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER)?;
         let kawase_up_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
         let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
+        let shadow_id = link_program(gl, QUAD_VERT_SHADER, WINDOW_SHADOW_FRAG_SHADER)?;
         let liquid_glass_id = link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_FRAG_SHADER)?;
         let encode_id = link_program(gl, FULLSCREEN_VERT_SHADER, ENCODE_SRGB_FRAG_SHADER)?;
         let text_id = link_program(gl, QUAD_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER)?;
@@ -836,6 +911,21 @@ impl GlesPipeline {
                 u_output_size: uniform_loc(gl, backdrop_blur_id, "u_output_size"),
                 u_blur_tex: uniform_loc(gl, backdrop_blur_id, "u_blur_tex"),
                 u_opacity: uniform_loc(gl, backdrop_blur_id, "u_opacity"),
+                u_rect_size: uniform_loc(gl, backdrop_blur_id, "u_rect_size"),
+                u_corner_radius: uniform_loc(gl, backdrop_blur_id, "u_corner_radius"),
+                u_squircle_exp: uniform_loc(gl, backdrop_blur_id, "u_squircle_exp"),
+                u_effects: uniform_loc(gl, backdrop_blur_id, "u_effects"),
+            },
+            shadow_prog: ShadowProgram {
+                id: shadow_id,
+                u_rect: uniform_loc(gl, shadow_id, "u_rect"),
+                u_output_size: uniform_loc(gl, shadow_id, "u_output_size"),
+                u_color: uniform_loc(gl, shadow_id, "u_color"),
+                u_window_size: uniform_loc(gl, shadow_id, "u_window_size"),
+                u_offset: uniform_loc(gl, shadow_id, "u_offset"),
+                u_blur_radius: uniform_loc(gl, shadow_id, "u_blur_radius"),
+                u_corner_radius: uniform_loc(gl, shadow_id, "u_corner_radius"),
+                u_squircle_exp: uniform_loc(gl, shadow_id, "u_squircle_exp"),
             },
             liquid_glass_prog: LiquidGlassProgram {
                 id: liquid_glass_id,
@@ -901,10 +991,10 @@ impl GlesPipeline {
             output_w: 0,
             output_h: 0,
             scene_fbo: None,
-            backdrop_copy_fbo: None,
             kawase_down_fbos: Vec::new(),
             kawase_up_fbos: Vec::new(),
             glass_fbos: None,
+            xray: None,
         })
     }
 
@@ -915,7 +1005,6 @@ impl GlesPipeline {
         self.destroy_fbos(gl);
 
         let scene = create_fbo(gl, w, h, true)?;
-        let copy = create_fbo(gl, w, h, scene.is_f16)?;
         debug!(
             w,
             h,
@@ -935,7 +1024,6 @@ impl GlesPipeline {
         }
 
         self.scene_fbo = Some(scene);
-        self.backdrop_copy_fbo = Some(copy);
         self.kawase_down_fbos = down;
         self.kawase_up_fbos = up;
         self.output_w = w;
@@ -955,6 +1043,16 @@ impl GlesPipeline {
         Ok(())
     }
 
+    fn ensure_xray_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+        if self.xray.is_none() {
+            self.xray = Some(XrayBlurCache {
+                fbo: create_fbo(gl, self.output_w, self.output_h, false)?,
+                key: None,
+            });
+        }
+        Ok(())
+    }
+
     fn destroy_fbos(&mut self, gl: &ffi::Gles2) {
         if let Some(f) = self.glass_fbos.take() {
             f.sharp.destroy(gl);
@@ -964,8 +1062,8 @@ impl GlesPipeline {
         if let Some(f) = self.scene_fbo.take() {
             f.destroy(gl);
         }
-        if let Some(f) = self.backdrop_copy_fbo.take() {
-            f.destroy(gl);
+        if let Some(x) = self.xray.take() {
+            x.fbo.destroy(gl);
         }
         for f in self.kawase_down_fbos.drain(..) {
             f.destroy(gl);
@@ -1121,43 +1219,48 @@ impl GlesPipeline {
                     );
                 }
             }
+            // Runs in the pass loop, which may change the pipeline.
+            DrawOp::XrayBlur { .. } => {}
             DrawOp::BackdropBlurOverlay {
                 rect,
-                radius,
+                blur,
+                xray,
                 opacity,
+                clip,
                 ..
             } => {
-                if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 {
+                if rect.is_empty() || *opacity <= 0.001 {
                     return;
                 }
-                let phys_rect = to_phys(*rect);
-                let blur_tex = self.snapshot_and_kawase_blur(gl, *radius * scale, out_w, out_h);
-                let scene_fbo = self.scene_fbo.as_ref().expect("scene_fbo").fbo;
-                unsafe {
-                    gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo);
-                    gl.Viewport(0, 0, out_w, out_h);
-                    gl.Enable(ffi::BLEND);
-                    gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
-                    gl.UseProgram(self.backdrop_blur_prog.id);
-                    gl.Uniform4f(
-                        self.backdrop_blur_prog.u_rect,
-                        phys_rect.x,
-                        phys_rect.y,
-                        phys_rect.w,
-                        phys_rect.h,
-                    );
-                    gl.Uniform2f(
-                        self.backdrop_blur_prog.u_output_size,
-                        out_w as f32,
-                        out_h as f32,
-                    );
-                    gl.ActiveTexture(ffi::TEXTURE0);
-                    gl.BindTexture(ffi::TEXTURE_2D, blur_tex);
-                    gl.Uniform1i(self.backdrop_blur_prog.u_blur_tex, 0);
-                    gl.Uniform1f(self.backdrop_blur_prog.u_opacity, *opacity);
-                    gl.BindVertexArray(self.vao);
-                    gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                self.draw_backdrop_blur(
+                    gl,
+                    to_phys(*rect),
+                    blur,
+                    *xray,
+                    *opacity,
+                    scale_clip(*clip),
+                );
+            }
+            DrawOp::WindowShadow {
+                window,
+                clip,
+                color,
+                blur_radius,
+                offset,
+                opacity,
+            } => {
+                if window.is_empty() || *opacity <= 0.001 {
+                    return;
                 }
+                self.draw_window_shadow(
+                    gl,
+                    to_phys(*window),
+                    scale_clip(*clip),
+                    *color,
+                    *blur_radius * scale,
+                    offset.map(|o| o * scale),
+                    *opacity,
+                );
             }
             DrawOp::LiquidGlassOverlay {
                 origin,
@@ -1336,120 +1439,6 @@ impl GlesPipeline {
         }
     }
 
-    /// Snapshot current `scene_fbo` into `backdrop_copy_fbo` and run a multi-level Dual-Kawase
-    /// blur pyramid scaled smoothly by `blur_radius`. Returns the blurred linear texture id.
-    fn snapshot_and_kawase_blur(
-        &self,
-        gl: &ffi::Gles2,
-        blur_radius: f32,
-        out_w: i32,
-        out_h: i32,
-    ) -> GLuint {
-        let scene = self.scene_fbo.as_ref().expect("scene_fbo");
-        let copy = self.backdrop_copy_fbo.as_ref().expect("backdrop_copy_fbo");
-
-        // Copy current scene FBO -> backdrop_copy_fbo so shaders never read/write the same FBO.
-        unsafe {
-            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, scene.fbo);
-            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, copy.fbo);
-            gl.BlitFramebuffer(
-                0,
-                0,
-                out_w,
-                out_h,
-                0,
-                0,
-                out_w,
-                out_h,
-                ffi::COLOR_BUFFER_BIT,
-                ffi::NEAREST,
-            );
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene.fbo);
-        }
-
-        if blur_radius <= 0.25 || self.kawase_down_fbos.is_empty() {
-            return copy.tex;
-        }
-
-        // Map blur_radius (px) continuously onto Dual-Kawase pyramid levels + tap offset.
-        let levels = if blur_radius < 4.0 {
-            1
-        } else if blur_radius < 10.0 {
-            2
-        } else if blur_radius < 20.0 {
-            3
-        } else if blur_radius < 36.0 {
-            4
-        } else {
-            MAX_KAWASE_LEVELS
-        }
-        .min(self.kawase_down_fbos.len());
-
-        let base_radius_for_levels = (1u32 << levels) as f32 * 1.5;
-        let offset = (blur_radius / base_radius_for_levels).clamp(0.45, 2.5);
-
-        unsafe {
-            gl.Disable(ffi::BLEND);
-            gl.BindVertexArray(self.vao);
-
-            // Downsample pyramid: copy -> down[0] -> down[1] -> ... -> down[levels - 1].
-            gl.UseProgram(self.kawase_down_prog.id);
-            gl.ActiveTexture(ffi::TEXTURE0);
-            gl.Uniform1i(self.kawase_down_prog.u_tex, 0);
-            gl.Uniform1f(self.kawase_down_prog.u_offset, offset);
-
-            let mut src_tex = copy.tex;
-            for lvl in 0..levels {
-                let dst = &self.kawase_down_fbos[lvl];
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
-                gl.Viewport(0, 0, dst.width, dst.height);
-                gl.BindTexture(ffi::TEXTURE_2D, src_tex);
-                gl.Uniform2f(
-                    self.kawase_down_prog.u_halfpixel,
-                    0.5 / (dst.width.max(1) as f32),
-                    0.5 / (dst.height.max(1) as f32),
-                );
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-                src_tex = dst.tex;
-            }
-
-            // Upsample pyramid back up to half-res (`up[0]`) for smooth, artifact-free frost.
-            gl.UseProgram(self.kawase_up_prog.id);
-            gl.Uniform1i(self.kawase_up_prog.u_tex, 0);
-            gl.Uniform1f(self.kawase_up_prog.u_offset, offset);
-
-            if levels == 1 {
-                let dst = &self.kawase_up_fbos[0];
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
-                gl.Viewport(0, 0, dst.width, dst.height);
-                gl.BindTexture(ffi::TEXTURE_2D, self.kawase_down_fbos[0].tex);
-                gl.Uniform2f(
-                    self.kawase_up_prog.u_halfpixel,
-                    0.5 / (dst.width.max(1) as f32),
-                    0.5 / (dst.height.max(1) as f32),
-                );
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-                return dst.tex;
-            }
-
-            let mut cur_tex = self.kawase_down_fbos[levels - 1].tex;
-            for lvl in (0..(levels - 1)).rev() {
-                let dst = &self.kawase_up_fbos[lvl];
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
-                gl.Viewport(0, 0, dst.width, dst.height);
-                gl.BindTexture(ffi::TEXTURE_2D, cur_tex);
-                gl.Uniform2f(
-                    self.kawase_up_prog.u_halfpixel,
-                    0.5 / (dst.width.max(1) as f32),
-                    0.5 / (dst.height.max(1) as f32),
-                );
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-                cur_tex = dst.tex;
-            }
-            cur_tex
-        }
-    }
-
     /// Copy `region` of the linear scene, encoded as sRGB, to where the glass material samples it.
     fn encode_backdrop(&self, gl: &ffi::Gles2, region: Rect) {
         let scene = self.scene_fbo.as_ref().expect("scene_fbo");
@@ -1467,30 +1456,158 @@ impl GlesPipeline {
     /// Blur the encoded backdrop into `dst` over `region`: SceneFX's two-pass dual kawase, whose
     /// footprint is four times the tap offset.
     fn frost_backdrop(&self, gl: &ffi::Gles2, radius: f32, dst: &FboTarget, region: Rect) {
+        self.kawase_blur(gl, 2, (radius / 4.0).max(1.0), dst, region);
+    }
+
+    /// Blur the encoded backdrop into `dst` over `region`: `levels` halvings and back up.
+    fn kawase_blur(
+        &self,
+        gl: &ffi::Gles2,
+        levels: usize,
+        offset: f32,
+        dst: &FboTarget,
+        region: Rect,
+    ) {
         let glass = self.glass_fbos.as_ref().expect("glass_fbos");
-        let offset = (radius / 4.0).max(1.0);
+        let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
         let (down, up) = (&self.kawase_down_fbos, &self.kawase_up_fbos);
+        let pass = |prog: &KawaseProgram, src: GLuint, target: &FboTarget| unsafe {
+            gl.UseProgram(prog.id);
+            gl.Uniform1i(prog.u_tex, 0);
+            gl.Uniform1f(prog.u_offset, offset);
+            gl.Uniform2f(
+                prog.u_halfpixel,
+                0.5 / target.width.max(1) as f32,
+                0.5 / target.height.max(1) as f32,
+            );
+            self.region_pass(gl, src, target, region);
+        };
         unsafe {
             gl.Disable(ffi::BLEND);
             gl.BindVertexArray(self.vao);
             gl.ActiveTexture(ffi::TEXTURE0);
-            let passes = [
-                (&self.kawase_down_prog, glass.sharp.tex, &down[0]),
-                (&self.kawase_down_prog, down[0].tex, &down[1]),
-                (&self.kawase_up_prog, down[1].tex, &up[0]),
-                (&self.kawase_up_prog, up[0].tex, dst),
-            ];
-            for (prog, src, target) in passes {
-                gl.UseProgram(prog.id);
-                gl.Uniform1i(prog.u_tex, 0);
-                gl.Uniform1f(prog.u_offset, offset);
-                gl.Uniform2f(
-                    prog.u_halfpixel,
-                    0.5 / target.width.max(1) as f32,
-                    0.5 / target.height.max(1) as f32,
-                );
-                self.region_pass(gl, src, target, region);
-            }
+        }
+        let mut src = glass.sharp.tex;
+        for target in &down[..levels] {
+            pass(&self.kawase_down_prog, src, target);
+            src = target.tex;
+        }
+        for target in up[..levels - 1].iter().rev() {
+            pass(&self.kawase_up_prog, src, target);
+            src = target.tex;
+        }
+        pass(&self.kawase_up_prog, src, dst);
+    }
+
+    /// Blur the scene as drawn so far into `xray`, unless it holds the same picture already: below
+    /// the windows little changes, so most frames reuse it.
+    fn update_xray(&mut self, gl: &ffi::Gles2, key: XrayKey, cacheable: bool) -> bool {
+        let xray = self.xray.as_ref().expect("xray");
+        if xray.key.as_ref() == Some(&key) {
+            return false;
+        }
+        let all = Rect::new(0.0, 0.0, self.output_w as f32, self.output_h as f32);
+        self.encode_backdrop(gl, all);
+        self.kawase_blur(
+            gl,
+            key.blur.passes as usize,
+            key.blur.radius,
+            &xray.fbo,
+            all,
+        );
+        self.bind_scene(gl);
+        self.xray.as_mut().expect("xray").key = cacheable.then_some(key);
+        true
+    }
+
+    /// Back to drawing on the scene, blended.
+    fn bind_scene(&self, gl: &ffi::Gles2) {
+        let scene = self.scene_fbo.as_ref().expect("scene_fbo");
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene.fbo);
+            gl.Viewport(0, 0, scene.width, scene.height);
+            gl.Enable(ffi::BLEND);
+            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+        }
+    }
+
+    fn draw_backdrop_blur(
+        &self,
+        gl: &ffi::Gles2,
+        rect: Rect,
+        blur: &WindowBlur,
+        xray: bool,
+        opacity: f32,
+        clip: Option<Squircle>,
+    ) {
+        let blurred = if xray {
+            &self.xray.as_ref().expect("xray").fbo
+        } else {
+            let region = rect.expand(blur.reach() + 16.0);
+            let dst = &self.glass_fbos.as_ref().expect("glass_fbos").frost;
+            self.encode_backdrop(gl, region);
+            self.kawase_blur(gl, blur.passes as usize, blur.radius, dst, region);
+            self.bind_scene(gl);
+            dst
+        };
+        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let p = &self.backdrop_blur_prog;
+        unsafe {
+            gl.UseProgram(p.id);
+            gl.Uniform4f(p.u_rect, rect.x, rect.y, rect.w, rect.h);
+            gl.Uniform2f(p.u_output_size, self.output_w as f32, self.output_h as f32);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, blurred.tex);
+            gl.Uniform1i(p.u_blur_tex, 0);
+            gl.Uniform1f(p.u_opacity, opacity);
+            gl.Uniform2f(p.u_rect_size, rect.w, rect.h);
+            gl.Uniform1f(p.u_corner_radius, radius);
+            gl.Uniform1f(p.u_squircle_exp, exp);
+            gl.Uniform4f(
+                p.u_effects,
+                blur.brightness,
+                blur.contrast,
+                blur.saturation,
+                blur.noise,
+            );
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    /// `window` and `clip` in physical pixels, `blur_radius` and `offset` too.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_window_shadow(
+        &self,
+        gl: &ffi::Gles2,
+        window: Rect,
+        clip: Option<Squircle>,
+        color: Srgba,
+        blur_radius: f32,
+        offset: [f32; 2],
+        opacity: f32,
+    ) {
+        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let quad = window.expand(blur_radius);
+        let p = &self.shadow_prog;
+        unsafe {
+            gl.UseProgram(p.id);
+            gl.Uniform4f(
+                p.u_rect,
+                quad.x + offset[0],
+                quad.y + offset[1],
+                quad.w,
+                quad.h,
+            );
+            gl.Uniform2f(p.u_output_size, self.output_w as f32, self.output_h as f32);
+            gl.Uniform4f(p.u_color, color.r, color.g, color.b, color.a * opacity);
+            gl.Uniform2f(p.u_window_size, window.w, window.h);
+            gl.Uniform2f(p.u_offset, offset[0], offset[1]);
+            gl.Uniform1f(p.u_blur_radius, blur_radius);
+            gl.Uniform1f(p.u_corner_radius, radius);
+            gl.Uniform1f(p.u_squircle_exp, exp);
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
         }
     }
 

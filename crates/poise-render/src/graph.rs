@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Mat4, Point, Rect, Squircle};
+use poise_math::{LinearRgba, Mat4, Point, Rect, Squircle, Srgba};
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_wm::{FillKey, LayerEffects};
+use poise_wm::{FillKey, LayerEffects, WindowBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
@@ -190,10 +190,24 @@ pub enum DrawOp {
         /// The part of it on screen (`wp_viewporter`), in buffer pixels.
         surface_src_rect: Option<Rect>,
     },
+    /// Blur the output as it is below every window, for the overlays with `xray`.
+    XrayBlur { blur: WindowBlur },
     BackdropBlurOverlay {
         node_id: SceneNodeId,
         rect: Rect,
-        radius: f32,
+        blur: WindowBlur,
+        /// Take the result of `XrayBlur`, not what is under `rect` now.
+        xray: bool,
+        opacity: f32,
+        clip: Option<Squircle>,
+    },
+    WindowShadow {
+        /// The window, which the shadow leaves out.
+        window: Rect,
+        clip: Option<Squircle>,
+        color: Srgba,
+        blur_radius: f32,
+        offset: [f32; 2],
         opacity: f32,
     },
 }
@@ -216,11 +230,10 @@ pub enum PassKind {
         surface: SurfaceId,
         clip: Squircle,
     },
-    /// Dual-Kawase backdrop blur pass.
+    /// Dual-Kawase blur of `region`: the output once for all `xray` nodes, or behind one window.
     BackdropBlur {
-        node_id: SceneNodeId,
         region: Rect,
-        radius: f32,
+        blur: WindowBlur,
         xray: bool,
     },
     /// Swaypplet-compatible Liquid Glass pass driven by `wlrfx-background-effect-shape-v1`
@@ -361,10 +374,37 @@ impl RenderGraph {
         let mut unique_sources = BTreeMap::<SurfaceId, ()>::new();
         let mut expanded_damage = initial_damage;
         let mut ops = Vec::new();
+        let mut xray_blur = paint_list.iter().find_map(|n| match n.kind {
+            SceneNodeKind::BackdropBlur {
+                blur, xray: true, ..
+            } if n.world_bounds.intersects(output_rect) => Some(blur),
+            _ => None,
+        });
 
         for node in paint_list {
             if !node.world_bounds.intersects(output_rect) {
                 continue;
+            }
+            let of_window = matches!(
+                node.kind,
+                SceneNodeKind::BackdropBlur { .. }
+                    | SceneNodeKind::WindowShadow { .. }
+                    | SceneNodeKind::HaloOutline { .. }
+                    | SceneNodeKind::SurfaceInstance { .. }
+            );
+            if of_window && let Some(blur) = xray_blur.take() {
+                let pass_id = PassId(passes.len());
+                passes.push(RenderPass {
+                    id: pass_id,
+                    depends_on: Vec::new(),
+                    kind: PassKind::BackdropBlur {
+                        region: output_rect,
+                        blur,
+                        xray: true,
+                    },
+                });
+                main_deps.push(pass_id);
+                ops.push(DrawOp::XrayBlur { blur });
             }
 
             // Emit Liquid Glass pass before the surface if resolved glass is active.
@@ -463,29 +503,53 @@ impl RenderGraph {
                 SceneNodeKind::LiquidGlassRect { .. } => {
                     // Backdrop Liquid Glass pass already emitted via `node.glass`.
                 }
-                SceneNodeKind::BackdropBlur { radius, xray } => {
-                    let pass_id = PassId(passes.len());
-                    passes.push(RenderPass {
-                        id: pass_id,
-                        depends_on: Vec::new(),
-                        kind: PassKind::BackdropBlur {
-                            node_id: node.id,
-                            region: node.world_bounds,
-                            radius: *radius,
-                            xray: *xray,
-                        },
-                    });
-                    main_deps.push(pass_id);
+                SceneNodeKind::BackdropBlur { blur, xray, .. } => {
+                    if !xray {
+                        let pass_id = PassId(passes.len());
+                        passes.push(RenderPass {
+                            id: pass_id,
+                            depends_on: Vec::new(),
+                            kind: PassKind::BackdropBlur {
+                                region: node.world_bounds,
+                                blur: *blur,
+                                xray: false,
+                            },
+                        });
+                        main_deps.push(pass_id);
+                    }
+                    let reach = blur.reach() / kms_plan.scale;
                     expand_damage_for_region(
                         &mut expanded_damage,
-                        node.world_bounds,
-                        *radius,
+                        node.world_bounds.expand(reach),
+                        reach,
                         output_rect,
                     );
                     ops.push(DrawOp::BackdropBlurOverlay {
                         node_id: node.id,
                         rect: node.world_bounds,
-                        radius: *radius,
+                        blur: *blur,
+                        xray: *xray,
+                        opacity: node.opacity,
+                        clip: node.clip,
+                    });
+                }
+                SceneNodeKind::WindowShadow {
+                    color,
+                    blur_radius,
+                    offset,
+                } => {
+                    let grown = node.world_bounds.inset(*blur_radius);
+                    ops.push(DrawOp::WindowShadow {
+                        window: Rect::new(
+                            grown.x - offset[0],
+                            grown.y - offset[1],
+                            grown.w,
+                            grown.h,
+                        ),
+                        clip: node.clip,
+                        color: *color,
+                        blur_radius: *blur_radius,
+                        offset: *offset,
                         opacity: node.opacity,
                     });
                 }
@@ -653,11 +717,23 @@ fn analyze_direct_scanout(
         return Err(ScanoutDemotionReason::SoftwareCursorRequired);
     }
 
-    // Ignore pure background solid rects that sit strictly underneath everything.
+    // Ignore pure background solid rects that sit strictly underneath everything, and what the
+    // shadow or blur of a window on the next output puts under a fullscreen surface here.
+    let last_surface = paint_list
+        .iter()
+        .rposition(|n| n.surface_id().is_some() && n.world_bounds.intersects(output_rect));
     let foreground: Vec<&ResolvedNode> = paint_list
         .iter()
-        .filter(|n| n.world_bounds.intersects(output_rect))
-        .filter(|n| !matches!(n.kind, SceneNodeKind::SolidRect { .. }))
+        .enumerate()
+        .filter(|(_, n)| n.world_bounds.intersects(output_rect))
+        .filter(|(i, n)| match n.kind {
+            SceneNodeKind::SolidRect { .. } => false,
+            SceneNodeKind::WindowShadow { .. } | SceneNodeKind::BackdropBlur { .. } => {
+                last_surface.is_none_or(|last| *i > last)
+            }
+            _ => true,
+        })
+        .map(|(_, n)| n)
         .collect();
 
     if foreground.is_empty() {

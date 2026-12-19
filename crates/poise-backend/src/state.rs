@@ -72,6 +72,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::backend::renderer::sync::Fence;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
+    RegionAttributes,
     SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
@@ -553,6 +554,8 @@ impl PoiseState {
             corner_exponent: config.appearance.corner_exponent,
             focused_border: config.appearance.focused_border,
             unfocused_border: config.appearance.unfocused_border,
+            blur: config.appearance.blur,
+            shadow: config.appearance.shadow,
             animate_layout,
             ..ReconcilerConfig::default()
         });
@@ -1882,6 +1885,8 @@ impl PoiseState {
                 self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
                 self.reconciler.config.focused_border = next.appearance.focused_border;
                 self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
+                self.reconciler.config.blur = next.appearance.blur;
+                self.reconciler.config.shadow = next.appearance.shadow;
                 self.reconciler.config.spring = next.appearance.spring_config();
                 self.set_wallpaper(next.wallpaper.wallpaper());
                 self.keymap = crate::keys::resolve_keymap(&next);
@@ -2855,6 +2860,7 @@ impl PoiseState {
                         "alpha_multiplier": src.alpha_multiplier,
                         "layer_namespace": src.layer_namespace,
                         "effect_shape": src.effect_shape,
+                        "translucent": src.is_translucent(),
                         "subsurface_count": src.subsurfaces.len(),
                         "viewport_src": src.viewport_src,
                         "viewport_dst": src.viewport_dst,
@@ -3091,34 +3097,35 @@ impl PoiseState {
             self.scene.surfaces.set_effect_shape(sid, effect_shape);
         }
 
-        // Sync buffer scale, input region, and wp_viewporter src/dst.
-        let (buffer_scale, input_region, viewport_src, viewport_dst) =
+        // Sync buffer scale, input/opaque regions, and wp_viewporter src/dst.
+        let region_ops = |region: &RegionAttributes| -> Vec<InputRegionOp> {
+            region
+                .rects
+                .iter()
+                .map(|(kind, r)| {
+                    let rect = Rect::new(
+                        r.loc.x as f32,
+                        r.loc.y as f32,
+                        r.size.w as f32,
+                        r.size.h as f32,
+                    );
+                    match kind {
+                        RectangleKind::Add => InputRegionOp::Add(rect),
+                        RectangleKind::Subtract => InputRegionOp::Subtract(rect),
+                    }
+                })
+                .collect()
+        };
+        let (buffer_scale, input_region, opaque_region, viewport_src, viewport_dst) =
             with_states(surface, |states| {
                 let mut attr_guard = states.cached_state.get::<SurfaceAttributes>();
                 let attrs = attr_guard.current();
                 let scale = attrs.buffer_scale.max(1);
-                let input = match &attrs.input_region {
-                    None => InputRegion::Infinite,
-                    Some(region) => {
-                        let ops = region
-                            .rects
-                            .iter()
-                            .map(|(kind, r)| {
-                                let rect = Rect::new(
-                                    r.loc.x as f32,
-                                    r.loc.y as f32,
-                                    r.size.w as f32,
-                                    r.size.h as f32,
-                                );
-                                match kind {
-                                    RectangleKind::Add => InputRegionOp::Add(rect),
-                                    RectangleKind::Subtract => InputRegionOp::Subtract(rect),
-                                }
-                            })
-                            .collect();
-                        InputRegion::Ops(ops)
-                    }
-                };
+                let input = attrs
+                    .input_region
+                    .as_ref()
+                    .map_or(InputRegion::Infinite, |r| InputRegion::Ops(region_ops(r)));
+                let opaque = attrs.opaque_region.as_ref().map_or(Vec::new(), region_ops);
                 drop(attr_guard);
 
                 let mut vp_guard = states.cached_state.get::<ViewportCachedState>();
@@ -3132,11 +3139,12 @@ impl PoiseState {
                     )
                 });
                 let dst = vp.dst.map(|s| (s.w as f32, s.h as f32));
-                (scale, input, src, dst)
+                (scale, input, opaque, src, dst)
             });
 
         self.scene.surfaces.set_buffer_scale(sid, buffer_scale);
         self.scene.surfaces.set_input_region(sid, input_region);
+        self.scene.surfaces.set_opaque_region(sid, opaque_region);
         self.scene
             .surfaces
             .set_viewport(sid, viewport_src, viewport_dst);

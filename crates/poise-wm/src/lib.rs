@@ -23,6 +23,7 @@ pub mod transaction;
 pub mod tree;
 mod tree_ops;
 pub mod wallpaper;
+pub mod window_effects;
 pub mod workspace_ops;
 
 pub use command::{
@@ -74,4 +75,5 @@ pub use tree::{
     WindowRule, WindowShell, Workspace, WorkspaceKind,
 };
 pub use wallpaper::Wallpaper;
+pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};
 pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};

@@ -437,7 +437,8 @@ void main() {
 }
 "#;
 
-/// Simple backdrop blur composite shader (`BackdropBlur` nodes).
+/// Blurred backdrop of a window: SceneFX's `blur_effects`, cut to the window's shape. The blurred
+/// copy is sRGB-encoded, which is the space the effects are defined in.
 pub const BACKDROP_BLUR_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 
@@ -447,13 +448,147 @@ in vec2 v_screen_uv;
 
 uniform sampler2D u_blur_tex;
 uniform float u_opacity;
+uniform vec2 u_rect_size;
+uniform float u_corner_radius;
+uniform float u_squircle_exp;
+uniform vec4 u_effects; // brightness, contrast, saturation, noise
 
 out vec4 frag_color;
 
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+float noise_at(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z) - 0.5;
+}
+
 void main() {
-    vec3 blurred = texture(u_blur_tex, v_screen_uv).rgb;
-    float a = clamp(u_opacity, 0.0, 1.0);
-    frag_color = vec4(blurred * a, a);
+    float mask = 1.0;
+    if (u_corner_radius > 0.001) {
+        float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
+        mask = smoothstep(0.65, -0.65, dist);
+        if (mask <= 0.0005) {
+            discard;
+        }
+    }
+    vec3 c = texture(u_blur_tex, v_screen_uv).rgb;
+    c = mix(vec3(dot(c, vec3(0.3086, 0.6094, 0.0820))), c, u_effects.z);
+    c = (c - 0.5) * u_effects.y + 0.5;
+    c += u_effects.x - 1.0 + noise_at(v_screen_uv) * u_effects.w;
+    float a = clamp(u_opacity, 0.0, 1.0) * mask;
+    frag_color = vec4(srgb_to_linear(c) * a, a);
+}
+"#;
+
+/// Shadow of a rounded window, outside the window only: SceneFX's `box_shadow`, after
+/// <https://madebyevan.com/shaders/fast-rounded-rectangle-shadows/>.
+pub const WINDOW_SHADOW_FRAG_SHADER: &str = r#"#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec2 v_local_px;
+in vec2 v_screen_uv;
+
+uniform vec4 u_color;        // sRGB, unpremultiplied
+uniform vec2 u_window_size;
+uniform vec2 u_offset;       // of the shadow from the window
+uniform float u_blur_radius; // the quad is this much larger than the window on each side
+uniform float u_corner_radius;
+uniform float u_squircle_exp;
+
+out vec4 frag_color;
+
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+float gaussian(float x, float sigma) {
+    return exp(-(x * x) / (2.0 * sigma * sigma)) / (2.5066282746 * sigma);
+}
+
+// Approximates the error function, the integral of the gaussian.
+vec2 erf(vec2 x) {
+    vec2 s = sign(x);
+    vec2 a = abs(x);
+    x = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    x *= x;
+    return s - s / (x * x);
+}
+
+// The shadow blurred along x, for one row of the rounded box.
+float shadow_row(float x, float y, float sigma, float corner, vec2 half_size) {
+    float delta = min(half_size.y - corner - abs(y), 0.0);
+    float curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    vec2 integral = 0.5 + 0.5 * erf((x + vec2(-curved, curved)) * (sqrt(0.5) / sigma));
+    return integral.y - integral.x;
+}
+
+void main() {
+    vec2 in_shadow = v_local_px - u_blur_radius;
+    float outside = smoothstep(-0.65, 0.65,
+        sd_squircle(in_shadow + u_offset, u_window_size, u_corner_radius, u_squircle_exp));
+    if (outside <= 0.0005) {
+        discard;
+    }
+
+    vec2 half_size = u_window_size * 0.5;
+    vec2 p = in_shadow - half_size;
+    float corner = min(u_corner_radius, min(half_size.x, half_size.y));
+    float sigma = max(u_blur_radius * 0.5, 0.25);
+    float low = clamp(-3.0 * sigma, p.y - half_size.y, p.y + half_size.y);
+    float high = clamp(3.0 * sigma, p.y - half_size.y, p.y + half_size.y);
+    float dy = (high - low) / 4.0;
+    float y = low + dy * 0.5;
+    float value = 0.0;
+    for (int i = 0; i < 4; i++) {
+        value += shadow_row(p.x, p.y - y, sigma, corner, half_size) * gaussian(y, sigma) * dy;
+        y += dy;
+    }
+
+    // Blended as in sRGB, like the translucent windows (`u_srgb_blend`).
+    float a = clamp(u_color.a * value * outside, 0.0, 1.0);
+    frag_color = vec4(srgb_to_linear(u_color.rgb * a), 1.0 - srgb_to_linear(vec3(1.0 - a)).r);
 }
 "#;
 

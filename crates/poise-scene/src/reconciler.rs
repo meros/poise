@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{LinearRgba, Oklch, Rect, SpringConfig, Squircle};
 use poise_wm::{
-    AgentAnnotation, GlassSurfaceKind, LayerEffects, NodeId, TabBarLayout, WindowId, WmState,
+    AgentAnnotation, GlassSurfaceKind, LayerEffects, LayoutMode, NodeId, TabBarLayout, WindowBlur,
+    WindowId, WindowShadow, WmState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -233,6 +234,8 @@ pub struct ReconcilerConfig {
     pub corner_exponent: f32,
     pub focused_border: Oklch,
     pub unfocused_border: Oklch,
+    pub blur: WindowBlur,
+    pub shadow: WindowShadow,
     pub background_color: LinearRgba,
     pub animate_layout: bool,
     pub provenance_duration_ms: u64,
@@ -247,6 +250,8 @@ impl Default for ReconcilerConfig {
             corner_exponent: Squircle::smooth(0.0).exponent,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
+            blur: WindowBlur::default(),
+            shadow: WindowShadow::default(),
             background_color: LinearRgba::new(0.025, 0.03, 0.045, 1.0),
             animate_layout: true,
             provenance_duration_ms: DEFAULT_PROVENANCE_PULSE_MS,
@@ -262,6 +267,8 @@ impl ReconcilerConfig {
 
 #[derive(Debug, Clone, Copy)]
 struct WindowNodes {
+    blur_node: SceneNodeId,
+    shadow_node: SceneNodeId,
     border_node: SceneNodeId,
     surface_node: SceneNodeId,
     halo_node: Option<SceneNodeId>,
@@ -275,6 +282,8 @@ struct WindowNodes {
 
 impl WindowNodes {
     fn remove_all(self, scene: &mut SceneGraph) {
+        scene.remove_node(self.blur_node);
+        scene.remove_node(self.shadow_node);
         scene.remove_node(self.border_node);
         scene.remove_node(self.surface_node);
         for id in [
@@ -667,7 +676,46 @@ impl SceneReconciler {
                 rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
             };
 
+            let blur_kind = SceneNodeKind::BackdropBlur {
+                surface: surface_id,
+                blur: self.config.blur,
+                // Tiled windows have nothing but the desktop behind them.
+                xray: self.config.blur.xray || !wm.is_floating(node_id),
+            };
+            let shadow = self.config.shadow;
+            let shadow_color = shadow.color_for(is_focused);
+            let shadow_kind = SceneNodeKind::WindowShadow {
+                color: shadow_color,
+                blur_radius: shadow.blur_radius,
+                offset: shadow.offset,
+            };
+            // As in SwayFX: no gaps, no shadows between the tiles.
+            let has_shadow = shadow.enabled
+                && shadow_color.a > 0.0
+                && (wm.is_floating(node_id) || wm.inner_gap > 0.0 || wm.outer_gap > 0.0);
+            // Tabs and their window cast one shadow.
+            let shadow_rect = container
+                .parent
+                .and_then(|p| wm.containers.get(&p))
+                .filter(|p| {
+                    matches!(
+                        p.layout_mode(),
+                        Some(LayoutMode::Tabbed | LayoutMode::Stacked)
+                    )
+                })
+                .map_or(target_rect, |p| p.rect)
+                .expand(shadow.blur_radius);
+            let shadow_rect = Rect::new(
+                shadow_rect.x + shadow.offset[0],
+                shadow_rect.y + shadow.offset[1],
+                shadow_rect.w,
+                shadow_rect.h,
+            );
+
             let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
+                // Of one height, nodes are painted in this order.
+                let blur_node = scene.add_node(scene.root, blur_kind.clone(), content_rect);
+                let shadow_node = scene.add_node(scene.root, shadow_kind.clone(), shadow_rect);
                 let border_node = scene.add_node(scene.root, border_kind.clone(), target_rect);
                 let surface_node = scene.add_node(
                     scene.root,
@@ -679,6 +727,8 @@ impl SceneReconciler {
                     content_rect,
                 );
                 WindowNodes {
+                    blur_node,
+                    shadow_node,
                     border_node,
                     surface_node,
                     halo_node: None,
@@ -691,6 +741,18 @@ impl SceneReconciler {
                 }
             });
 
+            if let Some(bn) = scene.get_mut(entry.blur_node) {
+                bn.visible = visible && !is_fullscreen && self.config.blur.is_active();
+                bn.z_index = base_z;
+                bn.clip = inner_clip;
+                bn.kind = blur_kind;
+            }
+            if let Some(sn) = scene.get_mut(entry.shadow_node) {
+                sn.visible = visible && !is_fullscreen && has_shadow;
+                sn.z_index = base_z;
+                sn.clip = outer_clip;
+                sn.kind = shadow_kind;
+            }
             if let Some(bn) = scene.get_mut(entry.border_node) {
                 bn.visible = visible && border_w > 0.0;
                 bn.z_index = base_z;
@@ -709,18 +771,19 @@ impl SceneReconciler {
             }
 
             // Animate or snap primary border + surface nodes.
-            if self.config.animate_layout {
-                scene.animate_rect_to(entry.border_node, target_rect, self.config.spring);
-                scene.animate_rect_to(entry.surface_node, content_rect, self.config.spring);
-            } else {
-                if let Some(bn) = scene.get_mut(entry.border_node) {
-                    bn.local_rect = target_rect;
-                    bn.anim_rect = None;
-                }
-                if let Some(sn) = scene.get_mut(entry.surface_node) {
-                    sn.local_rect = content_rect;
-                    sn.anim_rect = None;
-                }
+            for (id, rect) in [
+                (entry.blur_node, content_rect),
+                (entry.shadow_node, shadow_rect),
+                (entry.border_node, target_rect),
+                (entry.surface_node, content_rect),
+            ] {
+                set_node_rect(
+                    scene,
+                    id,
+                    rect,
+                    self.config.animate_layout,
+                    self.config.spring,
+                );
             }
 
             // Reconcile Living Oklch Agent Presence Halo & Liquid Glass Corner Badge Pill.

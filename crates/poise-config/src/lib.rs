@@ -14,7 +14,7 @@ use poise_input::{
 use poise_math::{Oklch, SpringConfig};
 use poise_wm::{
     BoundWorkspace, LayerEffects, LayoutMode, OutputDirective, OutputTransform, Wallpaper,
-    WindowRule, WorkspaceAssignment,
+    WindowBlur, WindowRule, WindowShadow, WorkspaceAssignment,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -173,6 +173,8 @@ pub struct AppearanceConfig {
     pub animate_layout: bool,
     pub focused_border: Oklch,
     pub unfocused_border: Oklch,
+    pub blur: WindowBlur,
+    pub shadow: WindowShadow,
 }
 
 impl Default for AppearanceConfig {
@@ -186,6 +188,8 @@ impl Default for AppearanceConfig {
             animate_layout: true,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
+            blur: WindowBlur::default(),
+            shadow: WindowShadow::default(),
         }
     }
 }
@@ -474,6 +478,17 @@ impl PoiseConfig {
         if !(2.0..=10.0).contains(&self.appearance.corner_exponent) {
             return Err(ConfigError::Validation(
                 "corner_exponent must be between 2 and 10".to_string(),
+            ));
+        }
+        if self.appearance.blur.passes > 10 || !(0.0..=10.0).contains(&self.appearance.blur.radius)
+        {
+            return Err(ConfigError::Validation(
+                "blur passes and radius must be between 0 and 10".to_string(),
+            ));
+        }
+        if !(0.0..=99.0).contains(&self.appearance.shadow.blur_radius) {
+            return Err(ConfigError::Validation(
+                "shadow blur_radius must be between 0 and 99".to_string(),
             ));
         }
         if self.appearance.spring_stiffness < 10.0 {

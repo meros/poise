@@ -328,4 +328,65 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn window_effects_leave_fullscreen_to_direct_scanout() {
+        use poise_scene::{ReconcilerConfig, SceneReconciler};
+        use poise_wm::{WindowBlur, WindowShadow, WmCommand, WmState};
+
+        let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let right = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
+        let mut wm = WmState::new();
+        wm.set_gaps(4.0, 0.0);
+        let (left_id, _) = wm.add_output("DP-1", left, 1.0);
+        let (right_id, _) = wm.add_output("DP-2", right, 1.0);
+        wm.focused_output = Some(right_id);
+        let (neighbour, _) = wm.open_window("neighbour", "foot");
+        wm.focused_output = Some(left_id);
+        let (video, _) = wm.open_window("video", "mpv");
+        wm.apply(WmCommand::FocusWindow(video));
+        for cmd in poise_wm::parse_sway_commands("fullscreen enable").unwrap() {
+            wm.apply(cmd);
+        }
+        assert!(wm.window_rect(neighbour).unwrap().x >= right.x);
+        assert!(wm.window_rect(video).unwrap().approx_eq(left, 0.5));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            blur: WindowBlur {
+                enabled: true,
+                ..WindowBlur::default()
+            },
+            shadow: WindowShadow {
+                enabled: true,
+                ..WindowShadow::default()
+            },
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+        for (win, opaque) in [(neighbour, false), (video, true)] {
+            scene.surfaces.commit_buffer(
+                reconciler.surface_for_window(win).unwrap(),
+                Some(BufferHandle {
+                    id: win.0,
+                    width: 1920,
+                    height: 1080,
+                    opaque,
+                    generation: 1,
+                }),
+                vec![],
+            );
+        }
+
+        let shadow_reaches_left = scene.collect_paint_order().iter().any(|n| {
+            matches!(n.kind, SceneNodeKind::WindowShadow { .. }) && n.world_bounds.intersects(left)
+        });
+        assert!(
+            shadow_reaches_left,
+            "the test needs a shadow across the edge"
+        );
+        assert!(RenderGraph::compile(&scene, left, vec![left]).direct_scanout);
+        assert!(!RenderGraph::compile(&scene, right, vec![right]).direct_scanout);
+    }
 }

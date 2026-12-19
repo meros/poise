@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
+    wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -242,6 +242,16 @@ impl InputTestClient {
             .expect("xdg_surface")
             .set_window_geometry(margin, margin, w, h);
         self.commit_buffer_with_margin(w, h, margin);
+    }
+
+    /// Promise that the surface is opaque there. Takes effect with the next commit.
+    pub fn set_opaque_region(&self, x: i32, y: i32, w: i32, h: i32) {
+        let compositor = self.state.compositor.as_ref().expect("wl_compositor");
+        let region = compositor.create_region(&self.qh(), ());
+        region.add(x, y, w, h);
+        let surface = self.state.surface.as_ref().expect("surface");
+        surface.set_opaque_region(Some(&region));
+        region.destroy();
     }
 
     fn commit_buffer_with_margin(&mut self, w: i32, h: i32, margin: i32) {
@@ -821,6 +831,7 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for InputClientState {
 }
 
 delegate_noop!(InputClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(InputClientState: ignore wl_region::WlRegion);
 delegate_noop!(InputClientState: ignore wl_surface::WlSurface);
 delegate_noop!(InputClientState: ignore wl_shm::WlShm);
 delegate_noop!(InputClientState: ignore wl_shm_pool::WlShmPool);
@@ -936,6 +947,30 @@ mod tests {
             "{:?}",
             chrome.state.pointer_motions
         );
+    }
+
+    /// Only a window that can show something behind it costs a blur. Chrome's buffers have an
+    /// alpha channel, and the opaque region says that the window inside the margin is solid.
+    #[test]
+    fn opaque_region_tells_a_solid_window_from_a_translucent_one() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let translucent = || {
+            let json = comp.run_command("poise_inspect_glass");
+            let v: serde_json::Value = serde_json::from_str(&json).expect("inspect json");
+            v["surfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["translucent"] == true)
+        };
+        let mut chrome = InputTestClient::connect(&comp.wayland_socket);
+        chrome.open_toplevel("chrome");
+        assert!(chrome.wait_until(T, |s| s.configure_size == Some((1280, 720))));
+        chrome.redraw_with_shadow_margin(16);
+        assert!(chrome.wait_until(T, |_| translucent()));
+        chrome.set_opaque_region(16, 16, 1280, 720);
+        chrome.redraw_with_shadow_margin(16);
+        assert!(chrome.wait_until(T, |_| !translucent()));
     }
 
     #[test]

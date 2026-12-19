@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle};
-use poise_wm::{FillKey, LayerEffects, NodeId, WindowId};
+use poise_math::{
+    LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle, Srgba,
+};
+use poise_wm::{FillKey, LayerEffects, NodeId, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageTracker;
@@ -47,9 +49,19 @@ pub enum SceneNodeKind {
         thickness: f32,
         rim_highlight: f32,
     },
+    /// What lies behind the window of `surface`, blurred. Not painted while the surface is opaque.
     BackdropBlur {
-        radius: f32,
+        surface: SurfaceId,
+        blur: WindowBlur,
+        /// Show only what lies below every window. Nodes that do share one blur of the output.
         xray: bool,
+    },
+    /// Shadow of a window, outside the window only. The node is the window, moved by `offset` and
+    /// grown by `blur_radius` on each side.
+    WindowShadow {
+        color: Srgba,
+        blur_radius: f32,
+        offset: [f32; 2],
     },
     /// Self-contained frosted Liquid Glass card/pill rendered via Dual-Kawase blur +
     /// `liquid_glass` refraction/bezel/specular shaders without requiring a Wayland layer surface.
@@ -476,6 +488,14 @@ impl SceneGraph {
             return;
         };
         if !node.visible || node.opacity <= 0.001 {
+            return;
+        }
+        if let SceneNodeKind::BackdropBlur { surface, .. } = node.kind
+            && !self
+                .surfaces
+                .get(surface)
+                .is_some_and(crate::surface::SurfaceSource::is_translucent)
+        {
             return;
         }
         let world_transform = parent_transform * node.transform;

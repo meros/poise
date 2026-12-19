@@ -191,6 +191,8 @@ pub struct SurfaceSource {
     pub layer_namespace: Option<String>,
     /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
     pub input_region: InputRegion,
+    /// Where the client promises opaque pixels (`wl_surface.set_opaque_region`), surface-local.
+    pub opaque_region: Vec<InputRegionOp>,
     /// Optional `wp_viewporter` source crop rectangle in surface/buffer coordinates.
     pub viewport_src: Option<Rect>,
     /// Optional `wp_viewporter` destination logical size `(width, height)`.
@@ -215,6 +217,7 @@ impl SurfaceSource {
             effect_shape: SurfaceEffectShapeState::Unset,
             layer_namespace: None,
             input_region: InputRegion::Infinite,
+            opaque_region: Vec::new(),
             viewport_src: None,
             viewport_dst: None,
             buffer_scale: 1,
@@ -261,6 +264,39 @@ impl SurfaceSource {
         ))
     }
 
+    /// Whether something behind the window can show through it: it has content, and neither the
+    /// buffer's format nor the client's opaque region covers the part on screen.
+    #[must_use]
+    pub fn is_translucent(&self) -> bool {
+        let Some(buffer) = self.effective_buffer(false) else {
+            return false;
+        };
+        if self.alpha_multiplier < 0.999 {
+            return true;
+        }
+        if buffer.opaque {
+            return false;
+        }
+        let scale = self.buffer_scale.max(1) as f32;
+        let shown = self.window_geometry.unwrap_or_else(|| {
+            let (w, h) = self
+                .viewport_dst
+                .or(self.viewport_src.map(|v| (v.w, v.h)))
+                .unwrap_or((buffer.width as f32 / scale, buffer.height as f32 / scale));
+            Rect::new(0.0, 0.0, w, h)
+        });
+        let mut uncovered = vec![shown];
+        for op in &self.opaque_region {
+            match *op {
+                InputRegionOp::Add(r) => {
+                    uncovered = uncovered.iter().flat_map(|u| cut(*u, r)).collect();
+                }
+                InputRegionOp::Subtract(r) => uncovered.extend(shown.intersection(r)),
+            }
+        }
+        !uncovered.is_empty()
+    }
+
     /// Resolve which buffer should be sampled.
     ///
     /// - When `use_frozen_snapshot` is true (e.g. async configure transition), prefers `frozen_snapshot`
@@ -280,6 +316,22 @@ impl SurfaceSource {
     pub fn has_subsurfaces(&self) -> bool {
         !self.subsurfaces.is_empty()
     }
+}
+
+/// `rect` without `hole`, in up to four pieces.
+fn cut(rect: Rect, hole: Rect) -> Vec<Rect> {
+    let Some(h) = rect.intersection(hole) else {
+        return vec![rect];
+    };
+    [
+        Rect::new(rect.x, rect.y, rect.w, h.y - rect.y),
+        Rect::new(rect.x, h.bottom(), rect.w, rect.bottom() - h.bottom()),
+        Rect::new(rect.x, h.y, h.x - rect.x, h.h),
+        Rect::new(h.right(), h.y, rect.right() - h.right(), h.h),
+    ]
+    .into_iter()
+    .filter(|r| !r.is_empty())
+    .collect()
 }
 
 /// Central registry of all `SurfaceSource`s for zero-copy multi-instancing (`CloneNode`).
@@ -412,6 +464,14 @@ impl SurfaceStore {
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
         entry.input_region = region;
+    }
+
+    pub fn set_opaque_region(&mut self, id: SurfaceId, region: Vec<InputRegionOp>) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.opaque_region = region;
     }
 
     pub fn set_viewport(&mut self, id: SurfaceId, src: Option<Rect>, dst: Option<(f32, f32)>) {
@@ -599,5 +659,39 @@ mod tests {
             decode_wl_fixed_shapes(&encode_wl_fixed_shapes(&many, false), false),
             Err(EffectShapeDecodeError::TooManyShapes)
         );
+    }
+
+    #[test]
+    fn opaque_region_decides_what_shows_through() {
+        let mut src = SurfaceSource::new(SurfaceId(1));
+        assert!(!src.is_translucent(), "nothing to see through yet");
+        src.live_buffer = Some(BufferHandle {
+            id: 1,
+            width: 220,
+            height: 120,
+            opaque: false,
+            generation: 1,
+        });
+        src.window_geometry = Some(Rect::new(10.0, 10.0, 200.0, 100.0));
+        assert!(src.is_translucent());
+
+        // GTK leaves the rounded corners out: the cross alone does not cover them.
+        src.opaque_region = vec![
+            InputRegionOp::Add(Rect::new(20.0, 10.0, 180.0, 100.0)),
+            InputRegionOp::Add(Rect::new(10.0, 20.0, 200.0, 80.0)),
+        ];
+        assert!(src.is_translucent());
+        src.opaque_region = vec![
+            InputRegionOp::Add(Rect::new(0.0, 0.0, 120.0, 120.0)),
+            InputRegionOp::Add(Rect::new(120.0, 0.0, 100.0, 120.0)),
+        ];
+        assert!(!src.is_translucent(), "two halves cover the window");
+        src.opaque_region
+            .push(InputRegionOp::Subtract(Rect::new(50.0, 50.0, 10.0, 10.0)));
+        assert!(src.is_translucent());
+
+        src.opaque_region.pop();
+        src.alpha_multiplier = 0.9;
+        assert!(src.is_translucent());
     }
 }
