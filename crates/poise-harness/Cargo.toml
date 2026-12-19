@@ -18,6 +18,7 @@ poise-math = { workspace = true }
 poise-render = { workspace = true, features = ["gles"] }
 poise-scene = { workspace = true }
 poise-wm = { workspace = true }
+smithay = { workspace = true }
 wayland-client = { workspace = true }
 wayland-scanner = { workspace = true }
 wayland-protocols = { workspace = true }

@@ -19,6 +19,8 @@ use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::state::{PoiseClientState, PoiseState};
+use smithay::backend::allocator::{Format, Fourcc, Modifier};
+use smithay::backend::drm::DrmDeviceFd;
 
 /// Configuration for running Poise in headless mode (CI, Tier 3 harness, remote automation).
 #[derive(Debug, Clone)]
@@ -42,6 +44,8 @@ pub struct HeadlessConfig {
     /// When true, springs only advance via explicit `poise_tick <ms>` IPC calls for deterministic
     /// mid-flight golden-frame capture.
     pub manual_clock: bool,
+    /// DRM render node to offer `linux-drm-syncobj-v1` on (plus linear DMA-BUFs), for tests.
+    pub syncobj_device: Option<DrmDeviceFd>,
 }
 
 impl Default for HeadlessConfig {
@@ -62,6 +66,7 @@ impl Default for HeadlessConfig {
             stop_flag: None,
             enable_offscreen_gles: false,
             manual_clock: false,
+            syncobj_device: None,
         }
     }
 }
@@ -156,6 +161,13 @@ where
     );
     state.start_xwayland(&handle);
     state.ai_socket_path = ai_socket_path.clone();
+    if let Some(device) = &cfg.syncobj_device {
+        state.init_dmabuf_v3(vec![Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }]);
+        state.init_drm_syncobj(device.clone());
+    }
 
     info!(
         wayland = %wayland_label,

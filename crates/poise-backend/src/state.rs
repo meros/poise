@@ -61,9 +61,10 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Size as SmithaySize};
 use smithay::wayland::buffer::BufferHandler;
+use smithay::backend::renderer::sync::Fence;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, get_parent, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -782,6 +783,47 @@ impl PoiseState {
             info!("initialized wp-linux-drm-syncobj-manager-v1 explicit sync global");
         }
         true
+    }
+
+    /// Hold back a commit until the client's GPU work on its buffer is done
+    /// (`linux-drm-syncobj-v1` acquire point). Nothing else waits for it: sampled too early, the
+    /// buffer is still empty, and the window stays blank until the client commits again.
+    fn wait_for_acquire_point(&mut self, surface: &WlSurface) {
+        let acquire_point = with_states(surface, |states| {
+            states
+                .cached_state
+                .get::<DrmSyncobjCachedState>()
+                .pending()
+                .acquire_point
+                .clone()
+        });
+        let Some(acquire_point) = acquire_point.filter(|p| !Fence::is_signaled(p)) else {
+            return;
+        };
+        let Some(client) = surface.client() else {
+            return;
+        };
+        let (blocker, source) = match acquire_point.generate_blocker() {
+            Ok(pair) => pair,
+            Err(err) => {
+                warn!("cannot wait for a client's acquire point: {err}");
+                return;
+            }
+        };
+        let inserted = self.loop_handle.insert_source(source, move |(), _, state| {
+            let dh = state.display_handle.clone();
+            state
+                .client_compositor_state(&client)
+                .blocker_cleared(state, &dh);
+            Ok(())
+        });
+        match inserted {
+            Ok(_) => {
+                debug!(surface = ?surface.id(), "commit waits for the client's GPU work");
+                add_blocker(surface, blocker);
+            }
+            Err(err) => warn!("cannot watch a client's acquire point: {err}"),
+        }
     }
 
     /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
@@ -3715,6 +3757,12 @@ impl CompositorHandler for PoiseState {
             .get_data::<PoiseClientState>()
             .expect("PoiseClientState attached")
             .compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            state.wait_for_acquire_point(surface);
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {

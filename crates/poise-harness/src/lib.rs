@@ -21,6 +21,7 @@ use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
 use poise_render::RgbaFrame;
+use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
@@ -117,6 +118,14 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, true, manual_clock)
     }
 
+    /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
+    pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            syncobj_device: Some(device),
+            ..HeadlessConfig::default()
+        })
+    }
+
     fn start_internal(
         width: u32,
         height: u32,
@@ -124,6 +133,17 @@ impl HeadlessCompositor {
         enable_offscreen_gles: bool,
         manual_clock: bool,
     ) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            config,
+            enable_offscreen_gles,
+            manual_clock,
+            ..HeadlessConfig::default()
+        })
+    }
+
+    fn start_cfg(cfg: HeadlessConfig) -> Self {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");
@@ -132,19 +152,11 @@ impl HeadlessCompositor {
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
         let cfg = HeadlessConfig {
-            width,
-            height,
-            output_name: "HEADLESS-1".to_string(),
-            wayland_socket: None,
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
             ai_socket: Some(ai_socket.clone()),
-            config,
-            config_path: None,
-            exec_on_start: None,
             stop_flag: Some(stop.clone()),
-            enable_offscreen_gles,
-            manual_clock,
+            ..cfg
         };
 
         let handle = std::thread::spawn(move || {
