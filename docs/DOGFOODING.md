@@ -179,7 +179,7 @@ rm ~/.config/poise/use-poise-session                                  # next log
 - **Log out:** `swaymsg exit`, which is what swaypplet's log-out button runs. Both targets stop, the
   session variables leave the systemd user manager, and greetd shows the greeter.
 - **Config that does not parse:** `poise-session` logs why and starts with the built-in defaults.
-- **Poise does not work:** a crash lands on the greeter. Log in on tty2 (Ctrl+Alt+F2), remove the
+- **Poise does not work:** a crash lands on the greeter, and `poise-session` stops the session units. Log in on tty2 (Ctrl+Alt+F2), remove the
   flag file, and log in again.
 - **Logs:** `journalctl -t poise` and `journalctl -t poise-session`.
 

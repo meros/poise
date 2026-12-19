@@ -14,9 +14,32 @@ export XDG_CURRENT_DESKTOP=poise:sway:wlroots
 export POISE_LOG="${POISE_LOG:-info,smithay=warn}"
 
 POISE="${POISE_BIN:-poise}"
+ARGS=(--drm)
 if ! "$POISE" --check-config >/dev/null 2>&1; then
     # A broken config must not lock the user out: log it and start with built-in defaults.
     "$POISE" --check-config 2>&1 | systemd-cat -t poise -p warning || true
-    exec "$POISE" --drm --config /dev/null
+    ARGS+=(--config /dev/null)
 fi
-exec "$POISE" --drm
+
+# In the background so that a signal from the greeter reaches Poise at once; `<&0` keeps the VT as
+# its stdin.
+"$POISE" "${ARGS[@]}" <&0 &
+PID=$!
+trap 'kill -TERM "$PID" 2>/dev/null || true' TERM INT HUP
+STATUS=0
+wait "$PID" || STATUS=$?
+# `wait` also returns when the trap ran; wait again until Poise is really gone.
+while kill -0 "$PID" 2>/dev/null; do
+    STATUS=0
+    wait "$PID" || STATUS=$?
+done
+
+# Poise ends its systemd session itself on a clean exit. After a crash or SIGKILL do it here: left
+# active, poise-session.target holds graphical-session.target up, and the next login (Poise or
+# sway) would find user services still tied to the dead compositor.
+if ((STATUS != 0)) && [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] && command -v systemctl >/dev/null; then
+    systemctl --user stop poise-session.target || true
+    systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY \
+        XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID || true
+fi
+exit "$STATUS"

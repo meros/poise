@@ -39,6 +39,9 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
     };
+    # logind stops a user's manager 10 s after their last session ends. Keep it, so the checks
+    # after a log-out can still ask it, however slow the host is.
+    services.logind.settings.Login.UserStopDelaySec = "infinity";
     systemd.tmpfiles.rules = [
       "d /home/alice/.config 0755 alice users"
       "d /home/alice/.config/sway 0755 alice users"
@@ -90,14 +93,20 @@ pkgs.testers.runNixOSTest {
         assert "WAYLAND_DISPLAY=" in env and "SWAYSOCK=" in env, env
         assert "XDG_SESSION_ID=" in env, env
 
+    def session_down():
+        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=30)
+        for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
+            # Ask for the state: a failing `is-active` could also mean there is no manager to ask.
+            machine.wait_until_succeeds(
+                user(f"systemctl --user show -P ActiveState {unit}") + " | grep -qx inactive", timeout=30
+            )
+
     def log_out(compositor):
         sock = [l for l in manager_env().splitlines() if l.startswith("SWAYSOCK=")][0]
         # sway closes the socket before it replies, so swaymsg's status says nothing.
         machine.execute(user(f"{sock} swaymsg exit"))
         machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=30)
-        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=30)
-        for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
-            machine.wait_until_fails(user(f"systemctl --user is-active {unit}"), timeout=30)
+        session_down()
 
     SWAY = "bin/sway( |$)"
     POISE = "poise.* --drm"
@@ -127,11 +136,20 @@ pkgs.testers.runNixOSTest {
         session_up(POISE)
         log_out(POISE)
 
-    with subtest("a Poise that dies returns to the greeter"):
+    with subtest("a Poise that dies returns to the greeter and stops the session units"):
         login()
         session_up(POISE)
         machine.succeed(f"pkill -KILL -u alice -f '{POISE}'")
-        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=30)
+        session_down()
+        env = manager_env()
+        assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
+
+    with subtest("a terminated session script ends Poise and the session"):
+        login()
+        session_up(POISE)
+        machine.succeed("pkill -TERM -u alice -f 'bin/poise-session$'")
+        machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=30)
+        session_down()
 
     with subtest("removing the flag file restores sway"):
         machine.succeed(f"rm {flag}")
