@@ -85,11 +85,20 @@
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
           };
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          # Build only the runtime binaries' release dependencies (no dev-deps or test targets).
+          releaseCargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs
+            // {
+              doCheck = false;
+              cargoExtraArgs = "--locked --bin poise --bin poisectl";
+              cargoCheckExtraArgs = "";
+              cargoBuildExtraArgs = "";
+            }
+          );
           poisePkg = craneLib.buildPackage (
             commonArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = releaseCargoArtifacts;
               doCheck = false;
               cargoExtraArgs = "--bin poise --bin poisectl";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
@@ -160,6 +169,19 @@
             # (crates/poise-backend/src/child_env.rs).
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
+
+            # Share compiled dependencies (including Smithay) across git worktrees via sccache.
+            # Set in devShell only (not .cargo/config.toml) so offline Nix sandbox builds stay clean.
+            RUSTC_WRAPPER = "sccache";
+            SCCACHE_CACHE_SIZE = "20G";
+
+            shellHook = ''
+              # Start sccache detached from stdio so direnv / command substitutions never hang
+              # waiting on inherited pipe file descriptors.
+              if [ "''${RUSTC_WRAPPER:-}" = "sccache" ] && command -v sccache >/dev/null 2>&1; then
+                sccache --start-server </dev/null >/dev/null 2>&1 || true
+              fi
+            '';
           };
         }
       );
@@ -181,7 +203,14 @@
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
           };
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          # Shared dev-profile dependency artifacts for clippy and nextest checks.
+          # Using `dev` instead of crane's default `release` avoids compiling every integration
+          # test binary with opt-level=3 + lto=thin while keeping external deps at opt-level=2
+          # (via [profile.dev.package."*"] in Cargo.toml) and matching local `cargo nextest`.
+          devCommonArgs = commonArgs // {
+            CARGO_PROFILE = "dev";
+          };
+          devCargoArtifacts = craneLib.buildDepsOnly devCommonArgs;
         in
         {
           build = self.packages.${system}.poise;
@@ -220,9 +249,10 @@
           };
 
           clippy = craneLib.cargoClippy (
-            commonArgs
+            devCommonArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = devCargoArtifacts;
+              doInstallCargoArtifacts = false;
               cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
             }
           );
@@ -294,9 +324,10 @@
               '';
 
           tests = craneLib.cargoNextest (
-            commonArgs
+            devCommonArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = devCargoArtifacts;
+              doInstallCargoArtifacts = false;
               cargoNextestExtraArgs = "--workspace";
               # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
