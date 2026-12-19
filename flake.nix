@@ -143,11 +143,19 @@
         let
           pkgs = pkgsFor system;
           runtimeDeps = runtimeDepsFor pkgs;
+          # The sccache server outlives the shell that starts it and keeps that shell's TMPDIR.
+          # nix-direnv deletes that folder right after the shellHook, and then every build fails
+          # with "Failed to create temp dir". Cargo can start the server too (RUSTC_WRAPPER), so
+          # give every sccache call a TMPDIR that lasts, not only the one in the shellHook.
+          sccache = pkgs.writeShellScriptBin "sccache" ''
+            TMPDIR=/tmp exec ${pkgs.lib.getExe pkgs.sccache} "$@"
+          '';
         in
         {
           default = pkgs.mkShell {
             nativeBuildInputs =
               (nativeBuildDepsFor pkgs)
+              ++ [ sccache ]
               ++ (with pkgs; [
                 cargo
                 rustc
@@ -156,7 +164,6 @@
                 rustfmt
                 cargo-nextest
                 just
-                sccache
                 wayland-protocols
               ])
               ++ (xwaylandDepsFor pkgs);
