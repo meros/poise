@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use poise_config::PoiseConfig;
 use poise_input::InputAction;
+use poise_wm::Wallpaper;
 
 /// Result of a config check: hard errors fail the check, warnings are informational.
 #[derive(Debug, Default)]
@@ -43,12 +44,15 @@ pub fn check(config: &PoiseConfig, path: Option<PathBuf>) -> ConfigReport {
             .warnings
             .push(format!("terminal `{bin}` is not on PATH"));
     }
-    if let Some(wp) = &config.wallpaper.path
-        && !wp.exists()
-    {
-        report
+    match (&config.wallpaper.path, config.wallpaper.wallpaper()) {
+        (_, Some(Wallpaper::Image(path))) if !path.exists() => report
             .warnings
-            .push(format!("wallpaper {} does not exist", wp.display()));
+            .push(format!("wallpaper {} does not exist", path.display())),
+        (Some(source), None) => report.warnings.push(format!(
+            "wallpaper `{}` is not a #rrggbb colour",
+            source.display()
+        )),
+        _ => {}
     }
     if !config.custom_keybindings.is_empty()
         && !config
@@ -137,6 +141,11 @@ mod tests {
         cfg.wallpaper.path = Some(PathBuf::from("/nonexistent/poise-wallpaper.png"));
         let report = check(&cfg, None);
         assert!(report.warnings.iter().any(|w| w.contains("wallpaper")));
+
+        cfg.wallpaper.path = Some(PathBuf::from("#000000"));
+        cfg.wallpaper.mode = "solid_color".to_string();
+        let report = check(&cfg, None);
+        assert!(!report.warnings.iter().any(|w| w.contains("wallpaper")));
     }
 
     #[test]

@@ -26,7 +26,7 @@ use poise_scene::{
     SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
 };
 use poise_wm::{
-    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, WindowId, WmCommand,
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId, WmCommand,
     WmEvent, WmState, arrange_layers,
 };
 use serde_json::json;
@@ -321,7 +321,7 @@ pub struct PoiseState {
     /// the backend applies them like libinput motion; otherwise they apply at once.
     pub pending_pointer_warps: Vec<Point>,
     pub defer_pointer_warps: bool,
-    pub wallpaper_path: Option<PathBuf>,
+    pub wallpaper: Option<Wallpaper>,
 
     // Poise 4-plane state
     pub config: PoiseConfig,
@@ -529,7 +529,7 @@ impl PoiseState {
 
         let keymap = crate::keys::resolve_keymap(&config);
         let config_raw = config.to_toml_string();
-        let wallpaper_path = config.wallpaper.path.clone();
+        let wallpaper = config.wallpaper.wallpaper();
 
         let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
 
@@ -578,7 +578,7 @@ impl PoiseState {
             pending_output_power: Vec::new(),
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
-            wallpaper_path,
+            wallpaper,
             config,
             config_raw,
             wm,
@@ -1729,8 +1729,8 @@ impl PoiseState {
                         self.cursor_dirty = true;
                     }
                 }
-                WmEvent::BackgroundChanged { path, .. } => {
-                    self.wallpaper_path = Some(PathBuf::from(path));
+                WmEvent::BackgroundChanged { path, mode, .. } => {
+                    self.set_wallpaper(Wallpaper::from_background(path, mode));
                 }
                 WmEvent::OutputConfigRequested { target, directives } => {
                     self.request_output_directives(target, directives);
@@ -1744,6 +1744,14 @@ impl PoiseState {
         self.record_timeline_from_events(&events);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
+    }
+
+    fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
+        if self.wallpaper != wallpaper {
+            self.wallpaper = wallpaper;
+            // Nothing in the scene moved, so an idle output would keep the old one.
+            self.scene.damage.mark_full();
+        }
     }
 
     fn record_timeline_from_events(&mut self, events: &[WmEvent]) {
@@ -1830,7 +1838,7 @@ impl PoiseState {
                 self.reconciler.config.focused_border = next.appearance.focused_border;
                 self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
                 self.reconciler.config.spring = next.appearance.spring_config();
-                self.wallpaper_path = next.wallpaper.path.clone();
+                self.set_wallpaper(next.wallpaper.wallpaper());
                 self.keymap = crate::keys::resolve_keymap(&next);
                 self.config_raw = next.to_toml_string();
                 let exec_always = next.startup_exec_always.clone();

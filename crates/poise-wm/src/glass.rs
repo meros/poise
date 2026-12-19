@@ -28,8 +28,24 @@ impl GlassSurfaceKind {
     }
 }
 
+/// Colour a client paints only to mark where its card is, and which the compositor takes back out
+/// of the client's buffer so the glass can be clearer than that paint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FillKey {
+    /// Straight sRGB, as the config writes it.
+    pub color: [f32; 3],
+    pub alpha: f32,
+    /// Chebyshev distance in premultiplied `0..1` that still counts as the key.
+    pub tolerance: f32,
+    /// Alpha below the key's over which an off-key pixel fades out instead of switching.
+    pub ramp: f32,
+}
+
 /// Complete per-namespace liquid-glass material and layer-effect configuration
 /// compatible with swaypplet's `layer_effects "<namespace>" "<directives>"` protocol.
+///
+/// Parameters and defaults mean what they mean in the SceneFX `liquid_glass` patch (`struct
+/// liquid_glass_data`), so one config looks the same under SwayFX and Poise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerEffects {
     pub blur: bool,
@@ -44,9 +60,13 @@ pub struct LayerEffects {
     pub lensing: f32,
     pub frost_radius: f32,
     pub absorb: f32,
+    /// Tone curve on what shines through: above 0 it folds brights down towards `p / (1 + p)`,
+    /// below 0 it lifts darks. 0 is off, and a *small* value is a strong effect.
     pub photochromic: f32,
+    /// Strength of the highlight; 0 draws none, whatever `shine` is.
     pub specular: f32,
     pub frost: f32,
+    /// Blinn-Phong exponent of the highlight (higher is smaller and sharper), not a strength.
     pub shine: f32,
     pub reflect_blur: f32,
     pub contact_angle: f32,
@@ -59,12 +79,13 @@ pub struct LayerEffects {
     pub fill_color: String,
     /// Authoritative fill alpha (`< 0.0` means inherit the surface's own alpha).
     pub fill_alpha: f32,
-    /// Chroma fill-key colour painted by glass cards (`#32302f` in swaypplet).
+    /// Colour a glass card paints only as a marker (`#32302f` in swaypplet), or `"none"`.
     pub fill_key: String,
     /// Expected fill-key alpha painted by glass cards (`0.50` in swaypplet).
     pub fill_key_alpha: f32,
-    /// Tolerance for fill-key matching (`~1/255`).
+    /// Tolerance for fill-key matching (`~1/255`); 0 turns the key off.
     pub fill_key_tolerance: f32,
+    pub fill_key_ramp: f32,
 }
 
 impl Default for LayerEffects {
@@ -75,29 +96,30 @@ impl Default for LayerEffects {
             corner_radius: 0.0,
             liquid_glass: false,
             surface: GlassSurfaceKind::ConvexSquircle,
-            refraction: 1.45,
-            dispersion: 0.012,
-            samples: 16.0,
-            reflection: 0.25,
-            lensing: 1.0,
-            frost_radius: 14.0,
-            absorb: 0.15,
+            refraction: 1.5,
+            dispersion: 0.004,
+            samples: 4.0,
+            reflection: 1.0,
+            lensing: 0.25,
+            frost_radius: 9.0,
+            absorb: 0.35,
             photochromic: 0.0,
-            specular: 0.35,
-            frost: 0.35,
-            shine: 0.4,
-            reflect_blur: 0.2,
-            contact_angle: 85.0,
-            tail: 0.25,
-            tail_length: 0.15,
-            bezel: 18.0,
-            thickness: 14.0,
-            mask_threshold: 0.25,
+            specular: 0.30,
+            frost: 0.12,
+            shine: 550.0,
+            reflect_blur: 0.08,
+            contact_angle: 89.5,
+            tail: 0.5,
+            tail_length: 0.1,
+            bezel: 10.0,
+            thickness: 30.0,
+            mask_threshold: 0.60,
             fill_color: "none".to_string(),
             fill_alpha: -1.0,
-            fill_key: "#32302f".to_string(),
-            fill_key_alpha: 0.5,
-            fill_key_tolerance: 0.004,
+            fill_key: "none".to_string(),
+            fill_key_alpha: 1.0,
+            fill_key_tolerance: 0.0,
+            fill_key_ramp: 0.0,
         }
     }
 }
@@ -158,8 +180,19 @@ impl LayerEffects {
                 }
                 "liquid_glass_fill_key" => {
                     let s = val.ok_or_else(|| "missing liquid_glass_fill_key value".to_string())?;
-                    if s == "none" || is_valid_hex_rgb(s) {
+                    if s == "none" {
+                        let off = Self::default();
+                        next.fill_key = off.fill_key;
+                        next.fill_key_alpha = off.fill_key_alpha;
+                        next.fill_key_tolerance = off.fill_key_tolerance;
+                        next.fill_key_ramp = off.fill_key_ramp;
+                    } else if is_valid_hex_rgb(s) {
                         next.fill_key = s.to_string();
+                        // Naming a colour turns the key on, as in SwayFX; an explicit tolerance
+                        // wins in either order.
+                        if next.fill_key_tolerance <= 0.0 {
+                            next.fill_key_tolerance = 2.0 / 255.0;
+                        }
                     } else {
                         return Err(format!("invalid liquid_glass_fill_key `{s}`"));
                     }
@@ -167,6 +200,13 @@ impl LayerEffects {
                 "liquid_glass_fill_key_alpha" => next.fill_key_alpha = parse_f32(key, val)?,
                 "liquid_glass_fill_key_tolerance" => {
                     next.fill_key_tolerance = parse_f32(key, val)?.max(0.0);
+                }
+                "liquid_glass_fill_key_ramp" => {
+                    next.fill_key_ramp = parse_f32(key, val)?.max(0.0);
+                }
+                // SwayFX's debug views, which Poise does not have.
+                "liquid_glass_debug" => {
+                    let _ = parse_f32(key, val)?;
                 }
                 // Accept shadow / blur_xray directives cleanly without breaking the block.
                 "shadows" | "blur_xray" => {
@@ -181,11 +221,37 @@ impl LayerEffects {
         Ok(())
     }
 
+    /// The key to take out of the client's buffer, when glass is there to show instead.
+    #[must_use]
+    pub fn active_fill_key(&self) -> Option<FillKey> {
+        if !self.liquid_glass || self.fill_key_tolerance <= 0.0 {
+            return None;
+        }
+        Some(FillKey {
+            color: parse_hex_rgb(&self.fill_key)?.map(|c| f32::from(c) / 255.0),
+            alpha: self.fill_key_alpha,
+            tolerance: self.fill_key_tolerance,
+            ramp: self.fill_key_ramp,
+        })
+    }
+
+    /// Furthest the material reads from the pixel it shades, in logical pixels: refraction stays
+    /// under the slab's height and the rim's reflection under 1.5 bevels, plus the blur's own
+    /// footprint, with half as much again to spare.
+    #[must_use]
+    pub fn backdrop_reach(&self) -> f32 {
+        if self.liquid_glass {
+            1.5 * (self.thickness + 1.5 * self.bezel + 2.0 * self.frost_radius)
+        } else {
+            3.0 * self.effective_blur_radius()
+        }
+    }
+
     /// Effective blur/frost radius in logical pixels when this layer effect is active.
     #[must_use]
     pub fn effective_blur_radius(&self) -> f32 {
         if self.liquid_glass {
-            self.frost_radius.max(self.bezel * 0.5)
+            self.frost_radius
         } else if self.blur {
             self.frost_radius.max(8.0)
         } else {
@@ -214,8 +280,18 @@ fn parse_f32(key: &str, val: Option<&str>) -> Result<f32, String> {
 }
 
 fn is_valid_hex_rgb(s: &str) -> bool {
+    parse_hex_rgb(s).is_some()
+}
+
+/// `#rrggbb` or `rrggbb`.
+#[must_use]
+pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
     let hex = s.strip_prefix('#').unwrap_or(s);
-    hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
 #[cfg(test)]
@@ -250,5 +326,34 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fx.surface, GlassSurfaceKind::Droplet);
+    }
+
+    #[test]
+    fn fill_key_follows_swayfx_rules() {
+        let mut fx = LayerEffects::default();
+        assert_eq!(fx.active_fill_key(), None);
+
+        // A colour alone turns the key on with a small tolerance.
+        fx.apply_directives("liquid_glass enable; liquid_glass_fill_key #ff0000")
+            .unwrap();
+        let key = fx.active_fill_key().expect("key is on");
+        assert_eq!(key.color, [1.0, 0.0, 0.0]);
+        assert!((key.tolerance - 2.0 / 255.0).abs() < 1e-6);
+
+        fx.apply_directives(
+            "liquid_glass_fill_key_tolerance 0.01; liquid_glass_fill_key_ramp 0.2; \
+             liquid_glass_debug 0",
+        )
+        .unwrap();
+        let key = fx.active_fill_key().unwrap();
+        assert_eq!((key.tolerance, key.ramp), (0.01, 0.2));
+
+        // Only with glass: under a plain blur it would leave a hole.
+        fx.apply_directives("liquid_glass disable; blur enable")
+            .unwrap();
+        assert_eq!(fx.active_fill_key(), None);
+        fx.apply_directives("liquid_glass enable; liquid_glass_fill_key none")
+            .unwrap();
+        assert_eq!(fx.active_fill_key(), None);
     }
 }

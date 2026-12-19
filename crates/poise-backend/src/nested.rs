@@ -281,8 +281,8 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         if dt >= 1.0 / 60.0 {
             last_frame = Instant::now();
             state.sync_scene(dt);
-            let wallpaper = state.wallpaper_path.clone();
-            gles_backend.ensure_wallpaper(backend.renderer(), wallpaper.as_deref());
+            let wallpaper = state.wallpaper.clone();
+            gles_backend.ensure_wallpaper(backend.renderer(), wallpaper.as_ref());
             service_captures(
                 &mut state,
                 backend.renderer(),
@@ -295,10 +295,10 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
             let damage = state.scene.damage.take_clipped(out_rect);
             let graph = RenderGraph::compile(&state.scene, out_rect, damage);
             let screenshot_path = state.pending_screenshot_path.take();
-            let wallpaper = state.wallpaper_path.clone();
+            let wallpaper = state.wallpaper.clone();
 
             let bound_ok = if let Ok((renderer, mut framebuffer)) = backend.bind() {
-                gles_backend.ensure_wallpaper(renderer, wallpaper.as_deref());
+                gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
                 if let Some(path) = screenshot_path {
                     match gles_backend.render_into_frame_with_readback(
                         renderer,
@@ -458,10 +458,10 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         if dt >= 1.0 / 60.0 {
             last_frame = Instant::now();
             state.sync_scene(dt);
-            let wallpaper = state.wallpaper_path.clone();
+            let wallpaper = state.wallpaper.clone();
             offscreen
                 .backend
-                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_deref());
+                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_ref());
             service_captures(
                 &mut state,
                 &mut offscreen.renderer,
@@ -474,10 +474,10 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
             let screenshot_path = state.pending_screenshot_path.take();
             if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
                 let frame_start = Instant::now();
-                let wallpaper = state.wallpaper_path.clone();
+                let wallpaper = state.wallpaper.clone();
                 offscreen
                     .backend
-                    .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_deref());
+                    .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_ref());
                 let graph = RenderGraph::compile(&state.scene, out_rect, damage);
                 match offscreen.render_rgba(&graph, &state.gles_textures) {
                     Ok((stats, img)) => {

@@ -206,9 +206,9 @@ where
             match offscreen_gles.as_mut() {
                 Some(gles) => {
                     flush_pending_shm_uploads(gles, &mut state);
-                    let wallpaper = state.wallpaper_path.clone();
+                    let wallpaper = state.wallpaper.clone();
                     gles.backend
-                        .ensure_wallpaper(&mut gles.renderer, wallpaper.as_deref());
+                        .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
                     service_captures(
                         &mut state,
                         &mut gles.renderer,

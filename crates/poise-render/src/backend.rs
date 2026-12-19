@@ -162,11 +162,15 @@ mod tests {
         let s3 = backend.execute(&g3).unwrap();
         assert!(!s3.direct_scanout);
         assert_eq!(s3.liquid_glass_passes, 1);
-        // Damage expanded by 20 * 0.5 = 10px around the shape!
+        // Damage under the shape grows by as far as the material reads: 1.5 * (30 + 1.5 * 10 + 2 * 20).
+        let reached = Rect::new(820.0, 910.0, 50.0, 50.0)
+            .expand(127.5)
+            .intersection(output)
+            .unwrap();
         assert!(
+            g3.expanded_damage.iter().any(|r| r.approx_eq(reached, 0.5)),
+            "{:?}",
             g3.expanded_damage
-                .iter()
-                .any(|r| r.approx_eq(Rect::new(810.0, 900.0, 70.0, 70.0), 0.5))
         );
 
         // Setting explicit empty shapes + alpha 0 lets direct scanout promote again!

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
+poise-wm = { workspace = true }
 libc = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

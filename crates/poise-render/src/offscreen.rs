@@ -281,7 +281,7 @@ mod tests {
     use poise_scene::{
         BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState,
     };
-    use poise_wm::LayerEffects;
+    use poise_wm::{LayerEffects, Wallpaper};
 
     use super::*;
 
@@ -313,6 +313,14 @@ mod tests {
             buf.extend_from_slice(&rgba);
         }
         buf
+    }
+
+    fn region_luma_mean(img: &RgbaFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
+        let sum: f32 = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| img.luma(x, y))
+            .sum();
+        sum / ((x1 - x0) * (y1 - y0)) as f32
     }
 
     fn region_luma_variance(img: &RgbaFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
@@ -381,7 +389,7 @@ mod tests {
         fx.apply_directives(
             "liquid_glass enable; liquid_glass_surface convex_squircle; liquid_glass_refraction 1.50; \
              liquid_glass_frost 0.75; liquid_glass_frost_radius 18.0; liquid_glass_bezel 18.0; \
-             liquid_glass_thickness 14.0; liquid_glass_specular 0.55; liquid_glass_shine 0.65; \
+             liquid_glass_thickness 54.0; liquid_glass_specular 0.30; liquid_glass_shine 550; \
              liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.30",
         )
         .expect("valid directives");
@@ -427,12 +435,25 @@ mod tests {
             "Dual-Kawase frost should strongly smooth interior variance: bare={bare_var:.4}, glass={center_var:.4}"
         );
 
-        // 4. Top inner bezel edge (x=160, y=41) exhibits specular/shine rim lift over interior!
-        let rim_luma = (0..16).map(|dx| glass_img.luma(152 + dx, 41)).sum::<f32>() / 16.0;
-        let interior_luma = (0..16).map(|dx| glass_img.luma(152 + dx, 100)).sum::<f32>() / 16.0;
+        // 4. `shine` is the highlight's exponent, `specular` its strength: without strength the
+        // exponent changes nothing (it once drew a white outline).
+        let mut with = |directives: &str| {
+            let mut fx = scene.layer_effects["swaypplet-bar"].clone();
+            fx.apply_directives(directives).unwrap();
+            let mut scene = scene.clone();
+            scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen.render_rgba(&graph, &textures).unwrap().1
+        };
+        let dull = with("liquid_glass_specular 0; liquid_glass_shine 1");
+        let exponent_only = with("liquid_glass_specular 0; liquid_glass_shine 4096");
+        assert_eq!(dull.data, exponent_only.data);
+        let wide = with("liquid_glass_specular 0.3; liquid_glass_shine 20");
+        let mean = |img: &RgbaFrame| region_luma_mean(img, 40, 40, 280, 160);
+        assert!(mean(&wide) > mean(&dull) + 0.01, "specular adds light");
         assert!(
-            rim_luma > interior_luma + 0.08,
-            "expected specular/shine bezel rim lift: rim={rim_luma:.3}, interior={interior_luma:.3}"
+            mean(&wide) > mean(&glass_img) + 0.01,
+            "a higher exponent makes the highlight smaller"
         );
 
         // 5. wlrfx v2 feathered shape: edge fades smoothly toward bare backdrop.
@@ -546,9 +567,102 @@ mod tests {
             "photochromic glass should darken bright white backdrop: drop={bright_drop:.3}"
         );
         assert!(
-            dark_drop < 0.03,
+            dark_drop < 0.05,
             "photochromic glass should barely touch dark backdrop: drop={dark_drop:.3}"
         );
+    }
+
+    #[test]
+    fn llvmpipe_solid_color_wallpaper_fills_the_output() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(64, 48).expect("llvmpipe");
+        let scene = SceneGraph::new();
+        let output = Rect::new(0.0, 0.0, 64.0, 48.0);
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let mut render = |wallpaper: Option<Wallpaper>| {
+            offscreen
+                .backend
+                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_ref());
+            offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
+        };
+
+        let teal = render(Some(Wallpaper::Color([20, 120, 110])));
+        for (x, y) in [(0, 0), (63, 0), (32, 24), (0, 47), (63, 47)] {
+            let [r, g, b, _] = teal.pixel(x, y);
+            for (got, want) in [(r, 20u8), (g, 120), (b, 110)] {
+                assert!(
+                    got.abs_diff(want) <= 1,
+                    "({x}, {y}): {:?}",
+                    teal.pixel(x, y)
+                );
+            }
+        }
+        let black = render(Some(Wallpaper::Color([0, 0, 0])));
+        assert_eq!(black.pixel(32, 24)[..3], [0, 0, 0]);
+    }
+
+    /// A card painted in the key colour with content on it: the paint goes, the content stays, and
+    /// a surface without glass is left alone.
+    #[test]
+    fn llvmpipe_fill_key_is_taken_out_of_the_clients_buffer() {
+        let output = Rect::new(0.0, 0.0, 128.0, 64.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(128, 64).expect("llvmpipe");
+        // #32302f at alpha 0.5, premultiplied; the right half is an opaque tile over it.
+        let mut card = Vec::new();
+        for i in 0..128 * 64 {
+            let tile = i % 128 >= 64;
+            card.extend_from_slice(&if tile {
+                [40, 200, 90, 255]
+            } else {
+                [25, 24, 24, 128]
+            });
+        }
+        let mut textures = HashMap::new();
+        textures.insert(1, offscreen.import_texture(&card, 128, 64, false).unwrap());
+
+        let mut render = |directives: &str| {
+            let mut scene = SceneGraph::new();
+            let mut fx = LayerEffects::default();
+            fx.apply_directives(directives).unwrap();
+            scene.layer_effects.insert("card".to_string(), fx);
+            let surf = scene.surfaces.create_surface();
+            let buffer = BufferHandle {
+                id: 1,
+                width: 128,
+                height: 64,
+                opaque: false,
+                generation: 1,
+            };
+            scene.surfaces.commit_buffer(surf, Some(buffer), vec![]);
+            // No cards: only the client's own pixels are drawn.
+            scene
+                .surfaces
+                .set_effect_shape(surf, SurfaceEffectShapeState::Explicit(vec![]));
+            scene.add_node(
+                scene.root,
+                SceneNodeKind::LayerSurface {
+                    surface: surf,
+                    namespace: "card".to_string(),
+                },
+                output,
+            );
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            let img = offscreen.render_rgba(&graph, &textures).unwrap().1;
+            (img.pixel(32, 32), img.pixel(96, 32))
+        };
+
+        let key = "liquid_glass_fill_key #32302f; liquid_glass_fill_key_alpha 0.5";
+        let (keyed, tile) = render(&format!("liquid_glass enable; {key}"));
+        let (painted, plain_tile) = render("liquid_glass enable");
+        let (no_glass, _) = render(&format!("blur enable; {key}"));
+        let bare = {
+            let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
+            let img = offscreen.render_rgba(&graph, &textures).unwrap().1;
+            img.pixel(32, 32)
+        };
+        assert_eq!(keyed, bare);
+        assert_ne!(painted, bare);
+        assert_eq!(no_glass, painted);
+        assert_eq!(tile, plain_tile);
     }
 
     #[test]

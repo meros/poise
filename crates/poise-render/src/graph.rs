@@ -4,7 +4,7 @@ use poise_math::{LinearRgba, Mat4, Point, Rect, Squircle};
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_wm::LayerEffects;
+use poise_wm::{FillKey, LayerEffects};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
@@ -165,6 +165,7 @@ pub enum DrawOp {
         world_bounds: Rect,
         opacity: f32,
         clip: Option<Squircle>,
+        fill_key: Option<FillKey>,
         is_clone: bool,
         mipmapped: bool,
     },
@@ -176,6 +177,8 @@ pub enum DrawOp {
         effective_alpha: f32,
         /// Optional backing surface buffer for fill-key detection / alpha fallback.
         surface_buffer: Option<BufferHandle>,
+        /// The part of it on screen (`wp_viewporter`), in buffer pixels.
+        surface_src_rect: Option<Rect>,
     },
     BackdropBlurOverlay {
         node_id: SceneNodeId,
@@ -371,8 +374,9 @@ impl RenderGraph {
                 });
                 main_deps.push(pass_id);
 
-                // Expand frame damage around each explicit shape by scaled frost radius.
-                if scaled_frost > 0.0 {
+                // A change under or near a card changes the card as far as the material reads.
+                let reach = glass.material.backdrop_reach();
+                if reach > 0.0 {
                     for s in &glass.shapes {
                         let world_shape = Rect::new(
                             node.world_bounds.x + s.rect.x,
@@ -383,7 +387,7 @@ impl RenderGraph {
                         expand_damage_for_region(
                             &mut expanded_damage,
                             world_shape,
-                            scaled_frost,
+                            reach,
                             output_rect,
                         );
                     }
@@ -396,6 +400,7 @@ impl RenderGraph {
                     material: glass.material.clone(),
                     effective_alpha: glass.effective_alpha,
                     surface_buffer: node.buffer,
+                    surface_src_rect: node.src_rect,
                 });
             }
 
@@ -480,6 +485,7 @@ impl RenderGraph {
                             world_bounds: node.world_bounds,
                             opacity: node.opacity,
                             clip: node.clip,
+                            fill_key: node.fill_key,
                             is_clone: false,
                             mipmapped: false,
                         });
@@ -515,6 +521,7 @@ impl RenderGraph {
                             world_bounds: node.world_bounds,
                             opacity: node.opacity,
                             clip: node.clip,
+                            fill_key: node.fill_key,
                             is_clone: true,
                             mipmapped: *prefer_mipmapped,
                         });

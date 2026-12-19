@@ -13,8 +13,8 @@ use poise_input::{
 };
 use poise_math::{Oklch, SpringConfig};
 use poise_wm::{
-    BoundWorkspace, LayerEffects, LayoutMode, OutputDirective, OutputTransform, WindowRule,
-    WorkspaceAssignment,
+    BoundWorkspace, LayerEffects, LayoutMode, OutputDirective, OutputTransform, Wallpaper,
+    WindowRule, WorkspaceAssignment,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -123,6 +123,14 @@ impl Default for InputConfig {
 pub struct WallpaperConfig {
     pub path: Option<PathBuf>,
     pub mode: String,
+}
+
+impl WallpaperConfig {
+    /// `None` without a wallpaper, or when `solid_color` comes with something that is no colour.
+    #[must_use]
+    pub fn wallpaper(&self) -> Option<Wallpaper> {
+        Wallpaper::from_background(&self.path.as_ref()?.to_string_lossy(), &self.mode)
+    }
 }
 
 impl Default for WallpaperConfig {

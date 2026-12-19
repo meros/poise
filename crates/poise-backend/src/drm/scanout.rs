@@ -533,8 +533,8 @@ impl KmsOutputPresenter {
             DEFAULT_CLEAR_LINEAR
         };
 
-        let wallpaper = state.wallpaper_path.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_deref());
+        let wallpaper = state.wallpaper.clone();
+        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
 
         let (frame_stats, sync_point) = gles_backend
             .render_output_frame(

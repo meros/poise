@@ -668,7 +668,12 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
             target: (*target).to_string(),
             action: OutputPowerAction::Toggle,
         }),
-        [target, "bg", path, mode, ..] => Ok(WmCommand::OutputBackground {
+        [_, "bg" | "background", source, mode, ..]
+            if crate::Wallpaper::from_background(source, mode).is_none() =>
+        {
+            Err(ParseCommandError::Unknown(full.to_string()))
+        }
+        [target, "bg" | "background", path, mode, ..] => Ok(WmCommand::OutputBackground {
             target: (*target).to_string(),
             path: (*path).to_string(),
             mode: (*mode).to_string(),

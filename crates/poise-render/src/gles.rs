@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::path::Path;
 use std::ptr;
 
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
-use poise_wm::{GlassSurfaceKind, LayerEffects};
+use poise_wm::{FillKey, GlassSurfaceKind, LayerEffects, Wallpaper, parse_hex_rgb};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -30,9 +29,10 @@ use crate::backend::{FrameStats, RenderError};
 use crate::graph::{CursorPlanePlan, DrawOp, PassKind, RenderGraph};
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
-    BACKDROP_BLUR_FRAG_SHADER, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER,
-    KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER,
-    SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER,
+    BACKDROP_BLUR_FRAG_SHADER, ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER,
+    KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER,
+    SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER,
+    TONEMAP_PRESENT_FRAG_SHADER,
 };
 
 const MAX_KAWASE_LEVELS: usize = 5;
@@ -61,6 +61,20 @@ impl ImportedTexture {
             texture,
             is_external,
             opaque,
+        }
+    }
+}
+
+impl ImportedTexture {
+    /// `(u0, v0, u_span, v_span)` of a source crop in buffer pixels, the whole buffer for `None`.
+    fn source_uv(&self, src_rect: Option<Rect>) -> [f32; 4] {
+        let w = self.texture.width().max(1) as f32;
+        let h = self.texture.height().max(1) as f32;
+        match src_rect {
+            Some(sr) if sr.w > 0.0 && sr.h > 0.0 => {
+                [sr.x / w, sr.y / h, sr.w / w, sr.h / h].map(|v| v.clamp(0.0, 1.0))
+            }
+            _ => [0.0, 0.0, 1.0, 1.0],
         }
     }
 }
@@ -108,6 +122,9 @@ struct SurfaceTexProgram {
     u_corner_radius: GLint,
     u_squircle_exp: GLint,
     u_opacity: GLint,
+    u_fill_key: GLint,
+    u_fill_key_tolerance: GLint,
+    u_fill_key_ramp: GLint,
 }
 
 struct KawaseProgram {
@@ -130,7 +147,13 @@ struct LiquidGlassProgram {
     u_rect: GLint,
     u_output_size: GLint,
     u_backdrop_tex: GLint,
-    u_blur_tex: GLint,
+    u_frost_tex: GLint,
+    u_frost_wide_tex: GLint,
+    u_surface_src_uv: GLint,
+    u_plain_blur: GLint,
+    u_has_frost: GLint,
+    u_frost_reach: GLint,
+    u_samples: GLint,
     u_surface_tex: GLint,
     u_surface_rect: GLint,
     u_has_surface_tex: GLint,
@@ -162,6 +185,18 @@ struct LiquidGlassProgram {
     u_effective_alpha: GLint,
 }
 
+struct EncodeProgram {
+    id: GLuint,
+    u_tex: GLint,
+}
+
+/// sRGB-encoded copies of the scene that the glass material samples, at output size.
+struct GlassFbos {
+    sharp: FboTarget,
+    frost: FboTarget,
+    frost_wide: FboTarget,
+}
+
 struct PresentProgram {
     id: GLuint,
     u_scene_tex: GLint,
@@ -178,6 +213,7 @@ struct GlesPipeline {
     kawase_up_prog: KawaseProgram,
     backdrop_blur_prog: BackdropBlurProgram,
     liquid_glass_prog: LiquidGlassProgram,
+    encode_prog: EncodeProgram,
     present_prog: PresentProgram,
 
     output_w: i32,
@@ -186,6 +222,8 @@ struct GlesPipeline {
     backdrop_copy_fbo: Option<FboTarget>,
     kawase_down_fbos: Vec<FboTarget>,
     kawase_up_fbos: Vec<FboTarget>,
+    /// Allocated with the first frame that shows glass.
+    glass_fbos: Option<GlassFbos>,
 }
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with `F16` FBOs,
@@ -194,7 +232,7 @@ struct GlesPipeline {
 #[derive(Default)]
 pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
-    wallpaper_path: Option<String>,
+    wallpaper: Option<Wallpaper>,
     wallpaper_texture: Option<ImportedTexture>,
 }
 
@@ -217,37 +255,37 @@ impl GlesRenderBackend {
     pub fn new() -> Self {
         Self {
             pipeline: None,
-            wallpaper_path: None,
+            wallpaper: None,
             wallpaper_texture: None,
         }
     }
 
-    /// Lazily load and upload a wallpaper image (`PNG`/`JPEG`/`WebP`) into a 2D texture.
-    pub fn ensure_wallpaper(&mut self, renderer: &mut GlesRenderer, path: Option<&Path>) {
-        let wanted = path.map(|p| p.display().to_string());
-        if self.wallpaper_path == wanted {
+    /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
+    /// single texel.
+    pub fn ensure_wallpaper(&mut self, renderer: &mut GlesRenderer, wanted: Option<&Wallpaper>) {
+        if self.wallpaper.as_ref() == wanted {
             return;
         }
-        self.wallpaper_path = wanted;
+        self.wallpaper = wanted.cloned();
         self.wallpaper_texture = None;
-        let Some(p) = path else {
-            return;
-        };
-        match image::open(p) {
-            Ok(img) => {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                match renderer.import_memory(
-                    rgba.as_raw(),
-                    Fourcc::Abgr8888,
-                    Size::from((w as i32, h as i32)),
-                    false,
-                ) {
-                    Ok(tex) => self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true)),
-                    Err(err) => warn!("failed to upload wallpaper texture: {err}"),
+        let (pixels, size) = match wanted {
+            None => return,
+            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1)),
+            Some(Wallpaper::Image(path)) => match image::open(path) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    (rgba.into_raw(), (w as i32, h as i32))
                 }
-            }
-            Err(err) => warn!("failed to load wallpaper {}: {err}", p.display()),
+                Err(err) => {
+                    warn!("failed to load wallpaper {}: {err}", path.display());
+                    return;
+                }
+            },
+        };
+        match renderer.import_memory(&pixels, Fourcc::Abgr8888, Size::from(size), false) {
+            Ok(tex) => self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true)),
+            Err(err) => warn!("failed to upload wallpaper texture: {err}"),
         }
     }
 
@@ -457,6 +495,13 @@ impl GlesRenderBackend {
             }
             let pipe = self.pipeline.as_mut().expect("pipeline initialized");
             pipe.ensure_fbos(gl, out_w, out_h)?;
+            if graph
+                .passes
+                .iter()
+                .any(|p| matches!(p.kind, PassKind::LiquidGlass { .. }))
+            {
+                pipe.ensure_glass_fbos(gl)?;
+            }
 
             let scene_fbo_id = pipe.scene_fbo.as_ref().expect("scene_fbo").fbo;
             unsafe {
@@ -495,6 +540,7 @@ impl GlesRenderBackend {
                     Some(src_crop),
                     1.0,
                     None,
+                    None,
                     out_w,
                     out_h,
                 );
@@ -512,6 +558,7 @@ impl GlesRenderBackend {
                                 tex.opaque || buffer.opaque,
                                 None,
                                 1.0,
+                                None,
                                 None,
                                 out_w,
                                 out_h,
@@ -574,7 +621,18 @@ impl GlesRenderBackend {
                     .and_then(|b| textures.get(&b.id))
                     .or(software_cursor_texture);
                 if let Some(tex) = cursor_tex {
-                    pipe.draw_surface(gl, cursor_rect, tex, false, None, 1.0, None, out_w, out_h);
+                    pipe.draw_surface(
+                        gl,
+                        cursor_rect,
+                        tex,
+                        false,
+                        None,
+                        1.0,
+                        None,
+                        None,
+                        out_w,
+                        out_h,
+                    );
                 } else {
                     let fallback = Rect::new(
                         cursor_rect.x,
@@ -662,6 +720,7 @@ impl GlesPipeline {
         let kawase_up_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
         let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
         let liquid_glass_id = link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_FRAG_SHADER)?;
+        let encode_id = link_program(gl, FULLSCREEN_VERT_SHADER, ENCODE_SRGB_FRAG_SHADER)?;
         let present_id = link_program(gl, FULLSCREEN_VERT_SHADER, TONEMAP_PRESENT_FRAG_SHADER)?;
 
         let mut vao = 0;
@@ -725,7 +784,13 @@ impl GlesPipeline {
                 u_rect: uniform_loc(gl, liquid_glass_id, "u_rect"),
                 u_output_size: uniform_loc(gl, liquid_glass_id, "u_output_size"),
                 u_backdrop_tex: uniform_loc(gl, liquid_glass_id, "u_backdrop_tex"),
-                u_blur_tex: uniform_loc(gl, liquid_glass_id, "u_blur_tex"),
+                u_frost_tex: uniform_loc(gl, liquid_glass_id, "u_frost_tex"),
+                u_frost_wide_tex: uniform_loc(gl, liquid_glass_id, "u_frost_wide_tex"),
+                u_surface_src_uv: uniform_loc(gl, liquid_glass_id, "u_surface_src_uv"),
+                u_plain_blur: uniform_loc(gl, liquid_glass_id, "u_plain_blur"),
+                u_has_frost: uniform_loc(gl, liquid_glass_id, "u_has_frost"),
+                u_frost_reach: uniform_loc(gl, liquid_glass_id, "u_frost_reach"),
+                u_samples: uniform_loc(gl, liquid_glass_id, "u_samples"),
                 u_surface_tex: uniform_loc(gl, liquid_glass_id, "u_surface_tex"),
                 u_surface_rect: uniform_loc(gl, liquid_glass_id, "u_surface_rect"),
                 u_has_surface_tex: uniform_loc(gl, liquid_glass_id, "u_has_surface_tex"),
@@ -756,6 +821,10 @@ impl GlesPipeline {
                 u_has_fill_color: uniform_loc(gl, liquid_glass_id, "u_has_fill_color"),
                 u_effective_alpha: uniform_loc(gl, liquid_glass_id, "u_effective_alpha"),
             },
+            encode_prog: EncodeProgram {
+                id: encode_id,
+                u_tex: uniform_loc(gl, encode_id, "u_tex"),
+            },
             present_prog: PresentProgram {
                 id: present_id,
                 u_scene_tex: uniform_loc(gl, present_id, "u_scene_tex"),
@@ -767,6 +836,7 @@ impl GlesPipeline {
             backdrop_copy_fbo: None,
             kawase_down_fbos: Vec::new(),
             kawase_up_fbos: Vec::new(),
+            glass_fbos: None,
         })
     }
 
@@ -805,7 +875,24 @@ impl GlesPipeline {
         Ok(())
     }
 
+    fn ensure_glass_fbos(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+        if self.glass_fbos.is_none() {
+            let (w, h) = (self.output_w, self.output_h);
+            self.glass_fbos = Some(GlassFbos {
+                sharp: create_fbo(gl, w, h, false)?,
+                frost: create_fbo(gl, w, h, false)?,
+                frost_wide: create_fbo(gl, w, h, false)?,
+            });
+        }
+        Ok(())
+    }
+
     fn destroy_fbos(&mut self, gl: &ffi::Gles2) {
+        if let Some(f) = self.glass_fbos.take() {
+            f.sharp.destroy(gl);
+            f.frost.destroy(gl);
+            f.frost_wide.destroy(gl);
+        }
         if let Some(f) = self.scene_fbo.take() {
             f.destroy(gl);
         }
@@ -906,6 +993,7 @@ impl GlesPipeline {
                 world_bounds,
                 opacity,
                 clip,
+                fill_key,
                 ..
             } => {
                 if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
@@ -922,6 +1010,7 @@ impl GlesPipeline {
                         *src_rect,
                         *opacity,
                         phys_clip,
+                        *fill_key,
                         out_w,
                         out_h,
                     );
@@ -984,14 +1073,16 @@ impl GlesPipeline {
                 material,
                 effective_alpha,
                 surface_buffer,
+                surface_src_rect,
                 ..
             } => {
                 if shapes.is_empty() || *effective_alpha <= 0.001 {
                     return;
                 }
-                let scaled_frost = material.effective_blur_radius() * *effective_alpha * scale;
-                let blur_tex = self.snapshot_and_kawase_blur(gl, scaled_frost, out_w, out_h);
-                let backdrop_tex = self.backdrop_copy_fbo.as_ref().expect("backdrop").tex;
+                // No rim or no height is a flat window: nothing to draw (SceneFX does the same).
+                if material.liquid_glass && (material.bezel <= 0.0 || material.thickness <= 0.0) {
+                    return;
+                }
                 let surface_tex = surface_buffer
                     .and_then(|b| textures.get(&b.id))
                     .filter(|t| !t.is_external);
@@ -1003,9 +1094,8 @@ impl GlesPipeline {
                     shapes,
                     material,
                     *effective_alpha,
-                    backdrop_tex,
-                    blur_tex,
                     surface_tex,
+                    *surface_src_rect,
                     out_w,
                     out_h,
                 );
@@ -1053,6 +1143,7 @@ impl GlesPipeline {
         src_rect: Option<Rect>,
         opacity: f32,
         clip: Option<Squircle>,
+        fill_key: Option<FillKey>,
         out_w: i32,
         out_h: i32,
     ) {
@@ -1070,17 +1161,7 @@ impl GlesPipeline {
             ffi::TEXTURE_2D
         };
 
-        let tex_w = imported.texture.width().max(1) as f32;
-        let tex_h = imported.texture.height().max(1) as f32;
-        let (u0, v0, du, dv) = match src_rect {
-            Some(sr) if sr.w > 0.0 && sr.h > 0.0 => (
-                (sr.x / tex_w).clamp(0.0, 1.0),
-                (sr.y / tex_h).clamp(0.0, 1.0),
-                (sr.w / tex_w).clamp(0.0, 1.0),
-                (sr.h / tex_h).clamp(0.0, 1.0),
-            ),
-            _ => (0.0, 0.0, 1.0, 1.0),
-        };
+        let [u0, v0, du, dv] = imported.source_uv(src_rect);
         let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
 
         unsafe {
@@ -1104,6 +1185,13 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_corner_radius, radius);
             gl.Uniform1f(prog.u_squircle_exp, exp);
             gl.Uniform1f(prog.u_opacity, opacity);
+            let (key, tolerance, ramp) = fill_key.map_or(([0.0; 4], 0.0, 0.0), |k| {
+                let [r, g, b] = k.color;
+                ([r, g, b, k.alpha], k.tolerance, k.ramp)
+            });
+            gl.Uniform4f(prog.u_fill_key, key[0], key[1], key[2], key[3]);
+            gl.Uniform1f(prog.u_fill_key_tolerance, tolerance);
+            gl.Uniform1f(prog.u_fill_key_ramp, ramp);
             gl.BindVertexArray(self.vao);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
         }
@@ -1223,6 +1311,72 @@ impl GlesPipeline {
         }
     }
 
+    /// Copy `region` of the linear scene, encoded as sRGB, to where the glass material samples it.
+    fn encode_backdrop(&self, gl: &ffi::Gles2, region: Rect) {
+        let scene = self.scene_fbo.as_ref().expect("scene_fbo");
+        let glass = self.glass_fbos.as_ref().expect("glass_fbos");
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.UseProgram(self.encode_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.encode_prog.u_tex, 0);
+            self.region_pass(gl, scene.tex, &glass.sharp, region);
+        }
+    }
+
+    /// Blur the encoded backdrop into `dst` over `region`: SceneFX's two-pass dual kawase, whose
+    /// footprint is four times the tap offset.
+    fn frost_backdrop(&self, gl: &ffi::Gles2, radius: f32, dst: &FboTarget, region: Rect) {
+        let glass = self.glass_fbos.as_ref().expect("glass_fbos");
+        let offset = (radius / 4.0).max(1.0);
+        let (down, up) = (&self.kawase_down_fbos, &self.kawase_up_fbos);
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            let passes = [
+                (&self.kawase_down_prog, glass.sharp.tex, &down[0]),
+                (&self.kawase_down_prog, down[0].tex, &down[1]),
+                (&self.kawase_up_prog, down[1].tex, &up[0]),
+                (&self.kawase_up_prog, up[0].tex, dst),
+            ];
+            for (prog, src, target) in passes {
+                gl.UseProgram(prog.id);
+                gl.Uniform1i(prog.u_tex, 0);
+                gl.Uniform1f(prog.u_offset, offset);
+                gl.Uniform2f(
+                    prog.u_halfpixel,
+                    0.5 / target.width.max(1) as f32,
+                    0.5 / target.height.max(1) as f32,
+                );
+                self.region_pass(gl, src, target, region);
+            }
+        }
+    }
+
+    /// Draw `src` over `dst` with the current program, limited to `region` (top-left output
+    /// pixels). `dst` may be smaller than the output.
+    unsafe fn region_pass(&self, gl: &ffi::Gles2, src: GLuint, dst: &FboTarget, region: Rect) {
+        let sx = dst.width as f32 / self.output_w.max(1) as f32;
+        let sy = dst.height as f32 / self.output_h.max(1) as f32;
+        let x0 = (region.x * sx).floor().max(0.0) as GLint;
+        let x1 = ((region.right() * sx).ceil() as GLint).min(dst.width);
+        let y0 = ((self.output_h as f32 - region.bottom()) * sy)
+            .floor()
+            .max(0.0) as GLint;
+        let y1 = (((self.output_h as f32 - region.y) * sy).ceil() as GLint).min(dst.height);
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
+            gl.Viewport(0, 0, dst.width, dst.height);
+            gl.Enable(ffi::SCISSOR_TEST);
+            gl.Scissor(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0));
+            gl.BindTexture(ffi::TEXTURE_2D, src);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            gl.Disable(ffi::SCISSOR_TEST);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_liquid_glass(
         &self,
@@ -1232,9 +1386,8 @@ impl GlesPipeline {
         shapes: &[EffectShape],
         material: &LayerEffects,
         effective_alpha: f32,
-        backdrop_tex: GLuint,
-        blur_tex: GLuint,
         surface_tex: Option<&ImportedTexture>,
+        surface_src_rect: Option<Rect>,
         out_w: i32,
         out_h: i32,
     ) {
@@ -1259,12 +1412,12 @@ impl GlesPipeline {
             let wh = s.rect.h * scale;
             shape_rects[i * 4] = wx;
             shape_rects[i * 4 + 1] = wy;
-            shape_rects[i * 4 + 2] = ww;
-            shape_rects[i * 4 + 3] = wh;
-            shape_radii[i * 4] = s.radii[0] * scale;
-            shape_radii[i * 4 + 1] = s.radii[1] * scale;
-            shape_radii[i * 4 + 2] = s.radii[2] * scale;
-            shape_radii[i * 4 + 3] = s.radii[3] * scale;
+            shape_rects[i * 4 + 2] = wx + ww;
+            shape_rects[i * 4 + 3] = wy + wh;
+            let max_radius = 0.5 * ww.min(wh).max(0.0);
+            for (c, r) in s.radii.iter().enumerate() {
+                shape_radii[i * 4 + c] = (r * scale).clamp(0.0, max_radius);
+            }
             shape_feathers[i] = s.feather * scale;
 
             min_x = min_x.min(wx - 2.0);
@@ -1285,7 +1438,27 @@ impl GlesPipeline {
 
         let (has_fill_color, fill_rgb) = parse_hex_linear_rgb(&material.fill_color);
         let p = &self.liquid_glass_prog;
+        let glass = self.glass_fbos.as_ref().expect("glass_fbos");
         let scene_fbo = self.scene_fbo.as_ref().expect("scene_fbo").fbo;
+
+        // The blur is run at the radius the material asks for, and once more at its full radius for
+        // the thick middle of the slab and the reflection. Radii as in SceneFX's
+        // `fx_render_pass_add_liquid_glass`.
+        let region = bounds.expand(material.backdrop_reach() * scale + 16.0);
+        self.encode_backdrop(gl, region);
+        let (want, wide) = if material.liquid_glass {
+            let want = material.frost_radius * scale * material.frost;
+            (want, (material.frost_radius * scale).max(want * 1.6))
+        } else {
+            (material.effective_blur_radius() * scale, 0.0)
+        };
+        let has_frost = !material.liquid_glass || material.frost > 0.001;
+        if has_frost {
+            self.frost_backdrop(gl, want, &glass.frost, region);
+            if wide > 0.0 {
+                self.frost_backdrop(gl, wide, &glass.frost_wide, region);
+            }
+        }
 
         unsafe {
             gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo);
@@ -1297,18 +1470,28 @@ impl GlesPipeline {
             gl.Uniform4f(p.u_rect, bounds.x, bounds.y, bounds.w, bounds.h);
             gl.Uniform2f(p.u_output_size, out_w as f32, out_h as f32);
 
-            gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, backdrop_tex);
-            gl.Uniform1i(p.u_backdrop_tex, 0);
-
-            gl.ActiveTexture(ffi::TEXTURE1);
-            gl.BindTexture(ffi::TEXTURE_2D, blur_tex);
-            gl.Uniform1i(p.u_blur_tex, 1);
+            for (unit, (tex, loc)) in [
+                (glass.sharp.tex, p.u_backdrop_tex),
+                (glass.frost.tex, p.u_frost_tex),
+                (glass.frost_wide.tex, p.u_frost_wide_tex),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                gl.ActiveTexture(ffi::TEXTURE0 + unit as GLenum);
+                gl.BindTexture(ffi::TEXTURE_2D, tex);
+                gl.Uniform1i(loc, unit as GLint);
+            }
+            gl.Uniform1i(p.u_plain_blur, i32::from(!material.liquid_glass));
+            gl.Uniform1i(p.u_has_frost, i32::from(has_frost));
+            gl.Uniform1f(p.u_frost_reach, want.min(1.0));
 
             if let Some(stex) = surface_tex {
-                gl.ActiveTexture(ffi::TEXTURE2);
+                gl.ActiveTexture(ffi::TEXTURE3);
                 gl.BindTexture(ffi::TEXTURE_2D, stex.texture.tex_id());
-                gl.Uniform1i(p.u_surface_tex, 2);
+                gl.Uniform1i(p.u_surface_tex, 3);
+                let [u0, v0, du, dv] = stex.source_uv(surface_src_rect);
+                gl.Uniform4f(p.u_surface_src_uv, u0, v0, du, dv);
                 gl.Uniform1i(p.u_has_surface_tex, 1);
                 gl.Uniform1i(
                     p.u_surface_y_inverted,
@@ -1316,6 +1499,8 @@ impl GlesPipeline {
                 );
                 gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
             } else {
+                // Samplers of one unit must not differ in use: park it on a bound texture.
+                gl.Uniform1i(p.u_surface_tex, 0);
                 gl.Uniform1i(p.u_has_surface_tex, 0);
                 gl.Uniform1i(p.u_surface_y_inverted, 0);
                 gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
@@ -1337,6 +1522,7 @@ impl GlesPipeline {
             gl.Uniform1i(p.u_surface_kind, surface_kind);
             gl.Uniform1f(p.u_refraction, material.refraction);
             gl.Uniform1f(p.u_dispersion, material.dispersion);
+            gl.Uniform1i(p.u_samples, material.samples as GLint);
             gl.Uniform1f(p.u_reflection, material.reflection);
             gl.Uniform1f(p.u_reflect_blur, material.reflect_blur);
             gl.Uniform1f(p.u_lensing, material.lensing);
@@ -1476,6 +1662,9 @@ fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceTexProgram {
         u_corner_radius: uniform_loc(gl, id, "u_corner_radius"),
         u_squircle_exp: uniform_loc(gl, id, "u_squircle_exp"),
         u_opacity: uniform_loc(gl, id, "u_opacity"),
+        u_fill_key: uniform_loc(gl, id, "u_fill_key"),
+        u_fill_key_tolerance: uniform_loc(gl, id, "u_fill_key_tolerance"),
+        u_fill_key_ramp: uniform_loc(gl, id, "u_fill_key_ramp"),
     }
 }
 
@@ -1544,19 +1733,7 @@ fn uniform_loc(gl: &ffi::Gles2, prog: GLuint, name: &str) -> GLint {
 }
 
 fn parse_hex_linear_rgb(spec: &str) -> (bool, [f32; 3]) {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-        return (false, [0.0; 3]);
-    }
-    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if hex.len() != 6 {
-        return (false, [0.0; 3]);
-    }
-    let (Ok(r), Ok(g), Ok(b)) = (
-        u8::from_str_radix(&hex[0..2], 16),
-        u8::from_str_radix(&hex[2..4], 16),
-        u8::from_str_radix(&hex[4..6], 16),
-    ) else {
+    let Some([r, g, b]) = parse_hex_rgb(spec.trim()) else {
         return (false, [0.0; 3]);
     };
     let lin = Srgba::from_u8(r, g, b, 255).to_linear();

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::{LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle};
-use poise_wm::{LayerEffects, WindowId};
+use poise_wm::{FillKey, LayerEffects, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageTracker;
@@ -125,6 +125,8 @@ pub struct ResolvedNode {
     pub needs_offscreen_clip: bool,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
+    /// Marker paint to take out of `buffer` because glass stands in for it.
+    pub fill_key: Option<FillKey>,
 }
 
 impl ResolvedNode {
@@ -393,6 +395,7 @@ impl SceneGraph {
                 input_region: InputRegion::Infinite,
                 needs_offscreen_clip: false,
                 glass: None,
+                fill_key: None,
             });
         } else {
             self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, &mut out);
@@ -436,6 +439,7 @@ impl SceneGraph {
                     input_region: resolved.input_region,
                     needs_offscreen_clip: resolved.needs_offscreen,
                     glass: resolved.glass,
+                    fill_key: self.fill_key_for(kind),
                 });
             }
         }
@@ -480,6 +484,7 @@ impl SceneGraph {
                     input_region: resolved.input_region,
                     needs_offscreen_clip: resolved.needs_offscreen,
                     glass: resolved.glass,
+                    fill_key: self.fill_key_for(&node.kind),
                 });
             }
         }
@@ -611,6 +616,18 @@ impl SceneGraph {
         }
     }
 
+    fn fill_key_for(&self, kind: &SceneNodeKind) -> Option<FillKey> {
+        let ns = match kind {
+            SceneNodeKind::LayerSurface { namespace, .. } => namespace.as_str(),
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CloneNode {
+                source: surface, ..
+            } => self.surfaces.get(*surface)?.layer_namespace.as_deref()?,
+            _ => return None,
+        };
+        self.layer_effects.get(ns)?.active_fill_key()
+    }
+
     fn resolve_surface_glass(
         &self,
         src: &crate::surface::SurfaceSource,
@@ -635,7 +652,9 @@ impl SceneGraph {
                 list.clone()
             }
             SurfaceEffectShapeState::Unset => {
-                if local_rect.is_empty() {
+                // As in SwayFX, glass needs the client to say where its cards are: filling the
+                // whole surface would turn a transparent apron into glass.
+                if material.liquid_glass || local_rect.is_empty() {
                     return None;
                 }
                 vec![EffectShape {

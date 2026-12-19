@@ -701,10 +701,10 @@ fn golden_wlrfx_liquid_glass_cards() {
     bar_fx
         .apply_directives(
             "liquid_glass enable; liquid_glass_surface convex_squircle; \
-             liquid_glass_refraction 1.48; liquid_glass_lensing 1.1; \
-             liquid_glass_dispersion 0.02; liquid_glass_frost_radius 14.0; \
-             liquid_glass_bezel 14.0; liquid_glass_thickness 12.0; \
-             liquid_glass_reflection 0.35; liquid_glass_specular 0.45; liquid_glass_shine 0.55; \
+             liquid_glass_refraction 1.48; liquid_glass_lensing 0.15; \
+             liquid_glass_dispersion 0.004; liquid_glass_frost_radius 14.0; \
+             liquid_glass_frost 0.5; liquid_glass_bezel 14.0; liquid_glass_thickness 40.0; \
+             liquid_glass_reflection 0.35; liquid_glass_specular 0.30; liquid_glass_shine 550; \
              liquid_glass_fill_color #1d2230; liquid_glass_fill_alpha 0.34",
         )
         .unwrap();
@@ -714,10 +714,10 @@ fn golden_wlrfx_liquid_glass_cards() {
     osd_fx
         .apply_directives(
             "liquid_glass enable; liquid_glass_surface droplet; \
-             liquid_glass_refraction 1.56; liquid_glass_lensing 1.25; \
-             liquid_glass_dispersion 0.028; liquid_glass_frost_radius 18.0; \
-             liquid_glass_bezel 20.0; liquid_glass_thickness 16.0; \
-             liquid_glass_reflection 0.40; liquid_glass_specular 0.55; liquid_glass_shine 0.65; \
+             liquid_glass_refraction 1.56; liquid_glass_lensing 0.15; \
+             liquid_glass_dispersion 0.004; liquid_glass_frost_radius 18.0; \
+             liquid_glass_frost 0.5; liquid_glass_bezel 20.0; liquid_glass_thickness 58.0; \
+             liquid_glass_reflection 0.40; liquid_glass_specular 0; liquid_glass_shine 4096; liquid_glass_photochromic 0.89; \
              liquid_glass_fill_color #242938; liquid_glass_fill_alpha 0.28",
         )
         .unwrap();

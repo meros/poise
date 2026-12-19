@@ -1337,6 +1337,7 @@ dependencies = [
  "poise-backend",
  "poise-config",
  "poise-input",
+ "poise-wm",
  "tempfile",
  "tracing",
  "tracing-appender",

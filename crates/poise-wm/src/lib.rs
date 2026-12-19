@@ -17,6 +17,7 @@ pub mod solver;
 pub mod state;
 pub mod transaction;
 pub mod tree;
+pub mod wallpaper;
 pub mod workspace_ops;
 
 pub use command::{
@@ -26,7 +27,7 @@ pub use command::{
 pub use focus_guard::{
     DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
 };
-pub use glass::{GlassSurfaceKind, LayerEffects};
+pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
     TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WmSnapshot,
@@ -58,4 +59,5 @@ pub use tree::{
     AgentAnnotation, Container, ContainerKind, LayoutMode, Output, WindowMeta, WindowRule,
     WindowShell, Workspace, WorkspaceKind, criteria_match,
 };
+pub use wallpaper::Wallpaper;
 pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};
