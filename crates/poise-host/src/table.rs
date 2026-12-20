@@ -3,7 +3,7 @@
 //! Poise sends its tables when it connects ([`crate::control::Hello`]), so a protocol that is new in
 //! a build of Poise needs no new host. [`crate::rules`] adds what the protocol XML does not say.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,8 @@ fn position(messages: &[Message], name: &str) -> Option<u16> {
 #[derive(Debug, Clone, Default)]
 pub struct Table {
     interfaces: HashMap<String, Rc<Interface>>,
+    /// Interfaces that only an earlier Poise knew. Apps may still have objects of them.
+    gone: HashSet<String>,
 }
 
 impl Table {
@@ -171,6 +173,22 @@ impl Table {
             table.interfaces.insert(i.name.clone(), Rc::new(i));
         }
         Ok(table)
+    }
+
+    /// Keep what only `old` knows, for the objects that apps still have.
+    pub fn keep_from(&mut self, old: &Self) {
+        for (name, iface) in &old.interfaces {
+            if !self.interfaces.contains_key(name) {
+                self.interfaces.insert(name.clone(), iface.clone());
+                self.gone.insert(name.clone());
+            }
+        }
+    }
+
+    /// Whether the running Poise knows the interface.
+    #[must_use]
+    pub fn is_current(&self, name: &str) -> bool {
+        self.interfaces.contains_key(name) && !self.gone.contains(name)
     }
 
     #[must_use]

@@ -495,6 +495,7 @@ impl PoiseState {
         );
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
         self.config.focus_follows_mouse = follows;
+        self.refresh_pointer_constraint();
         self.scene.damage.mark_full();
     }
 

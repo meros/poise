@@ -1,0 +1,221 @@
+//! The screen stays locked over every end of Poise, and shows nothing but the lock.
+
+use std::time::{Duration, Instant};
+
+use poise_harness::hosted::{HostedDesk, signal};
+use poise_harness::raw_client::{A, RawClient};
+use serde_json::json;
+
+const SECRET: u32 = 0xff10_fe30;
+
+struct Locker {
+    app: RawClient,
+    lock: u32,
+    surface: u32,
+    role: u32,
+}
+
+impl Locker {
+    /// Ask for the lock without waiting for it.
+    fn ask(desk: &HostedDesk) -> Self {
+        let mut app = RawClient::connect(&desk.wayland_socket);
+        let manager = app.global("ext_session_lock_manager_v1");
+        let output = app.global("wl_output");
+        let surface = app.surface();
+        let lock = app.call(manager, "lock", vec![]);
+        let args = vec![A::O(surface), A::O(output)];
+        let role = app.call(lock, "get_lock_surface", args);
+        app.flush();
+        Self {
+            app,
+            lock,
+            surface,
+            role,
+        }
+    }
+
+    fn draw(&mut self) {
+        let size = self.app.expect(self.role, "configure");
+        let (w, h) = (size.word(1) as i32, size.word(2) as i32);
+        self.app.draw(self.surface, w, h, 0xffff_0000);
+    }
+
+    fn locked(desk: &HostedDesk) -> Self {
+        let mut locker = Self::ask(desk);
+        locker.draw();
+        locker.app.expect(locker.lock, "locked");
+        locker
+    }
+
+    fn unlock(&mut self) {
+        self.app.call(self.lock, "unlock_and_destroy", vec![]);
+        self.app.call(self.role, "destroy", vec![]);
+        self.app.call(self.surface, "destroy", vec![]);
+    }
+}
+
+fn start() -> (HostedDesk, RawClient) {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("secret");
+    app.draw(w.surface, 1280, 720, SECRET);
+    app.roundtrip();
+    assert!(shows_secret(&desk), "the window is visible at first");
+    (desk, app)
+}
+
+fn shows_secret(desk: &HostedDesk) -> bool {
+    let Some(picture) = desk.picture() else {
+        return false;
+    };
+    // Windows are drawn with effects, so the color is not exact.
+    let mut pixels = picture.data.chunks_exact(4);
+    pixels.any(|p| p[1] > 150 && p[0] < 100 && p[2] < 100)
+}
+
+/// Look at the screen as often as possible until Poise `generation` is there, and a bit longer.
+fn watch(desk: &HostedDesk, generation: u64) {
+    let mut until = Instant::now() + Duration::from_secs(20);
+    let mut there = false;
+    while Instant::now() < until {
+        assert!(!shows_secret(desk), "content was shown while locked");
+        if let Some(s) = desk.ask(&json!({"cmd": "status"})) {
+            if !there && s["ready"] == true && s["generation"].as_u64() >= Some(generation) {
+                there = true;
+                until = Instant::now() + Duration::from_millis(300);
+            }
+        }
+    }
+    assert!(there, "no Poise {generation}");
+}
+
+#[test]
+fn a_locked_screen_stays_locked_and_can_be_unlocked() {
+    let (desk, mut app) = start();
+    let mut locker = Locker::locked(&desk);
+    for _ in 0..3 {
+        let next = desk.kill();
+        watch(&desk, next);
+        app.roundtrip();
+        locker.app.roundtrip();
+        assert_eq!(desk.status()["locked"], true);
+        assert_eq!(locker.app.count(locker.lock, "locked"), 1);
+        assert_eq!(locker.app.count(locker.lock, "finished"), 0);
+        // It can go on drawing, also after a new size.
+        locker.app.draw(locker.surface, 1280, 720, 0xffff_0000);
+        locker.app.roundtrip();
+    }
+    locker.unlock();
+    locker.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(shows_secret(&desk));
+}
+
+#[test]
+fn a_switch_is_refused_while_locked() {
+    let (desk, _app) = start();
+    let _locker = Locker::locked(&desk);
+    let pid = desk.poise_pid();
+    let reply = desk.ask(&json!({"cmd": "switch"})).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(desk.poise_pid(), pid);
+}
+
+#[test]
+fn an_unlock_during_the_crash_counts() {
+    let (desk, mut app) = start();
+    let mut locker = Locker::locked(&desk);
+    let next = desk.kill();
+    locker.unlock();
+    locker.app.roundtrip();
+    desk.wait_for(next);
+    app.roundtrip();
+    locker.app.roundtrip();
+    assert!(locker.app.error.is_none());
+    assert_eq!(desk.status()["locked"], false);
+    assert!(shows_secret(&desk));
+}
+
+#[test]
+fn a_dead_lock_client_does_not_unlock() {
+    let (desk, mut app) = start();
+    let locker = Locker::locked(&desk);
+    let next = desk.kill();
+    drop(locker);
+    watch(&desk, next);
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], true);
+    // And once more without any lock client.
+    let next = desk.kill();
+    watch(&desk, next);
+    assert_eq!(desk.status()["locked"], true);
+    // A new lock client can take over, as without a switch.
+    let mut other = Locker::locked(&desk);
+    assert!(!shows_secret(&desk));
+    other.unlock();
+    other.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(shows_secret(&desk));
+}
+
+#[test]
+fn no_other_app_can_take_the_lock_during_a_switch() {
+    let (desk, mut app) = start();
+    let mut locker = Locker::locked(&desk);
+    let next = desk.kill();
+    let mut thief = Locker::ask(&desk);
+    watch(&desk, next);
+    app.roundtrip();
+    locker.app.roundtrip();
+    thief.app.expect(thief.lock, "finished");
+    assert_eq!(thief.app.count(thief.lock, "locked"), 0);
+    assert_eq!(locker.app.count(locker.lock, "finished"), 0);
+    locker.unlock();
+    locker.app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+}
+
+#[test]
+fn a_lock_that_was_only_asked_for_is_kept() {
+    let (desk, mut app) = start();
+    // Poise hangs, so the request stays unanswered.
+    let pid = desk.poise_pid();
+    let mut prepared = RawClient::connect(&desk.wayland_socket);
+    let manager = prepared.global("ext_session_lock_manager_v1");
+    prepared.roundtrip();
+    signal(pid, libc::SIGSTOP);
+    let lock = prepared.call(manager, "lock", vec![]);
+    prepared.flush();
+    std::thread::sleep(Duration::from_millis(100));
+    let next = desk.generation() + 1;
+    signal(pid, libc::SIGKILL);
+    watch(&desk, next);
+    prepared.expect(lock, "locked");
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], true);
+    prepared.call(lock, "unlock_and_destroy", vec![]);
+    prepared.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+}
+
+#[test]
+fn a_lock_that_nobody_holds_or_wants_is_dropped() {
+    let (desk, mut app) = start();
+    let pid = desk.poise_pid();
+    let mut prepared = RawClient::connect(&desk.wayland_socket);
+    let manager = prepared.global("ext_session_lock_manager_v1");
+    prepared.roundtrip();
+    signal(pid, libc::SIGSTOP);
+    prepared.call(manager, "lock", vec![]);
+    prepared.flush();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(prepared);
+    let next = desk.generation() + 1;
+    signal(pid, libc::SIGKILL);
+    desk.wait_for(next);
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(shows_secret(&desk));
+}

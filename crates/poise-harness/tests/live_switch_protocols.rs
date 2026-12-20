@@ -199,6 +199,8 @@ fn keys_and_pointer_are_let_go_and_come_back() {
     app.expect(pointer, "enter");
     let _ = desk.command("poise_key 30 1");
     app.expect(keys, "key");
+    // The pointer alone is reported at most every 250 ms.
+    std::thread::sleep(Duration::from_millis(300));
     for round in 1..4 {
         desk.kill_and_wait();
         app.roundtrip();
@@ -272,7 +274,7 @@ fn state_set_before_a_commit_is_kept() {
 
 #[test]
 fn layer_surfaces_and_subsurfaces_come_back() {
-    let desk = HostedDesk::start();
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
     let mut bar = RawClient::connect(&desk.wayland_socket);
     let shell = bar.global("zwlr_layer_shell_v1");
     let surface = bar.surface();
@@ -297,17 +299,151 @@ fn layer_surfaces_and_subsurfaces_come_back() {
     settle(&desk, &mut [&mut bar, &mut app]);
     let before = desk.windows();
     assert_eq!(before[0].2, [0, 30, 1280, 690]);
-    let dump = |desk: &HostedDesk| {
-        let dump: serde_json::Value =
-            serde_json::from_str(&desk.command("poise_debug_dump")).unwrap_or_default();
-        dump["surfaces"].clone()
-    };
-    let surfaces = dump(&desk);
+    let picture = desk.picture().expect("a picture");
+    // Windows are drawn with effects, so the colors are not exact.
+    let mut pixels = picture.data.chunks_exact(4);
+    assert!(pixels.clone().any(|p| p[0] > 220 && p[1] > 220), "subsurface");
+    assert!(pixels.any(|p| p[0] < 60 && p[1] < 60 && p[2] > 220), "window");
     for _ in 0..3 {
         desk.kill_and_wait();
         settle(&desk, &mut [&mut bar, &mut app]);
         assert_eq!(desk.windows(), before);
-        assert_eq!(dump(&desk), surfaces);
+        assert!(desk.picture().unwrap().data == picture.data);
         assert_eq!(bar.count(role, "closed"), 0);
     }
+}
+
+#[test]
+fn a_pointer_lock_comes_back() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let seat = app.global("wl_seat");
+    let pointer = app.call(seat, "get_pointer", vec![]);
+    let relative = app.global("zwp_relative_pointer_manager_v1");
+    let relative = app.call(relative, "get_relative_pointer", vec![A::O(pointer)]);
+    let w = app.window("game");
+    let _ = desk.command("poise_motion_abs 300 300");
+    app.expect(pointer, "enter");
+    let constraints = app.global("zwp_pointer_constraints_v1");
+    let args = vec![A::O(w.surface), A::O(pointer), A::O(0), A::U(2)];
+    let lock = app.call(constraints, "lock_pointer", args);
+    app.expect(lock, "locked");
+    desk.kill_and_wait();
+    app.roundtrip();
+    assert!(app.wait(|a| a.count(lock, "locked") == 2));
+    assert_eq!(app.count(lock, "unlocked"), 1);
+    let _ = desk.command("poise_motion_rel 5 0");
+    app.expect(relative, "relative_motion");
+}
+
+#[test]
+fn a_drag_is_cancelled() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let seat = app.global("wl_seat");
+    let pointer = app.call(seat, "get_pointer", vec![]);
+    let device = data_device(&mut app);
+    let w = app.window("files");
+    let _ = desk.command("poise_motion_abs 300 300");
+    app.expect(pointer, "enter");
+    let manager = app.global("zwlr_virtual_pointer_manager_v1");
+    let mouse = app.call(manager, "create_virtual_pointer", vec![A::O(0)]);
+    let press = |app: &mut RawClient, state: u32| {
+        app.call(mouse, "button", vec![A::U(1), A::U(0x110), A::U(state)]);
+        app.call(mouse, "frame", vec![]);
+        app.roundtrip();
+    };
+    press(&mut app, 1);
+    let serial = app.expect(pointer, "button").word(0);
+    let source = offer(&mut app, "x-test/file");
+    app.call(source, "set_actions", vec![A::U(1)]);
+    let args = vec![A::O(source), A::O(w.surface), A::O(0), A::U(serial)];
+    app.call(device, "start_drag", args);
+    app.call(mouse, "motion", vec![A::U(2), A::F(5.0), A::F(5.0)]);
+    app.call(mouse, "frame", vec![]);
+    app.expect(device, "enter");
+
+    desk.kill_and_wait();
+    app.expect(source, "cancelled");
+    app.call(source, "destroy", vec![]);
+    app.roundtrip();
+    assert_eq!(app.count(device, "leave"), 1);
+    // The pointer works again, and another drag too.
+    assert!(app.wait(|a| a.count(pointer, "enter") == 2 || a.count(pointer, "motion") > 0));
+    press(&mut app, 1);
+    press(&mut app, 0);
+    assert!(app.count(pointer, "button") >= 2);
+}
+
+#[test]
+fn text_input_and_input_method_go_on() {
+    let desk = HostedDesk::start();
+    let mut ime = RawClient::connect(&desk.wayland_socket);
+    let seat = ime.global("wl_seat");
+    let manager = ime.global("zwp_input_method_manager_v2");
+    let method = ime.call(manager, "get_input_method", vec![A::O(seat)]);
+    ime.roundtrip();
+
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let seat = app.global("wl_seat");
+    let manager = app.global("zwp_text_input_manager_v3");
+    let input = app.call(manager, "get_text_input", vec![A::O(seat)]);
+    app.window("editor");
+    let mut commits = 0;
+    for round in 1..4 {
+        assert!(app.wait(|a| a.count(input, "enter") == round));
+        app.call(input, "enable", vec![]);
+        app.call(input, "commit", vec![]);
+        commits += 1;
+        app.roundtrip();
+        assert!(ime.wait(|i| i.count(method, "activate") == round));
+        ime.roundtrip();
+        let dones = ime.count(method, "done") as u32;
+        ime.call(method, "commit_string", vec![A::S("é")]);
+        ime.call(method, "commit", vec![A::U(dones)]);
+        ime.roundtrip();
+        assert!(
+            app.wait(|a| a.count(input, "commit_string") == round),
+            "round {round}"
+        );
+        // The app may use the text only when the serial is the number of its commits.
+        let done = app.expect(input, "done");
+        assert_eq!(done.word(0), commits);
+        desk.kill_and_wait();
+        app.roundtrip();
+        ime.roundtrip();
+        assert_eq!(app.count(input, "leave"), round);
+        assert!(ime.count(method, "deactivate") >= round);
+    }
+}
+
+#[test]
+fn a_protocol_can_disappear() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    let manager = app.global("wp_viewporter");
+    let viewport = app.call(manager, "get_viewport", vec![A::O(w.surface)]);
+    app.call(viewport, "set_destination", vec![A::I(300), A::I(200)]);
+    app.call(w.surface, "commit", vec![]);
+    app.roundtrip();
+    let old = desk.poise_command(&["--without", "wp_viewporter", "--without", "wp_viewport"]);
+    let reply = desk.ask(&serde_json::json!({"cmd": "switch", "command": old}));
+    assert_eq!(reply.unwrap()["ok"], true);
+    app.roundtrip();
+    assert!(!app.globals.contains_key("wp_viewporter"));
+    // The app still has the objects, and must be able to use and destroy them.
+    app.call(viewport, "set_destination", vec![A::I(400), A::I(200)]);
+    let other = app.window("other");
+    let another = app.call(manager, "get_viewport", vec![A::O(other.surface)]);
+    app.call(another, "destroy", vec![]);
+    app.draw(w.surface, 100, 100, 0xffff_ffff);
+    app.roundtrip();
+    // It comes back with the next build.
+    let reply = desk.ask(&serde_json::json!({"cmd": "switch", "back": true}));
+    assert_eq!(reply.unwrap()["ok"], true);
+    app.roundtrip();
+    assert!(app.globals.contains_key("wp_viewporter"));
+    app.call(viewport, "destroy", vec![]);
+    app.roundtrip();
 }

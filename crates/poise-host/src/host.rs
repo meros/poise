@@ -696,7 +696,12 @@ impl Host {
             ))
         };
         let table = match table {
-            Ok(table) => Rc::new(table),
+            Ok(mut table) => {
+                if let Some(old) = &self.table {
+                    table.keep_from(old);
+                }
+                Rc::new(table)
+            }
             Err(reason) => {
                 log(&format!("refused Poise {}: {reason}", hello.version));
                 if let Some(p) = &mut self.poise {

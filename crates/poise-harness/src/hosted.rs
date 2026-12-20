@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use poise_ai::AiClient;
 use poise_ipc::{IpcClient, IpcTreeNode, IpcWorkspace};
+use poise_render::RgbaFrame;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -216,6 +217,19 @@ impl HostedDesk {
         let mut found = Vec::new();
         collect_windows(&tree, &mut found);
         found
+    }
+
+    /// What the screen shows. Needs a Poise with `--gles`. `None` when there is no Poise to ask.
+    #[must_use]
+    pub fn picture(&self) -> Option<RgbaFrame> {
+        let path = self.tmp.path().join("screen.png");
+        let cmd = format!("poise_capture_png {}", path.display());
+        let reply = IpcClient::connect(&self.ipc_socket)
+            .ok()?
+            .run_command(&cmd)
+            .ok()?;
+        let reply: Value = serde_json::from_str(&reply).ok()?;
+        (reply["success"] == true).then(|| RgbaFrame::load_png(&path).expect("picture"))
     }
 
     /// Wait until the session has ended, and return the exit code of the host.

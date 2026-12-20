@@ -1088,7 +1088,7 @@ impl App {
         if nested {
             return Ok(());
         }
-        if self.table.get(&interface).is_none() {
+        if !self.table.is_current(&interface) {
             if self.unknown_globals.insert(interface.clone()) {
                 let text = format!("{interface} is not in Poise's tables; hidden from apps");
                 self.effects.push(Effect::Log(text));
