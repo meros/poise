@@ -3,6 +3,7 @@
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
+mod overlays;
 pub mod reconciler;
 
 pub use reconciler::{

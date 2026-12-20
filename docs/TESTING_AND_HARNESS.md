@@ -5,7 +5,7 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
 ## 1. Four-Tier Testing Pyramid
 
 1. **Tier 1 — Pure Logic Unit & Property Tests (`<1s` via `cargo nextest`)**
-   - Crates: `poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-input`, `poise-ipc`, `poise-config`.
+   - Crates: `poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-look-fx`, `poise-input`, `poise-ipc`, `poise-config`.
    - Zero OS/Wayland/GPU dependencies.
    - Property-based testing (`proptest`) on `poise-wm` invariants:
      - Tree structural integrity after arbitrary sequences of splits, moves, closes, floating toggles, reparents, and workspace switches.

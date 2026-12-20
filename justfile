@@ -5,7 +5,7 @@ default:
 
 # Tier 1: pure logic & property tests (<1-2s incremental)
 test-core:
-    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-input -p poise-ipc -p poise-config
+    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-look-fx -p poise-input -p poise-ipc -p poise-config
 
 # Tier 2: render graph DAG, recording backend, and offscreen llvmpipe golden-frame tests
 test-render:
