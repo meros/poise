@@ -139,6 +139,24 @@ fn visual_wait_is_silent_while_locked_and_wakes_after_unlock() {
     assert!(res.changed && !res.timed_out, "{res:?}");
 }
 
+/// At its deadline a wait is refused too: no hash of the window, and no claim that nothing changed.
+#[test]
+fn visual_wait_that_ends_while_locked_is_refused() {
+    let comp = HeadlessCompositor::start(640, 360);
+    let (mut app, win) = open_app(&comp);
+    let path = comp.ai_socket.clone();
+    let waiter = std::thread::spawn(move || {
+        let mut ai = AiClient::connect(path).unwrap();
+        ai.wait_for_visual_change(win, None, None, Some(600))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+
+    let _locker = lock(&comp);
+    app.commit_solid_shm_buffer(0xFFEE_DD22);
+    app.pump(Duration::from_millis(20));
+    assert_refused("wait at its deadline", waiter.join().unwrap());
+}
+
 #[test]
 fn locked_session_refuses_injected_input() {
     let comp = HeadlessCompositor::start(640, 360);
@@ -209,6 +227,49 @@ fn lock_takes_the_pointer_away_from_the_window_under_it() {
     locker.pump(Duration::from_millis(20));
     assert_eq!(app.state.pointer_events, vec![]);
     assert!(locker.state.pointer_events.contains(&pressed));
+
+    // And it comes back without a motion.
+    unlock(&mut locker);
+    app.pump(Duration::from_millis(40));
+    app.clear_input_events();
+    vnc.virtual_pointer_button(BTN_LEFT, true);
+    vnc.virtual_pointer_button(BTN_LEFT, false);
+    vnc.roundtrip();
+    app.pump(Duration::from_millis(60));
+    assert!(app.state.pointer_events.contains(&pressed));
+}
+
+/// A lock that comes during a drag cancels it; the files must not land in the window under it.
+#[test]
+fn lock_cancels_a_drag_and_drop() {
+    let comp = HeadlessCompositor::start(640, 360);
+    let mut app = InputTestClient::connect(&comp.wayland_socket);
+    app.bind_pointer();
+    app.open_toplevel("files");
+    let mut vnc = InputTestClient::connect(&comp.wayland_socket);
+    vnc.create_virtual_pointer();
+    vnc.virtual_pointer_motion_absolute(320, 180, 640, 360);
+    vnc.virtual_pointer_button(BTN_LEFT, true);
+    let wait = Duration::from_secs(2);
+    assert!(app.wait_until(wait, |s| s.last_button_serial.is_some()));
+    app.start_drag();
+    vnc.virtual_pointer_motion_absolute(330, 190, 640, 360);
+    // The drop would be taken from here on.
+    assert!(
+        app.wait_until(wait, |s| s.drag_events.contains(&"action")),
+        "{:?}",
+        app.state.drag_events
+    );
+
+    let _locker = lock(&comp);
+    app.wait_until(wait, |s| {
+        s.drag_events
+            .iter()
+            .any(|e| ["cancelled", "performed"].contains(e))
+    });
+    let events = &app.state.drag_events;
+    assert!(events.contains(&"cancelled"), "{events:?}");
+    assert!(!events.contains(&"drop"), "{events:?}");
 }
 
 #[test]

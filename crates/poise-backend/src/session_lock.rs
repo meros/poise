@@ -82,25 +82,31 @@ impl PoiseState {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let time = self.now_ms() as u32;
+        let event = MotionEvent {
+            location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.now_ms() as u32,
+        };
         if pointer.is_grabbed() {
-            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            // Ending a drag-and-drop grab drops on what it is over, so first move it off.
+            pointer.motion(self, None, &event);
+            pointer.unset_grab(self, event.serial, event.time);
         }
         // The window's own cursor image goes too.
         self.cursor_status = CursorImageStatus::default_named();
         self.cursor_dirty = true;
         let focus = self.lock_surface_focus_at(self.pointer_pos);
-        let location = (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into();
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
+        pointer.motion(self, focus, &event);
         pointer.frame(self);
+    }
+
+    /// After the unlock the pointer is over the window under it again, without waiting for a
+    /// motion. Call once the scene shows the windows.
+    pub(crate) fn return_pointer_from_lock_surface(&mut self) {
+        self.cursor_status = CursorImageStatus::default_named();
+        self.cursor_dirty = true;
+        let time = self.now_ms() as u32;
+        self.forward_pointer_motion_unconstrained(self.pointer_pos, time);
     }
 }
 

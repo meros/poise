@@ -4694,12 +4694,12 @@ impl SessionLockHandler for PoiseState {
                 "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
             ),
         }
-        self.drop_lock_surfaces();
-        self.set_lock_keyboard_focus(None);
         if self.floating_drag.is_some() {
             // Ends the drag as releasing the button does.
             self.forward_pointer_button(0x110, false, self.now_ms() as u32);
         }
+        self.drop_lock_surfaces();
+        self.set_lock_keyboard_focus(None);
         self.session_lock = SessionLockStatus::Locking {
             owner: confirmation.ext_session_lock().clone(),
             locker: Some(confirmation),
@@ -4718,6 +4718,7 @@ impl SessionLockHandler for PoiseState {
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
         self.sync_scene(0.0);
+        self.return_pointer_from_lock_surface();
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {

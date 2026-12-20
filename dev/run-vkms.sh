@@ -281,13 +281,22 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         kill -KILL "$LOCKER" 2>/dev/null || true
         wait "$LOCKER" 2>/dev/null || true
     }
+    # Frames on outputs that are off: only a lock draws there.
+    dark_frames() { dump | jq -c "$outputs | map(select(.powered | not).stats.frames_presented)"; }
+    dark_drawn() { # dark_drawn <frames before> <description>
+        dump >"$OUT/dump.json"
+        check "$2" "$outputs | map(select(.powered | not).stats.frames_presented) | length > 0 and ([., $1] | transpose | all(.[0] > .[1]))"
+    }
     ipc output "$(jq -r "$outputs[0].name" "$OUT/dump.json")" power off
     sleep 0.3
+    before="$(dark_frames)"
     lock_check 1 "lock is confirmed with one output off"
+    dark_drawn "$before" "the output that is off shows a lock frame"
     ipc output '*' power off
     sleep 0.3
+    before="$(dark_frames)"
     lock_check 2 "lock is confirmed with every output off"
-    dump >"$OUT/dump.json"
+    dark_drawn "$before" "every output that is off shows a lock frame"
     check "still locked after the locker was killed" ".session_locked == true"
 else
     say "skip session lock: swaylock not available"

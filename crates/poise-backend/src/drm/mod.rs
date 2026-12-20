@@ -1494,8 +1494,8 @@ impl DrmRuntime {
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
-        self.try_confirm_lock(state);
         if !self.session_active {
+            self.try_confirm_lock(state);
             return;
         }
         self.recover_lost_flips();
@@ -1534,6 +1534,8 @@ impl DrmRuntime {
         if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
             self.process_output_requests(state);
         }
+        // After the changes to outputs above, which decide who has to show a lock frame.
+        self.try_confirm_lock(state);
 
         // Scripted pointer motion (`seat - cursor move|set`), handled on the exact same cursor
         // fast-path as libinput motion (marks `cursor_dirty`, not full primary-plane redraw).

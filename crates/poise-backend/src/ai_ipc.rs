@@ -678,23 +678,28 @@ impl AiIpcServer {
                 let mut remaining = Vec::with_capacity(client.pending_visual_waits.len());
                 for wait in std::mem::take(&mut client.pending_visual_waits) {
                     if now >= wait.deadline {
-                        let current_hash = state
-                            .capture_window_rgba(wait.window_id)
-                            .ok()
-                            .map(|(f, _)| {
-                                format_dhash64(compute_dhash64(f.width, f.height, &f.data))
-                            })
-                            .or_else(|| wait.baseline_hash.map(format_dhash64));
-                        let resp = JsonRpcResponse::ok(
-                            wait.id,
-                            json!(VisualChangeWaitResult {
-                                window_id: wait.window_id.raw(),
-                                changed: false,
-                                timed_out: true,
-                                dhash64: current_hash,
-                                diff: None,
-                            }),
-                        );
+                        let resp = if let Err(err) = state.refuse_while_locked("window capture") {
+                            let err = AiBackendError::from(err);
+                            JsonRpcResponse::err(wait.id, err.rpc_code(), err.to_string())
+                        } else {
+                            let current_hash = state
+                                .capture_window_rgba(wait.window_id)
+                                .ok()
+                                .map(|(f, _)| {
+                                    format_dhash64(compute_dhash64(f.width, f.height, &f.data))
+                                })
+                                .or_else(|| wait.baseline_hash.map(format_dhash64));
+                            JsonRpcResponse::ok(
+                                wait.id,
+                                json!(VisualChangeWaitResult {
+                                    window_id: wait.window_id.raw(),
+                                    changed: false,
+                                    timed_out: true,
+                                    dhash64: current_hash,
+                                    diff: None,
+                                }),
+                            )
+                        };
                         if let Ok(encoded) = serde_json::to_string(&resp)
                             && let Err(err) = client.write_line(&encoded)
                         {
