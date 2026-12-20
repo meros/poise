@@ -55,6 +55,11 @@ impl PopupTracker {
     pub fn window_for(&self, surface: &ObjectId) -> Option<WindowId> {
         self.popups.get(surface).and_then(|p| p.window)
     }
+
+    #[must_use]
+    pub fn parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
+        self.popups.get(surface)?.surface.get_parent_surface()
+    }
 }
 
 fn to_rect(r: Rectangle<i32, Logical>) -> Rect {

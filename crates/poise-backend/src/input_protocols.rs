@@ -896,6 +896,12 @@ impl PoiseState {
             .map(|p| p.scene_node)
     }
 
+    /// The surface with the text cursor that a tracked IME popup belongs to.
+    pub(crate) fn ime_popup_parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
+        let popup = self.input_protocols.ime_popups.get(surface)?;
+        popup.surface.get_parent().map(|p| p.surface.clone())
+    }
+
     /// Drop any tracked IME popup whose underlying `wl_surface` was destroyed (client disconnect
     /// or explicit `wl_surface.destroy`).
     pub(crate) fn forget_ime_popup_surface(&mut self, surface: &WlSurface) {
@@ -1079,6 +1085,7 @@ impl InputMethodHandler for PoiseState {
                 scene_node,
             },
         );
+        self.update_surface_scale(&wl_surface);
         self.sync_ime_popup_rects();
     }
 
