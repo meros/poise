@@ -1379,7 +1379,6 @@ impl PoiseState {
         );
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
-        self.refresh_all_surface_fractional_scales();
         output_id
     }
 
@@ -1426,7 +1425,6 @@ impl PoiseState {
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
-        self.refresh_all_surface_fractional_scales();
     }
 
     /// Set an output's `wl_output.transform` (logical size follows on the next
@@ -1482,7 +1480,6 @@ impl PoiseState {
         }
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
-        self.refresh_all_surface_fractional_scales();
     }
 
     #[must_use]
@@ -1657,29 +1654,50 @@ impl PoiseState {
         });
     }
 
-    fn refresh_all_surface_fractional_scales(&self) {
-        let default_scale = f64::from(self.focused_output_scale());
-        for (&win_id, toplevel) in &self.window_toplevels {
-            let scale = self
-                .wm
-                .window_rect(win_id)
-                .and_then(|r| self.wm.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
-                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
-            Self::set_surface_preferred_scale(toplevel.wl_surface(), scale);
+    /// The output that `surface` belongs to, also while it is hidden or on its way there:
+    /// subsurfaces and popups are where their parent is. `None` without a role or an output.
+    fn surface_output(&self, surface: &WlSurface) -> Option<OutputId> {
+        let mut root = surface.clone();
+        // The bound is for clients that make popups each other's parent.
+        for _ in 0..64 {
+            let key = root.id();
+            let Some(parent) = get_parent(&root)
+                .or_else(|| self.popups.parent_of(&key))
+                .or_else(|| self.ime_popup_parent_of(&key))
+            else {
+                break;
+            };
+            root = parent;
         }
-        for layer in self.layer_surfaces.values() {
-            let scale = layer
-                .output_id
-                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
-            Self::set_surface_preferred_scale(layer.layer_surface.wl_surface(), scale);
+        let key = root.id();
+        let output = if let Some(&window) = self.surface_to_window.get(&key) {
+            self.wm.window_output(window)
+        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            layer.output_id.or(self.primary_output_id)
+        } else if self.pending_toplevels.contains_key(&key) {
+            self.wm.focused_output.or(self.primary_output_id)
+        } else if matches!(&self.cursor_status, CursorImageStatus::Surface(c) if *c == root) {
+            self.wm.output_at(self.pointer_pos)
+        } else {
+            self.session_lock
+                .surfaces()
+                .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
+                .map(|l| l.output_id)
+        };
+        output.filter(|id| self.outputs.contains_key(id))
+    }
+
+    /// Tell `surface` the scale of its output, if that is not what it was told last. Without an
+    /// output it keeps the scale it has.
+    pub(crate) fn update_surface_scale(&self, surface: &WlSurface) {
+        if let Some(output) = self.surface_output(surface) {
+            Self::set_surface_preferred_scale(surface, f64::from(self.output_scale(output)));
         }
-        if let Some(lock_surfaces) = self.session_lock.surfaces() {
-            for (&oid, ls) in lock_surfaces {
-                Self::set_surface_preferred_scale(
-                    ls.lock_surface.wl_surface(),
-                    f64::from(self.output_scale(oid)),
-                );
-            }
+    }
+
+    fn update_all_surface_scales(&self) {
+        for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+            self.update_surface_scale(surface);
         }
     }
 
@@ -1981,6 +1999,8 @@ impl PoiseState {
 
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
+        // Ahead of the configures, so that a window draws once for its new output.
+        self.update_all_surface_scales();
         let now_ms = self.now_ms();
         for ev in &events {
             self.ai.translate_wm_event(ev, &self.wm, now_ms);
@@ -4467,9 +4487,7 @@ impl CompositorHandler for PoiseState {
             self.sync_ime_popup_rects();
         }
 
-        // Notify preferred fractional scale on commit if requested.
-        let scale = f64::from(self.focused_output_scale());
-        Self::set_surface_preferred_scale(surface, scale);
+        self.update_surface_scale(surface);
 
         // Mark hardware cursor dirty if this commit updated the active client cursor surface.
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status
@@ -4809,8 +4827,11 @@ impl ForeignToplevelListHandler for PoiseState {
 
 impl FractionalScaleHandler for PoiseState {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let scale = f64::from(self.focused_output_scale());
-        Self::set_surface_preferred_scale(&surface, scale);
+        // Without a role yet, it will most likely open on the focused output.
+        let scale = self
+            .surface_output(&surface)
+            .map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
+        Self::set_surface_preferred_scale(&surface, f64::from(scale));
     }
 }
 
@@ -5155,6 +5176,9 @@ impl SeatHandler for PoiseState {
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
         self.cursor_dirty = true;
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            self.update_surface_scale(surface);
+        }
     }
 }
 

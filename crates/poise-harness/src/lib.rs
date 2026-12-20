@@ -340,6 +340,8 @@ pub struct ClientState {
     pub pending_layer_serial: Option<u32>,
     pub decoration_mode: Option<zxdg_toplevel_decoration_v1::Mode>,
     pub preferred_scale_120: Option<u32>,
+    /// Every `preferred_scale` event, in order, with the object it came to.
+    pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
 }
@@ -1043,7 +1045,7 @@ impl Dispatch<ZxdgToplevelDecorationV1, ()> for ClientState {
 impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &WpFractionalScaleV1,
+        fractional_scale: &WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
         _: &(),
         _: &Connection,
@@ -1051,6 +1053,9 @@ impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.preferred_scale_120 = Some(scale);
+            state
+                .preferred_scales
+                .push((fractional_scale.clone(), scale));
         }
     }
 }
