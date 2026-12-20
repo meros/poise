@@ -1,6 +1,6 @@
 # Engine and shell: Poise as a stack, i3 as one application of it
 
-Status: proposal, draft 6. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
+Status: proposal, draft 7. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
 
 ## Goal
 
@@ -41,8 +41,9 @@ The engine needs to know very little about a desktop. A WM and a look share much
 
 ```text
 poise-math
-poise-scene        keyed scene nodes, differ, transitions, materials, damage, hit tags
-poise-shell        contract 1: ids, World, Event, Effect, Plan, trait Shell
+poise-types        ids, output vocabulary, materials, layer-shell types; depends only on poise-math
+poise-scene        keyed scene nodes, differ, transitions, damage, hit tags
+poise-shell        contract 1: World, Event, Effect, Plan, trait Shell; depends on poise-scene
 poise-input        key state and matching, gestures, hit-testing
 poise-render       render graph, GLES, Vulkan, text
 poise-backend      Smithay, DRM, devices, sockets, lock: "the engine"
@@ -56,7 +57,7 @@ poise-shell-i3     combines all of these
 poise-compositor   the binary: backend + shell-i3
 ```
 
-Two rules, checked in CI from `cargo metadata`: nothing above the line depends on anything below it, and WM and look crates never
+Two rules, checked from `cargo metadata` in `just check` and `nix flake check`, dev-dependencies excepted: nothing above the line depends on anything below it, and WM and look crates never
 depend on each other. The harness tests the engine with a small fixture shell, and the product with `poise-shell-i3`.
 
 ## State: who owns what
@@ -101,7 +102,7 @@ committed geometry size, and whether it has content. Also outputs, input devices
 
 **Events:** window opened (at its initial commit, so title and parent are known), changed, closed (with its last state); a client's
 request (move, resize, fullscreen, maximise, minimise, activate, window menu); output and device added, changed, removed; key, pointer, enter,
-gesture, switch, timer, frame.
+gesture, switch, timer, frame, locked binding used.
 
 **Effects:** close, spawn, cursor shape, dismiss popups, timer, request a frame, configure the engine (devices, outputs, cursor theme, which bindings work while locked), exit.
 
@@ -116,7 +117,8 @@ geometry, a band and a hit tag (client content, or an opaque number that the she
 - Layer-shell panels are the engine's nodes. The shell can attach a material to them by namespace.
 - Rect, opacity, colour, crossfade and transform (as scale, rotation, offset) can carry a transition: jump, spring, or spring with a start velocity. The engine runs it. A shell that needs another kind of motion, such as scrolling with inertia, requests frames and computes the positions itself.
 - A removed node with an exit transition becomes a ghost: it keeps its place, cannot be hit, and is revived if its key returns. It shows the live window while the client has one, and the last frame after that. Ghosts on a removed output are dropped, and what moves to another output because of that jumps.
-- **Direct scanout** is the engine's choice. A window qualifies when it covers the output, is opaque, has no scaling, clip, material or opacity below 1, and nothing is drawn above it on that output. A look helps by drawing nothing else for a fullscreen window.
+- **Direct scanout** is the engine's choice. A window qualifies when it covers the output, is opaque, has no scaling, clip, material or opacity below 1, and nothing is drawn above it on that output, a software cursor included. A look helps by drawing nothing else for a fullscreen window.
+- Layer materials go straight from the shell's config to the scene, not through the look.
 - Materials (blur, shadow, glass) are general engine capabilities with parameters. The look chooses them.
 
 ## Contract 2: WM and look
@@ -125,24 +127,29 @@ geometry, a band and a hit tag (client content, or an opaque number that the she
 pub struct Desktop { pub spaces: Vec<Space>, pub items: Vec<Item>, pub focus: Focus }        // items bottom to top
 pub struct Space { pub id: SpaceId, pub output: OutputId, pub clip: Rect, pub view: View }
 pub struct View { pub offset: Point, pub scale: f32, pub opacity: f32, pub motion: Motion }
-pub enum Motion { Follow, Settle, Jump }    // a finger holds it, it finds its place, no motion. The look picks the curve
+pub enum Motion { Follow, Settle, SettleFast, Jump }    // held by a finger, finds its place, the same after a resize key, no motion. The look picks the curve
 
 pub enum Item { Window(Placement), Group(Group) }
 pub struct Placement {
-    pub window: WindowId, pub space: SpaceId, pub outer: Rect, pub content: Rect,
+    pub window: WindowId, pub space: Option<SpaceId>, pub outer: Rect, pub content: Rect,    // no space: scratchpad
     pub shown: Shown,                       // Normal, Minimised, Hidden
     pub view: Option<View>,                 // an overview moves single windows with this
+    pub motion: Motion,                     // how a change of `outer` should feel
     pub plan: WindowPlan, pub frame: Frame,
 }
+pub enum ItemKey { Window(WindowId), Group(GroupId) }
 pub struct Group {
-    pub id: GroupId, pub space: SpaceId, pub outer: Rect, pub body: Rect,
+    pub id: GroupId, pub space: Option<SpaceId>, pub outer: Rect, pub body: Rect,
     pub frame: Frame, pub kind: GroupKind, pub slots: Vec<Slot>,
 }
-pub struct Frame { pub kind: FrameKind, pub label: String, pub parts: PartSet, pub style: StyleOverrides }
+pub enum GroupKind { Tabs, Stack }
+pub struct Slot { pub item: ItemKey, pub rect: Rect, pub label: String, pub active: bool, pub focused: bool, pub urgent: bool, pub style: StyleOverrides }
+pub struct Frame { pub kind: FrameKind, pub label: String, pub parts: PartSet /* of Part */, pub style: StyleOverrides }
 pub enum FrameKind { Normal, Dialog, Maximised, Fullscreen, Bare }
 
 /// What layout must know about a look. Plain data, made by the look for each output.
-pub struct LookMetrics { pub frames: Map<FrameKind, Insets>, pub groups: Map<GroupKind, GroupInsets>, pub minimised: Size, pub min_content: Size }
+pub struct LookMetrics { pub frames: Map<FrameKind, Insets>, pub groups: Map<GroupKind, GroupInsets>,   // GroupInsets: insets plus an amount per slot
+    pub minimised: Size, pub min_content: Size }
 
 /// What a decoration means. The look draws it, the WM acts on it.
 pub struct Hit { pub item: ItemKey, pub part: Part, pub pointer: PartPointer }   // press, drag, release, double click; button; modifiers; drawn rect
@@ -153,9 +160,10 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - Look: `metrics(&Output) -> LookMetrics`, `scene(&World, &Desktop, out)`, and hover and press on its parts, which may request a frame.
 - The shell derives the engine's `Plan` from `Desktop` in one function.
 - `content` is computed once, from `outer`, the metrics, the client's size and pixel rounding. Plan, look and Sway IPC all read it.
+- `items` holds every open window, hidden ones too, because `Plan` needs them all.
 - `Desktop` is state only, never "what just happened". The look compares it with what it drew last, so several changes between two frames lose nothing.
 - `Frame.parts` is what the WM supports for this item, so a look draws no dead minimise button on i3.
-- `StyleOverrides` holds what rules and users set for one item: border width, hidden edges, blur, shadow, accent. Layout and look read the same value; a look may clamp or ignore it.
+- `StyleOverrides` holds what rules, users and the shell set for one item: border width, hidden edges, blur, shadow, accent, halo, badge, raise. Layout and look read the same value; a look may clamp or ignore it.
 - The look shows an item as active from `plan.states.activated`, not from `focus`: opening a menu must not grey the title.
 - A menu from a title bar is a shell overlay. The look supplies its style.
 - An overview is the shell changing `view` on placements before the look runs. Only the look draws windows.
@@ -165,7 +173,7 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 
 - **Inline events.** A protocol handler applies its change to `World` and calls `shell.event` right there. `World` and shell are separate fields, so the borrow is legal. Effects are queued.
 - **Settle**: run effects, take `plan`, send focus and configures. It happens before each key or button, after each socket message, and at the end of a dispatch, but never inside a Smithay focus callback. The number of rounds is bounded. Nothing is drawn.
-- **Draw** when a frame is due and something changed: `scene`, diff, damage per output, render. The differ writes only real changes.
+- **Draw.** The shell requests a frame when its desktop or look state changed; only that leads to a `scene` call. Buffers, transitions and the cursor redraw without it. An IPC query or plain pointer motion draws nothing. Then: diff, damage per output, render. The differ writes only real changes.
 - **Buffer commits** that change nothing in `World` go to the surface store and damage. The shell is called when size, limits or title change, or when it watches that window.
 - **Shell first.** Keys, buttons, axis and enter go to the shell before the client. `Handled` means the client does not get them. The engine pairs releases with presses. One exception: while a popup has a grab, a button press belongs to the popup first, and one outside dismisses it and goes no further. Bindings still work, as in Sway, and a focus change dismisses the popup. A press on a part captures the pointer until the last release.
 - **Hits** use the last drawn scene, because that is what the user saw. Keyboard focus uses the plan.
@@ -187,10 +195,10 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - **Resize:** the engine owns configure, ack by the real xdg serial, commit and the frozen frame. The look picks how the gap is shown. For a single layout change the engine may later let neighbours wait for each other for a short, bounded time. The contract does not change, because one settle holds the whole change.
 - **Layer-shell:** the engine places panels, because the protocol decides it. The shell sees the usable area.
 - **Stacking:** layer-shell has four layers (background, bottom, top, overlay). The shell picks for each node which of them it is directly above. Windows are above bottom; fullscreen is above top and still under overlay. Cursor and lock are above everything, and only the engine draws there.
-- **Lock:** the engine does not draw the shell's scene. Keys go to the lock surface and never to the shell. The shell has told the engine in advance which bindings work while locked, such as volume; the engine matches them and sends only "binding 12 was used". Lid switches still arrive. The engine accepts a short list of effects. Capture and injected input are refused in one place, whoever asks. The lock is confirmed when every powered output has shown a frame drawn after it.
+- **Lock:** the engine does not draw the shell's scene. Keys go to the lock surface and never to the shell. The shell has told the engine in advance which bindings work while locked, such as volume; the engine matches them and sends only "binding 12 was used". Lid switches still arrive. While locked the engine accepts only timers, output power, and a spawn caused by a locked binding. Capture and injected input are refused in one place, whoever asks. The lock is confirmed when every powered output has shown a frame drawn after it.
 - **Config reload:** the shell parses. Engine settings go in one effect; WM and look get their own typed settings.
 - **Undo:** an ordinary WM event. It must cope with windows that have closed since.
-- **Live switch:** the engine keeps a map from host object to `WindowId`. After replay it calls `restore` once, then settles. No events come before that. The shell's snapshot goes to the host after changes, because a killed process cannot be asked.
+- **Live switch:** the engine keeps a map from host object to `WindowId`. After replay it calls `restore` once, then settles. No events come before that. If the host says the session is locked, the engine starts locked, before anything is drawn. The shell's snapshot goes to the host after changes, because a killed process cannot be asked.
 
 ## Known gaps, added when a shell needs them
 
@@ -203,16 +211,21 @@ Small PRs on `main`, no long branch. Steps 1 to 4 change no behaviour: every gol
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 0 | Land `fix/fullscreen-bar-and-groups`. Record frame time, input latency and idle wakeups. Add the dependency check with an allowlist that may only shrink | baselines in the repo |
-| 1 | Move ids, outputs, materials and layer types out of `poise-wm` | render and scene graph import nothing from `poise-wm` |
-| 2 | Move overlay and agent drawing out of the reconciler | `reconcile()` has neither |
-| 3 | WM produces `Desktop`; the reconciler reads only that | no `WmState` in the look |
-| 4 | Split out `poise-look-fx`. Write a Windows 3.1 look as a test fixture: system menu, minimised icons (with a small test WM), maximised window | it works without edits to the i3 WM or the scene |
+| 0 | Record frame time, input latency and idle wakeups. Add the dependency check; its allowlist starts with today's violations | baselines in the repo |
+| 1 | Create `poise-types` (list below). `poise-wm` re-exports it, so nothing else has to change at once | non-test code in `poise-render`, and in `graph`, `surface`, `damage` and `overlay` of `poise-scene`, does not import `poise-wm` |
+| 2 | Move `reconciler.rs` unchanged into `poise-look-fx`, with `poise-wm` on the allowlist. Split spotlight, callouts and walkthrough into their own module there | `poise-scene` does not depend on `poise-wm` |
+| 3 | Create `poise-desktop`, and `poise-shell` with the `Plan` types only. The WM produces `Desktop`; the look reads that and the surface store. Agent borders, halos, badges and the spotlight raise go through `StyleOverrides` | `poise-look-fx` does not depend on `poise-wm` |
+| 4 | Write a Windows 3.1 look as a test fixture: system menu, minimised icons (with a small test WM), maximised window | it works without edits to the i3 WM or the scene |
 | — | **Stop point.** WM and look are separate. Do v0.7 M3 layouts here | a week of daily use |
 | 5 | `World`, and ids from the engine, agreed with the live-switch work | host snapshot round-trips |
-| 6 | Move bindings, config, IPC and AI into a concrete `ShellI3` | no `WmState` or `poise_ai` in the backend |
+| 6 | Move bindings, config, IPC, AI, and the modes and keymap actions of `poise-input` into a concrete `ShellI3` | neither `poise-backend` nor `poise-input` depends on `poise-wm` or `poise-ai` |
 | 7 | Change the loop rules, one PR each | within 10% of the baselines |
 | 8 | Extract `trait Shell` | a fixture shell of a few hundred lines runs |
+
+**Step 1 in detail.** To `poise-types`: `WindowId`, `OutputId`; `LayerEffects`, `GlassSurfaceKind`, `FillKey`, `parse_hex_rgb`, `WindowBlur`,
+`WindowShadow`, `MAX_BLUR_PASSES`, `Wallpaper`; `OutputTransform`, `OutputModeInfo`, `OutputDirective`, `DisabledOutput` and their parsers; all of `layer.rs`.
+Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `NodeId`, `WindowShell`, `ConfigureTracker`.
+`SceneNodeKind::TabSlot` carries `NodeId` today; it becomes an opaque number that `poise-input` converts back.
 
 **Stop and keep what we have** if, at step 4, the look still needs a way around `Desktop`, or the 3.1 look needs more than two additions to what step 3 landed.
 
@@ -242,3 +255,5 @@ separate WM and look crates, a declarative scene, engine-owned lock, popups and 
    why something moves and the look how, causes are gone, and automation is optional.
 5. **Hostile review by Gemini Neon** of draft 5. Password keys no longer reach the shell, popup grabs, stacking and scanout got exact rules,
    ghosts stay live, an overview does not rescale clients, and fields that only a Mac-like shell needs were removed.
+6. **Cold read against the code.** 14 findings. Two dependency cycles removed (`poise-types`, and the reconciler moves before it changes),
+   step 1 got an exact list, and what triggers a draw and what is allowed while locked were pinned down.
