@@ -1460,6 +1460,9 @@ impl PoiseState {
         if let Some(managed) = self.outputs.remove(&output_id) {
             self.color_management_state.remove_output(&managed.name);
             self.display_handle.remove_global::<Self>(managed.global_id);
+            for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+                managed.smithay_output.leave(surface);
+            }
         }
         if let Some(surfaces) = self.session_lock.surfaces_mut()
             && let Some(removed) = surfaces.remove(&output_id)
@@ -1687,17 +1690,25 @@ impl PoiseState {
         output.filter(|id| self.outputs.contains_key(id))
     }
 
-    /// Tell `surface` the scale of its output, if that is not what it was told last. Without an
-    /// output it keeps the scale it has.
-    pub(crate) fn update_surface_scale(&self, surface: &WlSurface) {
-        if let Some(output) = self.surface_output(surface) {
-            Self::set_surface_preferred_scale(surface, f64::from(self.output_scale(output)));
+    /// Tell `surface` which output it is on and its scale, if that is not what it was told last.
+    /// Without an output it keeps what it has.
+    pub(crate) fn update_surface_output(&self, surface: &WlSurface) {
+        let Some(output) = self.surface_output(surface) else {
+            return;
+        };
+        Self::set_surface_preferred_scale(surface, f64::from(self.output_scale(output)));
+        // Enter first, so that the surface is never on no output.
+        if let Some(out) = self.outputs.get(&output) {
+            out.smithay_output.enter(surface);
+        }
+        for out in self.outputs.values().filter(|o| o.id != output) {
+            out.smithay_output.leave(surface);
         }
     }
 
     fn update_all_surface_scales(&self) {
         for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
-            self.update_surface_scale(surface);
+            self.update_surface_output(surface);
         }
     }
 
@@ -4487,7 +4498,7 @@ impl CompositorHandler for PoiseState {
             self.sync_ime_popup_rects();
         }
 
-        self.update_surface_scale(surface);
+        self.update_surface_output(surface);
 
         // Mark hardware cursor dirty if this commit updated the active client cursor surface.
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status
@@ -4903,17 +4914,9 @@ impl XdgShellHandler for PoiseState {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
-        if let Some(out) = self
-            .wm
-            .focused_output
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            out.smithay_output.enter(&wl_surface);
-        }
         let _sid = self.ensure_surface_id(&wl_surface);
-        Self::set_surface_preferred_scale(&wl_surface, f64::from(self.focused_output_scale()));
         self.pending_toplevels.insert(wl_surface.id(), surface);
+        self.update_surface_output(&wl_surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -5177,7 +5180,7 @@ impl SeatHandler for PoiseState {
         self.cursor_status = image;
         self.cursor_dirty = true;
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
-            self.update_surface_scale(surface);
+            self.update_surface_output(surface);
         }
     }
 }
