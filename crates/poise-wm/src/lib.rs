@@ -13,6 +13,7 @@ pub mod layer;
 pub mod layout;
 pub mod output;
 pub mod placement;
+pub mod session;
 pub mod state;
 pub mod tabs;
 pub mod transaction;
@@ -51,6 +52,7 @@ pub use output::{
     parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
+pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use state::{
     ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, OpenWindowOptions, WmEvent,
     WmState,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -52,12 +53,20 @@ use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::{
+    zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+    zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+    zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, DisconnectReason, GlobalId, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager;
+use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -95,14 +104,15 @@ use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    set_data_device_focus,
+    self, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, DataDeviceUserData,
+    DataSourceUserData, ServerDndGrabHandler, set_data_device_focus,
 };
 use smithay::wayland::selection::primary_selection::{
-    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+    self, PrimaryDeviceManagerGlobalData, PrimaryDeviceUserData, PrimarySelectionHandler,
+    PrimarySelectionState, PrimarySourceUserData, set_primary_focus,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
     ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
     SessionLockManagerState, SessionLockState, SessionLocker,
@@ -119,9 +129,9 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    delegate_compositor, delegate_cursor_shape, delegate_dmabuf,
     delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_output,
     delegate_seat, delegate_shm, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
@@ -151,6 +161,8 @@ pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
     /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
     pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+    /// Set for clients that `poise-host` handed over.
+    pub host: Option<poise_host::control::ClientInfo>,
 }
 
 impl ClientData for PoiseClientState {
@@ -270,7 +282,8 @@ pub enum SessionLockStatus {
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
-        owner: ExtSessionLockV1,
+        /// `None` when the lock is from before this Poise and its client is not back yet.
+        owner: Option<ExtSessionLockV1>,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
     },
 }
@@ -286,7 +299,8 @@ impl SessionLockStatus {
     pub fn owner(&self) -> Option<&ExtSessionLockV1> {
         match self {
             Self::Unlocked => None,
-            Self::Locking { owner, .. } | Self::Locked { owner, .. } => Some(owner),
+            Self::Locking { owner, .. } => Some(owner),
+            Self::Locked { owner, .. } => owner.as_ref(),
         }
     }
 
@@ -483,6 +497,12 @@ pub struct PoiseState {
     pub output_mgmt: crate::outputs::OutputManagement,
     // XWayland (xwayland-satellite), xdg_popup rendering, first-commit window placement
     pub xwayland: crate::xwayland::XwaylandState,
+    /// Set when `poise-host` owns the connections of the apps.
+    pub host: Option<crate::host::HostLink>,
+    /// Selections that apps had before a switch (see [`RestoredSource`]).
+    restored_selections: Vec<(SelectionTarget, RestoredSource)>,
+    /// What returning apps offer as primary selection, which Smithay does not tell.
+    pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
@@ -736,6 +756,9 @@ impl PoiseState {
             telemetry: TelemetryBridge::new(),
             pending_screenshot_path: None,
             xwayland: Default::default(),
+            host: None,
+            restored_selections: Vec::new(),
+            primary_offers: HashMap::new(),
             popups: Default::default(),
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
@@ -945,6 +968,9 @@ impl PoiseState {
 
     /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
     pub fn run_startup_commands(&self) {
+        if !self.is_first_start() {
+            return;
+        }
         for cmd in self
             .config
             .startup_exec
@@ -1299,7 +1325,7 @@ impl PoiseState {
                 info!("ext-session-lock-v1 confirmed locked after cleared frame presentation");
             }
             self.session_lock = SessionLockStatus::Locked {
-                owner: owner.clone(),
+                owner: Some(owner.clone()),
                 surfaces: std::mem::take(surfaces),
             };
         }
@@ -4453,14 +4479,20 @@ impl CompositorHandler for PoiseState {
             let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
             let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
 
-            let (window_id, mut events) =
-                self.ai
-                    .open_window(&mut self.wm, title.clone(), app_id.clone());
-
-            if let Ok(client) = self.display_handle.get_client(surface.id())
-                && let Ok(creds) = client.get_credentials(&self.display_handle)
-            {
-                self.wm.set_window_pid(window_id, Some(creds.pid));
+            let pid = self.client_pid(surface);
+            let returned = self.take_returning_window(surface);
+            let (window_id, mut events) = match returned {
+                Some(window) => {
+                    let (title, app_id) = (title.clone(), app_id.clone());
+                    let events = self.wm.return_window(window, title, app_id, pid);
+                    (window, events)
+                }
+                None => self
+                    .ai
+                    .open_window(&mut self.wm, title.clone(), app_id.clone()),
+            };
+            if pid.is_some() {
+                self.wm.set_window_pid(window_id, pid);
             }
 
             let foreign = self
@@ -4471,8 +4503,18 @@ impl CompositorHandler for PoiseState {
             self.reconciler.bind_surface(window_id, sid);
             self.surface_to_window.insert(surface.id(), window_id);
             self.window_toplevels.insert(window_id, toplevel);
-            events.extend(self.place_new_toplevel(window_id, surface));
+            if returned.is_some() {
+                self.toplevel_policy.returned(window_id, &surface.id());
+            } else {
+                events.extend(self.place_new_toplevel(window_id, surface));
+            }
             self.process_wm_events(events);
+            if returned.is_some()
+                && self.wm.focused_window() == returned
+                && !self.is_session_locked()
+            {
+                self.refresh_keyboard_focus();
+            }
 
             if self
                 .window_toplevels
@@ -4628,6 +4670,12 @@ impl SessionLockHandler for PoiseState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        if !self.may_lock(confirmation.ext_session_lock().client().as_ref()) {
+            warn!("rejecting a lock request while the lock client is on its way back");
+            return;
+        }
+        // The client was told that the lock holds, and nothing was shown since.
+        let confirmed = self.inherits_confirmed_lock();
         match self.session_lock.owner() {
             Some(owner) if owner.is_alive() => {
                 // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
@@ -4645,10 +4693,19 @@ impl SessionLockHandler for PoiseState {
         }
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
-        self.session_lock = SessionLockStatus::Locking {
-            owner: confirmation.ext_session_lock().clone(),
-            locker: Some(confirmation),
-            surfaces: HashMap::new(),
+        let owner = confirmation.ext_session_lock().clone();
+        self.session_lock = if confirmed {
+            confirmation.lock();
+            SessionLockStatus::Locked {
+                owner: Some(owner),
+                surfaces: HashMap::new(),
+            }
+        } else {
+            SessionLockStatus::Locking {
+                owner,
+                locker: Some(confirmation),
+                surfaces: HashMap::new(),
+            }
         };
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
@@ -4726,7 +4783,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if matches!(request, ext_session_lock_v1::Request::UnlockAndDestroy)
-            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner, .. } if owner == lock)
+            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner: Some(owner), .. } if owner == lock)
         {
             warn!("rejecting ext-session-lock-v1 unlock from a client without the lock");
             lock.post_error(
@@ -5119,7 +5176,210 @@ impl SeatHandler for PoiseState {
 }
 
 impl SelectionHandler for PoiseState {
-    type SelectionUserData = ();
+    type SelectionUserData = RestoredSource;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        _source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        self.drop_restored_selection(ty);
+    }
+
+    fn send_selection(
+        &mut self,
+        _ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        source: &RestoredSource,
+    ) {
+        source.send(mime_type, &fd);
+    }
+}
+
+/// A clipboard that an app had before a switch. Smithay takes a selection only from the app with
+/// the keyboard focus, which need not be the one that copied last, so Poise offers it for the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RestoredSource {
+    Clipboard(WlDataSource),
+    Primary(ZwpPrimarySelectionSourceV1),
+}
+
+impl RestoredSource {
+    fn send(&self, mime_type: String, fd: &OwnedFd) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            Self::Primary(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            _ => {}
+        }
+    }
+
+    fn cancel(&self) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.cancelled(),
+            Self::Primary(s) if s.is_alive() => s.cancelled(),
+            _ => {}
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Clipboard(s) => s.is_alive(),
+            Self::Primary(s) => s.is_alive(),
+        }
+    }
+}
+
+impl PoiseState {
+    fn restore_selection(&mut self, source: RestoredSource) {
+        let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+        let ty = match &source {
+            RestoredSource::Clipboard(_) => SelectionTarget::Clipboard,
+            RestoredSource::Primary(_) => SelectionTarget::Primary,
+        };
+        self.drop_restored_selection(ty);
+        match &source {
+            RestoredSource::Clipboard(s) => {
+                let types = data_device::with_source_metadata(s, |m| m.mime_types.clone());
+                let types = types.unwrap_or_default();
+                data_device::set_data_device_selection(&dh, &seat, types, source.clone());
+            }
+            RestoredSource::Primary(s) => {
+                let types = self.primary_offers.remove(&s.id()).unwrap_or_default();
+                primary_selection::set_primary_selection(&dh, &seat, types, source.clone());
+            }
+        }
+        self.restored_selections.push((ty, source));
+    }
+
+    fn drop_restored_selection(&mut self, ty: SelectionTarget) {
+        self.restored_selections.retain(|(t, source)| {
+            if *t == ty {
+                source.cancel();
+            }
+            *t != ty
+        });
+    }
+
+    /// Withdraw what closed apps had copied.
+    pub(crate) fn prune_restored_selections(&mut self) {
+        let dead = |(ty, s): &(SelectionTarget, RestoredSource)| (!s.is_alive()).then_some(*ty);
+        let dead: Vec<SelectionTarget> = self.restored_selections.iter().filter_map(dead).collect();
+        for ty in dead {
+            self.drop_restored_selection(ty);
+            let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+            match ty {
+                SelectionTarget::Clipboard => data_device::clear_data_device_selection(&dh, &seat),
+                SelectionTarget::Primary => primary_selection::clear_primary_selection(&dh, &seat),
+            }
+        }
+    }
+
+    /// The process behind a surface, also when `poise-host` is in between.
+    fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
+        let client = surface.client()?;
+        if let Some(info) = crate::host::host_info(&client) {
+            return Some(info.pid);
+        }
+        let credentials = client.get_credentials(&self.display_handle);
+        credentials.ok().map(|c| c.pid)
+    }
+}
+
+impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &WlDataDevice,
+        request: wl_data_device::Request,
+        data: &DataDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_data_device::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.restore_selection(RestoredSource::Clipboard(source.clone()));
+            }
+            return;
+        }
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::request(
+            state, client, device, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        device: &WlDataDevice,
+        data: &DataDeviceUserData,
+    ) {
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::destroyed(
+            state, client, device, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionSourceV1, PrimarySourceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        source: &ZwpPrimarySelectionSourceV1,
+        request: zwp_primary_selection_source_v1::Request,
+        data: &PrimarySourceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = &request
+            && state.is_returning(client)
+        {
+            let types = state.primary_offers.entry(source.id()).or_default();
+            types.push(mime_type.clone());
+        }
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::request(
+            state, client, source, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        source: &ZwpPrimarySelectionSourceV1,
+        data: &PrimarySourceUserData,
+    ) {
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::destroyed(
+            state, client, source, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionDeviceV1, PrimaryDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &ZwpPrimarySelectionDeviceV1,
+        request: zwp_primary_selection_device_v1::Request,
+        data: &PrimaryDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_device_v1::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.restore_selection(RestoredSource::Primary(source.clone()));
+            }
+            return;
+        }
+        <PrimarySelectionState as Dispatch<
+            ZwpPrimarySelectionDeviceV1,
+            PrimaryDeviceUserData,
+            Self,
+        >>::request(state, client, device, request, data, display, data_init);
+    }
 }
 
 impl DataDeviceHandler for PoiseState {
@@ -5160,8 +5420,11 @@ delegate_idle_notify!(PoiseState);
 delegate_idle_inhibit!(PoiseState);
 delegate_foreign_toplevel_list!(PoiseState);
 delegate_seat!(PoiseState);
-delegate_data_device!(PoiseState);
-delegate_primary_selection!(PoiseState);
+delegate_global_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataSource: DataSourceUserData] => DataDeviceState);
+delegate_global_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: PrimaryDeviceManagerGlobalData] => PrimarySelectionState);
+delegate_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: ()] => PrimarySelectionState);
 delegate_output!(PoiseState);
 delegate_effect_shape!(PoiseState);
 impl ColorManagementHandler for PoiseState {

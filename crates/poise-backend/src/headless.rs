@@ -1,3 +1,4 @@
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,8 @@ pub struct HeadlessConfig {
     pub wayland_socket: Option<String>,
     /// Optional explicit filesystem path for the Wayland Unix socket (used by isolated harnesses).
     pub wayland_socket_path: Option<PathBuf>,
+    /// Control socket of `poise-host`, when that started Poise.
+    pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
     pub ai_socket: Option<PathBuf>,
@@ -55,6 +58,7 @@ impl Default for HeadlessConfig {
             output_name: "HEADLESS-1".to_string(),
             wayland_socket: None,
             wayland_socket_path: None,
+            host: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             ai_socket: None,
@@ -191,18 +195,21 @@ where
         None
     };
 
-    let wayland_spec = if let Some(explicit_path) = &cfg.wayland_socket_path {
-        WaylandSocketSpec::ExplicitPath(explicit_path.clone())
-    } else if let Some(name) = &cfg.wayland_socket {
-        WaylandSocketSpec::Named(name.clone())
-    } else {
-        WaylandSocketSpec::Auto {
-            prefix: "wayland-poise",
-            range: 0..32,
+    let wayland_spec = || {
+        if let Some(explicit_path) = &cfg.wayland_socket_path {
+            WaylandSocketSpec::ExplicitPath(explicit_path.clone())
+        } else if let Some(name) = &cfg.wayland_socket {
+            WaylandSocketSpec::Named(name.clone())
+        } else {
+            WaylandSocketSpec::Auto {
+                prefix: "wayland-poise",
+                range: 0..32,
+            }
         }
     };
 
-    let runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let wayland_spec = WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, wayland_spec)?;
+    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(
         runtime.display.handle(),
@@ -216,7 +223,6 @@ where
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.start_xwayland(&runtime.loop_handle);
     state.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
@@ -225,6 +231,7 @@ where
         }]);
         state.init_drm_syncobj(device.clone());
     }
+    runtime.start_session(&mut state);
 
     info!(
         wayland = %runtime.wayland_label,
@@ -237,7 +244,11 @@ where
     );
     on_ready(&runtime.wayland_label, &cfg.ipc_socket);
 
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 

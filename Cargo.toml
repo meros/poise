@@ -12,6 +12,7 @@ members = [
     "crates/poise-backend",
     "crates/poise-compositor",
     "crates/poisectl",
+    "crates/poise-host",
     "crates/poise-harness",
 ]
 
@@ -39,6 +40,7 @@ new_without_default = "allow"
 poise-math = { path = "crates/poise-math" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
+poise-host = { path = "crates/poise-host" }
 poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }

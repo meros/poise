@@ -1,0 +1,16 @@
+//! `poise-host` owns the connections of all apps and relays them to Poise. When Poise exits, crashes
+//! or is replaced, the host creates the apps' objects again in the next Poise, and the apps stay open.
+//!
+//! See `docs/LIVE_SWITCH.md`. The host has no GPU code and few dependencies, because it must
+//! not crash: the session ends with it.
+
+pub mod app;
+pub mod child_env;
+pub mod control;
+pub mod host;
+pub mod ledger;
+pub mod rules;
+pub mod sys;
+pub mod table;
+pub mod wire;
+pub mod x11;

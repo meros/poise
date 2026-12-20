@@ -77,6 +77,27 @@ impl Desk {
         }
     }
 
+    /// The same desk in a new process, whose outputs have other ids. Outputs not in `names` are
+    /// gone.
+    fn switched(&self, names: &[&str]) -> Self {
+        let text = serde_json::to_string(&self.wm.session()).expect("session to JSON");
+        let mut wm = WmState::new();
+        for name in names.iter().rev() {
+            let old = self.wm.outputs.values().find(|o| o.name == *name);
+            let rect = old.map_or(Rect::new(0.0, 0.0, 800.0, 600.0), |o| o.rect);
+            wm.add_output(*name, rect, 1.0);
+        }
+        (wm.inner_gap, wm.outer_gap) = (self.wm.inner_gap, self.wm.outer_gap);
+        wm.restore_session(serde_json::from_str(&text).expect("session from JSON"))
+            .expect("session fits");
+        let desk = Self {
+            wm,
+            windows: self.windows.clone(),
+        };
+        desk.check("switch");
+        desk
+    }
+
     fn node(&self, name: &str) -> NodeId {
         self.wm
             .containers
@@ -965,6 +986,9 @@ proptest! {
             if let Err(error) = desk.wm.check_invariants() {
                 prop_assert!(false, "{error}\nafter {history:?}\n{}", desk.all());
             }
+            let names: Vec<String> = desk.wm.outputs.values().map(|o| o.name.clone()).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            prop_assert_eq!(desk.switched(&names).all(), desk.all(), "after a switch, {:?}", history);
             let open = desk.windows.iter().filter(|w| desk.wm.window_to_node.contains_key(w));
             prop_assert_eq!(open.count(), desk.windows.len(), "lost a window: {:?}", history);
         }

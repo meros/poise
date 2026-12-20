@@ -61,10 +61,11 @@ pub mod ai_ipc {
     #[inline]
     pub fn dispatch_local_palette_intent(_state: &mut PoiseState, _query: &str) {}
 }
-pub mod child_env;
+pub use poise_host::child_env;
 pub mod desktop_compat;
 pub mod drm;
 pub mod headless;
+pub mod host;
 pub mod input_protocols;
 pub mod ipc;
 pub mod keys;

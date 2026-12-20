@@ -1406,6 +1406,7 @@ dependencies = [
  "libc",
  "poise-ai",
  "poise-config",
+ "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-math",
@@ -1478,6 +1479,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "poise-input"
 version = "0.1.0"
 dependencies = [
@@ -1542,6 +1554,7 @@ dependencies = [
  "proptest",
  "regex",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
