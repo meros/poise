@@ -2,7 +2,9 @@
 # One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 
-poise-scene -> poise-wm         # step 2
+poise-look-fx -> poise-wm       # step 3
+poise-input -> poise-look-fx    # step 6
+poise-backend -> poise-look-fx  # step 6
 poise-input -> poise-wm         # step 6
 poise-backend -> poise-wm       # step 6
 poise-backend -> poise-ai       # step 6
