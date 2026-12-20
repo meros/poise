@@ -58,7 +58,9 @@ use smithay::reexports::wayland_server::protocol::{
 
 use crate::protocols::effect_shape::generated::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
 
-fn globals() -> Vec<&'static WaylandInterface> {
+/// The interface of every global, at the newest version that the protocol crates know.
+#[must_use]
+pub fn globals() -> Vec<&'static WaylandInterface> {
     vec![
         WlCompositor::interface(),
         WlSubcompositor::interface(),

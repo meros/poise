@@ -1805,7 +1805,11 @@ impl App {
         self.effects.push(Effect::Replayed);
     }
 
-    #[cfg(test)]
+    /// For tests.
+    ///
+    /// # Panics
+    /// The bookkeeping contradicts itself.
+    #[doc(hidden)]
     pub fn check(&self) {
         self.ledger.check();
         for (cid, key) in &self.cids {

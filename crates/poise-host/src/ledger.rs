@@ -595,7 +595,10 @@ impl Ledger {
     }
 
     /// For tests: no reference count is too high or too low, and nothing unused is kept.
-    #[cfg(test)]
+    ///
+    /// # Panics
+    /// The ledger contradicts itself.
+    #[doc(hidden)]
     pub fn check(&self) {
         let mut refs: HashMap<Key, u32> = HashMap::new();
         for (key, o) in &self.objects {
@@ -608,14 +611,17 @@ impl Ledger {
                 assert!(self.objects.contains_key(&k), "dangling reference");
                 *refs.entry(k).or_default() += 1;
             }
+            for s in &o.earlier_on {
+                let there = self.surface(*s).is_some_and(|s| {
+                    let mut earlier = s.earlier.iter();
+                    earlier.any(|c| c.buffer() == Some(*key))
+                });
+                assert!(there || self.surface(*s).is_none(), "stale earlier_on");
+            }
         }
         for (key, o) in &self.objects {
-            assert_eq!(
-                o.refs,
-                refs.get(key).copied().unwrap_or(0),
-                "{}",
-                o.iface.name
-            );
+            let counted = refs.get(key).copied().unwrap_or(0);
+            assert_eq!(o.refs, counted, "{}", o.iface.name);
         }
     }
 }

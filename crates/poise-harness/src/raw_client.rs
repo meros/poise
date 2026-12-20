@@ -95,6 +95,17 @@ impl RawClient {
     #[must_use]
     pub fn connect(path: &Path) -> Self {
         let sock = UnixStream::connect(path).expect("connect wayland socket");
+        let mut client = Self::on(sock);
+        client.roundtrip();
+        client
+    }
+
+    /// Speak over `sock`, without waiting for an answer.
+    ///
+    /// # Panics
+    /// The socket is not usable.
+    #[must_use]
+    pub fn on(sock: UnixStream) -> Self {
         let mut client = Self {
             conn: Conn::new(sock, FdCount::default()).expect("connection"),
             table: Table::new(poise_backend::protocols::tables::interfaces()).expect("tables"),
@@ -113,8 +124,27 @@ impl RawClient {
         };
         client.add(1, "wl_display", 1);
         client.registry = client.call(1, "get_registry", vec![]);
-        client.roundtrip();
         client
+    }
+
+    /// A copy of the socket, to write what no library would.
+    ///
+    /// # Panics
+    /// No descriptors are left.
+    #[must_use]
+    pub fn socket(&self) -> UnixStream {
+        // SAFETY: the socket is open as long as `self`.
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(self.conn.raw_fd()) };
+        fd.try_clone_to_owned().expect("socket").into()
+    }
+
+    /// The objects that requests may name, by id: interface and version.
+    #[must_use]
+    pub fn live(&self) -> BTreeMap<u32, (Rc<Interface>, u32)> {
+        let alive = self.objects.iter().filter(|(_, o)| !o.dead);
+        alive
+            .map(|(id, o)| (*id, (o.iface.clone(), o.version)))
+            .collect()
     }
 
     fn add(&mut self, id: u32, interface: &str, version: u32) {
