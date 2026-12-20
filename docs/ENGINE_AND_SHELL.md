@@ -1,6 +1,6 @@
 # Engine and shell: Poise as a stack, i3 as one application of it
 
-Status: proposal, draft 5. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
+Status: proposal, draft 6. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
 
 ## Goal
 
@@ -13,7 +13,7 @@ a WM in another process, choosing a shell at runtime.
 ## Words
 
 - **Engine**: what is mechanically true. Clients, buffers, outputs, devices, hit-testing, transitions, rendering, KMS, lock.
-- **WM**: what the desktop means. Which windows exist where, how they are grouped, which one should have focus. No pixels.
+- **WM**: what the desktop means. Which windows exist where, how they are grouped, which one should have focus. It computes rectangles but draws nothing.
 - **Look**: what that looks like. Frames, title bars, tabs, shadows, materials, motion, wallpaper. No policy.
 - **Shell**: the crate that combines one WM and one look, and owns bindings, config format, overlays (overview, palette, HUD), Sway IPC and AI tools.
 - **World**: the engine's read-only description of windows, outputs, devices and seat.
@@ -94,28 +94,29 @@ pub struct WindowPlan {
 pub enum Focus { Window(WindowId), Shell, None }      // Shell: an overlay has the keys
 ```
 
-Several windows may be `activated` at once: a Mac-like shell keeps the parent of a sheet active. The keyboard goes to one place.
+Several windows may be `activated` at once: a Mac-like shell keeps the parent of a dialog active. The keyboard goes to one place.
 
-**World** per window: title, app id, X11 properties, pid, parent, modal, size limits, wished decoration, urgent, where a dock wants it to
-minimise to, committed geometry size, and whether it has content. Also outputs, input devices, seat state with `locked`, time, frame statistics.
+**World** per window: title, app id, X11 properties, pid, parent, modal, size limits, wished decoration, urgent,
+committed geometry size, and whether it has content. Also outputs, input devices, seat state with `locked`, time, frame statistics.
 
 **Events:** window opened (at its initial commit, so title and parent are known), changed, closed (with its last state); a client's
 request (move, resize, fullscreen, maximise, minimise, activate, window menu); output and device added, changed, removed; key, pointer, enter,
 gesture, switch, timer, frame.
 
-**Effects:** close, spawn, cursor shape, dismiss popups, timer, request a frame, configure the engine (devices, outputs, cursor theme), exit.
+**Effects:** close, spawn, cursor shape, dismiss popups, timer, request a frame, configure the engine (devices, outputs, cursor theme, which bindings work while locked), exit.
 
 **Optional services**, for shells with automation or IPC; a minimal shell never meets them: named sockets, window capture, injected input, watching a
 window's content, warping the pointer, the shortcuts inhibitor, frame statistics.
 
 **Scene** nodes are: window, rectangle, outline, text, image, shadow, backdrop (blur, glass), group, clone. Each has a stable key, a parent,
-geometry, a band and a hit tag (client content, or an opaque number that the shell decodes). Text can be measured outside `scene`, through `World`.
+geometry, a band and a hit tag (client content, or an opaque number that the shell decodes). In an overview the look tags windows with a number, so clients get no clicks. Text can be measured outside `scene`, through `World`.
 
-- `Window(id)` draws the whole surface tree. The engine adds subsurfaces, clipping passes and popups. A window may be drawn several times; one node is its anchor, where popups attach. The engine works out output enter, scale and popup limits from where the anchor is going, so a window on a long strip or in a scaled space is right. Popups are not clipped by the group around their window.
+- `Window(id)` draws the whole surface tree. The engine adds subsurfaces, clipping passes and popups. A window may be drawn several times; one node is its anchor, where popups attach. The engine works out output enter and popup limits from where the anchor is going. The scale told to a client is always its output's, so an overview that draws windows small does not make them redraw. Popups are not clipped by the group around their window.
 - The engine sends frame callbacks to windows that are drawn, whatever the plan says. A window that shrinks into a dock stays live.
 - Layer-shell panels are the engine's nodes. The shell can attach a material to them by namespace.
 - Rect, opacity, colour, crossfade and transform (as scale, rotation, offset) can carry a transition: jump, spring, or spring with a start velocity. The engine runs it. A shell that needs another kind of motion, such as scrolling with inertia, requests frames and computes the positions itself.
-- A removed node with an exit transition becomes a ghost: it keeps its texture and place, cannot be hit, and is revived if its key returns.
+- A removed node with an exit transition becomes a ghost: it keeps its place, cannot be hit, and is revived if its key returns. It shows the live window while the client has one, and the last frame after that. Ghosts on a removed output are dropped, and what moves to another output because of that jumps.
+- **Direct scanout** is the engine's choice. A window qualifies when it covers the output, is opaque, has no scaling, clip, material or opacity below 1, and nothing is drawn above it on that output. A look helps by drawing nothing else for a fullscreen window.
 - Materials (blur, shadow, glass) are general engine capabilities with parameters. The look chooses them.
 
 ## Contract 2: WM and look
@@ -124,14 +125,13 @@ geometry, a band and a hit tag (client content, or an opaque number that the she
 pub struct Desktop { pub spaces: Vec<Space>, pub items: Vec<Item>, pub focus: Focus }        // items bottom to top
 pub struct Space { pub id: SpaceId, pub output: OutputId, pub clip: Rect, pub view: View }
 pub struct View { pub offset: Point, pub scale: f32, pub opacity: f32, pub motion: Motion }
-pub enum Motion { Follow, Settle { velocity: Vec2 }, Jump }    // a finger holds it, it was let go, no motion. The look picks the curve
+pub enum Motion { Follow, Settle, Jump }    // a finger holds it, it finds its place, no motion. The look picks the curve
 
 pub enum Item { Window(Placement), Group(Group) }
 pub struct Placement {
     pub window: WindowId, pub space: SpaceId, pub outer: Rect, pub content: Rect,
-    pub shown: Shown,                       // Normal, Minimised { to: Option<Rect> }, Hidden
+    pub shown: Shown,                       // Normal, Minimised, Hidden
     pub view: Option<View>,                 // an overview moves single windows with this
-    pub attached_to: Option<WindowId>,      // sheet or dialog that moves with its parent
     pub plan: WindowPlan, pub frame: Frame,
 }
 pub struct Group {
@@ -139,7 +139,7 @@ pub struct Group {
     pub frame: Frame, pub kind: GroupKind, pub slots: Vec<Slot>,
 }
 pub struct Frame { pub kind: FrameKind, pub label: String, pub parts: PartSet, pub style: StyleOverrides }
-pub enum FrameKind { Normal, Dialog, Sheet, Maximised, Fullscreen, Bare }
+pub enum FrameKind { Normal, Dialog, Maximised, Fullscreen, Bare }
 
 /// What layout must know about a look. Plain data, made by the look for each output.
 pub struct LookMetrics { pub frames: Map<FrameKind, Insets>, pub groups: Map<GroupKind, GroupInsets>, pub minimised: Size, pub min_content: Size }
@@ -166,10 +166,10 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - **Inline events.** A protocol handler applies its change to `World` and calls `shell.event` right there. `World` and shell are separate fields, so the borrow is legal. Effects are queued.
 - **Settle**: run effects, take `plan`, send focus and configures. It happens before each key or button, after each socket message, and at the end of a dispatch, but never inside a Smithay focus callback. The number of rounds is bounded. Nothing is drawn.
 - **Draw** when a frame is due and something changed: `scene`, diff, damage per output, render. The differ writes only real changes.
-- **Plain buffer commits** go to the surface store and damage. The shell is not called, unless it watches that window.
-- **Shell first.** Keys, buttons, axis and enter go to the shell before the client. `Handled` means the client does not get them. The engine pairs releases with presses. A press on a part captures the pointer until the last release.
+- **Buffer commits** that change nothing in `World` go to the surface store and damage. The shell is called when size, limits or title change, or when it watches that window.
+- **Shell first.** Keys, buttons, axis and enter go to the shell before the client. `Handled` means the client does not get them. The engine pairs releases with presses. One exception: while a popup has a grab, a button press belongs to the popup first, and one outside dismisses it and goes no further. Bindings still work, as in Sway, and a focus change dismisses the popup. A press on a part captures the pointer until the last release.
 - **Hits** use the last drawn scene, because that is what the user saw. Keyboard focus uses the plan.
-- **Drags:** a shell that has the pointer captured gets at most one motion event per frame. While resizing, each window has at most one unanswered configure.
+- **Drags:** a shell that has the pointer captured gets at most one motion event per frame. While resizing, each window has at most one unanswered configure, and windows do not wait for each other.
 - With nothing animating, the loop sleeps.
 
 ### Example: Mod+Enter until the terminal is on screen
@@ -184,18 +184,18 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 ## Who decides what
 
 - **Focus:** the shell says what should have it. Lock, an exclusive layer surface and a popup grab come first.
-- **Resize:** the engine owns configure, ack by the real xdg serial, commit and the frozen frame. The look picks how the gap is shown. Whether tiled neighbours wait for each other is private to the engine, because one settle is one transaction.
+- **Resize:** the engine owns configure, ack by the real xdg serial, commit and the frozen frame. The look picks how the gap is shown. For a single layout change the engine may later let neighbours wait for each other for a short, bounded time. The contract does not change, because one settle holds the whole change.
 - **Layer-shell:** the engine places panels, because the protocol decides it. The shell sees the usable area.
-- **Stacking:** the shell picks a band for each node: below panels, between panels and above them, or on top. Cursor and lock are above all, and only the engine draws there.
-- **Lock:** the engine does not draw the shell's scene. The shell gets only keys and switches, and the engine accepts a short list of effects. Capture and injected input are refused in one place, whoever asks. The lock is confirmed when every powered output has shown a frame drawn after it.
+- **Stacking:** layer-shell has four layers (background, bottom, top, overlay). The shell picks for each node which of them it is directly above. Windows are above bottom; fullscreen is above top and still under overlay. Cursor and lock are above everything, and only the engine draws there.
+- **Lock:** the engine does not draw the shell's scene. Keys go to the lock surface and never to the shell. The shell has told the engine in advance which bindings work while locked, such as volume; the engine matches them and sends only "binding 12 was used". Lid switches still arrive. The engine accepts a short list of effects. Capture and injected input are refused in one place, whoever asks. The lock is confirmed when every powered output has shown a frame drawn after it.
 - **Config reload:** the shell parses. Engine settings go in one effect; WM and look get their own typed settings.
 - **Undo:** an ordinary WM event. It must cope with windows that have closed since.
 - **Live switch:** the engine keeps a map from host object to `WindowId`. After replay it calls `restore` once, then settles. No events come before that. The shell's snapshot goes to the host after changes, because a killed process cannot be asked.
 
 ## Known gaps, added when a shell needs them
 
-Mesh on a window node (genie), app icons and nearest-neighbour fonts, global menu address, panels that slide with a full-screen space.
-Each is an engine capability and changes neither contract's shape.
+Mesh on a window node and a target from the dock (genie), dialogs that move with their parent, app icons and nearest-neighbour fonts, global menu address, panels that slide with a full-screen space.
+Each adds to a contract and reshapes nothing.
 
 ## Migration
 
@@ -226,9 +226,11 @@ separate WM and look crates, a declarative scene, engine-owned lock, popups and 
 | Device changes, input config, cursor and popup dismissal belong in the contract | taken |
 | A minimising window must stay live; a mesh on the window node can do the genie effect | frame callbacks taken; the mesh waits until a look needs it |
 | One WM/look vocabulary may become a kitchen sink | it is optional, and openly framed-window shaped |
-| Look computes all animation per frame, no transition service | not taken: the engine runs common transitions, and per-frame `scene` is the way out |
-| Tiled neighbours flip together, up to 60 ms | left private to the engine; today each window is independent |
-| WM computes exclusive zones | not taken: the protocol decides them |
+| Look computes all animation per frame, no transition service | not taken; it conceded this after reading the draft |
+| Tiled neighbours flip together, up to 60 ms | possible later for single changes, never for drags; it agrees |
+| WM computes exclusive zones | not taken: the protocol decides them; it conceded |
+| One scene per output, so a 60 Hz screen is not rebuilt for a 144 Hz one | **open**: windows and motion cross outputs, so this keeps one scene. Measure at step 4 |
+| Queue events during dispatch and deliver them after | not taken: `World` would be ahead of the event. Inline delivery is safe because the shell cannot call back |
 
 ## Review log
 
@@ -238,3 +240,5 @@ separate WM and look crates, a declarative scene, engine-owned lock, popups and 
 4. **Four other shells on paper:** Windows 3.1, Mac-like, scrolling, kiosk. 13 shape errors, so "i3 is only one application" was not yet true.
    Hits now name their item, minimised is a state, metrics are per output, client requests and decoration have a path, the WM says
    why something moves and the look how, causes are gone, and automation is optional.
+5. **Hostile review by Gemini Neon** of draft 5. Password keys no longer reach the shell, popup grabs, stacking and scanout got exact rules,
+   ghosts stay live, an overview does not rescale clients, and fields that only a Mac-like shell needs were removed.
