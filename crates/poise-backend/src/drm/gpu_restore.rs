@@ -98,6 +98,8 @@ pub enum Outcome {
 pub struct GpuRestore {
     requests: mpsc::Sender<Request>,
     run: u64,
+    /// The last run the helper answered.
+    answered: u64,
     waiting_since: Option<Instant>,
 }
 
@@ -118,6 +120,7 @@ impl GpuRestore {
         Ok(Self {
             requests,
             run: 0,
+            answered: 0,
             waiting_since: None,
         })
     }
@@ -129,6 +132,9 @@ impl GpuRestore {
         self.run += 1;
         let sent = self.requests.send(Request::Restore(self.run)).is_ok();
         self.waiting_since = sent.then_some(now);
+        if !sent {
+            self.answered = self.run;
+        }
         sent
     }
 
@@ -144,8 +150,16 @@ impl GpuRestore {
         self.waiting_since.is_some()
     }
 
+    /// Whether the helper may still be inside a restore, waited for or not. GL work on the main
+    /// thread then blocks behind it.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.answered < self.run
+    }
+
     /// Take in a finished run. `None` when nobody waits for that run any more.
     pub fn finish(&mut self, finished: Finished, now: Instant) -> Option<Outcome> {
+        self.answered = self.answered.max(finished.run);
         if finished.run != self.run {
             return None;
         }
@@ -414,9 +428,11 @@ mod tests {
         rig.restore.begin(Instant::now());
         rig.restore.leave();
         assert!(!rig.restore.is_waiting());
+        assert!(rig.restore.is_busy(), "the helper is still inside the run");
         rig.let_go.send(Ok(())).unwrap();
         let finished = rig.next_finished();
         assert_eq!(rig.restore.finish(finished, Instant::now()), None);
+        assert!(!rig.restore.is_busy());
     }
 
     #[test]
@@ -429,6 +445,7 @@ mod tests {
         let first = rig.next_finished();
         assert_eq!(rig.restore.finish(first, Instant::now()), None);
         assert!(rig.restore.is_waiting());
+        assert!(rig.restore.is_busy(), "the second run is still going");
         rig.let_go.send(Ok(())).unwrap();
         let second = rig.next_finished();
         assert!(matches!(
@@ -505,6 +522,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!rig.restore.is_waiting());
+        assert!(!rig.restore.is_busy(), "a dead helper holds nothing");
     }
 
     #[test]

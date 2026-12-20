@@ -521,6 +521,8 @@ fn held_input_never_reaches_clients_or_sticks() {
     win.bind_keyboard();
     win.bind_pointer();
     win.wait_until(Duration::from_secs(2), |c| c.keyboard_focused);
+    // Two moves: the pointer may already be at the second point, and then nothing happens.
+    s.ok("poise_motion_abs 600 300");
     s.ok("poise_motion_abs 640 360");
     assert!(win.wait_until(Duration::from_secs(2), |c| c.pointer_inside));
     let button = |code: u32, down: bool| s.ok(&format!("poise_button {code} {}", u8::from(down)));
