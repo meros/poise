@@ -63,6 +63,7 @@ pub mod ai_ipc {
 }
 pub mod child_env;
 pub mod desktop_compat;
+pub mod dnd_icon;
 pub mod drm;
 pub mod headless;
 pub mod input_protocols;

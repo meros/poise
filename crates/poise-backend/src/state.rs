@@ -447,6 +447,8 @@ pub struct PoiseState {
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
+    /// The icon of a client drag in progress (`dnd_icon.rs`).
+    pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -713,6 +715,7 @@ impl PoiseState {
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1044,7 +1047,8 @@ impl PoiseState {
                     || self.popups.scene_node_for(obj_id).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
-                    || cursor_key.as_ref() == Some(obj_id);
+                    || cursor_key.as_ref() == Some(obj_id)
+                    || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
                     visible.insert(sid);
                 }
@@ -1162,6 +1166,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.forget_dnd_icon_surface(key);
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -3120,6 +3125,7 @@ impl PoiseState {
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,
+                "drag_icon": self.dnd_icon_json(),
                 "dmabuf_enabled": self.dmabuf_global.is_some(),
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
@@ -3831,6 +3837,7 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
+        self.sync_dnd_icon();
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -4504,6 +4511,7 @@ impl CompositorHandler for PoiseState {
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
         }
+        self.dnd_icon_committed(surface);
 
         self.update_surface_output(surface);
 
@@ -5216,7 +5224,22 @@ impl PrimarySelectionHandler for PoiseState {
     }
 }
 
-impl ClientDndGrabHandler for PoiseState {}
+impl ClientDndGrabHandler for PoiseState {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(icon) = icon {
+            self.start_dnd_icon(icon);
+        }
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.end_dnd_icon();
+    }
+}
 impl ServerDndGrabHandler for PoiseState {}
 
 impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}
