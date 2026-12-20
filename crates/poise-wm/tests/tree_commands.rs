@@ -1018,7 +1018,9 @@ const COMMANDS: &[&str] = &[
 #[test]
 fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
     let mut desk = Desk::new(2);
-    let _ = desk.wm.create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
+    let _ = desk
+        .wm
+        .create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
     for text in ["move workspace to output right", "splith"] {
         let commands = parse_sway_commands(text).expect("valid command");
         desk.wm.apply_transaction(text, commands);
