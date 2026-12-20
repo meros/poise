@@ -60,8 +60,20 @@ fn start() -> (HostedDesk, RawClient) {
     let w = app.window("secret");
     app.draw(w.surface, 1280, 720, SECRET);
     app.roundtrip();
-    assert!(shows_secret(&desk), "the window is visible at first");
+    assert!(appears(&desk, &mut app), "the window is visible at first");
     (desk, app)
+}
+
+/// The window is seen within a while: windows fade in, and a software renderer is slow.
+fn appears(desk: &HostedDesk, app: &mut RawClient) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !shows_secret(desk) {
+        if Instant::now() > until {
+            return false;
+        }
+        app.pump(Duration::from_millis(50));
+    }
+    true
 }
 
 fn shows_secret(desk: &HostedDesk) -> bool {
@@ -109,7 +121,7 @@ fn a_locked_screen_stays_locked_and_can_be_unlocked() {
     locker.app.roundtrip();
     app.roundtrip();
     assert_eq!(desk.status()["locked"], false);
-    assert!(shows_secret(&desk));
+    assert!(appears(&desk, &mut app));
 }
 
 #[test]
@@ -134,7 +146,7 @@ fn an_unlock_during_the_crash_counts() {
     locker.app.roundtrip();
     assert!(locker.app.error.is_none());
     assert_eq!(desk.status()["locked"], false);
-    assert!(shows_secret(&desk));
+    assert!(appears(&desk, &mut app));
 }
 
 #[test]
@@ -157,7 +169,7 @@ fn a_dead_lock_client_does_not_unlock() {
     other.app.roundtrip();
     app.roundtrip();
     assert_eq!(desk.status()["locked"], false);
-    assert!(shows_secret(&desk));
+    assert!(appears(&desk, &mut app));
 }
 
 #[test]
@@ -217,5 +229,5 @@ fn a_lock_that_nobody_holds_or_wants_is_dropped() {
     desk.wait_for(next);
     app.roundtrip();
     assert_eq!(desk.status()["locked"], false);
-    assert!(shows_secret(&desk));
+    assert!(appears(&desk, &mut app));
 }
