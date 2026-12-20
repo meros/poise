@@ -191,16 +191,37 @@ pub trait RenderBackend {
 }
 
 /// Deterministic noop/recording backend for Tier 2 render-graph verification without a GPU.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RecordingBackend {
     pub history: Vec<RenderGraph>,
     pub stats_history: Vec<FrameStats>,
+    /// Most graphs kept in `history`, oldest dropped first; `stats_history` keeps at least the
+    /// last frame. `usize::MAX` keeps every frame, which tests read.
+    history_limit: usize,
+}
+
+impl Default for RecordingBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RecordingBackend {
+    /// Keeps every frame's graph and stats, for tests that read them back.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_history_limit(usize::MAX)
+    }
+
+    /// Keeps only the last `limit` graphs and stats (stats at least the last one), so a long
+    /// session does not grow without bound. With 0, frames are not cloned at all.
+    #[must_use]
+    pub fn with_history_limit(limit: usize) -> Self {
+        Self {
+            history: Vec::new(),
+            stats_history: Vec::new(),
+            history_limit: limit,
+        }
     }
 
     #[must_use]
@@ -235,7 +256,15 @@ impl RenderBackend for RecordingBackend {
             }
         }
 
-        self.history.push(graph.clone());
+        if self.history_limit > 0 {
+            if self.history.len() >= self.history_limit {
+                self.history.remove(0);
+            }
+            self.history.push(graph.clone());
+        }
+        if self.stats_history.len() >= self.history_limit.max(1) {
+            self.stats_history.remove(0);
+        }
         self.stats_history.push(stats.clone());
         Ok(stats)
     }
@@ -250,6 +279,25 @@ mod tests {
     use poise_wm::LayerEffects;
 
     use super::*;
+
+    #[test]
+    fn bounded_recording_backend_keeps_only_recent_frames() {
+        let output = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let scene = SceneGraph::new();
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+
+        let mut none = RecordingBackend::with_history_limit(0);
+        let mut two = RecordingBackend::with_history_limit(2);
+        for _ in 0..10 {
+            none.execute(&graph).unwrap();
+            two.execute(&graph).unwrap();
+        }
+        assert!(none.history.is_empty());
+        assert_eq!(none.stats_history.len(), 1);
+        assert!(none.last_stats().is_some());
+        assert_eq!(two.history.len(), 2);
+        assert_eq!(two.stats_history.len(), 2);
+    }
 
     #[test]
     fn direct_scanout_promotes_fullscreen_opaque_and_demotes_when_obstructed() {
