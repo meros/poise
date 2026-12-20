@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use poise_math::{Point, Rect};
+use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_wm::WindowId;
 use smithay::reexports::wayland_server::Resource;
@@ -84,17 +84,13 @@ fn window_geometry_offset(surface: &WlSurface) -> Point {
 }
 
 impl PoiseState {
-    /// Top-left corner, in global logical coordinates, of the buffer of a popup's parent
-    /// (a managed toplevel window or another popup). `None` when the parent is unknown.
-    fn popup_parent_origin(&self, parent: &WlSurface) -> Option<(Point, bool)> {
-        self.popup_parent_origin_scaled(parent, 1.0)
-    }
-
-    pub(crate) fn popup_parent_origin_scaled(
+    /// Unscaled surface-local origin, visibility, accumulated `Mat4` world transform, accumulated
+    /// opacity, and `only_output` constraint of a popup's parent (a managed toplevel window, layer
+    /// surface, or another popup). `None` when the parent is unknown.
+    pub(crate) fn popup_parent_transform_info(
         &self,
         parent: &WlSurface,
-        scale: f32,
-    ) -> Option<(Point, bool)> {
+    ) -> Option<(Point, bool, Mat4, f32, Option<Rect>)> {
         let key = parent.id();
         let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
             self.reconciler.node_for_window(win)?
@@ -113,11 +109,22 @@ impl PoiseState {
                 .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset),
             _ => Point::ZERO,
         };
-        let origin = Point::new(
-            node.local_rect.x - offset.x * scale,
-            node.local_rect.y - offset.y * scale,
-        );
-        Some((origin, node.visible))
+        let origin = Point::new(node.local_rect.x - offset.x, node.local_rect.y - offset.y);
+        let visible = self.scene.is_effectively_visible(node_id);
+        let world_transform = self
+            .scene
+            .world_transform(node_id)
+            .unwrap_or(Mat4::IDENTITY);
+        let world_opacity = self.scene.world_opacity(node_id).unwrap_or(1.0);
+        let only_output = self.scene.effective_only_output(node_id);
+        Some((origin, visible, world_transform, world_opacity, only_output))
+    }
+
+    /// Top-left corner, in unscaled layout coordinates, of the buffer of a popup's parent
+    /// (a managed toplevel window or another popup). `None` when the parent is unknown.
+    fn popup_parent_origin(&self, parent: &WlSurface) -> Option<(Point, bool)> {
+        let (origin, visible, ..) = self.popup_parent_transform_info(parent)?;
+        Some((origin, visible))
     }
 
     /// Unconstrain a popup against the output under its parent and store the result as the
@@ -288,24 +295,22 @@ impl PoiseState {
             let wl = p.surface.wl_surface().clone();
             let scene_node = p.scene_node;
             let sid = p.surface_id;
-            let tx = p
-                .window
-                .and_then(|win| self.reconciler.active_window_transform(&self.wm, win));
-            let scale = tx.map_or(1.0, |t| t.scale);
-            let alpha = tx.map_or(1.0, |t| t.alpha);
-            let only_output = tx.map(|t| t.output_rect);
             let geometry = p.surface.with_pending_state(|s| s.geometry);
             let placed = p.surface.get_parent_surface().and_then(|parent| {
-                let (origin, visible) = self.popup_parent_origin_scaled(&parent, scale)?;
+                let (origin, visible, world_transform, world_opacity, only_output) =
+                    self.popup_parent_transform_info(&parent)?;
                 let parent_geo = window_geometry_offset(&parent);
                 let own_geo = window_geometry_offset(&wl);
                 let g = to_rect(geometry);
                 Some((
                     Point::new(
-                        origin.x + (parent_geo.x + g.x - own_geo.x) * scale,
-                        origin.y + (parent_geo.y + g.y - own_geo.y) * scale,
+                        origin.x + parent_geo.x + g.x - own_geo.x,
+                        origin.y + parent_geo.y + g.y - own_geo.y,
                     ),
                     visible,
+                    world_transform,
+                    world_opacity,
+                    only_output,
                 ))
             });
             let size = self.scene.surfaces.get(sid).and_then(|s| {
@@ -316,16 +321,42 @@ impl PoiseState {
                     })
                 })
             });
-            if let Some(node) = self.scene.get_mut(scene_node) {
-                match (placed, size) {
-                    (Some((pos, parent_visible)), Some((w, h))) if w > 0.0 && h > 0.0 => {
-                        node.local_rect = Rect::new(pos.x, pos.y, w * scale, h * scale);
-                        node.visible = parent_visible && alpha > 0.001;
-                        node.opacity = alpha;
-                        node.surface_scale = scale;
-                        node.only_output = only_output;
+            let next_state = match (placed, size) {
+                (Some((pos, parent_visible, transform, opacity, only_output)), Some((w, h)))
+                    if w > 0.0 && h > 0.0 =>
+                {
+                    Some((
+                        Rect::new(pos.x, pos.y, w, h),
+                        parent_visible && opacity > 0.001,
+                        transform,
+                        opacity,
+                        only_output,
+                    ))
+                }
+                _ => None,
+            };
+            let unchanged = self
+                .scene
+                .get(scene_node)
+                .is_some_and(|node| match next_state {
+                    Some((rect, visible, transform, opacity, only_output)) => {
+                        node.local_rect.approx_eq(rect, 1e-4)
+                            && node.visible == visible
+                            && node.transform.approx_eq(transform, 1e-5)
+                            && (node.opacity - opacity).abs() <= 1e-5
+                            && node.only_output == only_output
                     }
-                    _ => node.visible = false,
+                    None => !node.visible,
+                });
+            if !unchanged && let Some(node) = self.scene.get_mut(scene_node) {
+                if let Some((rect, visible, transform, opacity, only_output)) = next_state {
+                    node.local_rect = rect;
+                    node.visible = visible;
+                    node.transform = transform;
+                    node.opacity = opacity;
+                    node.only_output = only_output;
+                } else {
+                    node.visible = false;
                 }
             }
         }

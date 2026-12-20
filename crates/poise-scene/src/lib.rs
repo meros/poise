@@ -8,9 +8,9 @@ pub mod overlay;
 pub mod reconciler;
 pub mod surface;
 
-pub use damage::DamageTracker;
+pub use damage::{DamageTracker, NodeDamageState};
 pub use graph::{
-    CrossfadeParams, ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId,
+    CrossfadeParams, ResolvedClip, ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId,
     SceneNodeKind, SceneOverride,
 };
 pub use overlay::{

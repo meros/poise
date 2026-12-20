@@ -1,5 +1,5 @@
 use poise_math::Point;
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_wm::{NodeId, WindowId};
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
@@ -33,11 +33,25 @@ pub enum SceneHit {
     Tab(TabHit),
 }
 
+/// Verify that `world_point` lies inside every ancestor `WindowGroup` squircle clip mask.
+fn ancestor_clips_contain(clips: &[ResolvedClip], world_point: Point) -> bool {
+    for ac in clips {
+        let Some(local) = ac.world_transform.unproject_to_z0(world_point) else {
+            return false;
+        };
+        if !ac.local_rect.contains(local) || !ac.clip.contains(local, ac.local_rect) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Single source of truth for pointer/touch hit-testing across surfaces AND compositor tab chrome.
 ///
-/// Walks `scene` in reverse paint order (topmost visible node first) and transforms
-/// `world_point` through each node's inverse `world_transform` (`Mat4`), so floating windows,
-/// popups, layer-shell overlays, and scaled clones accurately occlude tab bars underneath them.
+/// Walks the generation-cached paint list in reverse order (topmost visible node first), honors
+/// ancestor `WindowGroup` transforms & $C^2$ squircle clips, and unprojects `world_point` onto
+/// each node's $z = 0$ local plane via `Mat4::unproject_to_z0`, so scaled, rotated, perspective-
+/// transformed, and cloned surfaces receive exact surface-local coordinates.
 #[must_use]
 pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit> {
     let paint_list = scene.collect_paint_order();
@@ -52,14 +66,16 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
                 focused,
                 ..
             } => {
-                let Some(local) = node.world_transform.inverse_transform_point_2d(world_point)
-                else {
+                if !ancestor_clips_contain(&node.ancestor_clips, world_point) {
+                    continue;
+                }
+                let Some(local) = node.world_transform.unproject_to_z0(world_point) else {
                     continue;
                 };
                 if !node.local_rect.contains(local) {
                     continue;
                 }
-                if let Some(clip) = node.clip
+                if let Some(clip) = node.local_clip
                     && !clip.contains(local, node.local_rect)
                 {
                     continue;
@@ -115,25 +131,40 @@ fn test_surface_node(
     is_clone: bool,
     is_layer: bool,
 ) -> Option<HitResult> {
-    let local = node
-        .world_transform
-        .inverse_transform_point_2d(world_point)?;
+    if !ancestor_clips_contain(&node.ancestor_clips, world_point) {
+        return None;
+    }
+    let local = node.world_transform.unproject_to_z0(world_point)?;
     if !node.local_rect.contains(local) {
         return None;
     }
-    if let Some(clip) = node.clip
+    if let Some(clip) = node.local_clip
         && !clip.contains(local, node.local_rect)
     {
         return None;
     }
-    let offset = scene
-        .surfaces
-        .get(surface_id)
-        .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset);
-    let surface_local = Point::new(
-        local.x - node.local_rect.x + offset.x,
-        local.y - node.local_rect.y + offset.y,
-    );
+
+    let src = scene.surfaces.get(surface_id);
+    let offset = src.map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset);
+    let surface_local = if is_clone
+        && let Some(s) = src
+        && let Some(buf) = node.buffer
+        && node.local_rect.w > 0.0
+        && node.local_rect.h > 0.0
+    {
+        // Clones scale the entire source surface into `local_rect`: map normalized UVs back
+        // into the source surface's logical content space.
+        let content = s.content_bounds(buf);
+        let u = (local.x - node.local_rect.x) / node.local_rect.w;
+        let v = (local.y - node.local_rect.y) / node.local_rect.h;
+        Point::new(u * content.w + offset.x, v * content.h + offset.y)
+    } else {
+        Point::new(
+            local.x - node.local_rect.x + offset.x,
+            local.y - node.local_rect.y + offset.y,
+        )
+    };
+
     if !node.input_region.contains(surface_local) {
         return None;
     }
@@ -159,10 +190,10 @@ pub fn hit_test(scene: &SceneGraph, world_point: Point) -> Option<HitResult> {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_6};
 
     use poise_math::{Mat4, Rect, Squircle};
-    use poise_scene::SceneNodeKind;
+    use poise_scene::{BufferHandle, SceneNodeKind};
 
     use super::*;
 
@@ -192,6 +223,90 @@ mod tests {
         assert!((hit.local_pos.y - 50.0).abs() < 1e-2);
 
         assert!(hit_test(&scene, Point::new(10.0, 10.0)).is_none());
+    }
+
+    #[test]
+    fn hit_test_unprojects_3d_perspective_surface_and_honors_window_group_clip() {
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        let rect = Rect::new(100.0, 100.0, 400.0, 300.0);
+        let group = scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            rect,
+        );
+        let pivot = rect.center();
+        let persp = Mat4::translation(pivot.x, pivot.y, 0.0)
+            * Mat4::perspective_z(1200.0)
+            * Mat4::rotation_y(FRAC_PI_6)
+            * Mat4::scale(0.75, 0.75, 1.0)
+            * Mat4::translation(-pivot.x, -pivot.y, 0.0);
+        {
+            let g = scene.get_mut(group).unwrap();
+            g.transform = persp;
+            g.clip = Some(Squircle::smooth(32.0));
+        }
+        let child = scene.add_node(
+            group,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(7)),
+                use_frozen_snapshot: false,
+            },
+            rect,
+        );
+
+        // Interior point (local offset 120, 90 -> local (220, 190)) projects and unprojects cleanly.
+        let world_inside = persp.transform_point_2d(Point::new(220.0, 190.0));
+        let hit = hit_test(&scene, world_inside).expect("interior point must hit");
+        assert_eq!(hit.node_id, child);
+        assert!((hit.local_pos.x - 120.0).abs() < 0.05);
+        assert!((hit.local_pos.y - 90.0).abs() < 0.05);
+
+        // Corner point clipped out by ancestor WindowGroup's Squircle(32.0) must miss even though
+        // the child itself has `clip = None`.
+        let world_corner = persp.transform_point_2d(Point::new(101.0, 101.0));
+        assert!(
+            hit_test(&scene, world_corner).is_none(),
+            "ancestor WindowGroup squircle clip must reject corner hits"
+        );
+
+        // Repeated hit tests must reuse the generation-cached paint list (zero extra rebuilds).
+        let rebuilds_before = scene.paint_order_cache_rebuilds();
+        let _ = hit_test(&scene, world_inside);
+        let _ = hit_test(&scene, world_corner);
+        assert_eq!(scene.paint_order_cache_rebuilds(), rebuilds_before);
+    }
+
+    #[test]
+    fn hit_test_clone_with_buffer_maps_into_source_surface_coordinates() {
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 5,
+                width: 800,
+                height: 600,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        // Thumbnail card at (700, 50, 320, 240) displaying an 800x600 surface.
+        scene.add_clone(
+            scene.root,
+            surf,
+            Some(WindowId(3)),
+            Rect::new(700.0, 50.0, 320.0, 240.0),
+            true,
+        );
+        let hit = hit_test(&scene, Point::new(860.0, 170.0)).expect("center of thumbnail");
+        assert!(hit.is_clone);
+        assert!((hit.local_pos.x - 400.0).abs() < 0.1);
+        assert!((hit.local_pos.y - 300.0).abs() < 0.1);
     }
 
     #[test]

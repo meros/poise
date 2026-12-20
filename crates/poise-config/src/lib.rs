@@ -414,7 +414,7 @@ impl Default for AppearanceConfig {
 impl AppearanceConfig {
     #[must_use]
     pub fn spring_config(&self) -> SpringConfig {
-        SpringConfig::critically_damped(self.spring_stiffness)
+        SpringConfig::critically_damped(f64::from(self.spring_stiffness))
     }
 }
 

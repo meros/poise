@@ -308,8 +308,9 @@ impl PoiseState {
         pointer.frame(self);
     }
 
-    /// The pointer-focused surface, its visible global rectangle, and the global position of its
-    /// surface-local (0,0) (from the scene hit-test).
+    /// The pointer-focused surface, its visible world-space bounding rectangle, and its virtual
+    /// focus origin (`pointer_pos - hit.local_pos`) so Smithay computes exact surface-local
+    /// coordinates even under scaling, rotation, perspective, `workspace_transform`, and clones.
     fn pointer_focus_geometry(&self) -> Option<(WlSurface, Rect, Point)> {
         let focus = self.seat.get_pointer()?.current_focus()?;
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos)?;
@@ -317,8 +318,15 @@ impl PoiseState {
         if *hit_surface != focus {
             return None;
         }
-        let rect = self.scene.get(hit.node_id)?.local_rect;
-        Some((focus, rect, self.scene.surface_origin(hit.node_id)?))
+        let rect = self
+            .scene
+            .world_bounds(hit.node_id)
+            .or_else(|| self.scene.get(hit.node_id).map(|n| n.local_rect))?;
+        let virtual_origin = Point::new(
+            self.pointer_pos.x - hit.local_pos.x,
+            self.pointer_pos.y - hit.local_pos.y,
+        );
+        Some((focus, rect, virtual_origin))
     }
 
     /// The constraint currently locking/confining the pointer, if any.
@@ -925,24 +933,17 @@ impl PoiseState {
             let popup = tracked.surface.clone();
 
             let parent_info = popup.get_parent().map(|parent| {
-                let parent_key = parent.surface.id();
-                let parent_win = self
-                    .surface_to_window
-                    .get(&parent_key)
-                    .copied()
-                    .or_else(|| self.popups.window_for(&parent_key));
-                let tx = parent_win
-                    .and_then(|win| self.reconciler.active_window_transform(&self.wm, win));
-                let scale = tx.map_or(1.0, |t| t.scale);
-                let alpha = tx.map_or(1.0, |t| t.alpha);
-                let only_output = tx.map(|t| t.output_rect);
-                let (origin, visible) = self
-                    .popup_parent_origin_scaled(&parent.surface, scale)
+                self.popup_parent_transform_info(&parent.surface)
                     .unwrap_or_else(|| {
                         let loc = parent.location;
-                        (Point::new(loc.loc.x as f32, loc.loc.y as f32), true)
-                    });
-                (origin, visible, scale, alpha, only_output)
+                        (
+                            Point::new(loc.loc.x as f32, loc.loc.y as f32),
+                            true,
+                            poise_math::Mat4::IDENTITY,
+                            1.0,
+                            None,
+                        )
+                    })
             });
 
             let size = self.scene.surfaces.get(sid).and_then(|s| {
@@ -956,15 +957,15 @@ impl PoiseState {
 
             let placement = match (parent_info, size) {
                 (
-                    Some((parent_origin, parent_visible, scale, alpha, only_output)),
+                    Some((parent_origin, parent_visible, transform, alpha, only_output)),
                     Some((w, h)),
                 ) if w > 0.0 && h > 0.0 => {
                     let cr = popup.text_input_rectangle();
                     let cursor = Rect::new(
-                        parent_origin.x + (cr.loc.x as f32) * scale,
-                        parent_origin.y + (cr.loc.y as f32) * scale,
-                        (cr.size.w.max(0) as f32) * scale,
-                        (cr.size.h.max(0) as f32) * scale,
+                        parent_origin.x + cr.loc.x as f32,
+                        parent_origin.y + cr.loc.y as f32,
+                        cr.size.w.max(0) as f32,
+                        cr.size.h.max(0) as f32,
                     );
                     let output = self
                         .wm
@@ -972,57 +973,48 @@ impl PoiseState {
                         .or_else(|| self.wm.output_at(parent_origin))
                         .and_then(|id| self.output_rect_for(id))
                         .unwrap_or_else(|| self.output_rect());
-                    let placed = place_ime_popup(cursor, (w * scale, h * scale), output);
+                    let placed = place_ime_popup(cursor, (w, h), output);
                     popup.set_location(
                         (
-                            ((placed.x - parent_origin.x) / scale.max(0.01)).round() as i32,
-                            ((placed.y - parent_origin.y) / scale.max(0.01)).round() as i32,
+                            (placed.x - parent_origin.x).round() as i32,
+                            (placed.y - parent_origin.y).round() as i32,
                         )
                             .into(),
                     );
                     Some((
                         placed,
                         parent_visible && alpha > 0.001,
+                        transform,
                         alpha,
-                        scale,
                         only_output,
                     ))
                 }
                 _ => None,
             };
 
-            let mut dirty_before: Option<Rect> = None;
-            let mut dirty_after: Option<Rect> = None;
-
-            if let Some(node) = self.scene.get_mut(scene_node) {
-                let prev_rect = node.local_rect;
-                let prev_visible = node.visible;
-                if let Some((placed, visible, alpha, scale, only_output)) = placement {
+            let unchanged = self
+                .scene
+                .get(scene_node)
+                .is_some_and(|node| match placement {
+                    Some((placed, visible, transform, alpha, only_output)) => {
+                        node.local_rect.approx_eq(placed, 1e-4)
+                            && node.visible == visible
+                            && node.transform.approx_eq(transform, 1e-5)
+                            && (node.opacity - alpha).abs() <= 1e-5
+                            && node.only_output == only_output
+                    }
+                    None => !node.visible,
+                });
+            if !unchanged && let Some(node) = self.scene.get_mut(scene_node) {
+                if let Some((placed, visible, transform, alpha, only_output)) = placement {
                     node.local_rect = placed;
                     node.visible = visible;
+                    node.transform = transform;
                     node.opacity = alpha;
-                    node.surface_scale = scale;
                     node.only_output = only_output;
                 } else {
                     node.visible = false;
                 }
-                if prev_visible != node.visible
-                    || (node.visible && !prev_rect.approx_eq(node.local_rect, 0.5))
-                {
-                    if prev_visible {
-                        dirty_before = Some(prev_rect);
-                    }
-                    if node.visible {
-                        dirty_after = Some(node.local_rect);
-                    }
-                }
-            }
-
-            if let Some(r) = dirty_before {
-                self.scene.damage.add_rect(r);
-            }
-            if let Some(r) = dirty_after {
-                self.scene.damage.add_rect(r);
             }
         }
 
@@ -1116,7 +1108,7 @@ impl InputMethodHandler for PoiseState {
     }
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        let rect = if let Some((origin, _)) = self.popup_parent_origin_scaled(parent, 1.0) {
+        let rect = if let Some((origin, ..)) = self.popup_parent_transform_info(parent) {
             let size = self
                 .surface_to_window
                 .get(&parent.id())

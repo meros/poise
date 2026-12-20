@@ -444,12 +444,13 @@ fn compile_capture(
         None
     };
 
-    // Swap overrides directly (not `set_overrides`) so captures never add scene damage.
-    let saved = replacement.map(|r| std::mem::replace(&mut state.scene.overrides, r));
+    // Swap overrides via `replace_overrides` (not `set_overrides`) so captures update the paint
+    // cache cleanly without adding scene damage.
+    let saved = replacement.map(|r| state.scene.replace_overrides(r));
     let graph =
         RenderGraph::compile_for_output(&state.scene, geo.logical, vec![geo.logical], caps, cursor);
     if let Some(saved) = saved {
-        state.scene.overrides = saved;
+        let _ = state.scene.replace_overrides(saved);
     }
 
     let clear = if locked {

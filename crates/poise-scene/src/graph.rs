@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Spring, SpringConfig,
@@ -7,7 +10,7 @@ use poise_math::{
 use poise_wm::{FillKey, LayerEffects, NodeId, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
-use crate::damage::DamageTracker;
+use crate::damage::{DamageTracker, NodeDamageState};
 use crate::surface::{
     BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceStore,
 };
@@ -131,15 +134,13 @@ pub struct SceneNode {
     /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
     /// `workspace_transform` pushed past its output's edge does not bleed onto a neighbour).
     pub only_output: Option<Rect>,
-    /// Presentation scale baked into `local_rect` (e.g. from `workspace_transform`), default `1.0`.
-    pub surface_scale: f32,
     pub anim_rect: Option<SpringRect>,
     pub anim_opacity: Option<Spring>,
 }
 
 /// Non-destructive presentation override produced by the Composition Mode Stack
 /// (e.g. `OverviewMode` / `ExposeMode`) without mutating `poise-wm` or base scene nodes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SceneOverride {
     /// Dim or hide base layer nodes while an overlay composition mode is active.
     HideBaseLayer { backdrop_color: LinearRgba },
@@ -166,6 +167,14 @@ pub struct ResolvedGlass {
     pub effective_alpha: f32,
 }
 
+/// Resolved ancestor `WindowGroup` clip mask carried down to descendants for exact hit-testing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedClip {
+    pub world_transform: Mat4,
+    pub local_rect: Rect,
+    pub clip: Squircle,
+}
+
 /// Flattened, transform-resolved draw/hit-test item in back-to-front paint order.
 #[derive(Debug, Clone)]
 pub struct ResolvedNode {
@@ -179,7 +188,12 @@ pub struct ResolvedNode {
     pub surface_bounds: Rect,
     pub opacity: f32,
     pub desaturation: f32,
+    /// Effective world-scaled $C^2$ squircle clip (for renderers drawing `world_bounds`).
     pub clip: Option<Squircle>,
+    /// Unscaled local-space $C^2$ squircle clip matching `local_rect` (for exact hit-testing).
+    pub local_clip: Option<Squircle>,
+    /// Ancestor `Group` squircle clips that also bound hit-testing on this node.
+    pub ancestor_clips: Vec<ResolvedClip>,
     pub buffer: Option<BufferHandle>,
     /// Optional `wp_viewporter` source crop rectangle in buffer pixels.
     pub src_rect: Option<Rect>,
@@ -228,10 +242,36 @@ impl ResolvedNode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PaintCacheKey {
+    graph_gen: u64,
+    surface_gen: u64,
+    layer_effects_hash: u64,
+    overrides_hash: u64,
+}
+
+#[derive(Debug)]
+struct PaintOrderCache {
+    key: Option<PaintCacheKey>,
+    nodes: Arc<[ResolvedNode]>,
+    rebuilds: u64,
+}
+
+impl Default for PaintOrderCache {
+    fn default() -> Self {
+        Self {
+            key: None,
+            nodes: Arc::from([]),
+            rebuilds: 0,
+        }
+    }
+}
+
 /// Retained, transformable, multi-instanced scene graph (Plane 2).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SceneGraph {
     next_id: u64,
+    generation: u64,
     pub root: SceneNodeId,
     pub nodes: BTreeMap<SceneNodeId, SceneNode>,
     pub surfaces: SurfaceStore,
@@ -239,6 +279,40 @@ pub struct SceneGraph {
     pub overrides: Vec<SceneOverride>,
     /// Per-layer-shell-namespace glass/blur effects synced from `poise-wm`.
     pub layer_effects: BTreeMap<String, LayerEffects>,
+    paint_cache: Mutex<PaintOrderCache>,
+    last_damage_snapshot: Option<BTreeMap<SceneNodeId, NodeDamageState>>,
+    last_damage_key: Option<PaintCacheKey>,
+}
+
+impl Clone for SceneGraph {
+    fn clone(&self) -> Self {
+        let cached = self
+            .paint_cache
+            .lock()
+            .ok()
+            .map(|c| (c.key, Arc::clone(&c.nodes), c.rebuilds));
+        let paint_cache = match cached {
+            Some((key, nodes, rebuilds)) => Mutex::new(PaintOrderCache {
+                key,
+                nodes,
+                rebuilds,
+            }),
+            None => Mutex::new(PaintOrderCache::default()),
+        };
+        Self {
+            next_id: self.next_id,
+            generation: self.generation,
+            root: self.root,
+            nodes: self.nodes.clone(),
+            surfaces: self.surfaces.clone(),
+            damage: self.damage.clone(),
+            overrides: self.overrides.clone(),
+            layer_effects: self.layer_effects.clone(),
+            paint_cache,
+            last_damage_snapshot: self.last_damage_snapshot.clone(),
+            last_damage_key: self.last_damage_key,
+        }
+    }
 }
 
 impl Default for SceneGraph {
@@ -248,8 +322,113 @@ impl Default for SceneGraph {
 }
 
 impl SceneGraph {
-    /// Where a node's surface-local (0,0) lies in the node's coordinates. It is the node's corner,
-    /// except for a window that draws shadow margins: those hang outside the node.
+    /// Monotonic generation counter bumped on every structural, transform, clip, opacity,
+    /// surface, or override mutation.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[inline]
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Number of times the flattened paint-order cache has been rebuilt (for telemetry and tests).
+    #[must_use]
+    pub fn paint_order_cache_rebuilds(&self) -> u64 {
+        self.paint_cache.lock().map_or(0, |c| c.rebuilds)
+    }
+
+    /// Walk up the ancestor chain of `id` to compute its accumulated world transform `Mat4`.
+    #[must_use]
+    pub fn world_transform(&self, id: SceneNodeId) -> Option<Mat4> {
+        let mut chain = Vec::with_capacity(8);
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            let node = self.nodes.get(&nid)?;
+            chain.push(node.transform);
+            cur = node.parent;
+            if chain.len() > 64 {
+                break;
+            }
+        }
+        let mut acc = Mat4::IDENTITY;
+        for m in chain.into_iter().rev() {
+            acc = acc * m;
+        }
+        Some(acc)
+    }
+
+    /// Compute the world-space axis-aligned bounding box of `id` through its ancestor transforms.
+    #[must_use]
+    pub fn world_bounds(&self, id: SceneNodeId) -> Option<Rect> {
+        let node = self.nodes.get(&id)?;
+        let wt = self.world_transform(id)?;
+        Some(wt.transform_rect_aabb(node.local_rect))
+    }
+
+    /// Compute the effective accumulated opacity of `id` through its ancestor chain.
+    #[must_use]
+    pub fn world_opacity(&self, id: SceneNodeId) -> Option<f32> {
+        let mut opacity = 1.0_f32;
+        let mut cur = Some(id);
+        let mut depth = 0;
+        while let Some(nid) = cur {
+            let node = self.nodes.get(&nid)?;
+            opacity = (opacity * node.opacity).clamp(0.0, 1.0);
+            cur = node.parent;
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+        }
+        Some(opacity)
+    }
+
+    /// Compute the effective `only_output` constraint of `id` (nearest ancestor or self).
+    #[must_use]
+    pub fn effective_only_output(&self, id: SceneNodeId) -> Option<Rect> {
+        let mut cur = Some(id);
+        let mut depth = 0;
+        while let Some(nid) = cur {
+            let node = self.nodes.get(&nid)?;
+            if node.only_output.is_some() {
+                return node.only_output;
+            }
+            cur = node.parent;
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+        }
+        None
+    }
+
+    /// True if `id` and all of its ancestors are visible.
+    #[must_use]
+    pub fn is_effectively_visible(&self, id: SceneNodeId) -> bool {
+        let mut cur = Some(id);
+        let mut depth = 0;
+        while let Some(nid) = cur {
+            let Some(node) = self.nodes.get(&nid) else {
+                return false;
+            };
+            if !node.visible || node.opacity <= 0.001 {
+                return false;
+            }
+            cur = node.parent;
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Where a node's surface-local `(0, 0)` lies in world space. For untransformed nodes this is
+    /// `local_rect.origin() - content_offset`; for transformed nodes it transforms that corner
+    /// through the node's accumulated `world_transform`.
     #[must_use]
     pub fn surface_origin(&self, id: SceneNodeId) -> Option<Point> {
         let node = self.nodes.get(&id)?;
@@ -261,10 +440,9 @@ impl SceneGraph {
                 .map_or(Point::ZERO, crate::surface::SurfaceSource::content_offset),
             _ => Point::ZERO,
         };
-        Some(Point::new(
-            node.local_rect.x - offset.x,
-            node.local_rect.y - offset.y,
-        ))
+        let local_origin = Point::new(node.local_rect.x - offset.x, node.local_rect.y - offset.y);
+        let wt = self.world_transform(id)?;
+        Some(wt.transform_point_2d(local_origin))
     }
 
     #[must_use]
@@ -286,19 +464,22 @@ impl SceneGraph {
                 z_index: 0,
                 visible: true,
                 only_output: None,
-                surface_scale: 1.0,
                 anim_rect: None,
                 anim_opacity: None,
             },
         );
         Self {
             next_id: 2,
+            generation: 1,
             root,
             nodes,
             surfaces: SurfaceStore::new(),
             damage: DamageTracker::new(),
             overrides: Vec::new(),
             layer_effects: BTreeMap::new(),
+            paint_cache: Mutex::new(PaintOrderCache::default()),
+            last_damage_snapshot: None,
+            last_damage_key: None,
         }
     }
 
@@ -310,6 +491,7 @@ impl SceneGraph {
     ) -> SceneNodeId {
         let id = SceneNodeId(self.next_id);
         self.next_id += 1;
+        let parent_wt = self.world_transform(parent).unwrap_or(Mat4::IDENTITY);
         let node = SceneNode {
             id,
             parent: Some(parent),
@@ -323,7 +505,6 @@ impl SceneGraph {
             z_index: 0,
             visible: true,
             only_output: None,
-            surface_scale: 1.0,
             anim_rect: None,
             anim_opacity: None,
         };
@@ -331,7 +512,9 @@ impl SceneGraph {
         if let Some(p) = self.nodes.get_mut(&parent) {
             p.children.push(id);
         }
-        self.damage.add_rect(local_rect);
+        self.bump_generation();
+        self.damage
+            .add_rect(parent_wt.transform_rect_aabb(local_rect));
         id
     }
 
@@ -359,8 +542,12 @@ impl SceneGraph {
         if id == self.root {
             return;
         }
+        let removed_world_aabb = self.world_bounds(id);
         if let Some(node) = self.nodes.remove(&id) {
-            self.damage.add_rect(node.local_rect);
+            self.bump_generation();
+            if let Some(aabb) = removed_world_aabb {
+                self.damage.add_rect(aabb);
+            }
             if let Some(parent_id) = node.parent
                 && let Some(parent) = self.nodes.get_mut(&parent_id)
             {
@@ -378,7 +565,24 @@ impl SceneGraph {
     }
 
     pub fn get_mut(&mut self, id: SceneNodeId) -> Option<&mut SceneNode> {
-        self.nodes.get_mut(&id)
+        if self.nodes.contains_key(&id) {
+            self.bump_generation();
+            self.nodes.get_mut(&id)
+        } else {
+            None
+        }
+    }
+
+    /// Replace `layer_effects` if changed, bumping the graph generation without forcing a coarse
+    /// full-screen damage mark (world-space diffing damages only affected glass nodes).
+    pub fn set_layer_effects(&mut self, effects: BTreeMap<String, LayerEffects>) -> bool {
+        if self.layer_effects != effects {
+            self.layer_effects = effects;
+            self.bump_generation();
+            true
+        } else {
+            false
+        }
     }
 
     /// Set a spring-animated target rect for `id`, preserving any in-flight velocity.
@@ -386,10 +590,7 @@ impl SceneGraph {
         if let Some(node) = self.nodes.get_mut(&id) {
             match &mut node.anim_rect {
                 Some(spring) => {
-                    spring.x.config = config;
-                    spring.y.config = config;
-                    spring.w.config = config;
-                    spring.h.config = config;
+                    spring.set_config(config);
                     spring.set_target(target);
                 }
                 None => {
@@ -398,15 +599,26 @@ impl SceneGraph {
                     node.anim_rect = Some(spring);
                 }
             }
+            self.bump_generation();
         }
     }
 
-    /// Set non-destructive composition overrides (e.g. active OverviewMode).
+    /// Set non-destructive composition overrides (e.g. active OverviewMode) without coarse
+    /// full-screen invalidation: `commit_damage_diff` diffs exact world-space AABBs.
     pub fn set_overrides(&mut self, overrides: Vec<SceneOverride>) {
-        if !self.overrides.is_empty() || !overrides.is_empty() {
-            self.damage.mark_full();
+        if self.overrides != overrides {
+            self.overrides = overrides;
+            self.bump_generation();
         }
-        self.overrides = overrides;
+    }
+
+    /// Temporarily swap composition overrides (e.g. for screencopy capture), bumping generation.
+    pub fn replace_overrides(&mut self, overrides: Vec<SceneOverride>) -> Vec<SceneOverride> {
+        let prev = std::mem::replace(&mut self.overrides, overrides);
+        if prev != self.overrides {
+            self.bump_generation();
+        }
+        prev
     }
 
     /// Returns `true` if any node in the graph currently has an unsettled spring animation.
@@ -418,18 +630,24 @@ impl SceneGraph {
         })
     }
 
-    /// Advance all spring animations by `dt_secs`. Returns `true` if any animation is still running.
+    /// Advance all analytical `f64` spring animations by `dt_secs`.
+    /// Returns `true` if any animation is still running.
     pub fn tick(&mut self, dt_secs: f32) -> bool {
+        self.tick_f64(f64::from(dt_secs))
+    }
+
+    /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
+    /// Returns `true` if any animation is still running.
+    pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
         let mut animating = false;
-        let mut dirty_rects = Vec::new();
+        let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         for node in self.nodes.values_mut() {
             if let Some(spring) = &mut node.anim_rect {
                 let prev = node.local_rect;
                 let still = spring.step(dt_secs);
                 let next = spring.current();
                 if !prev.approx_eq(next, 0.01) {
-                    dirty_rects.push(prev);
-                    dirty_rects.push(next);
+                    changed_nodes.push((node.id, prev, next));
                     node.local_rect = next;
                 }
                 animating |= still;
@@ -437,22 +655,133 @@ impl SceneGraph {
             if let Some(op_spring) = &mut node.anim_opacity {
                 let prev = node.opacity;
                 let still = op_spring.step(dt_secs);
-                if (prev - op_spring.value).abs() > 1e-3 {
-                    dirty_rects.push(node.local_rect);
-                    node.opacity = op_spring.value.clamp(0.0, 1.0);
+                let next_op = op_spring.value_f32().clamp(0.0, 1.0);
+                if (prev - next_op).abs() > 1e-4 {
+                    changed_nodes.push((node.id, node.local_rect, node.local_rect));
+                    node.opacity = next_op;
                 }
                 animating |= still;
             }
         }
-        for r in dirty_rects {
-            self.damage.add_rect(r);
+        if !changed_nodes.is_empty() {
+            self.bump_generation();
+            for (id, prev_local, next_local) in changed_nodes {
+                let wt = self.world_transform(id).unwrap_or(Mat4::IDENTITY);
+                let prev_world = wt.transform_rect_aabb(prev_local);
+                let next_world = wt.transform_rect_aabb(next_local);
+                self.damage.add_moved_rect(prev_world, next_world);
+            }
         }
         animating
     }
 
-    /// Compute the flattened back-to-front paint list (used by both `poise-render` and `poise-input`).
+    fn cache_key(&self) -> PaintCacheKey {
+        PaintCacheKey {
+            graph_gen: self.generation,
+            surface_gen: self.surfaces.generation(),
+            layer_effects_hash: hash_layer_effects(&self.layer_effects),
+            overrides_hash: hash_overrides(&self.overrides),
+        }
+    }
+
+    /// Diff the current resolved paint order against the previous committed frame snapshot in
+    /// world space, automatically emitting exact `old_world_aabb ∪ new_world_aabb` damage rects
+    /// for added, removed, moved/resized, animated, visually modified, or reordered nodes.
+    ///
+    /// Returns the world-space damage rects emitted by this diff (empty when unchanged).
+    pub fn commit_damage_diff(&mut self) -> Vec<Rect> {
+        let key = self.cache_key();
+        if self.last_damage_key == Some(key) && self.last_damage_snapshot.is_some() {
+            return Vec::new();
+        }
+
+        let paint_list = self.collect_paint_order();
+        let mut curr: BTreeMap<SceneNodeId, NodeDamageState> = BTreeMap::new();
+        let mut node_index: BTreeMap<SceneNodeId, usize> = BTreeMap::new();
+        for (idx, node) in paint_list.iter().enumerate() {
+            let state = build_node_damage_state(node, idx as u32);
+            curr.insert(node.id, state);
+            node_index.insert(node.id, idx);
+        }
+
+        let emitted = if let Some(prev) = &self.last_damage_snapshot {
+            let mut consumed_surfaces = Vec::new();
+            let rects = self.damage.diff_snapshots(prev, &curr, |id, _next| {
+                let idx = *node_index.get(&id)?;
+                let node = &paint_list[idx];
+                let sid = node.surface_id()?;
+                let src = self.surfaces.get(sid)?;
+                if src.pending_damage.is_empty() {
+                    return None;
+                }
+                let buf = node.buffer?;
+                if buf.width == 0 || buf.height == 0 {
+                    return None;
+                }
+                let sx = node.local_rect.w / (buf.width as f32);
+                let sy = node.local_rect.h / (buf.height as f32);
+                let mut world_rects = Vec::with_capacity(src.pending_damage.len());
+                for &d in &src.pending_damage {
+                    let local_sub = Rect::new(
+                        node.local_rect.x + d.x.max(0.0) * sx,
+                        node.local_rect.y + d.y.max(0.0) * sy,
+                        d.w.max(0.0) * sx,
+                        d.h.max(0.0) * sy,
+                    );
+                    let world_sub = node.world_transform.transform_rect_aabb(local_sub);
+                    if let Some(clipped) = world_sub.intersection(node.world_bounds) {
+                        world_rects.push(clipped);
+                    }
+                }
+                consumed_surfaces.push(sid);
+                if world_rects.is_empty() {
+                    None
+                } else {
+                    Some(world_rects)
+                }
+            });
+            for sid in consumed_surfaces {
+                let _ = self.surfaces.take_damage(sid);
+            }
+            rects
+        } else {
+            let mut initial = Vec::with_capacity(curr.len());
+            for state in curr.values() {
+                if !state.world_aabb.is_empty() {
+                    self.damage.add_rect(state.world_aabb);
+                    initial.push(state.world_aabb);
+                }
+            }
+            initial
+        };
+
+        self.last_damage_snapshot = Some(curr);
+        self.last_damage_key = Some(self.cache_key());
+        emitted
+    }
+
+    /// Compute or return the generation-cached flattened back-to-front paint list
+    /// (shared across `poise-render`, `poise-input`, and `poise-backend` with zero redundant
+    /// tree traversals or `Vec` allocations when the graph hasn't changed).
     #[must_use]
-    pub fn collect_paint_order(&self) -> Vec<ResolvedNode> {
+    pub fn collect_paint_order(&self) -> Arc<[ResolvedNode]> {
+        let key = self.cache_key();
+        if let Ok(cache) = self.paint_cache.lock()
+            && cache.key == Some(key)
+        {
+            return Arc::clone(&cache.nodes);
+        }
+
+        let built: Arc<[ResolvedNode]> = self.build_paint_order().into();
+        if let Ok(mut cache) = self.paint_cache.lock() {
+            cache.key = Some(key);
+            cache.nodes = Arc::clone(&built);
+            cache.rebuilds = cache.rebuilds.wrapping_add(1);
+        }
+        built
+    }
+
+    fn build_paint_order(&self) -> Vec<ResolvedNode> {
         let mut out = Vec::new();
         let hide_base = self.overrides.iter().find_map(|ov| match ov {
             SceneOverride::HideBaseLayer { backdrop_color } => Some(*backdrop_color),
@@ -476,6 +805,8 @@ impl SceneGraph {
                 opacity: 1.0,
                 desaturation: 0.0,
                 clip: None,
+                local_clip: None,
+                ancestor_clips: Vec::new(),
                 buffer: None,
                 src_rect: None,
                 input_region: InputRegion::Infinite,
@@ -487,7 +818,17 @@ impl SceneGraph {
                 rendering_intent: RenderingIntent::Perceptual,
             });
         } else {
-            self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, None, &mut out);
+            let mut ancestor_clips = Vec::new();
+            self.walk_node(
+                self.root,
+                Mat4::IDENTITY,
+                1.0,
+                0.0,
+                None,
+                false,
+                &mut ancestor_clips,
+                &mut out,
+            );
         }
 
         // Append non-destructive injected override nodes sorted by z_index.
@@ -512,19 +853,25 @@ impl SceneGraph {
                 ..
             } = ov
             {
-                let resolved = self.resolve_kind_media(kind, *clip, *local_rect, 1.0, *opacity);
-                let world_bounds = transform_rect_aabb(*transform, *local_rect);
-                let surface_bounds = transform_rect_aabb(*transform, resolved.draw_rect);
+                let resolved = self.resolve_kind_media(kind, *clip, *local_rect, *opacity);
+                let world_bounds = transform.transform_rect_aabb(*local_rect);
+                let surface_bounds = transform.transform_rect_aabb(resolved.draw_rect);
+                let (sx, sy) = transform.approx_2d_scale();
+                let world_scale = sx.min(sy).max(1e-4);
+                let world_clip = scale_squircle(*clip, world_scale);
+                let world_kind = scale_kind_geometry(kind, sx, sy);
                 out.push(ResolvedNode {
                     id: *id,
-                    kind: kind.clone(),
+                    kind: world_kind,
                     local_rect: *local_rect,
                     world_transform: *transform,
                     world_bounds,
                     surface_bounds,
                     opacity: (*opacity * resolved.surf_alpha).clamp(0.0, 1.0),
                     desaturation: 0.0,
-                    clip: *clip,
+                    clip: world_clip,
+                    local_clip: *clip,
+                    ancestor_clips: Vec::new(),
                     buffer: resolved.buffer,
                     src_rect: resolved.src_rect,
                     input_region: resolved.input_region,
@@ -541,6 +888,7 @@ impl SceneGraph {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_node(
         &self,
         id: SceneNodeId,
@@ -548,6 +896,8 @@ impl SceneGraph {
         parent_opacity: f32,
         parent_desat: f32,
         parent_only_output: Option<Rect>,
+        parent_offscreen_clip: bool,
+        ancestor_clips: &mut Vec<ResolvedClip>,
         out: &mut Vec<ResolvedNode>,
     ) {
         let Some(node) = self.nodes.get(&id) else {
@@ -569,32 +919,61 @@ impl SceneGraph {
         let desaturation = (parent_desat + node.desaturation).clamp(0.0, 1.0);
         let only_output = node.only_output.or(parent_only_output);
 
+        let pushed_group_clip = if let SceneNodeKind::Group { offscreen_required } = node.kind {
+            if let Some(clip) = node.clip {
+                ancestor_clips.push(ResolvedClip {
+                    world_transform,
+                    local_rect: node.local_rect,
+                    clip,
+                });
+                true
+            } else {
+                let _ = offscreen_required;
+                false
+            }
+        } else {
+            false
+        };
+
+        let child_offscreen_clip = match node.kind {
+            SceneNodeKind::Group { offscreen_required } => {
+                parent_offscreen_clip || offscreen_required
+            }
+            _ => parent_offscreen_clip,
+        };
+
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
-            let resolved = self.resolve_kind_media(
-                &node.kind,
-                node.clip,
-                node.local_rect,
-                node.surface_scale,
-                opacity,
-            );
+            let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
             let final_opacity = (opacity * resolved.surf_alpha).clamp(0.0, 1.0);
             if final_opacity > 0.001 {
-                let world_bounds = transform_rect_aabb(world_transform, node.local_rect);
-                let surface_bounds = transform_rect_aabb(world_transform, resolved.draw_rect);
+                let world_bounds = world_transform.transform_rect_aabb(node.local_rect);
+                let surface_bounds = world_transform.transform_rect_aabb(resolved.draw_rect);
+                let (sx, sy) = world_transform.approx_2d_scale();
+                let world_scale = sx.min(sy).max(1e-4);
+                let world_clip = scale_squircle(node.clip, world_scale);
+                let world_kind = scale_kind_geometry(&node.kind, sx, sy);
                 out.push(ResolvedNode {
                     id: node.id,
-                    kind: node.kind.clone(),
+                    kind: world_kind,
                     local_rect: node.local_rect,
                     world_transform,
                     world_bounds,
                     surface_bounds,
                     opacity: final_opacity,
                     desaturation,
-                    clip: node.clip,
+                    clip: world_clip,
+                    local_clip: node.clip,
+                    ancestor_clips: ancestor_clips.clone(),
                     buffer: resolved.buffer,
                     src_rect: resolved.src_rect,
                     input_region: resolved.input_region,
-                    needs_offscreen_clip: resolved.needs_offscreen,
+                    needs_offscreen_clip: resolved.needs_offscreen
+                        || (child_offscreen_clip
+                            && matches!(
+                                node.kind,
+                                SceneNodeKind::SurfaceInstance { .. }
+                                    | SceneNodeKind::CrossfadeSurface { .. }
+                            )),
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(&node.kind),
                     only_output,
@@ -613,8 +992,14 @@ impl SceneGraph {
                 opacity,
                 desaturation,
                 only_output,
+                child_offscreen_clip,
+                ancestor_clips,
                 out,
             );
+        }
+
+        if pushed_group_clip {
+            ancestor_clips.pop();
         }
     }
 
@@ -623,11 +1008,9 @@ impl SceneGraph {
         kind: &SceneNodeKind,
         clip: Option<Squircle>,
         local_rect: Rect,
-        surface_scale: f32,
         node_opacity: f32,
     ) -> ResolvedMedia {
         let rounded = clip.is_some_and(|c| !c.is_sharp());
-        let scale = surface_scale.max(1e-4);
         match kind {
             SceneNodeKind::SurfaceInstance {
                 surface,
@@ -640,12 +1023,8 @@ impl SceneGraph {
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
                 let (src_rect, draw_rect) = match (src, buffer) {
                     (Some(s), Some(b)) => {
-                        let (crop, (w, h)) =
-                            s.clipped_sample(b, (local_rect.w / scale, local_rect.h / scale));
-                        (
-                            crop,
-                            Rect::new(local_rect.x, local_rect.y, w * scale, h * scale),
-                        )
+                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                        (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
                 };
@@ -688,8 +1067,8 @@ impl SceneGraph {
                             Rect::new(
                                 local_rect.x,
                                 local_rect.y,
-                                content.w.max(1.0) * scale,
-                                content.h.max(1.0) * scale,
+                                content.w.max(1.0),
+                                content.h.max(1.0),
                             ),
                         )
                     }
@@ -724,12 +1103,8 @@ impl SceneGraph {
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
                 let (src_rect, draw_rect) = match (src, buffer) {
                     (Some(s), Some(b)) => {
-                        let (crop, (w, h)) =
-                            s.clipped_sample(b, (local_rect.w / scale, local_rect.h / scale));
-                        (
-                            crop,
-                            Rect::new(local_rect.x, local_rect.y, w * scale, h * scale),
-                        )
+                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                        (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
                 };
@@ -912,34 +1287,376 @@ struct ResolvedMedia {
     rendering_intent: RenderingIntent,
 }
 
+fn scale_squircle(clip: Option<Squircle>, scale: f32) -> Option<Squircle> {
+    if (scale - 1.0).abs() <= 1e-4 {
+        return clip;
+    }
+    clip.map(|c| Squircle::new(c.radius * scale, c.exponent))
+}
+
+fn scale_kind_geometry(kind: &SceneNodeKind, sx: f32, sy: f32) -> SceneNodeKind {
+    if (sx - 1.0).abs() <= 1e-4 && (sy - 1.0).abs() <= 1e-4 {
+        return kind.clone();
+    }
+    let s = sx.min(sy).max(1e-4);
+    match kind {
+        SceneNodeKind::HaloOutline {
+            color,
+            thickness,
+            rim_highlight,
+        } => SceneNodeKind::HaloOutline {
+            color: *color,
+            thickness: (*thickness) * s,
+            rim_highlight: *rim_highlight,
+        },
+        SceneNodeKind::WindowShadow {
+            color,
+            blur_radius,
+            offset,
+        } => SceneNodeKind::WindowShadow {
+            color: *color,
+            blur_radius: (*blur_radius) * s,
+            offset: [offset[0] * sx, offset[1] * sy],
+        },
+        SceneNodeKind::LiquidGlassRect {
+            material,
+            radii,
+            feather,
+        } => SceneNodeKind::LiquidGlassRect {
+            material: material.clone(),
+            radii: radii.map(|r| r * s),
+            feather: (*feather) * s,
+        },
+        _ => kind.clone(),
+    }
+}
+
+#[inline]
+fn hash_f32(h: &mut DefaultHasher, v: f32) {
+    // Normalize -0.0 and 0.0 so they hash identically.
+    let bits = if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    };
+    bits.hash(h);
+}
+
+fn hash_rect(h: &mut DefaultHasher, r: Rect) {
+    hash_f32(h, r.x);
+    hash_f32(h, r.y);
+    hash_f32(h, r.w);
+    hash_f32(h, r.h);
+}
+
+fn hash_mat4(h: &mut DefaultHasher, m: Mat4) {
+    for col in m.cols {
+        for v in col {
+            hash_f32(h, v);
+        }
+    }
+}
+
+fn hash_linear_rgba(h: &mut DefaultHasher, c: LinearRgba) {
+    hash_f32(h, c.r);
+    hash_f32(h, c.g);
+    hash_f32(h, c.b);
+    hash_f32(h, c.a);
+}
+
+fn hash_squircle(h: &mut DefaultHasher, c: Option<Squircle>) {
+    match c {
+        Some(sq) => {
+            1u8.hash(h);
+            hash_f32(h, sq.radius);
+            hash_f32(h, sq.exponent);
+        }
+        None => 0u8.hash(h),
+    }
+}
+
+fn hash_layer_effect(h: &mut DefaultHasher, fx: &LayerEffects) {
+    fx.blur.hash(h);
+    fx.blur_ignore_transparent.hash(h);
+    hash_f32(h, fx.corner_radius);
+    fx.liquid_glass.hash(h);
+    fx.surface.as_str().hash(h);
+    hash_f32(h, fx.refraction);
+    hash_f32(h, fx.dispersion);
+    hash_f32(h, fx.samples);
+    hash_f32(h, fx.reflection);
+    hash_f32(h, fx.lensing);
+    hash_f32(h, fx.frost_radius);
+    hash_f32(h, fx.absorb);
+    hash_f32(h, fx.photochromic);
+    hash_f32(h, fx.specular);
+    hash_f32(h, fx.frost);
+    hash_f32(h, fx.shine);
+    hash_f32(h, fx.reflect_blur);
+    hash_f32(h, fx.contact_angle);
+    hash_f32(h, fx.tail);
+    hash_f32(h, fx.tail_length);
+    hash_f32(h, fx.bezel);
+    hash_f32(h, fx.thickness);
+    hash_f32(h, fx.mask_threshold);
+    fx.fill_color.hash(h);
+    hash_f32(h, fx.fill_alpha);
+    fx.fill_key.hash(h);
+    hash_f32(h, fx.fill_key_alpha);
+    hash_f32(h, fx.fill_key_tolerance);
+    hash_f32(h, fx.fill_key_ramp);
+}
+
+fn hash_layer_effects(effects: &BTreeMap<String, LayerEffects>) -> u64 {
+    let mut h = DefaultHasher::new();
+    effects.len().hash(&mut h);
+    for (ns, fx) in effects {
+        ns.hash(&mut h);
+        hash_layer_effect(&mut h, fx);
+    }
+    h.finish()
+}
+
+fn hash_kind(h: &mut DefaultHasher, kind: &SceneNodeKind) {
+    std::mem::discriminant(kind).hash(h);
+    match kind {
+        SceneNodeKind::Root => {}
+        SceneNodeKind::Group { offscreen_required } => offscreen_required.hash(h),
+        SceneNodeKind::SurfaceInstance {
+            surface,
+            window,
+            use_frozen_snapshot,
+        } => {
+            surface.hash(h);
+            window.hash(h);
+            use_frozen_snapshot.hash(h);
+        }
+        SceneNodeKind::CrossfadeSurface {
+            surface,
+            window,
+            params,
+        } => {
+            surface.hash(h);
+            window.hash(h);
+            params.old_buffer.id.hash(h);
+            params.old_buffer.generation.hash(h);
+            if let Some(r) = params.old_src_rect {
+                1u8.hash(h);
+                hash_rect(h, r);
+            } else {
+                0u8.hash(h);
+            }
+            hash_f32(h, params.old_logical_size.0);
+            hash_f32(h, params.old_logical_size.1);
+            hash_f32(h, params.blend);
+            params.scale_both.hash(h);
+            if let Some(c) = params.edge_fill_color {
+                1u8.hash(h);
+                hash_linear_rgba(h, c);
+            } else {
+                0u8.hash(h);
+            }
+            hash_f32(h, params.edge_fill_alpha);
+        }
+        SceneNodeKind::LayerSurface { surface, namespace } => {
+            surface.hash(h);
+            namespace.hash(h);
+        }
+        SceneNodeKind::CloneNode {
+            source,
+            window,
+            prefer_mipmapped,
+        } => {
+            source.hash(h);
+            window.hash(h);
+            prefer_mipmapped.hash(h);
+        }
+        SceneNodeKind::SolidRect { color } => hash_linear_rgba(h, *color),
+        SceneNodeKind::HaloOutline {
+            color,
+            thickness,
+            rim_highlight,
+        } => {
+            hash_linear_rgba(h, *color);
+            hash_f32(h, *thickness);
+            hash_f32(h, *rim_highlight);
+        }
+        SceneNodeKind::BackdropBlur {
+            surface,
+            blur,
+            xray,
+        } => {
+            surface.hash(h);
+            blur.enabled.hash(h);
+            blur.passes.hash(h);
+            hash_f32(h, blur.radius);
+            hash_f32(h, blur.noise);
+            hash_f32(h, blur.brightness);
+            hash_f32(h, blur.contrast);
+            hash_f32(h, blur.saturation);
+            xray.hash(h);
+        }
+        SceneNodeKind::WindowShadow {
+            color,
+            blur_radius,
+            offset,
+        } => {
+            hash_f32(h, color.r);
+            hash_f32(h, color.g);
+            hash_f32(h, color.b);
+            hash_f32(h, color.a);
+            hash_f32(h, *blur_radius);
+            hash_f32(h, offset[0]);
+            hash_f32(h, offset[1]);
+        }
+        SceneNodeKind::LiquidGlassRect {
+            material,
+            radii,
+            feather,
+        } => {
+            hash_layer_effect(h, material);
+            for r in radii {
+                hash_f32(h, *r);
+            }
+            hash_f32(h, *feather);
+        }
+        SceneNodeKind::TabSlot {
+            container,
+            child,
+            window,
+            is_leaf,
+            active,
+            focused,
+            color,
+        } => {
+            container.hash(h);
+            child.hash(h);
+            window.hash(h);
+            is_leaf.hash(h);
+            active.hash(h);
+            focused.hash(h);
+            hash_linear_rgba(h, *color);
+        }
+        SceneNodeKind::TextLabel {
+            text,
+            color,
+            font_size,
+        } => {
+            text.hash(h);
+            hash_linear_rgba(h, *color);
+            hash_f32(h, *font_size);
+        }
+    }
+}
+
+fn hash_overrides(overrides: &[SceneOverride]) -> u64 {
+    let mut h = DefaultHasher::new();
+    overrides.len().hash(&mut h);
+    for ov in overrides {
+        match ov {
+            SceneOverride::HideBaseLayer { backdrop_color } => {
+                0u8.hash(&mut h);
+                hash_linear_rgba(&mut h, *backdrop_color);
+            }
+            SceneOverride::InjectNode {
+                id,
+                kind,
+                local_rect,
+                transform,
+                opacity,
+                clip,
+                z_index,
+            } => {
+                1u8.hash(&mut h);
+                id.hash(&mut h);
+                hash_kind(&mut h, kind);
+                hash_rect(&mut h, *local_rect);
+                hash_mat4(&mut h, *transform);
+                hash_f32(&mut h, *opacity);
+                hash_squircle(&mut h, *clip);
+                z_index.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageState {
+    let mut world_aabb = node.world_bounds.union(node.surface_bounds);
+    if let SceneNodeKind::BackdropBlur { blur, .. } = node.kind {
+        let reach = blur.reach();
+        if reach > 0.0 && !world_aabb.is_empty() {
+            world_aabb = world_aabb.expand(reach);
+        }
+    }
+    if let Some(glass) = &node.glass {
+        let reach = glass.material.backdrop_reach();
+        if reach > 0.0 && !world_aabb.is_empty() {
+            world_aabb = world_aabb.expand(reach);
+        }
+    }
+
+    let mut h = DefaultHasher::new();
+    hash_kind(&mut h, &node.kind);
+    hash_mat4(&mut h, node.world_transform);
+    hash_f32(&mut h, node.opacity);
+    hash_f32(&mut h, node.desaturation);
+    hash_squircle(&mut h, node.clip);
+    hash_squircle(&mut h, node.local_clip);
+    if let Some(sr) = node.src_rect {
+        1u8.hash(&mut h);
+        hash_rect(&mut h, sr);
+    } else {
+        0u8.hash(&mut h);
+    }
+    node.needs_offscreen_clip.hash(&mut h);
+    if let Some(g) = &node.glass {
+        1u8.hash(&mut h);
+        hash_f32(&mut h, g.effective_alpha);
+        hash_layer_effect(&mut h, &g.material);
+        g.shapes.len().hash(&mut h);
+        for s in &g.shapes {
+            hash_rect(&mut h, s.rect);
+            for r in s.radii {
+                hash_f32(&mut h, r);
+            }
+            hash_f32(&mut h, s.feather);
+        }
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(fk) = node.fill_key {
+        1u8.hash(&mut h);
+        for c in fk.color {
+            hash_f32(&mut h, c);
+        }
+        hash_f32(&mut h, fk.alpha);
+        hash_f32(&mut h, fk.tolerance);
+        hash_f32(&mut h, fk.ramp);
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(oo) = node.only_output {
+        1u8.hash(&mut h);
+        hash_rect(&mut h, oo);
+    } else {
+        0u8.hash(&mut h);
+    }
+    std::mem::discriminant(&node.rendering_intent).hash(&mut h);
+    node.color_description.is_hdr().hash(&mut h);
+
+    NodeDamageState {
+        id: node.id,
+        world_aabb,
+        visual_fingerprint: h.finish(),
+        buffer: node.buffer,
+        paint_order,
+    }
+}
+
 #[must_use]
 pub fn transform_rect_aabb(m: Mat4, r: Rect) -> Rect {
-    let corners = [
-        m.transform_point_2d(Point::new(r.x, r.y)),
-        m.transform_point_2d(Point::new(r.right(), r.y)),
-        m.transform_point_2d(Point::new(r.right(), r.bottom())),
-        m.transform_point_2d(Point::new(r.x, r.bottom())),
-    ];
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for c in corners {
-        min_x = min_x.min(c.x);
-        min_y = min_y.min(c.y);
-        max_x = max_x.max(c.x);
-        max_y = max_y.max(c.y);
-    }
-    if min_x.is_finite() && min_y.is_finite() {
-        Rect::new(
-            min_x,
-            min_y,
-            (max_x - min_x).max(0.0),
-            (max_y - min_y).max(0.0),
-        )
-    } else {
-        Rect::ZERO
-    }
+    m.transform_rect_aabb(r)
 }
 
 #[cfg(test)]
@@ -1008,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn surface_instance_clips_one_to_one_while_clone_scales_full_surface() {
+    fn surface_instance_clips_one_to_one_and_scales_cleanly_through_window_group_mat4() {
         let mut graph = SceneGraph::new();
         let surf = graph.surfaces.create_surface();
         let buf = BufferHandle {
@@ -1047,22 +1764,155 @@ mod tests {
         assert_eq!(list[1].surface_bounds, Rect::new(700.0, 50.0, 320.0, 240.0));
         assert_eq!(list[1].src_rect, None);
 
-        // Workspace transform at 0.5x scales the clipped surface instead of double-cropping it.
-        let scaled = graph.add_node(
+        // WindowGroup at 0.5x Mat4 scale scales the clipped surface without any `surface_scale` hack.
+        let group = graph.add_node(
             graph.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            Rect::new(100.0, 100.0, 640.0, 720.0),
+        );
+        graph.get_mut(group).unwrap().transform =
+            Mat4::scale_around(0.5, 0.5, Point::new(100.0, 100.0));
+        graph.add_node(
+            group,
             SceneNodeKind::SurfaceInstance {
                 surface: surf,
                 window: Some(WindowId(2)),
                 use_frozen_snapshot: false,
             },
-            Rect::new(100.0, 100.0, 320.0, 360.0),
+            Rect::new(100.0, 100.0, 640.0, 720.0),
         );
-        graph.get_mut(scaled).unwrap().surface_scale = 0.5;
         let list = graph.collect_paint_order();
+        assert_eq!(list[2].world_bounds, Rect::new(100.0, 100.0, 320.0, 360.0));
         assert_eq!(
             list[2].surface_bounds,
             Rect::new(100.0, 100.0, 320.0, 300.0)
         );
         assert_eq!(list[2].src_rect, Some(Rect::new(0.0, 0.0, 640.0, 600.0)));
+    }
+
+    #[test]
+    fn collect_paint_order_caches_per_generation_and_invalidates_on_mutations() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let group = graph.add_node(
+            graph.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+        );
+        let node = graph.add_node(
+            group,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+        );
+
+        let a = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 1);
+        let b = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 1);
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "cache hit must reuse the exact Arc allocation"
+        );
+
+        // Mutating group transform invalidates the cache.
+        graph.get_mut(group).unwrap().transform = Mat4::translation(50.0, 25.0, 0.0);
+        let c = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 2);
+        assert!(!Arc::ptr_eq(&b, &c));
+        assert_eq!(c[0].world_bounds, Rect::new(50.0, 25.0, 400.0, 300.0));
+
+        // Mutating surface store invalidates the cache.
+        let buf = BufferHandle {
+            id: 99,
+            width: 400,
+            height: 300,
+            opaque: true,
+            generation: 1,
+        };
+        graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
+        let d = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 3);
+        assert_eq!(d[0].buffer, Some(buf));
+
+        // Mutating clip invalidates the cache.
+        graph.get_mut(node).unwrap().clip = Some(Squircle::smooth(10.0));
+        let e = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 4);
+        assert_eq!(e[0].local_clip, Some(Squircle::smooth(10.0)));
+
+        // Repeated calls with identical overrides reuse the cache.
+        graph.set_overrides(vec![]);
+        let f = graph.collect_paint_order();
+        assert_eq!(graph.paint_order_cache_rebuilds(), 4);
+        assert!(Arc::ptr_eq(&e, &f));
+    }
+
+    #[test]
+    fn commit_damage_diff_emits_world_space_old_union_new_and_subrect_buffer_damage() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let buf1 = BufferHandle {
+            id: 1,
+            width: 200,
+            height: 100,
+            opaque: true,
+            generation: 1,
+        };
+        graph.surfaces.commit_buffer(surf, Some(buf1), vec![]);
+
+        let group = graph.add_node(
+            graph.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            Rect::new(0.0, 0.0, 200.0, 100.0),
+        );
+        let _child = graph.add_node(
+            group,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 200.0, 100.0),
+        );
+
+        // Baseline snapshot + clear initial full damage.
+        let _ = graph.commit_damage_diff();
+        graph.damage.clear();
+        assert!(!graph.damage.is_dirty());
+
+        // Move group by (+40, +20) via Mat4 transform -> diff emits old ∪ new in world space!
+        graph.get_mut(group).unwrap().transform = Mat4::translation(40.0, 20.0, 0.0);
+        let rects = graph.commit_damage_diff();
+        assert_eq!(rects.len(), 1);
+        assert!(rects[0].approx_eq(Rect::new(0.0, 0.0, 240.0, 120.0), 0.1));
+        assert!(!graph.damage.is_full());
+
+        // Second commit with no changes -> zero damage.
+        graph.damage.clear();
+        assert!(graph.commit_damage_diff().is_empty());
+        assert!(!graph.damage.is_dirty());
+
+        // Same-size buffer commit with tight 10x10 sub-rect damage at (10, 10) -> transformed to
+        // world space (50, 30, 10, 10) without damaging the entire 200x100 window!
+        let buf2 = BufferHandle {
+            generation: 2,
+            ..buf1
+        };
+        graph
+            .surfaces
+            .commit_buffer(surf, Some(buf2), vec![Rect::new(10.0, 10.0, 10.0, 10.0)]);
+        let sub = graph.commit_damage_diff();
+        assert_eq!(sub.len(), 1);
+        assert!(sub[0].approx_eq(Rect::new(50.0, 30.0, 10.0, 10.0), 0.1));
     }
 }

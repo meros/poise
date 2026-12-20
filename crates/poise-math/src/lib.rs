@@ -20,6 +20,9 @@ pub use color_management::{
     transform_pixel,
 };
 pub use geom::{Point, Rect, Size};
-pub use mat4::Mat4;
+pub use mat4::{Affine2D, Mat4};
 pub use sdf::Squircle;
-pub use spring::{Spring, SpringConfig, SpringRect};
+pub use spring::{
+    DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS,
+    ScrollInertia, Spring, SpringConfig, SpringRect, SpringUnit, rubber_band, rubber_band_clamp,
+};

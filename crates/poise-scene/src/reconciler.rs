@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{LinearRgba, Oklch, Rect, Spring, SpringConfig, Squircle};
+use poise_math::{LinearRgba, Mat4, Oklch, Rect, Spring, SpringConfig, SpringUnit, Squircle};
 use poise_wm::{
     AgentAnnotation, GlassSurfaceKind, LayerEffects, LayoutMode, NodeId, TabBarLayout, WindowBlur,
     WindowId, WindowShadow, WmState, WorkspaceId,
@@ -277,6 +277,7 @@ impl ReconcilerConfig {
 
 #[derive(Debug, Clone, Copy)]
 struct WindowNodes {
+    group_node: SceneNodeId,
     blur_node: SceneNodeId,
     shadow_node: SceneNodeId,
     border_node: SceneNodeId,
@@ -292,24 +293,8 @@ struct WindowNodes {
 
 impl WindowNodes {
     fn remove_all(self, scene: &mut SceneGraph) {
-        scene.remove_node(self.blur_node);
-        scene.remove_node(self.shadow_node);
-        scene.remove_node(self.border_node);
-        scene.remove_node(self.surface_node);
-        for id in [
-            self.halo_node,
-            self.rim_node,
-            self.badge_glass_node,
-            self.badge_rim_node,
-            self.badge_dot_node,
-            self.badge_bar_node,
-            self.provenance_node,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            scene.remove_node(id);
-        }
+        // Removing the unified WindowGroup recursively removes all child visual & subsurface nodes.
+        scene.remove_node(self.group_node);
     }
 }
 
@@ -326,6 +311,14 @@ pub struct ActiveWorkspaceTransform {
 }
 
 impl ActiveWorkspaceTransform {
+    /// Express this workspace transform as a single `Mat4` (scale about `output_rect.center()`
+    /// followed by `(dx, dy)` translation).
+    #[must_use]
+    pub fn to_mat4(&self) -> Mat4 {
+        Mat4::translation(self.dx, self.dy, 0.0)
+            * Mat4::scale_around(self.scale, self.scale, self.output_rect.center())
+    }
+
     /// Scale `r` about `self.output_rect`'s center and offset by `(self.dx, self.dy)`.
     #[must_use]
     pub fn transform_rect(&self, r: Rect) -> Rect {
@@ -354,8 +347,8 @@ struct WorkspaceTransformAnim {
 
 impl WorkspaceTransformAnim {
     fn new(
-        start: (f32, f32, f32, f32),
-        target: (f32, f32, f32, f32),
+        start: (f64, f64, f64, f64),
+        target: (f64, f64, f64, f64),
         scalar_cfg: SpringConfig,
         offset_cfg: SpringConfig,
         output_rect: Rect,
@@ -382,7 +375,7 @@ impl WorkspaceTransformAnim {
         }
     }
 
-    fn set_targets(&mut self, target: (f32, f32, f32, f32)) {
+    fn set_targets(&mut self, target: (f64, f64, f64, f64)) {
         self.scale.set_target(target.0);
         self.alpha.set_target(target.1);
         self.dx.set_target(target.2);
@@ -396,7 +389,7 @@ impl WorkspaceTransformAnim {
         self.dy.snap_to(self.dy.target);
     }
 
-    fn step(&mut self, dt_secs: f32) -> bool {
+    fn step(&mut self, dt_secs: f64) -> bool {
         let a = self.scale.step(dt_secs);
         let b = self.alpha.step(dt_secs);
         let c = self.dx.step(dt_secs);
@@ -544,9 +537,7 @@ impl ResizeCrossfadeAnim {
 struct ClosingWindowAnim {
     source_window: Option<WindowId>,
     buffer: BufferHandle,
-    nodes: Vec<SceneNodeId>,
-    base_rects: Vec<(SceneNodeId, Rect)>,
-    surface_node: SceneNodeId,
+    group_node: SceneNodeId,
     center_rect: Rect,
     started_ms: u64,
     duration_ms: f32,
@@ -565,27 +556,13 @@ struct WindowVisualState {
     last_in_tabbed: bool,
     last_floating: bool,
     last_base_z: i32,
+    last_outer_clip: Option<Squircle>,
     last_inner_clip: Option<Squircle>,
     had_buffer: bool,
     /// Waiting for the client's first buffer so open animation starts on frame 1 at target size.
     open_pending: bool,
     last_open_scale: f32,
     last_open_alpha: f32,
-}
-
-#[must_use]
-fn scale_rect_about(rect: Rect, center_of: Rect, scale: f32) -> Rect {
-    if (scale - 1.0).abs() <= 1e-4 {
-        return rect;
-    }
-    let cx = center_of.x + center_of.w * 0.5;
-    let cy = center_of.y + center_of.h * 0.5;
-    Rect::new(
-        cx + (rect.x - cx) * scale,
-        cy + (rect.y - cy) * scale,
-        (rect.w * scale).max(1.0),
-        (rect.h * scale).max(1.0),
-    )
 }
 
 fn is_in_tabbed_or_stacked(wm: &WmState, node_id: NodeId) -> bool {
@@ -834,6 +811,11 @@ impl SceneReconciler {
     }
 
     #[must_use]
+    pub fn group_node_for_window(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.window_nodes.get(&window).map(|n| n.group_node)
+    }
+
+    #[must_use]
     pub fn node_for_window(&self, window: WindowId) -> Option<SceneNodeId> {
         self.window_nodes.get(&window).map(|n| n.surface_node)
     }
@@ -935,10 +917,10 @@ impl SceneReconciler {
             return None;
         }
         Some(ActiveWorkspaceTransform {
-            scale: anim.scale.value.max(0.01),
-            alpha: anim.alpha.value.clamp(0.0, 1.0),
-            dx: anim.dx.value,
-            dy: anim.dy.value,
+            scale: anim.scale.value_f32().max(0.01),
+            alpha: anim.alpha.value_f32().clamp(0.0, 1.0),
+            dx: anim.dx.value_f32(),
+            dy: anim.dy.value_f32(),
             output_rect: anim.output_rect,
             peeking: !shown,
         })
@@ -956,30 +938,22 @@ impl SceneReconciler {
         self.active_workspace_transform(wm, ws_id)
     }
 
-    fn update_workspace_transforms(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
+    fn update_workspace_transforms(&mut self, wm: &WmState, _scene: &mut SceneGraph, now_ms: u64) {
         let dt_secs = self.last_reconcile_ms.map_or(0.0, |prev| {
-            (now_ms.saturating_sub(prev) as f32 / 1000.0).min(0.05)
+            (now_ms.saturating_sub(prev) as f64 / 1000.0).min(0.05)
         });
         self.last_reconcile_ms = Some(now_ms);
 
         // Drop animations for workspaces that were removed or reverted to inactive/staged-only.
-        self.workspace_transforms.retain(|ws_id, anim| {
-            let keep = wm.workspaces.contains_key(ws_id)
+        self.workspace_transforms.retain(|ws_id, _anim| {
+            wm.workspaces.contains_key(ws_id)
                 && wm
                     .workspace_transforms
                     .get(ws_id)
-                    .is_some_and(|wt| wt.active);
-            if !keep && !anim.hidden {
-                scene.damage.add_rect(anim.output_rect);
-            }
-            keep
+                    .is_some_and(|wt| wt.active)
         });
 
-        let scalar_cfg = SpringConfig {
-            stiffness: self.config.spring.stiffness,
-            damping: self.config.spring.damping,
-            epsilon: 0.002,
-        };
+        let scalar_cfg = self.config.spring.with_unit(SpringUnit::Normalized);
         let offset_cfg = SpringConfig {
             stiffness: self.config.spring.stiffness,
             damping: self.config.spring.damping,
@@ -994,7 +968,12 @@ impl SceneReconciler {
                 continue;
             };
             let shown = wm.is_workspace_shown(ws_id);
-            let target = (wt.scale, wt.alpha, wt.dx, wt.dy);
+            let target = (
+                f64::from(wt.scale),
+                f64::from(wt.alpha),
+                f64::from(wt.dx),
+                f64::from(wt.dy),
+            );
 
             let needs_init = match self.workspace_transforms.get(&ws_id) {
                 None => true,
@@ -1008,7 +987,7 @@ impl SceneReconciler {
                 if !shown && wt.alpha <= 0.0 {
                     // Already hidden and targeting alpha 0: stay hidden without flashing.
                     let mut hidden_anim = WorkspaceTransformAnim::new(
-                        (wt.scale, 0.0, wt.dx, wt.dy),
+                        (f64::from(wt.scale), 0.0, f64::from(wt.dx), f64::from(wt.dy)),
                         target,
                         scalar_cfg,
                         offset_cfg,
@@ -1025,7 +1004,7 @@ impl SceneReconciler {
                     (1.0, 1.0, 0.0, 0.0)
                 } else {
                     let (s, dx, dy) = wt.entry_origin.unwrap_or((wt.scale, wt.dx, wt.dy));
-                    (s, 0.0, dx, dy)
+                    (f64::from(s), 0.0, f64::from(dx), f64::from(dy))
                 };
                 let anim = WorkspaceTransformAnim::new(
                     start,
@@ -1037,7 +1016,6 @@ impl SceneReconciler {
                     wt.revision,
                 );
                 self.workspace_transforms.insert(ws_id, anim);
-                scene.damage.add_rect(out_rect);
             }
 
             let Some(anim) = self.workspace_transforms.get_mut(&ws_id) else {
@@ -1047,13 +1025,6 @@ impl SceneReconciler {
                 continue;
             }
 
-            let prev_pose = (
-                anim.scale.value,
-                anim.alpha.value,
-                anim.dx.value,
-                anim.dy.value,
-            );
-            let revision_changed = anim.last_revision != wt.revision;
             anim.output_rect = out_rect;
             anim.entry_id = wt.entry_id;
             anim.last_revision = wt.revision;
@@ -1066,24 +1037,8 @@ impl SceneReconciler {
                 anim.step(dt_secs)
             };
 
-            let new_pose = (
-                anim.scale.value,
-                anim.alpha.value,
-                anim.dx.value,
-                anim.dy.value,
-            );
-            let moved = (prev_pose.0 - new_pose.0).abs() > 1e-4
-                || (prev_pose.1 - new_pose.1).abs() > 1e-4
-                || (prev_pose.2 - new_pose.2).abs() > 0.05
-                || (prev_pose.3 - new_pose.3).abs() > 0.05;
-
-            if still_animating || moved || revision_changed {
-                scene.damage.add_rect(out_rect);
-            }
-
             if !still_animating && !shown && (wt.alpha <= 0.001 || wt.is_identity_target()) {
                 anim.hidden = true;
-                scene.damage.add_rect(out_rect);
             }
         }
     }
@@ -1135,10 +1090,7 @@ impl SceneReconciler {
     /// frosted Liquid Glass status pills, visual provenance pulses, spotlight focus dimming,
     /// spatial visual callouts, walkthrough HUD, and snapshot flags.
     pub fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
-        if scene.layer_effects != wm.layer_effects {
-            scene.layer_effects = wm.layer_effects.clone();
-            scene.damage.mark_full();
-        }
+        scene.set_layer_effects(wm.layer_effects.clone());
         self.update_workspace_transforms(wm, scene, now_ms);
         // Prune expired provenance pulses and spatial callouts deterministically.
         self.provenance_pulses
@@ -1153,21 +1105,22 @@ impl SceneReconciler {
             .map(|o| o.rect)
             .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
 
-        if let Some(root) = scene.get_mut(scene.root) {
+        if scene
+            .get(scene.root)
+            .is_some_and(|root| !root.local_rect.approx_eq(output_rect, 1e-4))
+            && let Some(root) = scene.get_mut(scene.root)
+        {
             root.local_rect = output_rect;
         }
 
         // Ensure background node exists at bottom z_index.
+        let bg_kind = SceneNodeKind::SolidRect {
+            color: self.config.background_color,
+        };
         let bg_id = match self.background_node {
             Some(id) if scene.get(id).is_some() => id,
             _ => {
-                let id = scene.add_node(
-                    scene.root,
-                    SceneNodeKind::SolidRect {
-                        color: self.config.background_color,
-                    },
-                    output_rect,
-                );
+                let id = scene.add_node(scene.root, bg_kind.clone(), output_rect);
                 if let Some(n) = scene.get_mut(id) {
                     n.z_index = -1000;
                 }
@@ -1175,11 +1128,13 @@ impl SceneReconciler {
                 id
             }
         };
-        if let Some(bg) = scene.get_mut(bg_id) {
+        if scene
+            .get(bg_id)
+            .is_some_and(|bg| !bg.local_rect.approx_eq(output_rect, 1e-4) || bg.kind != bg_kind)
+            && let Some(bg) = scene.get_mut(bg_id)
+        {
             bg.local_rect = output_rect;
-            bg.kind = SceneNodeKind::SolidRect {
-                color: self.config.background_color,
-            };
+            bg.kind = bg_kind;
         }
 
         let live_windows: BTreeSet<WindowId> = wm.window_to_node.keys().copied().collect();
@@ -1250,15 +1205,14 @@ impl SceneReconciler {
             let ws_shown = wm.is_workspace_shown(container.workspace);
             let in_tabbed = is_in_tabbed_or_stacked(wm, node_id);
             let is_floating = wm.is_floating(node_id);
-            let ws_scale = ws_tx.map_or(1.0, |tx| tx.scale);
             let ws_alpha = ws_tx.map_or(1.0, |tx| tx.alpha);
             let only_output = ws_tx.map(|tx| tx.output_rect);
             let is_interactive_resize = self.interactive_resize_window == Some(win);
             let animate_node =
                 self.config.animate_layout && ws_tx.is_none() && !is_interactive_resize;
-            let raw_target_rect = container.rect;
-            let target_rect =
-                ws_tx.map_or(raw_target_rect, |tx| tx.transform_rect(raw_target_rect));
+            // All child geometry stays in unscaled layout space; `workspace_transform` and
+            // open/show/hide scaling are applied cleanly through the unified `WindowGroup` `Mat4`.
+            let target_rect = container.rect;
             let surface_id = *self
                 .window_surfaces
                 .entry(win)
@@ -1269,6 +1223,10 @@ impl SceneReconciler {
                 .get(surface_id)
                 .and_then(|s| s.effective_buffer(false))
                 .is_some();
+            let has_subsurfaces = scene
+                .surfaces
+                .get(surface_id)
+                .is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
             let use_frozen = wm.configures.should_hold_snapshot(win, now_ms);
             let is_focused = wm
                 .focused_node
@@ -1286,18 +1244,15 @@ impl SceneReconciler {
             let agent_status = AgentStatus::from_annotation(&meta.annotation);
             let active_pulse = self.active_provenance_pulse(win, now_ms);
 
-            let raw_border_w = self.window_border_width(wm, win);
-            let border_w = raw_border_w * ws_scale;
-            let raw_content_rect = self.window_content_rect(wm, win, raw_target_rect);
-            let content_rect =
-                ws_tx.map_or(raw_content_rect, |tx| tx.transform_rect(raw_content_rect));
-            let scaled_corner_radius = self.config.corner_radius * ws_scale;
-            let outer_clip = if scaled_corner_radius > 0.0 && !is_fullscreen {
-                Some(self.config.window_corner(scaled_corner_radius))
+            let border_w = self.window_border_width(wm, win);
+            let content_rect = self.window_content_rect(wm, win, target_rect);
+            let corner_radius = self.config.corner_radius;
+            let outer_clip = if corner_radius > 0.0 && !is_fullscreen {
+                Some(self.config.window_corner(corner_radius))
             } else {
                 None
             };
-            let inner_radius = (scaled_corner_radius - border_w).max(0.0);
+            let inner_radius = (corner_radius - border_w).max(0.0);
             let inner_clip = if inner_radius > 0.0 && !is_fullscreen {
                 Some(self.config.window_corner(inner_radius))
             } else {
@@ -1339,8 +1294,8 @@ impl SceneReconciler {
                 shadow.enabled = override_shadows;
             }
             let shadow_color = shadow.color_for(is_focused);
-            let shadow_blur_radius = shadow.blur_radius * ws_scale;
-            let shadow_offset = [shadow.offset[0] * ws_scale, shadow.offset[1] * ws_scale];
+            let shadow_blur_radius = shadow.blur_radius;
+            let shadow_offset = shadow.offset;
             let shadow_kind = SceneNodeKind::WindowShadow {
                 color: shadow_color,
                 blur_radius: shadow_blur_radius,
@@ -1351,7 +1306,7 @@ impl SceneReconciler {
                 && shadow_color.a > 0.0
                 && (is_floating || wm.inner_gap > 0.0 || wm.outer_gap > 0.0);
             // Tabs and their window cast one shadow.
-            let raw_shadow_base = container
+            let shadow_base = container
                 .parent
                 .and_then(|p| wm.containers.get(&p))
                 .filter(|p| {
@@ -1360,9 +1315,7 @@ impl SceneReconciler {
                         Some(LayoutMode::Tabbed | LayoutMode::Stacked)
                     )
                 })
-                .map_or(raw_target_rect, |p| p.rect);
-            let shadow_base =
-                ws_tx.map_or(raw_shadow_base, |tx| tx.transform_rect(raw_shadow_base));
+                .map_or(target_rect, |p| p.rect);
             let shadow_rect = shadow_base.expand(shadow_blur_radius);
             let shadow_rect = Rect::new(
                 shadow_rect.x + shadow_offset[0],
@@ -1371,16 +1324,21 @@ impl SceneReconciler {
                 shadow_rect.h,
             );
 
+            let group_kind = SceneNodeKind::Group {
+                offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp()) && has_subsurfaces,
+            };
+
             let is_new_window = !self.window_nodes.contains_key(&win);
             let prev_vis = self.window_visuals.get(&win).copied();
 
             let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
-                // Of one height, nodes are painted in this order.
-                let blur_node = scene.add_node(scene.root, blur_kind.clone(), content_rect);
-                let shadow_node = scene.add_node(scene.root, shadow_kind.clone(), shadow_rect);
-                let border_node = scene.add_node(scene.root, border_kind.clone(), target_rect);
+                let group_node = scene.add_node(scene.root, group_kind.clone(), target_rect);
+                // Of one height inside the WindowGroup, nodes are painted in this order.
+                let blur_node = scene.add_node(group_node, blur_kind.clone(), content_rect);
+                let shadow_node = scene.add_node(group_node, shadow_kind.clone(), shadow_rect);
+                let border_node = scene.add_node(group_node, border_kind.clone(), target_rect);
                 let surface_node = scene.add_node(
-                    scene.root,
+                    group_node,
                     SceneNodeKind::SurfaceInstance {
                         surface: surface_id,
                         window: Some(win),
@@ -1389,6 +1347,7 @@ impl SceneReconciler {
                     content_rect,
                 );
                 WindowNodes {
+                    group_node,
                     blur_node,
                     shadow_node,
                     border_node,
@@ -1497,7 +1456,6 @@ impl SceneReconciler {
             let mut open_just_finished = false;
             let (open_scale, open_alpha) = if let Some(anim) = self.open_anims.get(&win).copied() {
                 let (s, a, done) = anim.eval(now_ms);
-                scene.damage.add_rect(target_rect);
                 if done || rect_size_changed {
                     self.open_anims.remove(&win);
                     open_just_finished = done && !rect_size_changed;
@@ -1563,23 +1521,13 @@ impl SceneReconciler {
             };
 
             let effective_alpha = (ws_alpha * open_alpha).clamp(0.0, 1.0);
-            let effective_scale = ws_scale * open_scale;
-
-            let drawn_target_rect = if open_scaling {
-                scale_rect_about(target_rect, target_rect, open_scale)
+            let ws_mat = ws_tx.map_or(Mat4::IDENTITY, |tx| tx.to_mat4());
+            let open_mat = if open_scaling {
+                Mat4::scale_around(open_scale, open_scale, target_rect.center())
             } else {
-                target_rect
+                Mat4::IDENTITY
             };
-            let drawn_content_rect = if open_scaling {
-                scale_rect_about(content_rect, target_rect, open_scale)
-            } else {
-                content_rect
-            };
-            let drawn_shadow_rect = if open_scaling {
-                scale_rect_about(shadow_rect, target_rect, open_scale)
-            } else {
-                shadow_rect
-            };
+            let group_transform = ws_mat * open_mat;
 
             // Determine whether this window renders via single-pass `CrossfadeSurface` or standard
             // `SurfaceInstance` this frame.
@@ -1603,7 +1551,6 @@ impl SceneReconciler {
                 if (reached_target && !rect_size_changed) || timed_out {
                     self.resize_crossfades.remove(&win);
                     scene.surfaces.clear_resize_snapshot(surface_id);
-                    scene.damage.add_rect(rc.to_rect);
                 } else {
                     let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
                     let blend = rc.kind.blend(progress);
@@ -1621,68 +1568,77 @@ impl SceneReconciler {
                             edge_fill_alpha,
                         }),
                     };
-                    scene.damage.add_rect(cur_rect);
-                    scene.damage.add_rect(rc.to_rect);
                 }
             }
+
+            // Update unified WindowGroup (transform, shared opacity, z_index, output clip, squircle clip).
+            update_node_if_changed(
+                scene,
+                entry.group_node,
+                visible,
+                base_z,
+                effective_alpha,
+                only_output,
+                outer_clip,
+                group_transform,
+                group_kind,
+            );
 
             let want_blur_visible = visible && !is_fullscreen && blur.is_active();
-            let mut blur_changed = false;
-            if let Some(bn) = scene.get_mut(entry.blur_node) {
-                if bn.visible != want_blur_visible || bn.kind != blur_kind {
-                    blur_changed = true;
-                }
-                bn.visible = want_blur_visible;
-                bn.z_index = base_z;
-                bn.opacity = effective_alpha;
-                bn.only_output = only_output;
-                bn.clip = inner_clip;
-                bn.kind = blur_kind;
-            }
-            if blur_changed {
-                scene.damage.add_rect(content_rect);
-            }
+            update_node_if_changed(
+                scene,
+                entry.blur_node,
+                want_blur_visible,
+                0,
+                1.0,
+                None,
+                inner_clip,
+                Mat4::IDENTITY,
+                blur_kind,
+            );
             let want_shadow_visible = visible && !is_fullscreen && has_shadow;
-            let mut shadow_changed = false;
-            if let Some(sn) = scene.get_mut(entry.shadow_node) {
-                if sn.visible != want_shadow_visible || sn.kind != shadow_kind {
-                    shadow_changed = true;
-                }
-                sn.visible = want_shadow_visible;
-                sn.z_index = base_z;
-                sn.opacity = effective_alpha;
-                sn.only_output = only_output;
-                sn.clip = outer_clip;
-                sn.kind = shadow_kind;
-            }
-            if shadow_changed {
-                scene.damage.add_rect(shadow_rect);
-            }
-            if let Some(bn) = scene.get_mut(entry.border_node) {
-                bn.visible = visible && border_w > 0.0;
-                bn.z_index = base_z;
-                bn.opacity = effective_alpha;
-                bn.only_output = only_output;
-                bn.clip = outer_clip;
-                bn.kind = border_kind;
-            }
-            if let Some(sn) = scene.get_mut(entry.surface_node) {
-                sn.visible = visible;
-                sn.z_index = base_z + 1;
-                sn.opacity = effective_alpha;
-                sn.only_output = only_output;
-                sn.surface_scale = effective_scale;
-                sn.clip = inner_clip;
-                sn.kind = surface_kind;
-            }
+            update_node_if_changed(
+                scene,
+                entry.shadow_node,
+                want_shadow_visible,
+                0,
+                1.0,
+                None,
+                outer_clip,
+                Mat4::IDENTITY,
+                shadow_kind,
+            );
+            update_node_if_changed(
+                scene,
+                entry.border_node,
+                visible && border_w > 0.0,
+                0,
+                1.0,
+                None,
+                outer_clip,
+                Mat4::IDENTITY,
+                border_kind,
+            );
+            update_node_if_changed(
+                scene,
+                entry.surface_node,
+                visible,
+                1,
+                1.0,
+                None,
+                inner_clip,
+                Mat4::IDENTITY,
+                surface_kind,
+            );
 
-            // Animate or snap primary border + surface nodes.
+            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout space.
             let animate_rect = animate_node && !open_scaling && !open_just_finished;
             for (id, rect) in [
-                (entry.blur_node, drawn_content_rect),
-                (entry.shadow_node, drawn_shadow_rect),
-                (entry.border_node, drawn_target_rect),
-                (entry.surface_node, drawn_content_rect),
+                (entry.group_node, target_rect),
+                (entry.blur_node, content_rect),
+                (entry.shadow_node, shadow_rect),
+                (entry.border_node, target_rect),
+                (entry.surface_node, content_rect),
             ] {
                 set_node_rect(scene, id, rect, animate_rect, active_spring);
             }
@@ -1696,6 +1652,7 @@ impl SceneReconciler {
                     last_in_tabbed: in_tabbed,
                     last_floating: is_floating,
                     last_base_z: base_z,
+                    last_outer_clip: outer_clip,
                     last_inner_clip: inner_clip,
                     had_buffer: has_buffer,
                     open_pending: next_open_pending,
@@ -1704,7 +1661,8 @@ impl SceneReconciler {
                 },
             );
 
-            // Reconcile Living Oklch Agent Presence Halo & Liquid Glass Corner Badge Pill.
+            // Reconcile Living Oklch Agent Presence Halo & Liquid Glass Corner Badge Pill
+            // inside this window's unified `WindowGroup`.
             if let Some(status) = agent_status
                 && !is_fullscreen
             {
@@ -1722,48 +1680,53 @@ impl SceneReconciler {
                 ));
                 let halo_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.halo_node,
                     SceneNodeKind::SolidRect {
                         color: border_color,
                     },
                     halo_rect,
                 );
-                if let Some(hn) = scene.get_mut(halo_id) {
-                    hn.visible = visible;
-                    hn.z_index = base_z - 1;
-                    hn.clip = halo_clip;
-                    hn.opacity = halo_opacity * ws_alpha;
-                    hn.only_output = only_output;
-                    hn.kind = SceneNodeKind::SolidRect {
+                update_node_if_changed(
+                    scene,
+                    halo_id,
+                    visible,
+                    -1,
+                    halo_opacity,
+                    None,
+                    halo_clip,
+                    Mat4::IDENTITY,
+                    SceneNodeKind::SolidRect {
                         color: border_color,
-                    };
-                }
+                    },
+                );
                 set_node_rect(scene, halo_id, halo_rect, animate_node, self.config.spring);
 
                 // Higher-contrast luminous rim overlay (`NeedsApproval` & `Error`).
                 if let Some((rim_oklch, rim_thickness, rim_hl)) = status.contrast_rim() {
+                    let rim_kind = SceneNodeKind::HaloOutline {
+                        color: rim_oklch.to_linear_rgba(),
+                        thickness: rim_thickness,
+                        rim_highlight: rim_hl,
+                    };
                     let rim_id = ensure_aux_node(
                         scene,
+                        entry.group_node,
                         &mut entry.rim_node,
-                        SceneNodeKind::HaloOutline {
-                            color: rim_oklch.to_linear_rgba(),
-                            thickness: rim_thickness,
-                            rim_highlight: rim_hl,
-                        },
+                        rim_kind.clone(),
                         target_rect,
                     );
-                    if let Some(rn) = scene.get_mut(rim_id) {
-                        rn.visible = visible;
-                        rn.z_index = base_z + 2;
-                        rn.clip = outer_clip.or(Some(Squircle::smooth(4.0)));
-                        rn.opacity = ws_alpha;
-                        rn.only_output = only_output;
-                        rn.kind = SceneNodeKind::HaloOutline {
-                            color: rim_oklch.to_linear_rgba(),
-                            thickness: rim_thickness,
-                            rim_highlight: rim_hl,
-                        };
-                    }
+                    update_node_if_changed(
+                        scene,
+                        rim_id,
+                        visible,
+                        2,
+                        1.0,
+                        None,
+                        outer_clip.or(Some(Squircle::smooth(4.0))),
+                        Mat4::IDENTITY,
+                        rim_kind,
+                    );
                     set_node_rect(scene, rim_id, target_rect, animate_node, self.config.spring);
                 } else {
                     remove_aux_node(scene, &mut entry.rim_node);
@@ -1790,53 +1753,55 @@ impl SceneReconciler {
                 let pill_r = pill_h * 0.5;
                 let pill_material = status.badge_glass_material();
 
+                let glass_kind = SceneNodeKind::LiquidGlassRect {
+                    material: Box::new(pill_material),
+                    radii: [pill_r; 4],
+                    feather: 1.0,
+                };
                 let glass_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.badge_glass_node,
-                    SceneNodeKind::LiquidGlassRect {
-                        material: Box::new(pill_material.clone()),
-                        radii: [pill_r; 4],
-                        feather: 1.0,
-                    },
+                    glass_kind.clone(),
                     pill_rect,
                 );
-                if let Some(gn) = scene.get_mut(glass_id) {
-                    gn.visible = show_pill;
-                    gn.z_index = base_z + 4;
-                    gn.opacity = 0.96 * ws_alpha;
-                    gn.only_output = only_output;
-                    gn.clip = None;
-                    gn.kind = SceneNodeKind::LiquidGlassRect {
-                        material: Box::new(pill_material),
-                        radii: [pill_r; 4],
-                        feather: 1.0,
-                    };
-                }
+                update_node_if_changed(
+                    scene,
+                    glass_id,
+                    show_pill,
+                    4,
+                    0.96,
+                    None,
+                    None,
+                    Mat4::IDENTITY,
+                    glass_kind,
+                );
                 set_node_rect(scene, glass_id, pill_rect, animate_node, self.config.spring);
 
                 // Oklch specular rim around the Liquid Glass pill.
+                let pill_rim_kind = SceneNodeKind::HaloOutline {
+                    color: border_color,
+                    thickness: 1.3,
+                    rim_highlight: 0.25,
+                };
                 let pill_rim_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.badge_rim_node,
-                    SceneNodeKind::HaloOutline {
-                        color: border_color,
-                        thickness: 1.3,
-                        rim_highlight: 0.25,
-                    },
+                    pill_rim_kind.clone(),
                     pill_rect,
                 );
-                if let Some(pr) = scene.get_mut(pill_rim_id) {
-                    pr.visible = show_pill;
-                    pr.z_index = base_z + 5;
-                    pr.opacity = 0.90 * ws_alpha;
-                    pr.only_output = only_output;
-                    pr.clip = Some(Squircle::new(pill_r, 2.2));
-                    pr.kind = SceneNodeKind::HaloOutline {
-                        color: border_color,
-                        thickness: 1.3,
-                        rim_highlight: 0.25,
-                    };
-                }
+                update_node_if_changed(
+                    scene,
+                    pill_rim_id,
+                    show_pill,
+                    5,
+                    0.90,
+                    None,
+                    Some(Squircle::new(pill_r, 2.2)),
+                    Mat4::IDENTITY,
+                    pill_rim_kind,
+                );
                 set_node_rect(
                     scene,
                     pill_rim_id,
@@ -1854,20 +1819,25 @@ impl SceneReconciler {
                     dot_sz,
                 );
                 let dot_color = status.dot_oklch(now_ms).to_linear_rgba();
+                let dot_kind = SceneNodeKind::SolidRect { color: dot_color };
                 let dot_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.badge_dot_node,
-                    SceneNodeKind::SolidRect { color: dot_color },
+                    dot_kind.clone(),
                     dot_rect,
                 );
-                if let Some(dn) = scene.get_mut(dot_id) {
-                    dn.visible = show_pill;
-                    dn.z_index = base_z + 6;
-                    dn.opacity = ws_alpha;
-                    dn.only_output = only_output;
-                    dn.clip = Some(Squircle::new(dot_sz * 0.5, 2.0));
-                    dn.kind = SceneNodeKind::SolidRect { color: dot_color };
-                }
+                update_node_if_changed(
+                    scene,
+                    dot_id,
+                    show_pill,
+                    6,
+                    1.0,
+                    None,
+                    Some(Squircle::new(dot_sz * 0.5, 2.0)),
+                    Mat4::IDENTITY,
+                    dot_kind,
+                );
                 set_node_rect(scene, dot_id, dot_rect, animate_node, self.config.spring);
 
                 // Crisp status micro-label capsule inside right side of the pill.
@@ -1881,25 +1851,26 @@ impl SceneReconciler {
                 );
                 let bar_color =
                     Oklch::new(0.92, 0.03, status.border_oklch(now_ms).h, 0.88).to_linear_rgba();
+                let bar_kind = SceneNodeKind::SolidRect { color: bar_color };
                 let bar_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.badge_bar_node,
-                    SceneNodeKind::SolidRect { color: bar_color },
+                    bar_kind.clone(),
                     bar_rect,
                 );
-                if let Some(br) = scene.get_mut(bar_id) {
-                    br.visible = show_pill;
-                    br.z_index = base_z + 6;
-                    br.opacity = 0.92 * ws_alpha;
-                    br.only_output = only_output;
-                    br.clip = Some(Squircle::new(bar_h * 0.5, 2.0));
-                    br.kind = SceneNodeKind::SolidRect { color: bar_color };
-                }
+                update_node_if_changed(
+                    scene,
+                    bar_id,
+                    show_pill,
+                    6,
+                    0.92,
+                    None,
+                    Some(Squircle::new(bar_h * 0.5, 2.0)),
+                    Mat4::IDENTITY,
+                    bar_kind,
+                );
                 set_node_rect(scene, bar_id, bar_rect, animate_node, self.config.spring);
-
-                if visible && status.is_animated() {
-                    scene.damage.add_rect(halo_rect);
-                }
             } else {
                 remove_aux_node(scene, &mut entry.halo_node);
                 remove_aux_node(scene, &mut entry.rim_node);
@@ -1917,28 +1888,29 @@ impl SceneReconciler {
                 let pulse_clip = outer_clip
                     .map(|c| Squircle::new(c.radius + pulse_expand, c.exponent))
                     .or(Some(Squircle::smooth(4.0)));
+                let pulse_kind = SceneNodeKind::HaloOutline {
+                    color: pulse_color,
+                    thickness: 3.0,
+                    rim_highlight: 0.36,
+                };
                 let pulse_id = ensure_aux_node(
                     scene,
+                    entry.group_node,
                     &mut entry.provenance_node,
-                    SceneNodeKind::HaloOutline {
-                        color: pulse_color,
-                        thickness: 3.0,
-                        rim_highlight: 0.36,
-                    },
+                    pulse_kind.clone(),
                     pulse_rect,
                 );
-                if let Some(pn) = scene.get_mut(pulse_id) {
-                    pn.visible = visible;
-                    pn.z_index = base_z + 7;
-                    pn.opacity = intensity * ws_alpha;
-                    pn.only_output = only_output;
-                    pn.clip = pulse_clip;
-                    pn.kind = SceneNodeKind::HaloOutline {
-                        color: pulse_color,
-                        thickness: 3.0,
-                        rim_highlight: 0.36,
-                    };
-                }
+                update_node_if_changed(
+                    scene,
+                    pulse_id,
+                    visible,
+                    7,
+                    intensity,
+                    None,
+                    pulse_clip,
+                    Mat4::IDENTITY,
+                    pulse_kind,
+                );
                 set_node_rect(
                     scene,
                     pulse_id,
@@ -1946,9 +1918,6 @@ impl SceneReconciler {
                     animate_node,
                     self.config.spring,
                 );
-                if visible {
-                    scene.damage.add_rect(pulse_rect);
-                }
             } else {
                 remove_aux_node(scene, &mut entry.provenance_node);
             }
@@ -1961,6 +1930,9 @@ impl SceneReconciler {
 
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
         self.reconcile_overlays(wm, scene, output_rect, now_ms);
+
+        // Diff per-node world-space AABBs and visual fingerprints to emit exact tight damage.
+        let _ = scene.commit_damage_diff();
     }
 
     fn cancel_hiding_ghost(&mut self, scene: &mut SceneGraph, win: WindowId) {
@@ -1968,9 +1940,7 @@ impl SceneReconciler {
         while idx < self.closing_windows.len() {
             if self.closing_windows[idx].source_window == Some(win) {
                 let anim = self.closing_windows.swap_remove(idx);
-                for id in anim.nodes {
-                    scene.remove_node(id);
-                }
+                scene.remove_node(anim.group_node);
             } else {
                 idx += 1;
             }
@@ -1985,10 +1955,7 @@ impl SceneReconciler {
                 .clamp(0.0, 1.0);
             if t >= 1.0 {
                 let done = self.closing_windows.swap_remove(idx);
-                scene.damage.add_rect(done.center_rect);
-                for id in done.nodes {
-                    scene.remove_node(id);
-                }
+                scene.remove_node(done.group_node);
                 continue;
             }
             let eased = 1.0 - (1.0 - t).powi(3);
@@ -1998,17 +1965,16 @@ impl SceneReconciler {
             } else {
                 anim.scale_start + (anim.scale_end - anim.scale_start) * eased
             };
-            for &(id, base_rect) in &anim.base_rects {
-                if let Some(node) = scene.get_mut(id) {
-                    node.anim_rect = None;
-                    node.local_rect = scale_rect_about(base_rect, anim.center_rect, scale);
-                    node.opacity = alpha;
-                    if id == anim.surface_node {
-                        node.surface_scale = scale;
-                    }
-                }
+            let transform = if anim.fade_only || (scale - 1.0).abs() <= 1e-4 {
+                Mat4::IDENTITY
+            } else {
+                Mat4::scale_around(scale, scale, anim.center_rect.center())
+            };
+            if let Some(group) = scene.get_mut(anim.group_node) {
+                group.anim_rect = None;
+                group.transform = transform;
+                group.opacity = alpha;
             }
-            scene.damage.add_rect(anim.center_rect);
             idx += 1;
         }
     }
@@ -2033,7 +1999,7 @@ impl SceneReconciler {
         scene.surfaces.freeze_current_frame(surface_id);
         scene.surfaces.clear_resize_snapshot(surface_id);
 
-        // Remove auxiliary AI overlay nodes immediately; keep primary frame + surface for fade.
+        // Remove auxiliary AI overlay nodes immediately; keep WindowGroup + primary children for fade.
         for aux in [
             nodes.halo_node,
             nodes.rim_node,
@@ -2062,38 +2028,40 @@ impl SceneReconciler {
             self.config.open_scale.clamp(0.5, 1.0)
         };
         let duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
+        let center_rect = prev_vis.last_target_rect;
 
-        let primary = [
+        let init_transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
+            Mat4::IDENTITY
+        } else {
+            Mat4::scale_around(scale_start, scale_start, center_rect.center())
+        };
+        if let Some(group) = scene.get_mut(nodes.group_node) {
+            group.anim_rect = None;
+            group.z_index = group.z_index.saturating_sub(2);
+            group.opacity = alpha_start;
+            group.transform = init_transform;
+        }
+        for id in [
             nodes.blur_node,
             nodes.shadow_node,
             nodes.border_node,
             nodes.surface_node,
-        ];
-        let mut base_rects = Vec::with_capacity(primary.len());
-        for &id in &primary {
+        ] {
             if let Some(node) = scene.get_mut(id) {
                 node.anim_rect = None;
-                node.z_index = node.z_index.saturating_sub(2);
-                node.opacity = alpha_start;
                 if id == nodes.surface_node {
                     node.kind = SceneNodeKind::SurfaceInstance {
                         surface: surface_id,
                         window: None,
                         use_frozen_snapshot: true,
                     };
-                    node.surface_scale = scale_start;
                 }
-                base_rects.push((id, node.local_rect));
             }
         }
-        let center_rect = prev_vis.last_target_rect;
-        scene.damage.add_rect(center_rect);
         self.closing_windows.push(ClosingWindowAnim {
             source_window: None,
             buffer,
-            nodes: primary.to_vec(),
-            base_rects,
-            surface_node: nodes.surface_node,
+            group_node: nodes.group_node,
             center_rect,
             started_ms: now_ms,
             duration_ms,
@@ -2139,8 +2107,26 @@ impl SceneReconciler {
             self.config.open_scale.clamp(0.5, 1.0)
         };
 
-        let ghost_surface = scene.add_node(
+        let center_rect = prev_vis.last_target_rect;
+        let ghost_group = scene.add_node(
             scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            center_rect,
+        );
+        if let Some(gn) = scene.get_mut(ghost_group) {
+            gn.z_index = prev_vis.last_base_z.saturating_sub(2);
+            gn.opacity = alpha_start;
+            gn.clip = prev_vis.last_outer_clip;
+            gn.transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
+                Mat4::IDENTITY
+            } else {
+                Mat4::scale_around(scale_start, scale_start, center_rect.center())
+            };
+        }
+        let ghost_surface = scene.add_node(
+            ghost_group,
             SceneNodeKind::SurfaceInstance {
                 surface: surface_id,
                 window: None,
@@ -2149,19 +2135,13 @@ impl SceneReconciler {
             prev_vis.last_content_rect,
         );
         if let Some(sn) = scene.get_mut(ghost_surface) {
-            sn.z_index = prev_vis.last_base_z.saturating_sub(2);
-            sn.opacity = alpha_start;
+            sn.z_index = 1;
             sn.clip = prev_vis.last_inner_clip;
-            sn.surface_scale = scale_start;
         }
-        let center_rect = prev_vis.last_target_rect;
-        scene.damage.add_rect(center_rect);
         self.closing_windows.push(ClosingWindowAnim {
             source_window: Some(win),
             buffer,
-            nodes: vec![ghost_surface],
-            base_rects: vec![(ghost_surface, prev_vis.last_content_rect)],
-            surface_node: ghost_surface,
+            group_node: ghost_group,
             center_rect,
             started_ms: now_ms,
             duration_ms,
@@ -3288,6 +3268,7 @@ fn floating_z(wm: &WmState, id: NodeId) -> Option<i32> {
 
 fn ensure_aux_node(
     scene: &mut SceneGraph,
+    parent: SceneNodeId,
     slot: &mut Option<SceneNodeId>,
     kind: SceneNodeKind,
     rect: Rect,
@@ -3295,7 +3276,7 @@ fn ensure_aux_node(
     match *slot {
         Some(id) if scene.get(id).is_some() => id,
         _ => {
-            let id = scene.add_node(scene.root, kind, rect);
+            let id = scene.add_node(parent, kind, rect);
             *slot = Some(id);
             id
         }
@@ -3308,6 +3289,41 @@ fn remove_aux_node(scene: &mut SceneGraph, slot: &mut Option<SceneNodeId>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn update_node_if_changed(
+    scene: &mut SceneGraph,
+    id: SceneNodeId,
+    visible: bool,
+    z_index: i32,
+    opacity: f32,
+    only_output: Option<Rect>,
+    clip: Option<Squircle>,
+    transform: Mat4,
+    kind: SceneNodeKind,
+) {
+    let unchanged = scene.get(id).is_some_and(|n| {
+        n.visible == visible
+            && n.z_index == z_index
+            && (n.opacity - opacity).abs() <= 1e-5
+            && n.only_output == only_output
+            && n.clip == clip
+            && n.transform.approx_eq(transform, 1e-5)
+            && n.kind == kind
+    });
+    if unchanged {
+        return;
+    }
+    if let Some(n) = scene.get_mut(id) {
+        n.visible = visible;
+        n.z_index = z_index;
+        n.opacity = opacity;
+        n.only_output = only_output;
+        n.clip = clip;
+        n.transform = transform;
+        n.kind = kind;
+    }
+}
+
 fn set_node_rect(
     scene: &mut SceneGraph,
     id: SceneNodeId,
@@ -3316,10 +3332,21 @@ fn set_node_rect(
     spring: SpringConfig,
 ) {
     if animate {
-        scene.animate_rect_to(id, rect, spring);
-    } else if let Some(n) = scene.get_mut(id) {
-        n.local_rect = rect;
-        n.anim_rect = None;
+        let already_targeting = scene.get(id).is_some_and(|n| match &n.anim_rect {
+            Some(s) => s.target().approx_eq(rect, 0.01) && s.x.config == spring,
+            None => n.local_rect.approx_eq(rect, 0.01),
+        });
+        if !already_targeting {
+            scene.animate_rect_to(id, rect, spring);
+        }
+    } else {
+        let unchanged = scene
+            .get(id)
+            .is_some_and(|n| n.local_rect.approx_eq(rect, 1e-4) && n.anim_rect.is_none());
+        if !unchanged && let Some(n) = scene.get_mut(id) {
+            n.local_rect = rect;
+            n.anim_rect = None;
+        }
     }
 }
 
@@ -3569,13 +3596,13 @@ mod tests {
         assert!(reconciler.callout_node_ids("beacon-1").is_some());
         assert!(reconciler.has_active_visual_effects(&wm, 1_000));
 
-        // Spotlight elevates w1 above the z=250 scrim while w2 remains dimmed below it.
+        // Spotlight elevates w1's WindowGroup above the z=250 scrim while w2 remains dimmed below it.
         let z1 = scene
-            .get(reconciler.node_for_window(w1).unwrap())
+            .get(reconciler.group_node_for_window(w1).unwrap())
             .unwrap()
             .z_index;
         let z2 = scene
-            .get(reconciler.node_for_window(w2).unwrap())
+            .get(reconciler.group_node_for_window(w2).unwrap())
             .unwrap()
             .z_index;
         assert!(z1 > 250 && z2 < 250, "expected z1 ({z1}) > 250 > z2 ({z2})");
@@ -3773,15 +3800,19 @@ mod tests {
         );
         assert!(res.iter().all(Result::is_ok), "duplicate row commands");
 
-        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly.
+        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its WindowGroup Mat4.
         reconciler.reconcile(&wm, &mut scene, 32);
         reconciler.reconcile(&wm, &mut scene, 48);
-        let mid_w2 = scene.get(reconciler.node_for_window(w2).unwrap()).unwrap();
-        assert!(mid_w2.visible, "peeking ws 2 must be visible mid-flight");
+        let paint_mid = scene.collect_paint_order();
+        let mid_w2_id = reconciler.node_for_window(w2).unwrap();
+        let mid_w2 = paint_mid
+            .iter()
+            .find(|n| n.id == mid_w2_id)
+            .expect("peeking ws 2 must be visible mid-flight");
         assert!(
-            mid_w2.local_rect.x > 200.0,
+            mid_w2.world_bounds.x > 200.0,
             "ws 2 should enter from staged dx=+1061, got x={}",
-            mid_w2.local_rect.x
+            mid_w2.world_bounds.x
         );
         assert!(
             mid_w2.opacity > 0.05 && mid_w2.opacity < 0.99,
@@ -3794,26 +3825,39 @@ mod tests {
         for step in 4..80 {
             reconciler.reconcile(&wm, &mut scene, step * 16);
         }
-        let settled_w1 = scene.get(reconciler.node_for_window(w1).unwrap()).unwrap();
-        let settled_w2 = scene.get(reconciler.node_for_window(w2).unwrap()).unwrap();
-        assert!(settled_w1.visible);
-        assert!(settled_w2.visible);
+        let paint_settled = scene.collect_paint_order();
+        let w1_surf = reconciler.node_for_window(w1).unwrap();
+        let w2_surf = reconciler.node_for_window(w2).unwrap();
+        let settled_w1 = paint_settled
+            .iter()
+            .find(|n| n.id == w1_surf)
+            .expect("w1 visible");
+        let settled_w2 = paint_settled
+            .iter()
+            .find(|n| n.id == w2_surf)
+            .expect("w2 visible");
         assert!((settled_w1.opacity - 0.85).abs() < 0.01);
         assert!((settled_w2.opacity - 1.0).abs() < 0.01);
-        // Active workspace renders above peeking workspace.
-        assert!(settled_w1.z_index > settled_w2.z_index);
-        // w2 is centered at 80% of 1280x720 (inset by 2px border scaled by 0.8).
+        // Active workspace WindowGroup renders above peeking workspace WindowGroup.
+        let g1 = scene
+            .get(reconciler.group_node_for_window(w1).unwrap())
+            .unwrap();
+        let g2 = scene
+            .get(reconciler.group_node_for_window(w2).unwrap())
+            .unwrap();
+        assert!(g1.z_index > g2.z_index);
+        // w2 is centered at 80% of 1280x720 (inset by 2px border scaled by 0.8 via Mat4).
         let expected_w2_w = (1280.0 - 4.0) * 0.8;
         assert!(
-            (settled_w2.local_rect.w - expected_w2_w).abs() < 1.5,
-            "expected w2 width ~{expected_w2_w}, got {}",
-            settled_w2.local_rect.w
+            (settled_w2.world_bounds.w - expected_w2_w).abs() < 1.5,
+            "expected w2 world width ~{expected_w2_w}, got {}",
+            settled_w2.world_bounds.w
         );
         // w1 is shifted left by 1061px from center.
         assert!(
-            settled_w1.local_rect.x < -800.0,
+            settled_w1.world_bounds.x < -800.0,
             "expected w1 shifted left, got x={}",
-            settled_w1.local_rect.x
+            settled_w1.world_bounds.x
         );
 
         // Commit to ws 2: fade out ws 1, restore ws 2 to identity.
@@ -3824,12 +3868,18 @@ mod tests {
         for step in 80..180 {
             reconciler.reconcile(&wm, &mut scene, step * 16);
         }
-        let final_w1 = scene.get(reconciler.node_for_window(w1).unwrap()).unwrap();
+        let final_w1 = scene
+            .get(reconciler.group_node_for_window(w1).unwrap())
+            .unwrap();
+        let final_w2_grp = scene
+            .get(reconciler.group_node_for_window(w2).unwrap())
+            .unwrap();
         let final_w2 = scene.get(reconciler.node_for_window(w2).unwrap()).unwrap();
         assert!(!final_w1.visible, "ws 1 must hide after fading to alpha 0");
-        assert!(final_w2.visible);
-        assert!((final_w2.opacity - 1.0).abs() < 0.01);
-        assert_eq!(final_w2.only_output, None);
+        assert!(final_w2_grp.visible);
+        assert!((final_w2_grp.opacity - 1.0).abs() < 0.01);
+        assert_eq!(final_w2_grp.only_output, None);
+        assert!(final_w2_grp.transform.is_identity());
         assert!(
             final_w2
                 .local_rect
@@ -3852,42 +3902,52 @@ mod tests {
             ..ReconcilerConfig::default()
         });
         reconciler.reconcile(&wm, &mut scene, 0);
-        let n_fs = scene
-            .get(reconciler.node_for_window(fs_win).unwrap())
+        let g_fs = scene
+            .get(reconciler.group_node_for_window(fs_win).unwrap())
             .unwrap();
         assert!(
-            n_fs.z_index >= 500,
-            "untransformed fullscreen stays at fullscreen z"
+            g_fs.z_index >= 500,
+            "untransformed fullscreen WindowGroup stays at fullscreen z"
         );
 
         let (_, res) = wm.run_commands(r#"workspace_transform "1" 0.8 0.85 -1061 0"#);
         assert!(res.iter().all(Result::is_ok), "transform fullscreen ws");
         reconciler.reconcile(&wm, &mut scene, 16);
-        let n_tx = scene
-            .get(reconciler.node_for_window(fs_win).unwrap())
+        let g_tx = scene
+            .get(reconciler.group_node_for_window(fs_win).unwrap())
             .unwrap();
-        assert!(n_tx.visible);
+        assert!(g_tx.visible);
         assert!(
-            n_tx.z_index < 100,
+            g_tx.z_index < 100,
             "transformed fullscreen must drop below Top/Overlay layers, got z={}",
-            n_tx.z_index
+            g_tx.z_index
         );
-        assert!((n_tx.local_rect.w - 1280.0 * 0.8).abs() < 1.0);
-        assert!((n_tx.opacity - 0.85).abs() < 0.01);
+        let paint_tx = scene.collect_paint_order();
+        let surf_id = reconciler.node_for_window(fs_win).unwrap();
+        let r_tx = paint_tx.iter().find(|n| n.id == surf_id).unwrap();
+        assert!((r_tx.world_bounds.w - 1280.0 * 0.8).abs() < 1.0);
+        assert!((r_tx.opacity - 0.85).abs() < 0.01);
 
         let (_, res) = wm.run_commands(r#"workspace_transform "1" 1 1 0 0"#);
         assert!(res.iter().all(Result::is_ok), "restore fullscreen ws");
         reconciler.reconcile(&wm, &mut scene, 32);
-        let n_restored = scene
-            .get(reconciler.node_for_window(fs_win).unwrap())
+        let g_restored = scene
+            .get(reconciler.group_node_for_window(fs_win).unwrap())
             .unwrap();
         assert!(
-            n_restored.z_index >= 500,
+            g_restored.z_index >= 500,
             "restored fullscreen must return to fullscreen z, got {}",
-            n_restored.z_index
+            g_restored.z_index
         );
-        assert!(n_restored.local_rect.approx_eq(out_rect, 0.5));
-        assert_eq!(n_restored.only_output, None);
+        assert!(g_restored.transform.is_identity());
+        assert_eq!(g_restored.only_output, None);
+        let r_restored = scene
+            .collect_paint_order()
+            .iter()
+            .find(|n| n.id == surf_id)
+            .unwrap()
+            .world_bounds;
+        assert!(r_restored.approx_eq(out_rect, 0.5));
     }
 
     #[test]
@@ -4053,17 +4113,19 @@ mod tests {
         };
         scene.surfaces.commit_buffer(sid1, Some(buf1), vec![]);
 
-        // First frame with buffer starts tiled scale+fade open animation at t=10ms.
+        // First frame with buffer starts tiled scale+fade open animation at t=10ms via WindowGroup Mat4.
         reconciler.reconcile(&wm, &mut scene, 10);
         assert!(reconciler.has_active_open_anim(w1));
         reconciler.reconcile(&wm, &mut scene, 60);
-        let n1 = scene.get(reconciler.node_for_window(w1).unwrap()).unwrap();
+        let w1_surf = reconciler.node_for_window(w1).unwrap();
+        let paint_open = scene.collect_paint_order();
+        let r1 = paint_open.iter().find(|n| n.id == w1_surf).unwrap();
+        let (sx, sy) = r1.world_transform.approx_2d_scale();
         assert!(
-            n1.surface_scale > 0.90 && n1.surface_scale < 0.995,
-            "tiled open should scale up smoothly, got {}",
-            n1.surface_scale
+            sx > 0.90 && sx < 0.995 && (sx - sy).abs() < 1e-4,
+            "tiled open should scale up smoothly via WindowGroup Mat4, got ({sx}, {sy})"
         );
-        assert!(n1.opacity > 0.1 && n1.opacity < 0.99);
+        assert!(r1.opacity > 0.1 && r1.opacity < 0.99);
 
         // Settle open animation.
         reconciler.reconcile(&wm, &mut scene, 260);
@@ -4094,19 +4156,21 @@ mod tests {
         assert!(reconciler.has_active_open_anim(w2));
         // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab bar!
         reconciler.reconcile(&wm, &mut scene, 770);
-        let n2 = scene.get(reconciler.node_for_window(w2).unwrap()).unwrap();
+        let w2_surf = reconciler.node_for_window(w2).unwrap();
+        let paint_tab = scene.collect_paint_order();
+        let r2 = paint_tab.iter().find(|n| n.id == w2_surf).unwrap();
+        let (sx2, sy2) = r2.world_transform.approx_2d_scale();
         assert!(
-            (n2.surface_scale - 1.0).abs() < 1e-4,
-            "new tab must NOT scale in, got surface_scale={}",
-            n2.surface_scale
+            (sx2 - 1.0).abs() < 1e-4 && (sy2 - 1.0).abs() < 1e-4,
+            "new tab must NOT scale in, got ({sx2}, {sy2})"
         );
         assert!(
-            n2.local_rect.approx_eq(tab_rect, 0.5),
+            r2.world_bounds.approx_eq(tab_rect, 0.5),
             "new tab must stay full size flush with tab bar: {:?} vs {:?}",
-            n2.local_rect,
+            r2.world_bounds,
             tab_rect
         );
-        assert!(n2.opacity > 0.1 && n2.opacity < 0.99);
+        assert!(r2.opacity > 0.1 && r2.opacity < 0.99);
 
         // Settle tab 2, then close tab 2: closing ghost must also fade-only (scale == 1.0)!
         reconciler.reconcile(&wm, &mut scene, 1000);
@@ -4118,9 +4182,9 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 1060);
         let ghost = &reconciler.closing_windows[0];
         assert!(ghost.fade_only, "closing tab must be fade-only");
-        let ghost_node = scene.get(ghost.surface_node).unwrap();
-        assert!((ghost_node.surface_scale - 1.0).abs() < 1e-4);
-        assert!(ghost_node.opacity < 0.95 && ghost_node.opacity > 0.05);
+        let ghost_group = scene.get(ghost.group_node).unwrap();
+        assert!(ghost_group.transform.is_identity());
+        assert!(ghost_group.opacity < 0.95 && ghost_group.opacity > 0.05);
 
         // Once duration elapses, closing ghost is cleaned up and buffer ID released.
         reconciler.reconcile(&wm, &mut scene, 1300);
@@ -4314,6 +4378,74 @@ mod tests {
                 .get(&w1)
                 .is_some_and(|rc| rc.snappy_spring),
             "incremental keyboard resize must activate snappy spring"
+        );
+    }
+
+    #[test]
+    fn window_group_wraps_all_visuals_and_idle_reconcile_preserves_paint_cache_and_zero_damage() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("editor", "nvim");
+        wm.annotate_window(
+            w1,
+            poise_wm::AgentAnnotation {
+                status: Some("done".into()),
+                badge: Some("OK".into()),
+                ..poise_wm::AgentAnnotation::default()
+            },
+        );
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            corner_radius: 12.0,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let group_id = reconciler.group_node_for_window(w1).expect("WindowGroup");
+        let group = scene.get(group_id).unwrap();
+        assert!(matches!(group.kind, SceneNodeKind::Group { .. }));
+        assert_eq!(group.parent, Some(scene.root));
+        assert!(
+            group.clip.is_some(),
+            "WindowGroup must hold shared squircle clip"
+        );
+
+        // Every visual child of the window must be parented directly under its WindowGroup.
+        for child_id in [
+            reconciler.node_for_window(w1),
+            reconciler.border_node_for_window(w1),
+            reconciler.halo_node_for_window(w1),
+            reconciler.badge_node_for_window(w1),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert_eq!(
+                scene.get(child_id).unwrap().parent,
+                Some(group_id),
+                "window visual child must live inside unified WindowGroup"
+            );
+        }
+
+        // Prime paint cache and clear initial damage.
+        let _ = scene.collect_paint_order();
+        scene.damage.clear();
+        let rebuilds = scene.paint_order_cache_rebuilds();
+
+        // Repeated idle reconciles must neither rebuild the paint cache nor emit damage.
+        reconciler.reconcile(&wm, &mut scene, 16);
+        reconciler.reconcile(&wm, &mut scene, 32);
+        let _ = scene.collect_paint_order();
+        assert_eq!(
+            scene.paint_order_cache_rebuilds(),
+            rebuilds,
+            "idle reconciles must keep generation-cached paint list hot"
+        );
+        assert!(
+            !scene.damage.is_dirty(),
+            "idle reconciles must emit zero world-space diff damage"
         );
     }
 }

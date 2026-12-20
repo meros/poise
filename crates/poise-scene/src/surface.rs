@@ -524,6 +524,7 @@ fn cut(rect: Rect, hole: Rect) -> Vec<Rect> {
 #[derive(Debug, Default, Clone)]
 pub struct SurfaceStore {
     next_id: u64,
+    generation: u64,
     sources: BTreeMap<SurfaceId, SurfaceSource>,
 }
 
@@ -532,26 +533,44 @@ impl SurfaceStore {
     pub fn new() -> Self {
         Self {
             next_id: 1,
+            generation: 0,
             sources: BTreeMap::new(),
         }
+    }
+
+    /// Monotonic generation counter incremented whenever any surface source mutates.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[inline]
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn create_surface(&mut self) -> SurfaceId {
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
         self.sources.insert(id, SurfaceSource::new(id));
+        self.bump();
         id
     }
 
     pub fn insert_with_id(&mut self, id: SurfaceId) {
         self.next_id = self.next_id.max(id.0.saturating_add(1));
-        self.sources
-            .entry(id)
-            .or_insert_with(|| SurfaceSource::new(id));
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.sources.entry(id) {
+            slot.insert(SurfaceSource::new(id));
+            self.bump();
+        }
     }
 
     pub fn remove(&mut self, id: SurfaceId) -> Option<SurfaceSource> {
-        self.sources.remove(&id)
+        let removed = self.sources.remove(&id);
+        if removed.is_some() {
+            self.bump();
+        }
+        removed
     }
 
     #[must_use]
@@ -560,6 +579,7 @@ impl SurfaceStore {
     }
 
     pub fn get_mut(&mut self, id: SurfaceId) -> Option<&mut SurfaceSource> {
+        self.bump();
         self.sources.get_mut(&id)
     }
 
@@ -590,14 +610,17 @@ impl SurfaceStore {
             entry.live_buffer = None;
         }
         entry.pending_damage.extend(damage);
+        self.bump();
     }
 
     /// Explicitly freeze the current live frame as the transition snapshot (before async resize).
     pub fn freeze_current_frame(&mut self, id: SurfaceId) {
         if let Some(entry) = self.sources.get_mut(&id)
             && entry.live_buffer.is_some()
+            && entry.frozen_snapshot != entry.live_buffer
         {
             entry.frozen_snapshot = entry.live_buffer;
+            self.bump();
         }
     }
 
@@ -605,8 +628,10 @@ impl SurfaceStore {
     pub fn sync_snapshot_to_live(&mut self, id: SurfaceId) {
         if let Some(entry) = self.sources.get_mut(&id)
             && entry.live_buffer.is_some()
+            && entry.frozen_snapshot != entry.live_buffer
         {
             entry.frozen_snapshot = entry.live_buffer;
+            self.bump();
         }
     }
 
@@ -616,7 +641,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.edge_color = color;
+        if entry.edge_color != color {
+            entry.edge_color = color;
+            self.bump();
+        }
     }
 
     /// Capture the surface's current live (or frozen) buffer as its pre-resize crossfade snapshot.
@@ -633,13 +661,16 @@ impl SurfaceStore {
             commit_count: entry.commit_count,
         };
         entry.resize_snapshot = Some(snap);
+        self.bump();
         Some(snap)
     }
 
     /// Release any pre-resize crossfade snapshot held for `id`.
     pub fn clear_resize_snapshot(&mut self, id: SurfaceId) {
-        if let Some(entry) = self.sources.get_mut(&id) {
-            entry.resize_snapshot = None;
+        if let Some(entry) = self.sources.get_mut(&id)
+            && entry.resize_snapshot.take().is_some()
+        {
+            self.bump();
         }
     }
 
@@ -651,15 +682,20 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(parent));
         if !entry.subsurfaces.contains(&child) {
             entry.subsurfaces.push(child);
+            self.bump();
         }
     }
 
     pub fn set_alpha_multiplier(&mut self, id: SurfaceId, alpha: f32) {
+        let clamped = alpha.clamp(0.0, 1.0);
         let entry = self
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.alpha_multiplier = alpha.clamp(0.0, 1.0);
+        if (entry.alpha_multiplier - clamped).abs() > 1e-6 {
+            entry.alpha_multiplier = clamped;
+            self.bump();
+        }
     }
 
     pub fn set_effect_shape(&mut self, id: SurfaceId, state: SurfaceEffectShapeState) {
@@ -667,7 +703,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.effect_shape = state;
+        if entry.effect_shape != state {
+            entry.effect_shape = state;
+            self.bump();
+        }
     }
 
     pub fn set_layer_namespace(&mut self, id: SurfaceId, namespace: Option<String>) {
@@ -675,7 +714,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.layer_namespace = namespace;
+        if entry.layer_namespace != namespace {
+            entry.layer_namespace = namespace;
+            self.bump();
+        }
     }
 
     pub fn set_input_region(&mut self, id: SurfaceId, region: InputRegion) {
@@ -683,7 +725,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.input_region = region;
+        if entry.input_region != region {
+            entry.input_region = region;
+            self.bump();
+        }
     }
 
     pub fn set_opaque_region(&mut self, id: SurfaceId, region: Vec<InputRegionOp>) {
@@ -691,7 +736,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.opaque_region = region;
+        if entry.opaque_region != region {
+            entry.opaque_region = region;
+            self.bump();
+        }
     }
 
     pub fn set_viewport(&mut self, id: SurfaceId, src: Option<Rect>, dst: Option<(f32, f32)>) {
@@ -699,8 +747,11 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.viewport_src = src;
-        entry.viewport_dst = dst;
+        if entry.viewport_src != src || entry.viewport_dst != dst {
+            entry.viewport_src = src;
+            entry.viewport_dst = dst;
+            self.bump();
+        }
     }
 
     pub fn set_window_geometry(&mut self, id: SurfaceId, geometry: Option<Rect>) {
@@ -708,7 +759,10 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.window_geometry = geometry;
+        if entry.window_geometry != geometry {
+            entry.window_geometry = geometry;
+            self.bump();
+        }
     }
 
     /// Update a surface's committed `wp-color-management-v1` color description and intent.
@@ -722,16 +776,23 @@ impl SurfaceStore {
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.color_description = description;
-        entry.rendering_intent = intent;
+        if entry.color_description != description || entry.rendering_intent != intent {
+            entry.color_description = description;
+            entry.rendering_intent = intent;
+            self.bump();
+        }
     }
 
     pub fn set_buffer_scale(&mut self, id: SurfaceId, scale: i32) {
+        let clamped = scale.max(1);
         let entry = self
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
-        entry.buffer_scale = scale.max(1);
+        if entry.buffer_scale != clamped {
+            entry.buffer_scale = clamped;
+            self.bump();
+        }
     }
 
     pub fn set_subsurfaces(&mut self, parent: SurfaceId, children: Vec<SurfaceId>) {
@@ -742,15 +803,23 @@ impl SurfaceStore {
             .sources
             .entry(parent)
             .or_insert_with(|| SurfaceSource::new(parent));
-        entry.subsurfaces = children;
+        if entry.subsurfaces != children {
+            entry.subsurfaces = children;
+            self.bump();
+        }
     }
 
     /// Clear both live buffer and frozen snapshot (e.g. when a layer surface unmaps its buffer).
     pub fn clear_buffers(&mut self, id: SurfaceId) {
-        if let Some(entry) = self.sources.get_mut(&id) {
+        if let Some(entry) = self.sources.get_mut(&id)
+            && (entry.live_buffer.is_some()
+                || entry.frozen_snapshot.is_some()
+                || entry.resize_snapshot.is_some())
+        {
             entry.live_buffer = None;
             entry.frozen_snapshot = None;
             entry.resize_snapshot = None;
+            self.bump();
         }
     }
 

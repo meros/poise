@@ -989,7 +989,7 @@ impl PoiseState {
         };
         let mut visible = HashSet::new();
         let paint_list = self.scene.collect_paint_order();
-        for node in &paint_list {
+        for node in paint_list.iter() {
             let matches_output = node
                 .only_output
                 .is_none_or(|o| o.approx_eq(output_rect, 1.0));
@@ -1868,6 +1868,7 @@ impl PoiseState {
             self.sync_popup_rects();
             self.sync_ime_popup_rects();
         }
+        let _ = self.scene.commit_damage_diff();
     }
 
     fn sync_subsurface_rects(&mut self) {
@@ -1876,9 +1877,6 @@ impl PoiseState {
             rect: Rect,
             z_index: i32,
             visible: bool,
-            opacity: f32,
-            scale: f32,
-            only_output: Option<Rect>,
         }
 
         let updates: Vec<SubsurfaceUpdate> = self
@@ -1887,16 +1885,6 @@ impl PoiseState {
             .filter_map(|sub| {
                 let parent_node = self.scene.get(sub.scene_node)?.parent?;
                 let p = self.scene.get(parent_node)?;
-                let tx = match p.kind {
-                    SceneNodeKind::SurfaceInstance {
-                        window: Some(win), ..
-                    }
-                    | SceneNodeKind::CrossfadeSurface {
-                        window: Some(win), ..
-                    } => self.reconciler.active_window_transform(&self.wm, win),
-                    _ => None,
-                };
-                let scale = tx.map_or(1.0, |t| t.scale);
                 let content_offset = match p.kind {
                     SceneNodeKind::SurfaceInstance { surface, .. }
                     | SceneNodeKind::CrossfadeSurface { surface, .. } => self
@@ -1906,9 +1894,12 @@ impl PoiseState {
                         .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset),
                     _ => Point::ZERO,
                 };
+                // Subsurfaces are children of their parent surface inside its unified WindowGroup,
+                // so they stay in unscaled layout space and inherit `Mat4` transform, opacity,
+                // visibility, and `only_output` automatically.
                 let origin = Point::new(
-                    p.local_rect.x - content_offset.x * scale,
-                    p.local_rect.y - content_offset.y * scale,
+                    p.local_rect.x - content_offset.x,
+                    p.local_rect.y - content_offset.y,
                 );
                 let src = self.scene.surfaces.get(sub.surface_id);
                 let (w, h) = src
@@ -1921,33 +1912,31 @@ impl PoiseState {
                         })
                     })
                     .unwrap_or((0.0, 0.0));
-                let rect = Rect::new(
-                    origin.x + sub.offset.x * scale,
-                    origin.y + sub.offset.y * scale,
-                    w * scale,
-                    h * scale,
-                );
+                let rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
                 let vis = p.visible && w > 0.0 && h > 0.0;
                 Some(SubsurfaceUpdate {
                     node_id: sub.scene_node,
                     rect,
                     z_index: p.z_index + sub.z_order,
                     visible: vis,
-                    opacity: p.opacity,
-                    scale,
-                    only_output: p.only_output,
                 })
             })
             .collect();
 
         for u in updates {
-            if let Some(node) = self.scene.get_mut(u.node_id) {
+            let unchanged = self.scene.get(u.node_id).is_some_and(|node| {
+                node.local_rect.approx_eq(u.rect, 1e-4)
+                    && node.z_index == u.z_index
+                    && node.visible == u.visible
+                    && (node.opacity - 1.0).abs() <= 1e-5
+                    && node.only_output.is_none()
+            });
+            if !unchanged && let Some(node) = self.scene.get_mut(u.node_id) {
                 node.local_rect = u.rect;
                 node.z_index = u.z_index;
                 node.visible = u.visible;
-                node.opacity = u.opacity;
-                node.surface_scale = u.scale;
-                node.only_output = u.only_output;
+                node.opacity = 1.0;
+                node.only_output = None;
             }
         }
     }
@@ -2201,8 +2190,8 @@ impl PoiseState {
                 }
                 if diff.layer_effects_changed {
                     // Replace the entire map so deleted `layer_effects` namespaces are removed.
+                    // World-space diffing in `sync_scene` damages only affected glass nodes.
                     self.wm.layer_effects = next.layer_effects.clone();
-                    self.scene.damage.mark_full();
                 }
                 if diff.wallpaper_changed || diff.outputs_changed {
                     let wp = self
@@ -3541,8 +3530,10 @@ impl PoiseState {
         }
     }
 
-    /// Translate surface-local buffer damage rects into global scene damage, avoiding full-desktop
-    /// damage across unaffected outputs whenever the surface's scene geometry is known.
+    /// Translate surface-local buffer damage rects into exact world-space scene damage through
+    /// each referencing node's `world_transform` (`Mat4::transform_rect_aabb`), covering scaled
+    /// windows, subsurfaces, popups, and `CloneNode` thumbnails without falling back to full-desktop
+    /// damage across unaffected outputs.
     fn mark_surface_damage(
         &mut self,
         surface_id: SurfaceId,
@@ -3550,7 +3541,7 @@ impl PoiseState {
         buf_h: u32,
         buffer_damage: &[Rectangle<i32, BufferCoords>],
     ) {
-        if self.is_session_locked() || self.mode_stack.active_mode_name() != "normal" {
+        if self.is_session_locked() {
             self.scene.damage.mark_full();
             return;
         }
@@ -3562,6 +3553,48 @@ impl PoiseState {
             return;
         }
 
+        let paint_list = self.scene.collect_paint_order();
+        let mut matched_any = false;
+        let mut world_damage = Vec::new();
+        for node in paint_list.iter() {
+            if node.surface_id() != Some(surface_id) || node.world_bounds.is_empty() {
+                continue;
+            }
+            matched_any = true;
+            if buffer_damage.is_empty() || buf_w == 0 || buf_h == 0 {
+                world_damage.push(node.world_bounds);
+                continue;
+            }
+            let sx = node.local_rect.w / (buf_w as f32);
+            let sy = node.local_rect.h / (buf_h as f32);
+            let mut added_sub = false;
+            for d in buffer_damage {
+                if d.size.w <= 0 || d.size.h <= 0 {
+                    continue;
+                }
+                let local_r = Rect::new(
+                    node.local_rect.x + (d.loc.x.max(0) as f32) * sx,
+                    node.local_rect.y + (d.loc.y.max(0) as f32) * sy,
+                    (d.size.w as f32) * sx,
+                    (d.size.h as f32) * sy,
+                );
+                let world_r = node.world_transform.transform_rect_aabb(local_r);
+                if let Some(clipped) = world_r.intersection(node.world_bounds) {
+                    world_damage.push(clipped);
+                    added_sub = true;
+                }
+            }
+            if !added_sub {
+                world_damage.push(node.world_bounds);
+            }
+        }
+
+        if matched_any {
+            self.scene.damage.add_rects(world_damage);
+            return;
+        }
+
+        // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
@@ -3572,43 +3605,16 @@ impl PoiseState {
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
             Some(layer.rect)
         } else if let Some(sub) = self.subsurfaces.get(&surface_id) {
-            self.scene.get(sub.scene_node).map(|n| n.local_rect)
+            self.scene.world_bounds(sub.scene_node)
         } else if let Some(node_id) = self.popups.scene_node_for(&key) {
-            self.scene.get(node_id).map(|n| n.local_rect)
+            self.scene.world_bounds(node_id)
         } else {
             None
         };
-
-        let Some(world_rect) = bounds.filter(|r| !r.is_empty()) else {
+        if let Some(world_rect) = bounds.filter(|r| !r.is_empty()) {
+            self.scene.damage.add_rect(world_rect);
+        } else {
             self.scene.damage.mark_full();
-            return;
-        };
-
-        if buffer_damage.is_empty() || buf_w == 0 || buf_h == 0 {
-            self.scene.damage.add_rect(world_rect);
-            return;
-        }
-
-        let sx = world_rect.w / (buf_w as f32);
-        let sy = world_rect.h / (buf_h as f32);
-        let mut added_any = false;
-        for d in buffer_damage {
-            if d.size.w <= 0 || d.size.h <= 0 {
-                continue;
-            }
-            let r = Rect::new(
-                world_rect.x + (d.loc.x.max(0) as f32) * sx,
-                world_rect.y + (d.loc.y.max(0) as f32) * sy,
-                (d.size.w as f32) * sx,
-                (d.size.h as f32) * sy,
-            );
-            if let Some(clipped) = r.intersection(world_rect) {
-                self.scene.damage.add_rect(clipped);
-                added_any = true;
-            }
-        }
-        if !added_any {
-            self.scene.damage.add_rect(world_rect);
         }
     }
 
@@ -3837,13 +3843,14 @@ impl PoiseState {
                     if !wl_surf.is_alive() {
                         return None;
                     }
-                    let origin = self.scene.surface_origin(h.node_id).unwrap_or(Point::ZERO);
+                    // Virtual focus origin `pointer_pos - hit.local_pos` so Smithay delivers the
+                    // exact inverse-transformed `hit.local_pos` to Wayland clients under scaling,
+                    // rotation, 3D perspective, `workspace_transform`, and interactive clones.
+                    let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+                    let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
                     Some((
                         wl_surf,
-                        SmithayPoint::<f64, Logical>::from((
-                            f64::from(origin.x),
-                            f64::from(origin.y),
-                        )),
+                        SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
                     ))
                 });
                 let serial = SERIAL_COUNTER.next_serial();
@@ -4389,12 +4396,23 @@ impl CompositorHandler for PoiseState {
         self.sync_surface_attributes(surface, sid);
 
         if buffer_removed {
+            let damaged: Vec<Rect> = self
+                .scene
+                .collect_paint_order()
+                .iter()
+                .filter(|n| n.surface_id() == Some(sid))
+                .map(|n| n.world_bounds)
+                .collect();
             if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
                 self.committed_buffers.remove(&prev_id);
                 self.gles_textures.remove(&prev_id);
             }
             self.scene.surfaces.clear_buffers(sid);
-            self.scene.damage.mark_full();
+            if damaged.is_empty() {
+                self.scene.damage.mark_full();
+            } else {
+                self.scene.damage.add_rects(damaged);
+            }
         } else {
             self.record_committed_buffer(surface, sid, acquire_point);
         }

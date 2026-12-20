@@ -1,6 +1,28 @@
+use std::collections::BTreeMap;
+
 use poise_math::Rect;
 
-/// Per-output damage accumulator with blur-radius expansion.
+use crate::graph::SceneNodeId;
+use crate::surface::BufferHandle;
+
+/// Per-node visual snapshot in world space used to diff consecutive frames and emit tight
+/// `old_world_aabb ∪ new_world_aabb` damage rects without falling back to full-screen redraws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeDamageState {
+    pub id: SceneNodeId,
+    /// Full world-space bounding box painted by this node (`world_bounds ∪ surface_bounds`).
+    pub world_aabb: Rect,
+    /// Deterministic 64-bit fingerprint of visual state (kind, transform, opacity, desaturation,
+    /// clip, src_rect, glass, fill_key, only_output, colorimetry). Excludes buffer handle so
+    /// same-size client buffer commits can use tight sub-rect surface damage.
+    pub visual_fingerprint: u64,
+    /// Effective surface buffer attached to this node, if any.
+    pub buffer: Option<BufferHandle>,
+    /// Paint-order z-rank (back-to-front index).
+    pub paint_order: u32,
+}
+
+/// Per-output damage accumulator with world-space diffing and blur-radius expansion.
 #[derive(Debug, Default, Clone)]
 pub struct DamageTracker {
     rects: Vec<Rect>,
@@ -21,6 +43,11 @@ impl DamageTracker {
         self.rects.clear();
     }
 
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.full_damage
+    }
+
     pub fn add_rect(&mut self, rect: Rect) {
         if self.full_damage || rect.is_empty() {
             return;
@@ -30,6 +57,113 @@ impl DamageTracker {
             let merged = self.rects.drain(..).fold(Rect::ZERO, |acc, r| acc.union(r));
             self.rects.push(merged);
         }
+    }
+
+    pub fn add_rects(&mut self, rects: impl IntoIterator<Item = Rect>) {
+        for r in rects {
+            self.add_rect(r);
+        }
+    }
+
+    /// Record damage for a node that moved or resized from `old_world` to `new_world`.
+    ///
+    /// Overlapping or nearby rects (within 16px) are merged into a single tight `old ∪ new` AABB;
+    /// distant rects (e.g. a window teleporting between two monitors) are emitted individually so
+    /// the empty space between outputs is never damaged while still covering `old ∪ new`.
+    pub fn add_moved_rect(&mut self, old_world: Rect, new_world: Rect) -> Vec<Rect> {
+        let mut emitted = Vec::with_capacity(2);
+        if old_world.is_empty() {
+            if !new_world.is_empty() {
+                self.add_rect(new_world);
+                emitted.push(new_world);
+            }
+            return emitted;
+        }
+        if new_world.is_empty() {
+            self.add_rect(old_world);
+            emitted.push(old_world);
+            return emitted;
+        }
+        if old_world.expand(16.0).intersects(new_world) {
+            let merged = old_world.union(new_world);
+            self.add_rect(merged);
+            emitted.push(merged);
+        } else {
+            self.add_rect(old_world);
+            self.add_rect(new_world);
+            emitted.push(old_world);
+            emitted.push(new_world);
+        }
+        emitted
+    }
+
+    /// Diff two world-space frame snapshots and record exact damage rects for every added,
+    /// removed, moved/resized, visually modified, or reordered node.
+    ///
+    /// For nodes whose ONLY change is a same-size `BufferHandle` commit, `subrect_damage` is
+    /// consulted so clients sending tight `wl_surface.damage_buffer` rects avoid damaging the
+    /// entire window. Returns all newly emitted world-space rects.
+    pub fn diff_snapshots(
+        &mut self,
+        prev: &BTreeMap<SceneNodeId, NodeDamageState>,
+        curr: &BTreeMap<SceneNodeId, NodeDamageState>,
+        mut subrect_damage: impl FnMut(SceneNodeId, &NodeDamageState) -> Option<Vec<Rect>>,
+    ) -> Vec<Rect> {
+        let mut emitted = Vec::new();
+
+        for (&id, next) in curr {
+            match prev.get(&id) {
+                None => {
+                    if !next.world_aabb.is_empty() {
+                        self.add_rect(next.world_aabb);
+                        emitted.push(next.world_aabb);
+                    }
+                }
+                Some(old) => {
+                    if !old.world_aabb.approx_eq(next.world_aabb, 0.01) {
+                        emitted.extend(self.add_moved_rect(old.world_aabb, next.world_aabb));
+                    } else if old.visual_fingerprint != next.visual_fingerprint
+                        || old.paint_order != next.paint_order
+                    {
+                        if !next.world_aabb.is_empty() {
+                            self.add_rect(next.world_aabb);
+                            emitted.push(next.world_aabb);
+                        }
+                    } else if old.buffer != next.buffer {
+                        let same_buffer_shape = matches!(
+                            (old.buffer, next.buffer),
+                            (Some(a), Some(b))
+                                if a.width == b.width
+                                    && a.height == b.height
+                                    && a.opaque == b.opaque
+                        );
+                        if same_buffer_shape
+                            && let Some(subrects) = subrect_damage(id, next)
+                            && !subrects.is_empty()
+                        {
+                            for r in subrects {
+                                if !r.is_empty() {
+                                    self.add_rect(r);
+                                    emitted.push(r);
+                                }
+                            }
+                        } else if !next.world_aabb.is_empty() {
+                            self.add_rect(next.world_aabb);
+                            emitted.push(next.world_aabb);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (&id, old) in prev {
+            if !curr.contains_key(&id) && !old.world_aabb.is_empty() {
+                self.add_rect(old.world_aabb);
+                emitted.push(old.world_aabb);
+            }
+        }
+
+        emitted
     }
 
     /// Expand any damage rect intersecting a blurred region by `blur_radius`
@@ -100,5 +234,48 @@ mod tests {
                 .iter()
                 .any(|r| r.approx_eq(Rect::new(84.0, 84.0, 82.0, 82.0), 0.1))
         );
+    }
+
+    #[test]
+    fn diff_snapshots_emits_tight_union_for_moved_and_zero_for_unchanged() {
+        let mut tracker = DamageTracker::new();
+        tracker.clear();
+
+        let n1 = SceneNodeId(10);
+        let n2 = SceneNodeId(11);
+        let mut prev = BTreeMap::new();
+        prev.insert(
+            n1,
+            NodeDamageState {
+                id: n1,
+                world_aabb: Rect::new(10.0, 20.0, 100.0, 80.0),
+                visual_fingerprint: 1,
+                buffer: None,
+                paint_order: 0,
+            },
+        );
+        prev.insert(
+            n2,
+            NodeDamageState {
+                id: n2,
+                world_aabb: Rect::new(500.0, 50.0, 200.0, 150.0),
+                visual_fingerprint: 2,
+                buffer: None,
+                paint_order: 1,
+            },
+        );
+
+        // Identical snapshot -> zero damage.
+        let same = tracker.diff_snapshots(&prev, &prev, |_, _| None);
+        assert!(same.is_empty());
+        assert!(!tracker.is_dirty());
+
+        // Move n1 by +10px horizontally, leave n2 untouched.
+        let mut curr = prev.clone();
+        curr.get_mut(&n1).unwrap().world_aabb = Rect::new(20.0, 20.0, 100.0, 80.0);
+        let moved = tracker.diff_snapshots(&prev, &curr, |_, _| None);
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].approx_eq(Rect::new(10.0, 20.0, 110.0, 80.0), 0.01));
+        assert!(!tracker.is_full());
     }
 }
