@@ -65,13 +65,18 @@ if command -v elephant >/dev/null; then
     keep elephant elephant --config "$conf" &
 fi
 
-# SWAYPPLET_DRY_SESSION: the panel still shows everything, but its buttons do not start, stop or
-# freeze systemd user units (the other desktop's) and do not lock, suspend or shut down.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The panel's own PATH gets trial-panel-bin (read-only systemctl, dry-run systemd-run) and
+# trial-bin (loginctl lock-session -> swaypplet lock on this Poise), instead of
+# SWAYPPLET_DRY_SESSION=1. That way Log out (`swaymsg exit`) and Lock work on the trial Poise,
+# while Suspend/Restart/Shut down and user-unit controls (No Sleep, video wallpaper, updates)
+# still do not touch the host or the real desktop's systemd user manager.
 if command -v swaypplet >/dev/null; then
     # The tools the panel calls (brightnessctl, playerctl, ...), as its user unit has them.
     unit_path="$(systemctl --user show swaypplet.service -p Environment --value 2>/dev/null |
         tr ' ' '\n' | sed -n 's/^PATH=//p' | head -n1)"
-    PATH="$PATH${unit_path:+:$unit_path}" SWAYPPLET_DRY_SESSION=1 \
+    PATH="$here/trial-panel-bin:$here/trial-bin:$PATH${unit_path:+:$unit_path}" \
         RUST_LOG="${SWAYPPLET_LOG:-warn}" keep swaypplet swaypplet &
 else
     log "swaypplet is not installed, so there is no bar or launcher"

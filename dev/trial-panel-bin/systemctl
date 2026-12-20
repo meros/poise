@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Read-only `systemctl` for swaypplet inside a trial Poise (dev/trial-desktop.sh puts this
+# directory first on swaypplet's PATH, not on Poise's or launched apps').
+#
+# Replacing SWAYPPLET_DRY_SESSION=1 with per-tool wrappers lets swaypplet's Log out (`swaymsg exit`)
+# and Lock (`loginctl lock-session` -> dev/trial-bin/loginctl) work on the trial Poise, while still
+# preventing the panel from suspending/rebooting/shutting down the host or starting/stopping/freezing
+# the real desktop's systemd user units.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec_real() {
+    PATH="$(tr ':' '\n' <<<"$PATH" | grep -vxF "$here" | paste -sd:)"
+    exec systemctl "$@"
+}
+
+if [[ "${XDG_RUNTIME_DIR:-}" != */poise-session.* ]]; then
+    exec_real "$@"
+fi
+
+# Find the subcommand verb, skipping flags before it.
+verb=""
+skip_next=0
+for arg in "$@"; do
+    if (( skip_next )); then
+        skip_next=0
+        continue
+    fi
+    case "$arg" in
+        --)
+            break
+            ;;
+        --version)
+            exec_real "$@"
+            ;;
+        -p | -P | --property | -t | --type | --state | -n | --lines | -o | --output | -H | --host | -M | --machine | --root | --image | --legend | --timestamp)
+            skip_next=1
+            ;;
+        -*)
+            ;;
+        *)
+            verb="$arg"
+            break
+            ;;
+    esac
+done
+
+case "$verb" in
+    show | is-active | is-enabled | is-failed | is-system-running | status | \
+        list-units | list-timers | list-unit-files | list-sockets | list-dependencies | \
+        cat | show-environment | get-default | help)
+        exec_real "$@"
+        ;;
+esac
+
+echo "trial-panel: blocked systemctl $*" >&2
+exit 0

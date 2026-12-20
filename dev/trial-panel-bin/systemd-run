@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Dry-run `systemd-run` for swaypplet inside a trial Poise (dev/trial-desktop.sh puts this
+# directory first on swaypplet's PATH, not on Poise's or launched apps').
+#
+# Prevents the panel from starting transient units on the real desktop's systemd user manager
+# (updates, backups, recordings), while leaving Poise's own `systemd-run --user --scope` app
+# launcher untouched.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${XDG_RUNTIME_DIR:-}" != */poise-session.* ]]; then
+    PATH="$(tr ':' '\n' <<<"$PATH" | grep -vxF "$here" | paste -sd:)"
+    exec systemd-run "$@"
+fi
+
+echo "trial-panel: blocked systemd-run $*" >&2
+exit 0

@@ -71,11 +71,13 @@ there would clash with the first. Two scripts keep them apart:
 What differs from a real login:
 
 - No idle manager or polkit agent: those act on the whole login, which is sway's.
-- The lock key and the lid run `loginctl lock-session`, which only the idle manager answers. The trial
-  has its own `loginctl` (`dev/trial-bin/`) that starts `swaypplet lock` on Poise instead. Sway's
-  session is not locked by it, so lock that too before walking away.
-- swaypplet runs with `SWAYPPLET_DRY_SESSION=1`: its power menu and the tiles that control user
-  services (No Sleep, video wallpaper, updates) do nothing.
+- The lock key, the lid and swaypplet's Lock button run `loginctl lock-session`, which only the idle
+  manager answers. The trial has its own `loginctl` (`dev/trial-bin/`) that starts `swaypplet lock`
+  on Poise instead. Sway's session is not locked by it, so lock that too before walking away.
+- swaypplet's **Log out** (`swaymsg exit`) exits Poise cleanly. Its own `PATH` puts
+  `dev/trial-panel-bin/` first (`systemctl` read-only, `systemd-run` no-op), so Suspend, Restart,
+  Shut down and the tiles that control user services (No Sleep, video wallpaper, updates) still do
+  nothing.
 - Clipboard history is missing from the launcher.
 - An app that keeps one instance per profile, such as Chrome, opens its window in sway when it
   already runs there.
