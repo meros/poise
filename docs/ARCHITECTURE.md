@@ -94,7 +94,7 @@ connection. If satellite exits, the sources are re-armed and the next X11 client
 if it exits within 10 s of starting, re-arming backs off (1 s doubling to 60 s) so a broken install
 cannot crash-loop. Satellite needs `XDG_RUNTIME_DIR`; when the session has none (CI sandboxes),
 Poise gives it a private `0700` directory.
-Satellite gets the same sanitized environment as every launched app (`child_env.rs`): Xwayland
+Satellite gets the same sanitized environment as every launched app (`crates/poise-host/src/child_env.rs`): Xwayland
 loaded against Poise's Mesa build segfaults at startup.
 `xwayland disable` (Sway syntax, also `xwayland = "disable"` in TOML) reserves nothing and
 removes `DISPLAY` from children; `xwayland force` starts satellite at startup.

@@ -1,5 +1,7 @@
 //! The command line of `poise-host`.
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,6 +13,10 @@ poise-host: owns the connections of all apps, so that Poise can restart under th
 
 USAGE:
   poise-host [OPTIONS] -- <poise> [ARGS]
+  poise-host ctl status | switch [-- <poise> [ARGS]] | back
+
+  ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
+  a new Poise (the same build without a command), `back` returns to the build before.
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
@@ -57,6 +63,50 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 
+/// The admin socket of the host whose Wayland socket is `$WAYLAND_DISPLAY`.
+fn admin_socket() -> Result<PathBuf, String> {
+    let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("WAYLAND_DISPLAY is not set")?;
+    let mut path = PathBuf::from(display);
+    if path.is_relative() {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+        path = PathBuf::from(runtime).join(path);
+    }
+    Ok(path.with_extension("host"))
+}
+
+/// `poise-host ctl ...`: one request to a running host; prints its answer.
+fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
+    let request = match args.first().map(String::as_str) {
+        Some("status") => serde_json::json!({"cmd": "status"}),
+        Some("back") => serde_json::json!({"cmd": "switch", "back": true}),
+        Some("switch") => match args.get(1).map(String::as_str) {
+            None => serde_json::json!({"cmd": "switch"}),
+            Some("--") if args.len() > 2 => {
+                serde_json::json!({"cmd": "switch", "command": &args[2..]})
+            }
+            Some(other) => return Err(format!("unknown argument: {other}")),
+        },
+        _ => return Err("ctl needs status, switch or back".into()),
+    };
+    let path = socket.map_or_else(admin_socket, Ok)?;
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut sock = UnixStream::connect(&path).map_err(fail)?;
+    let frame = request.to_string();
+    let len = u32::try_from(frame.len()).map_err(|e| e.to_string())?;
+    sock.write_all(&len.to_ne_bytes()).map_err(fail)?;
+    sock.write_all(frame.as_bytes()).map_err(fail)?;
+    let mut len = [0; 4];
+    sock.read_exact(&mut len).map_err(fail)?;
+    let mut reply = vec![0; u32::from_ne_bytes(len) as usize];
+    sock.read_exact(&mut reply).map_err(fail)?;
+    let reply: serde_json::Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&reply).unwrap_or_default()
+    );
+    Ok(reply["ok"] == true)
+}
+
 /// The program: read the arguments, run the session and exit with its code.
 pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,6 +120,22 @@ pub fn main() {
             return;
         }
         _ => {}
+    }
+    let (socket, rest) = match args.first().map(String::as_str) {
+        Some("--admin-socket") if args.get(2).is_some_and(|a| a == "ctl") => {
+            (Some(PathBuf::from(&args[1])), &args[3..])
+        }
+        Some("ctl") => (None, &args[1..]),
+        _ => (None, &[][..]),
+    };
+    if socket.is_some() || args.first().is_some_and(|a| a == "ctl") {
+        match ctl(socket, rest) {
+            Ok(ok) => std::process::exit(if ok { 0 } else { 1 }),
+            Err(e) => {
+                sys::log(&e);
+                std::process::exit(2);
+            }
+        }
     }
     let host =
         parse(args.into_iter()).and_then(|options| Host::new(options).map_err(|e| e.to_string()));

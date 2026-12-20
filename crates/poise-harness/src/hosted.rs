@@ -118,6 +118,23 @@ impl HostedDesk {
         serde_json::from_slice(&reply).ok()
     }
 
+    /// Run `poise-host ctl <args>` against this host; its exit status and output.
+    ///
+    /// # Panics
+    /// The program does not run.
+    #[must_use]
+    pub fn ctl(&self, args: &[&str]) -> (bool, Value) {
+        let out = Command::new(program("test-host"))
+            .arg("--admin-socket")
+            .arg(self.wayland_socket.with_extension("host"))
+            .arg("ctl")
+            .args(args)
+            .output()
+            .expect("run poise-host ctl");
+        let reply = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.success(), reply)
+    }
+
     /// # Panics
     /// The host is gone.
     #[must_use]

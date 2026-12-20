@@ -147,6 +147,29 @@ fn a_switch_moves_the_apps_and_can_go_back() {
 }
 
 #[test]
+fn poise_host_ctl_reports_and_switches() {
+    let desk = HostedDesk::start();
+    let mut app = InputTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("app");
+    let (ok, status) = desk.ctl(&["status"]);
+    assert!(ok);
+    assert_eq!(status["generation"], 1);
+    let (ok, _) = desk.ctl(&["switch"]);
+    assert!(ok);
+    assert_eq!(desk.status()["generation"], 2);
+    let other = desk.poise_command(&["--second-output"]);
+    let mut args = vec!["switch", "--"];
+    args.extend(other.iter().map(String::as_str));
+    assert!(desk.ctl(&args).0);
+    assert_eq!(desk.status()["command"], json!(other));
+    assert!(desk.ctl(&["back"]).0);
+    assert_ne!(desk.status()["command"], json!(other));
+    assert!(!desk.ctl(&["nonsense"]).0);
+    app.roundtrip();
+    assert_eq!(names(&desk), ["app"]);
+}
+
+#[test]
 fn a_bad_build_falls_back() {
     let desk = HostedDesk::start_with(&["--probation", "0.2", "--switch-limit", "2"], &[]);
     let mut app = InputTestClient::connect(&desk.wayland_socket);
