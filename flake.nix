@@ -174,6 +174,7 @@
                 rustfmt
                 cargo-nextest
                 just
+                python3
                 wayland-protocols
               ])
               ++ (xwaylandDepsFor pkgs);
@@ -264,6 +265,27 @@
             pname = "poise";
             version = "0.2.0";
           };
+
+          # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
+          crate-deps =
+            pkgs.runCommand "poise-crate-deps"
+              {
+                nativeBuildInputs = [
+                  pkgs.cargo
+                  pkgs.python3
+                ];
+              }
+              ''
+                export CARGO_HOME=$(mktemp -d)
+                cargo metadata --no-deps --offline --format-version 1 \
+                  --manifest-path ${src}/Cargo.toml > metadata.json
+                cp ${./dev/check-crate-deps.py} check-crate-deps.py
+                cp ${./dev/test-check-crate-deps.py} test-check-crate-deps.py
+                python3 test-check-crate-deps.py
+                python3 check-crate-deps.py --metadata metadata.json \
+                  --allowlist ${./dev/crate-deps-allowlist.txt}
+                touch $out
+              '';
 
           clippy = craneLib.cargoClippy (
             devCommonArgs
