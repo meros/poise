@@ -8,12 +8,16 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["ai"]
+ai = ["poise-backend/ai"]
+
 [[bin]]
 name = "poise"
 path = "src/main.rs"
 
 [dependencies]
-poise-backend = { workspace = true }
+poise-backend = { workspace = true, default-features = false }
 poise-config = { workspace = true }
 poise-wm = { workspace = true }
 libc = { workspace = true }

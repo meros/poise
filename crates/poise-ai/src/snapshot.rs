@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 
 use poise_math::{Rect, Size};
 use poise_wm::{
-    AgentAnnotation, FocusGuardStatus, HistoryEntrySummary, LayoutEngineKind, LayoutMode, OutputId,
-    WindowId, WmState, WorkspaceId,
+    AgentAnnotation, HistoryEntrySummary, LayoutEngineKind, LayoutMode, OutputId, WindowId,
+    WmState, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::focus_guard::FocusGuardStatus;
 
 /// Semantic view of a physical or virtual output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +143,7 @@ pub struct RuntimeDesktopInfo {
     pub session_locked: bool,
     pub now_ms: u64,
     pub pending_approvals: usize,
+    pub focus_guard: FocusGuardStatus,
 }
 
 /// Extract a [`HistorySummary`] directly from [`WmState`].
@@ -296,7 +299,7 @@ pub fn build_semantic_snapshot(
         inner_gap: wm.inner_gap,
         outer_gap: wm.outer_gap,
         history: build_history_summary(wm),
-        focus_guard: wm.focus_guard.status(runtime.now_ms),
+        focus_guard: runtime.focus_guard.clone(),
         pending_approvals: runtime.pending_approvals,
     }
 }

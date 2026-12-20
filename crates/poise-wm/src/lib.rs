@@ -6,7 +6,6 @@ pub mod command;
 pub mod criteria;
 pub mod exec;
 mod focus;
-pub mod focus_guard;
 pub mod glass;
 pub mod history;
 pub mod id;
@@ -14,9 +13,6 @@ pub mod layer;
 pub mod layout;
 pub mod output;
 pub mod placement;
-pub mod profile;
-pub mod rules;
-pub mod solver;
 pub mod state;
 pub mod tabs;
 pub mod transaction;
@@ -35,9 +31,6 @@ pub use command::{
 };
 pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping};
-pub use focus_guard::{
-    DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
-};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
@@ -50,25 +43,17 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
-    Spacing, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
+    MasterStackLayout, Spacing, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
-pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
-pub use rules::{
-    EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,
-    SemanticRuleEngine, glob_match,
-};
-pub use solver::{
-    PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
-    solve_spatial_constraints,
-};
 pub use state::{
-    ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, WmEvent, WmState,
+    ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, OpenWindowOptions, WmEvent,
+    WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use transaction::{ConfigureTracker, PendingConfigure};

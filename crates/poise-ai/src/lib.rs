@@ -9,14 +9,18 @@ pub mod base64;
 pub mod capabilities;
 pub mod config_bundle;
 pub mod events;
+pub mod focus_guard;
 pub mod handoff;
 pub mod intent;
 pub mod mcp;
 pub mod overlay;
+pub mod profile;
 pub mod protocol;
 pub mod recipe;
+pub mod rules;
 pub mod session;
 pub mod snapshot;
+pub mod solver;
 pub mod telemetry;
 pub mod timeline;
 pub mod virtual_input;
@@ -38,6 +42,9 @@ pub use events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, EventFilter, EventTopic, JsonRpcNotification,
     SubscribeParams, SubscribeResult, WaitForEventParams, WaitForWindowParams, WaitResult,
     translate_wm_event,
+};
+pub use focus_guard::{
+    DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
 };
 pub use handoff::{
     AgentHandoffStore, ClaimHandoffParams, CompleteHandoffParams, CreateHandoffParams,
@@ -65,13 +72,8 @@ pub use overlay::{
     WalkthroughResult, WalkthroughStep, WalkthroughSummary, build_overlay_snapshot,
     clamp_local_rect, project_local_rect,
 };
-pub use poise_wm::{
-    AgentAnnotation, DEFAULT_FOCUS_GUARD_COOLDOWN_MS, DesktopProfile, EvaluatedRuleAction,
-    FocusGuard, FocusGuardStatus, FocusGuardVerdict, FocusPolicy, PaneConstraint, PaneRole,
-    PinnedEdge, ProfileError, ProfilePlan, ProfileStore, RuleAction, RuleError, RuleMatcher,
-    SemanticRule, SemanticRuleEngine, SolvedLayout, SolvedNode, SolvedPane, WindowId,
-    WindowProfileSlot, glob_match, solve_spatial_constraints,
-};
+pub use poise_wm::{AgentAnnotation, WindowId};
+pub use profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore, WindowProfileSlot};
 pub use protocol::{
     AI_PROTOCOL_VERSION, AgentHudCardSummary, AgentHudResult, AgentWorkspaceResult, AiBackendError,
     AiClient, AiClientError, AiControlBackend, AnnotateResult, ConfigExportResult,
@@ -91,6 +93,10 @@ pub use recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, RecipePlan, WorkspaceRecipe,
     compile_arrange_workspace, compile_recipe,
 };
+pub use rules::{
+    EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,
+    SemanticRuleEngine, glob_match,
+};
 pub use session::{
     AgentRolePreset, AgentSessionRegistry, AgentTokenSummary, AuthenticateResult,
     LOCAL_ADMIN_AGENT_ID, ListSessionsResult, MintedTokenResult, RevokeTokenResult,
@@ -100,6 +106,10 @@ pub use snapshot::{
     HistorySummary, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
     SemanticOutput, SemanticWindow, SemanticWorkspace, build_history_summary,
     build_semantic_snapshot,
+};
+pub use solver::{
+    PaneConstraint, PaneRole, PinnedEdge, SolvedLayout, SolvedNode, SolvedPane,
+    apply_solved_layout, dry_run_solved_layout, solve_spatial_constraints,
 };
 pub use telemetry::{
     AiControlPlaneTelemetry, CompositorRenderTelemetry, DEFAULT_FRAME_WINDOW,

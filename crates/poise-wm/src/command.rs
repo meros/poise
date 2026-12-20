@@ -3,8 +3,7 @@ use thiserror::Error;
 
 use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
-use crate::layout::LayoutEngineKind;
-use crate::solver::SolvedLayout;
+use crate::layout::{LayoutEngineKind, LayoutTreeNode};
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
@@ -380,11 +379,11 @@ pub enum WmCommand {
         window: WindowId,
         workspace: String,
     },
-    /// Materialize a constraint-solved spatial layout tree onto `workspace` without stealing
-    /// human focus when targeting an inactive or offscreen Agent Workspace.
-    ApplySolvedLayout {
+    /// Materialize a recursive layout tree onto `workspace` without stealing human focus
+    /// when targeting an inactive or offscreen workspace.
+    ApplyLayoutTree {
         workspace: String,
-        layout: SolvedLayout,
+        root: Option<LayoutTreeNode>,
     },
 }
 

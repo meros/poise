@@ -184,10 +184,16 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
-## Active Cycle: `v0.7` — 10× Runtime Performance, True Sway Drop-In Parity & Architectural Hygiene
+## Active Cycle: `v0.7` — 10× Architecture, Rendering & Performance Upgrade
 
-### `v0.7` M1a — Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle (`feat/v0.7-m1a-runtime-perf-sync`)
-- **Status:** Shipped
+Three-wave architectural upgrade spanning runtime performance, strict crate quarantine, scene/rendering modernization, and layout/windowing ergonomics:
+
+- **Wave 1 (`v0.7` M1a / M1b / M1c — Complete):** Zero-poll runtime/cursor/sync (`M1a`), Sway parity & WM perf (`M1b`), and AI quarantine, default-on `ai` feature flag & crate hygiene (`M1c`).
+- **Wave 2 (`v0.7` M2):** Hierarchical `Mat4` `WindowGroup` scene graph + unified `f64` springs, GLES3 partial-damage + color management + batched `cosmic-text` typography + visual polish, followed by a live zero-copy Vulkan 1.3 hybrid (graphics + compute) backend.
+- **Wave 3 (`v0.7` M3):** Stateful pluggable `LayoutEngine` + traditional floating/snap-to-edge + live dynamically scaled windows (prioritized first), followed by composable mode stack & animated Exposé/Overview.
+
+### `v0.7` M1a — Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle (`main` `6cacc97`)
+- **Status:** Shipped (Wave 1, Track 1)
 - **Scope:**
   - **Unified Zero-Poll `calloop` Runtime (`poise-backend/src/runtime.rs`, `safety.rs`, `keys.rs`, `ipc.rs`, `ai_ipc.rs`):** Deduplicated all 4 backend event loops (`drm`, `nested`, `offscreen_gles`, `headless`) onto a single `calloop::EventLoop<'static, PoiseState>` (deleting `idle_loop`, the 4–5 ms polling timeout, and the perpetual 8 ms `tick_frame` timer). Registered `Display::backend().poll_fd()`, Wayland listeners, `SWAYSOCK` IPC, `POISE_AI_SOCK` IPC, `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers, XWayland lazy sockets, `WinitEventLoop`, and an async-signal-safe shutdown `eventfd` directly on the single loop, arming timers only while animations, key repeats, AI wait deadlines, or in-flight KMS flip watchdogs are active. Converted `IpcClient` and `AiIpcClient` writes to permanently non-blocking per-client outbound queues with dynamic `Interest::READ`/`Interest::BOTH` registration.
   - **Real VBlank Timestamps, Per-Output Callbacks & Per-Output Damage (`drm/mod.rs`, `drm/scanout.rs`, `desktop_compat.rs`, `state.rs`):** Preserved `DrmEventMetadata` monotonic timestamps and sequences, scoped `wl_surface.frame` and `wp_presentation_feedback` strictly to surfaces visible on the CRTC that flipped (stamping `Kind::Vsync | Kind::HwCompletion | Kind::HwClock`, plus `Kind::ZeroCopy` on Direct Scanout), and gave each `KmsOutputPresenter` its own `DamageTracker` so multi-output `WaitingVBlank` never loses damage.
@@ -195,8 +201,8 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - **Explicit Sync Release Fences & Surface/Buffer Lifecycle Fixes (`state.rs`, `nested.rs`, `drm/scanout.rs`, `protocols/screencopy.rs`):** Retained sampled `RendererBuffer`s on GLES3 composited frames until the GLES finish `SyncPoint` fence signals via a one-shot calloop watcher (eliminating the `linux-drm-syncobj-v1` release race), called `forget_surface` in `CompositorHandler::destroyed` and cleaned up detached subsurfaces (eliminating permanent VRAM/RAM/DMA-BUF fd leaks), made DMA-BUF GLES import lazy (skipped completely on Direct Scanout), replaced the 66 MB/commit 4K `wl_shm` double-copy hot path with zero-copy commit staging + `damage_buffer` partial `update_memory` + on-demand lazy `capture_window_rgba`, and converted DMA-BUF screencopy completion to async fence watchers.
   - **Verification:** Added targeted unit tests (`ipc`, `ai_ipc`, `xcursor`, `drm/health`, `runtime`) and Tier 3 integration tests (`crates/poise-harness/tests/runtime_lifecycle.rs`), passing `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, and `nix flake check`.
 
-### `v0.7` M1b — True Sway Drop-In Parity & WM Hot-Path Optimization (`feat/v0.7-m1b-sway-parity-wm-perf`)
-- **Status:** Shipped
+### `v0.7` M1b — True Sway Drop-In Parity & WM Hot-Path Optimization (`main` `4e7a904`)
+- **Status:** Shipped (Wave 1, Track 2)
 - **Scope:**
   - **WM Hot-Path Optimization & Criteria Engine (`poise-wm`):**
     - Fixed `WmState::clone_without_history()` to construct cloned state directly without deep-cloning `WmHistory` (up to 128 `WmSnapshot`s).
@@ -211,6 +217,16 @@ Living tracker of shipped milestones, active branches, and queued milestones for
   - **Sway IPC Parity (`poise-ipc`, `poise-wm`, `poise-backend`):**
     - Populated `"old"` workspace node in `workspace` `focus` events (including reaped empty workspaces), wired `MessageType::SendTick` to broadcast `EventType::Tick`, replaced hardcoded `Mod4`/`space` in `NopTriggered` binding events and hardcoded `current_border_width = 1` with real live values, and exposed real input/seat metadata in `GetInputs`/`GetSeats`.
   - **Verification:** Added unit, `proptest`, `swayipc-types` decode, and Tier 3 Wayland integration tests (`crates/poise-harness/tests/v07_m1b_sway_parity_wm_perf.rs`).
+
+### `v0.7` M1c — AI Quarantine, Default-On Feature Flag & Crate Hygiene (`feat/v0.7-m1c-ai-quarantine-hygiene`)
+- **Status:** Shipped (Wave 1, Track 3)
+- **Scope:**
+  - **Extracted AI-specific subsystems (~3,145 LOC) out of `poise-wm` into `poise-ai`:** Moved `solver.rs`, `profile.rs`, `rules.rs` (`SemanticRuleEngine`), and `focus_guard.rs` (`FocusGuard`) out of `poise-wm` into `poise-ai` (re-exported identically from `poise-ai`). Replaced AI-specific fields on `WmState` with lean, pure generic hooks (`LayoutTreeNode` + `WmCommand::ApplyLayoutTree`, `OpenWindowOptions` + `WmState::open_window_with_options`, `ensure_workspace`, `set_window_floating`), keeping `poise-wm` 100% pure Rust with zero Wayland/Smithay/GPU/AI dependencies.
+  - **Default-on `ai` Cargo feature (`default = ["ai"]`) in `poise-backend` & `poise-compositor`:** Made `poise-ai` an optional dependency gated by `ai`, extracted all 9 AI runtime fields, queues, and handlers in `poise-backend/src/state.rs` (plus `profiles`, `semantic_rules`, `focus_guard`) into cohesive `AiRuntimeBridge` / `TelemetryBridge` (`crates/poise-backend/src/ai_bridge.rs`), and gated `ai_ipc.rs` and `virtual_input.rs` behind `#[cfg(feature = "ai")]` with zero-sized no-op stubs when compiled with `--no-default-features` (skipping `poise-ai` compilation entirely during core WM/scene/render iteration while preserving 100% of default-build behavior across all 62 MCP tools, 10 MCP resources, `POISE_AI_SOCK`, and `SWAYSOCK`).
+  - **Decomposed largest monolith files (no file >1,500 LOC):**
+    - Split `crates/poise-ai/src/protocol.rs` (8,519 LOC) into 14 domain submodules under `crates/poise-ai/src/protocol/` (`mod.rs`, `dto.rs`, `backend.rs`, `client.rs`, `dispatch/{mod,core,workspaces,input_workflow,rules_timeline,overlays_governance,intent}.rs`, `tests/{mod,core,advanced}.rs`).
+    - Split `crates/poisectl/src/main.rs` (3,172 LOC) into clean per-command modules under `crates/poisectl/src/cli/` (`mod.rs`, `sway.rs`, `ai/{mod,core,sessions_layout,input_workflow,rules_timeline,overlays,governance}.rs`).
+    - Extracted ~5,400 LOC of inline `#[cfg(test)]` tests out of `crates/poise-harness/src/lib.rs` into 6 focused integration test suites under `crates/poise-harness/tests/` (`wayland_core.rs`, `ai_v03_control_plane.rs`, `ai_v04_workflows_profiles.rs`, `ai_v04_rules_timeline.rs`, `ai_v05_intent_overlays.rs`, `ai_v05_governance_handoffs.rs`), shrinking `poise-harness/src/lib.rs` to 1,126 LOC.
 
 ---
 
@@ -260,9 +276,10 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | `v0.5` M3 Human-in-the-Loop Approval Queue & Human-Priority Focus Guard | `main` (`066216d`) | Shipped |
 | `v0.5` M4 Multi-Agent Handoff Protocol, Role Presets, MCP Auto-Auth & AI-Native Guide | `main` (`1815c69`) | Shipped |
 | `v0.6` M1 Daily-Driver Dogfood Consolidation | `main` (`21664ea`) | Shipped |
-| `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `feat/v0.6-m2-vulkan-hdr` | Shipped |
-| `v0.7` M1a Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle | `feat/v0.7-m1a-runtime-perf-sync` | Shipped |
-| `v0.7` M1b Sway Drop-In Parity & WM Hot-Path Optimization | `feat/v0.7-m1b-sway-parity-wm-perf` | Shipped |
+| `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `main` (`0814c6a`) | Shipped |
+| `v0.7` M1a Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle | `main` (`6cacc97`) | Shipped |
+| `v0.7` M1b Sway Drop-In Parity & WM Hot-Path Optimization | `main` (`4e7a904`) | Shipped |
+| `v0.7` M1c AI Quarantine, Default-On Feature Flag & Crate Hygiene | `feat/v0.7-m1c-ai-quarantine-hygiene` | Shipped |
 | SwayFX-parity scaling, show/hide & resize crossfade animations | `main` (`a47246e`) | Shipped |
 | First on-hardware shakedown fixes | `main` (`f595725`) | Shipped; hardware confirmation pending |
 | Virtual KMS DRM harness (`dev/run-vkms.sh`) | `main` (`4df82b3`) | Shipped; passes on vkms |

@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use poise_wm::{FocusGuardStatus, WmState};
+use poise_wm::WmState;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditOutcome;
+use crate::focus_guard::FocusGuardStatus;
 
 /// Default sliding-window size for computing average and p95 frame render times.
 pub const DEFAULT_FRAME_WINDOW: usize = 256;
@@ -348,12 +349,14 @@ impl TelemetryCollector {
             pending_approvals,
             0,
             0,
+            FocusGuardStatus::default(),
         )
     }
 
     /// Build a complete [`DesktopTelemetrySnapshot`] including live pending approvals,
     /// [`FocusGuardStatus`], and multi-agent handoff counts.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn snapshot_full(
         &self,
         uptime_ms: u64,
@@ -362,6 +365,7 @@ impl TelemetryCollector {
         pending_approvals: usize,
         open_handoffs: usize,
         claimed_handoffs: usize,
+        focus_guard: FocusGuardStatus,
     ) -> DesktopTelemetrySnapshot {
         let active_agent_workspaces = wm
             .workspaces
@@ -405,7 +409,7 @@ impl TelemetryCollector {
                 pending_approvals,
                 focus_guard_blocks: self.focus_guard_blocks,
                 focus_guard_deferrals: self.focus_guard_deferrals,
-                focus_guard: wm.focus_guard.status(uptime_ms),
+                focus_guard,
                 handoffs_created: self.handoffs_created,
                 handoffs_claimed: self.handoffs_claimed,
                 handoffs_completed: self.handoffs_completed,

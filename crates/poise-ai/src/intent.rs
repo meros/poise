@@ -18,16 +18,15 @@
 
 use std::collections::BTreeSet;
 
-use poise_wm::{
-    FocusPolicy, LayoutDiff, PaneConstraint, PaneRole, PinnedEdge, RuleAction, RuleMatcher,
-    SemanticRule, WindowId,
-};
+use poise_wm::{LayoutDiff, WindowId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::overlay::{CalloutAccent, CalloutKind};
 use crate::recipe::WorkspaceRecipe;
+use crate::rules::{FocusPolicy, RuleAction, RuleMatcher, SemanticRule};
 use crate::snapshot::{SemanticDesktopSnapshot, SemanticWindow};
+use crate::solver::{PaneConstraint, PaneRole, PinnedEdge};
 
 /// Built-in desktop profile names recognized without requiring a profile catalog lookup.
 const BUILTIN_PROFILES: &[&str] = &["deep-code", "pr-review", "ai-swarm-watch"];
@@ -2052,7 +2051,7 @@ mod tests {
             inner_gap: 8.0,
             outer_gap: 8.0,
             history: HistorySummary::default(),
-            focus_guard: poise_wm::FocusGuardStatus::default(),
+            focus_guard: crate::focus_guard::FocusGuardStatus::default(),
             pending_approvals: 0,
         }
     }

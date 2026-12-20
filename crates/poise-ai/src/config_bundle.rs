@@ -2,8 +2,10 @@
 //!
 //! Strict dependency quarantine: pure Rust with ZERO Smithay, Wayland, DRM, or GPU dependencies.
 
-use poise_wm::{DesktopProfile, SemanticRule};
 use serde::{Deserialize, Serialize};
+
+use crate::profile::DesktopProfile;
+use crate::rules::SemanticRule;
 
 /// Serialization format supported by [`AiStateBundle`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,10 +97,11 @@ impl AiStateBundle {
 mod tests {
     use std::collections::BTreeMap;
 
-    use poise_wm::{
-        AgentAnnotation, FocusPolicy, LayoutEngineKind, LayoutMode, PaneRole, RuleAction,
-        RuleMatcher, WindowProfileSlot,
-    };
+    use poise_wm::{AgentAnnotation, LayoutEngineKind, LayoutMode};
+
+    use crate::profile::WindowProfileSlot;
+    use crate::rules::{FocusPolicy, RuleAction, RuleMatcher};
+    use crate::solver::PaneRole;
 
     use super::*;
 

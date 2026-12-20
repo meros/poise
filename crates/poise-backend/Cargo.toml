@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["ai"]
+ai = ["dep:poise-ai"]
+
 [dependencies]
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
@@ -15,7 +19,7 @@ poise-scene = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-config = { workspace = true }
-poise-ai = { workspace = true }
+poise-ai = { workspace = true, optional = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 smithay = { workspace = true }
 calloop = { workspace = true }

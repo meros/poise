@@ -25,4 +25,5 @@ image = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [dev-dependencies]
+poise-ai = { workspace = true }
 poise-input = { workspace = true }

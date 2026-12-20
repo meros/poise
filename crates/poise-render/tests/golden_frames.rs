@@ -10,6 +10,9 @@
 
 use std::path::PathBuf;
 
+use poise_ai::{
+    PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
+};
 use poise_input::{
     AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode,
     TimelineScrubKeyframe, TimelineScrubMode,
@@ -23,9 +26,8 @@ use poise_scene::{
     SurfaceEffectShapeState, WalkthroughGuide, WalkthroughStep,
 };
 use poise_wm::{
-    AgentAnnotation, LayerEffects, LayoutMode, PaneConstraint, PaneRole, PinnedEdge,
-    SplitOrientation, WindowBlur, WindowShadow, WmCommand, WmSnapshot, WmState,
-    solve_spatial_constraints,
+    AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WindowBlur, WindowShadow,
+    WmCommand, WmSnapshot, WmState,
 };
 
 const W: u32 = 640;
@@ -1674,7 +1676,7 @@ fn golden_command_palette_intent_preview() {
             PaneConstraint::new(w_editor, PaneRole::Utility),
         ],
     );
-    let preview_diff = wm.dry_run_solved_layout("1", &solved);
+    let preview_diff = dry_run_solved_layout(&wm, "1", &solved);
 
     // 3. Enter non-destructive CommandPaletteMode with live query + attached ghost spatial preview!
     let mut stack = CompositionModeStack::new();
@@ -1934,13 +1936,6 @@ fn golden_approval_queue_hud_overlay() {
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
-
-    // Enable Human-Priority Focus Guard with active typing cooldown on workspace 1.
-    wm.focus_guard.enabled = true;
-    wm.focus_guard.cooldown_ms = 2_000;
-    wm.focus_guard.protect_focused_window = true;
-    wm.focus_guard.set_protected_workspaces(vec!["1".into()]);
-    wm.focus_guard.record_human_input(550);
 
     // 1. Live human desktop underneath: editor on left, terminal + telemetry dashboard on right.
     let (h1, _) = wm.open_window("main.rs - Helix", "helix");

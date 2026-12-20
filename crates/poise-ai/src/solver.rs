@@ -11,10 +11,10 @@
 use std::collections::BTreeSet;
 
 use poise_math::Rect;
+use poise_wm::{
+    LayoutDiff, LayoutMode, LayoutTreeNode, TransactionOutcome, WindowId, WmCommand, WmState,
+};
 use serde::{Deserialize, Serialize};
-
-use crate::id::WindowId;
-use crate::tree::LayoutMode;
 
 /// Semantic importance role of a window pane within a spatial layout.
 #[derive(
@@ -217,6 +217,29 @@ impl SolvedNode {
             Self::Leaf { weight, .. } | Self::Branch { weight, .. } => *weight = w,
         }
     }
+
+    /// Convert this solved spatial node into a pure [`LayoutTreeNode`] for [`WmCommand::ApplyLayoutTree`].
+    #[must_use]
+    pub fn to_layout_tree(&self) -> LayoutTreeNode {
+        match self {
+            Self::Leaf {
+                window_id, weight, ..
+            } => LayoutTreeNode::Leaf {
+                window_id: *window_id,
+                weight: *weight,
+            },
+            Self::Branch {
+                layout,
+                weight,
+                children,
+                ..
+            } => LayoutTreeNode::Branch {
+                layout: *layout,
+                weight: *weight,
+                children: children.iter().map(Self::to_layout_tree).collect(),
+            },
+        }
+    }
 }
 
 /// Complete deterministic result of [`solve_spatial_constraints`].
@@ -238,6 +261,37 @@ impl SolvedLayout {
             .find(|p| p.window_id == window_id)
             .map(|p| p.rect)
     }
+
+    /// Convert this solved layout's tree into a pure [`LayoutTreeNode`].
+    #[must_use]
+    pub fn to_layout_tree(&self) -> Option<LayoutTreeNode> {
+        self.root.as_ref().map(SolvedNode::to_layout_tree)
+    }
+
+    /// Build a pure [`WmCommand::ApplyLayoutTree`] applying this solved layout onto `workspace`.
+    #[must_use]
+    pub fn to_wm_command(&self, workspace: impl Into<String>) -> WmCommand {
+        WmCommand::ApplyLayoutTree {
+            workspace: workspace.into(),
+            root: self.to_layout_tree(),
+        }
+    }
+}
+
+/// Evaluate a constraint-solved [`SolvedLayout`] on `workspace` without mutating live state.
+#[must_use]
+pub fn dry_run_solved_layout(wm: &WmState, workspace: &str, layout: &SolvedLayout) -> LayoutDiff {
+    wm.dry_run_layout_tree(workspace, layout.to_layout_tree())
+}
+
+/// Apply a constraint-solved [`SolvedLayout`] onto `workspace` atomically with an undo checkpoint.
+pub fn apply_solved_layout(
+    wm: &mut WmState,
+    workspace: &str,
+    label: impl Into<String>,
+    layout: &SolvedLayout,
+) -> TransactionOutcome {
+    wm.apply_layout_tree(workspace, label, layout.to_layout_tree())
 }
 
 /// Deterministically solve spatial layout constraints inside `bounds` with inner spacing `gap`.
@@ -1294,5 +1348,94 @@ mod tests {
             let b = solve_spatial_constraints(bounds, gap, &permuted);
             prop_assert_eq!(a, b);
         }
+    }
+
+    #[test]
+    fn apply_and_dry_run_solved_layout_with_undo_and_offscreen_isolation() {
+        use poise_math::Size;
+
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1600.0, 900.0), 1.0);
+        let (human_win, _) = wm.open_window("human-editor", "nvim");
+        let human_ws = wm.active_workspace_id().unwrap();
+
+        let (agent_ws, _) = wm
+            .create_agent_workspace("agent:alpha", "alpha", Size::new(1200.0, 800.0))
+            .unwrap();
+        let (w1, _) = wm
+            .open_window_on_workspace(agent_ws, "primary", "code")
+            .unwrap();
+        let (w2, _) = wm
+            .open_window_on_workspace(agent_ws, "secondary", "term")
+            .unwrap();
+        let (w3, _) = wm
+            .open_window_on_workspace(agent_ws, "ref-docs", "docs")
+            .unwrap();
+
+        let orig_w1 = wm.window_rect(w1).unwrap();
+        let constraints = vec![
+            PaneConstraint {
+                window_id: w1,
+                role: PaneRole::Primary,
+                weight: 2.0,
+                min_width: Some(500.0),
+                min_height: None,
+                preferred_aspect: Some(1.5),
+                pinned_edge: None,
+            },
+            PaneConstraint {
+                window_id: w2,
+                role: PaneRole::Secondary,
+                weight: 1.0,
+                min_width: None,
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: None,
+            },
+            PaneConstraint {
+                window_id: w3,
+                role: PaneRole::Reference,
+                weight: 0.6,
+                min_width: Some(260.0),
+                min_height: None,
+                preferred_aspect: None,
+                pinned_edge: Some(PinnedEdge::Right),
+            },
+        ];
+
+        let bounds = wm.workspace_area(agent_ws);
+        let solved = solve_spatial_constraints(bounds, wm.inner_gap, &constraints);
+
+        // Dry-run returns non-empty diff with zero live mutation.
+        let diff = dry_run_solved_layout(&wm, "agent:alpha", &solved);
+        assert!(diff.changed);
+        assert_eq!(wm.window_rect(w1).unwrap(), orig_w1);
+        assert_eq!(wm.history.undo_depth(), 0);
+
+        // Apply solved layout atomically with undo checkpoint; human focus stays untouched!
+        let outcome = apply_solved_layout(&mut wm, "agent:alpha", "solve:alpha", &solved);
+        assert!(outcome.checkpoint_id.is_some());
+        assert!(outcome.diff.changed);
+        assert!(wm.check_invariants().is_ok());
+        assert_eq!(wm.active_workspace_id(), Some(human_ws));
+        assert_eq!(wm.focused_window(), Some(human_win));
+
+        // Materialized window rects match the solver's exact placements!
+        for pane in &solved.placements {
+            let live = wm.window_rect(pane.window_id).unwrap();
+            assert!(
+                live.approx_eq(pane.rect, 1.5),
+                "window {} live rect {:?} != solved {:?}",
+                pane.window_id,
+                live,
+                pane.rect
+            );
+        }
+
+        // Undo reverts cleanly to exact prior geometry.
+        let undone = wm.undo().expect("undo solved layout");
+        assert!(undone.diff.changed);
+        assert!(wm.check_invariants().is_ok());
+        assert!(wm.window_rect(w1).unwrap().approx_eq(orig_w1, 1.0));
     }
 }

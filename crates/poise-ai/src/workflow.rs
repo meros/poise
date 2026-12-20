@@ -13,10 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::Size;
-use poise_wm::{
-    AgentAnnotation, PaneConstraint, PaneRole, WindowId, WmCommand, WmState, parse_sway_commands,
-    solve_spatial_constraints,
-};
+use poise_wm::{AgentAnnotation, WindowId, WmCommand, WmState, parse_sway_commands};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -24,6 +21,7 @@ use thiserror::Error;
 use crate::capabilities::{AgentCapabilities, Capability};
 use crate::protocol::{AiBackendError, AiControlBackend, WindowCaptureResult};
 use crate::recipe::{WorkspaceRecipe, compile_recipe};
+use crate::solver::{PaneConstraint, PaneRole, solve_spatial_constraints};
 use crate::virtual_input::{
     KeyAction, KeyStroke, PointerAction, VirtualInputCommand, VirtualModifiers,
     VirtualPointerButton, encode_text_to_keystrokes, parse_key_name,
@@ -903,13 +901,7 @@ fn execute_single_step<B: AiControlBackend>(
                 .map(|p| p.window_id.raw())
                 .collect();
             let tx = backend
-                .apply_transaction(
-                    tx_label,
-                    vec![WmCommand::ApplySolvedLayout {
-                        workspace: ws_name.clone(),
-                        layout: solved.clone(),
-                    }],
-                )
+                .apply_transaction(tx_label, vec![solved.to_wm_command(ws_name.clone())])
                 .map_err(|e| e.to_string())?;
             Ok(StepExecOutcome {
                 workspace: Some(ws_name),

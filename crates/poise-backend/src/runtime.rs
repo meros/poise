@@ -280,7 +280,7 @@ impl SharedRuntime {
                 let queued = std::mem::take(&mut state.queued_ipc_events);
                 self.ipc_server.broadcast(&queued, &state.wm);
             }
-            if !state.queued_ai_events.is_empty() || !state.visually_dirty_windows.is_empty() {
+            if state.ai.has_pending_work() {
                 poll_ai_ipc(&mut self.ai_server, state);
             }
             self.ipc_server.sync_loop_sources();

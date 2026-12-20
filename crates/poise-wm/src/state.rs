@@ -6,7 +6,6 @@ use crate::command::{
     CommandError, CursorWarp, OutputPowerAction, WmCommand, parse_command_list, parse_workspace_num,
 };
 use crate::exec::FocusWrapping;
-use crate::focus_guard::FocusGuard;
 use crate::glass::LayerEffects;
 use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
@@ -14,11 +13,9 @@ use crate::history::{
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, Spacing, arrange_workspace, layout_subtree,
+    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, LayoutTreeNode, Spacing, arrange_workspace,
+    layout_subtree,
 };
-use crate::profile::{DesktopProfile, ProfileError, ProfilePlan, ProfileStore};
-use crate::rules::{EvaluatedRuleAction, FocusPolicy, RuleError, SemanticRule, SemanticRuleEngine};
-use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
@@ -210,6 +207,21 @@ impl ContainerChange {
     }
 }
 
+/// Optional generic placement and metadata overrides when opening a new managed window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpenWindowOptions {
+    /// Target workspace to open the window on (`None` uses the active workspace).
+    pub target_workspace: Option<WorkspaceId>,
+    /// When true, do not focus the newly opened window even if placed on the active workspace.
+    pub skip_focus: bool,
+    /// Initial container marks attached before running `for_window` rules.
+    pub marks: Vec<String>,
+    /// Optional initial floating override (`Some(true)` floats, `Some(false)` tiles).
+    pub floating: Option<bool>,
+    /// Optional initial structured metadata annotation.
+    pub annotation: AgentAnnotation,
+}
+
 /// Pure, deterministic window manager state (Plane 1).
 #[derive(Debug, Clone)]
 pub struct WmState {
@@ -302,12 +314,6 @@ pub struct WmState {
     pub seat_name: String,
     /// Bounded transactional undo/redo checkpoint stack.
     pub history: WmHistory,
-    /// Named semantic desktop context profiles (built-in + user-saved).
-    pub profiles: ProfileStore,
-    /// Pure-Rust semantic auto-routing & focus-isolation rule engine.
-    pub semantic_rules: SemanticRuleEngine,
-    /// Human-Priority Focus Guard protecting active human interactions from AI disruption.
-    pub focus_guard: FocusGuard,
     /// Output a workspace was evacuated from on unplug/disable; it returns there on replug.
     pub workspace_home: BTreeMap<WorkspaceId, String>,
     /// Workspace that was visible on an output name when it went away.
@@ -382,9 +388,6 @@ impl WmState {
             input_devices: Vec::new(),
             seat_name: "seat0".to_string(),
             history: WmHistory::default(),
-            profiles: ProfileStore::with_builtins(),
-            semantic_rules: SemanticRuleEngine::new(),
-            focus_guard: FocusGuard::default(),
             workspace_home: BTreeMap::new(),
             output_last_active: BTreeMap::new(),
             disabled_outputs: Vec::new(),
@@ -1303,13 +1306,22 @@ impl WmState {
         covers_all || self.is_workspace_shown(ws)
     }
 
-    /// Open a new managed window, applying any matching [`SemanticRule`]s (including offscreen
-    /// agent workspace auto-routing and focus isolation) before insertion so human focus is never
-    /// disturbed when a rule specifies `NoFocus`, `Peek`, or routes to an offscreen workspace.
+    /// Open a new managed window on the active workspace with default options.
     pub fn open_window(
         &mut self,
         title: impl Into<String>,
         app_id: impl Into<String>,
+    ) -> (WindowId, Vec<WmEvent>) {
+        self.open_window_with_options(title, app_id, OpenWindowOptions::default())
+    }
+
+    /// Open a new managed window with optional target workspace, focus suppression, marks,
+    /// initial floating state, and structured metadata annotation.
+    pub fn open_window_with_options(
+        &mut self,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+        options: OpenWindowOptions,
     ) -> (WindowId, Vec<WmEvent>) {
         let mut events = Vec::new();
         let active_ws_id = match self.active_workspace_id() {
@@ -1324,27 +1336,25 @@ impl WmState {
 
         let title = title.into();
         let app_id = app_id.into();
-        let semantic_eval = self.semantic_rules.evaluate(&app_id, &title, true);
 
         let mut meta = self.new_window_meta(title, app_id);
         let window_id = meta.window;
-        meta.annotation = semantic_eval.annotation.clone().unwrap_or_default();
+        meta.annotation = options.annotation;
         let has_initial_annotation = !meta.annotation.is_empty();
 
-        // Check semantic rules first, then Sway `assign [criteria] [→] [number] <workspace>`.
-        let (ws_id, assigned_by_sway) =
-            if let Some(target_ws_name) = semantic_eval.assign_workspace.as_deref() {
-                (
-                    self.resolve_rule_target_workspace(target_ws_name, &semantic_eval, &mut events),
-                    false,
-                )
-            } else if let Some((target_ws, by_number)) =
-                self.matching_assign_for_meta(&meta, active_ws_id)
-            {
-                (self.find_or_create_workspace(&target_ws, by_number), true)
-            } else {
-                (active_ws_id, false)
-            };
+        // Check explicit target workspace first, then Sway `assign [criteria] [→] [number] <workspace>`.
+        let (ws_id, assigned_by_sway) = if let Some(explicit_ws) = options
+            .target_workspace
+            .filter(|id| self.workspaces.contains_key(id))
+        {
+            (explicit_ws, false)
+        } else if let Some((target_ws, by_number)) =
+            self.matching_assign_for_meta(&meta, active_ws_id)
+        {
+            (self.find_or_create_workspace(&target_ws, by_number), true)
+        } else {
+            (active_ws_id, false)
+        };
         if assigned_by_sway {
             self.applied_window_assigns.insert(window_id);
         }
@@ -1355,11 +1365,10 @@ impl WmState {
 
         let node_id = self.insert_new_window(ws_id, meta);
         if let Some(c) = self.containers.get_mut(&node_id) {
-            c.marks = semantic_eval.marks.clone();
+            c.marks = options.marks;
         }
 
-        let should_focus =
-            !is_agent && ws_id == active_ws_id && semantic_eval.focus_policy == FocusPolicy::Focus;
+        let should_focus = !is_agent && ws_id == active_ws_id && !options.skip_focus;
         if should_focus {
             self.focus_new_window(node_id, &mut events);
         } else {
@@ -1373,59 +1382,28 @@ impl WmState {
         if has_initial_annotation {
             events.push(WmEvent::WindowAnnotated { window: window_id });
         }
-        if let Some(want_float) = semantic_eval.floating {
+        if let Some(want_float) = options.floating {
             self.set_floating(node_id, want_float, &mut events);
-        }
-        if semantic_eval.focus_policy == FocusPolicy::Peek
-            && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
-        {
-            events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
         }
         self.apply_rules_for_window(window_id, &mut events);
         self.finish_changes(&mut events);
         (window_id, events)
     }
 
-    fn resolve_rule_target_workspace(
-        &mut self,
-        target_ws_name: &str,
-        eval: &EvaluatedRuleAction,
-        events: &mut Vec<WmEvent>,
-    ) -> WorkspaceId {
-        if let Some(existing) = self.find_workspace_by_name(target_ws_name) {
-            return existing;
-        }
-        if eval.auto_create_agent_workspace {
-            let owner = eval
-                .annotation
-                .as_ref()
-                .and_then(|a| a.owner.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "rule".to_string());
-            if let Ok((ws_id, mut ws_events)) =
-                self.create_agent_workspace(target_ws_name, owner, Size::new(1280.0, 720.0))
-            {
-                events.append(&mut ws_events);
-                return ws_id;
-            }
-        }
-        self.find_or_create_workspace(target_ws_name, false)
+    /// Find an existing workspace named `name` or create a new user workspace on the focused output.
+    pub fn ensure_workspace(&mut self, name: &str) -> WorkspaceId {
+        self.find_or_create_workspace(name, false)
     }
 
-    /// Add (or upsert) a semantic auto-routing rule.
-    pub fn add_semantic_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, RuleError> {
-        self.semantic_rules.add_rule(rule)
-    }
-
-    /// Remove a semantic auto-routing rule by id.
-    pub fn remove_semantic_rule(&mut self, id: &str) -> Result<SemanticRule, RuleError> {
-        self.semantic_rules.remove_rule(id)
-    }
-
-    /// List all active semantic auto-routing rules in deterministic evaluation order.
-    #[must_use]
-    pub fn list_semantic_rules(&self) -> Vec<SemanticRule> {
-        self.semantic_rules.list_rules()
+    /// Set floating state for a specific managed window and emit resulting WM events.
+    pub fn set_window_floating(&mut self, window: WindowId, floating: bool) -> Vec<WmEvent> {
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        self.set_floating(node_id, floating, &mut events);
+        self.finish_changes(&mut events);
+        events
     }
 
     pub fn set_window_pid(&mut self, window: WindowId, pid: Option<i32>) {
@@ -1500,29 +1478,29 @@ impl WmState {
         }
     }
 
-    /// Evaluate a constraint-solved [`SolvedLayout`] on `workspace` without mutating live state,
+    /// Evaluate a recursive [`LayoutTreeNode`] on `workspace` without mutating live state,
     /// returning a structured [`LayoutDiff`].
     #[must_use]
-    pub fn dry_run_solved_layout(&self, workspace: &str, layout: &SolvedLayout) -> LayoutDiff {
-        self.dry_run_transaction(&[WmCommand::ApplySolvedLayout {
+    pub fn dry_run_layout_tree(&self, workspace: &str, root: Option<LayoutTreeNode>) -> LayoutDiff {
+        self.dry_run_transaction(&[WmCommand::ApplyLayoutTree {
             workspace: workspace.to_string(),
-            layout: layout.clone(),
+            root,
         }])
     }
 
-    /// Apply a constraint-solved [`SolvedLayout`] onto `workspace` atomically with an undo
+    /// Apply a recursive [`LayoutTreeNode`] onto `workspace` atomically with an undo
     /// checkpoint in `self.history`.
-    pub fn apply_solved_layout(
+    pub fn apply_layout_tree(
         &mut self,
         workspace: &str,
         label: impl Into<String>,
-        layout: &SolvedLayout,
+        root: Option<LayoutTreeNode>,
     ) -> TransactionOutcome {
         self.apply_transaction(
             label,
-            vec![WmCommand::ApplySolvedLayout {
+            vec![WmCommand::ApplyLayoutTree {
                 workspace: workspace.to_string(),
-                layout: layout.clone(),
+                root,
             }],
         )
     }
@@ -1681,38 +1659,6 @@ impl WmState {
         }
     }
 
-    /// Capture the current workspace layout, gaps, roles, marks, and annotations into a named
-    /// [`DesktopProfile`] stored in `self.profiles`.
-    pub fn save_profile(
-        &mut self,
-        name: impl Into<String>,
-        description: Option<String>,
-        workspace: Option<&str>,
-    ) -> Result<DesktopProfile, ProfileError> {
-        let profile = ProfileStore::build_from_wm(self, name, description, workspace)?;
-        self.profiles.save(profile)
-    }
-
-    /// Return all built-in and saved [`DesktopProfile`]s in deterministic order.
-    #[must_use]
-    pub fn list_profiles(&self) -> Vec<DesktopProfile> {
-        self.profiles.list()
-    }
-
-    /// Delete a saved [`DesktopProfile`] by name (built-in profiles cannot be deleted).
-    pub fn delete_profile(&mut self, name: &str) -> Result<DesktopProfile, ProfileError> {
-        self.profiles.delete(name)
-    }
-
-    /// Compile applying named profile `name` against the current `WmState`.
-    pub fn compile_profile(
-        &self,
-        name: &str,
-        workspace_override: Option<&str>,
-    ) -> Result<ProfilePlan, ProfileError> {
-        self.profiles.compile_apply(self, name, workspace_override)
-    }
-
     fn clone_without_history(&self) -> Self {
         Self {
             next_output_id: self.next_output_id,
@@ -1765,9 +1711,6 @@ impl WmState {
             input_devices: self.input_devices.clone(),
             seat_name: self.seat_name.clone(),
             history: WmHistory::new(self.history.capacity()),
-            profiles: self.profiles.clone(),
-            semantic_rules: self.semantic_rules.clone(),
-            focus_guard: self.focus_guard.clone(),
             workspace_home: self.workspace_home.clone(),
             output_last_active: self.output_last_active.clone(),
             disabled_outputs: self.disabled_outputs.clone(),
@@ -2038,85 +1981,11 @@ impl WmState {
         }
         if changed {
             events.push(WmEvent::WindowMetadataChanged { window });
-            self.apply_semantic_rules_on_update(window, &mut events);
             self.apply_assign_for_window(window, &mut events);
             self.apply_rules_for_window(window, &mut events);
             self.finish_changes(&mut events);
         }
         events
-    }
-
-    fn apply_semantic_rules_on_update(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
-        let Some(&node_id) = self.window_to_node.get(&window) else {
-            return;
-        };
-        let Some((app_id, title)) = self
-            .containers
-            .get(&node_id)
-            .and_then(Container::as_leaf)
-            .map(|m| (m.app_id.clone(), m.title.clone()))
-        else {
-            return;
-        };
-        let eval = self.semantic_rules.evaluate(&app_id, &title, false);
-        if eval.is_empty() {
-            return;
-        }
-
-        if let Some(target_ws_name) = eval.assign_workspace.as_deref() {
-            let target_ws_id = self.resolve_rule_target_workspace(target_ws_name, &eval, events);
-            let target_name = self
-                .workspaces
-                .get(&target_ws_id)
-                .map_or_else(|| target_ws_name.to_string(), |w| w.name.clone());
-            events.extend(self.assign_window_to_workspace(window, &target_name, false));
-        }
-
-        if let Some(want_float) = eval.floating {
-            self.set_floating(node_id, want_float, events);
-        }
-
-        if !eval.marks.is_empty()
-            && let Some(container) = self.containers.get_mut(&node_id)
-        {
-            for mark in &eval.marks {
-                if !container.marks.contains(mark) {
-                    container.marks.push(mark.clone());
-                }
-            }
-        }
-
-        if let Some(ann) = &eval.annotation
-            && let Some(meta) = self
-                .containers
-                .get_mut(&node_id)
-                .and_then(Container::as_leaf_mut)
-        {
-            let mut updated = meta.annotation.clone();
-            if let Some(b) = &ann.badge {
-                updated.badge = Some(b.clone());
-            }
-            if let Some(s) = &ann.status {
-                updated.status = Some(s.clone());
-            }
-            if let Some(o) = &ann.owner {
-                updated.owner = Some(o.clone());
-            }
-            for (k, v) in &ann.tags {
-                updated.tags.insert(k.clone(), v.clone());
-            }
-            if updated != meta.annotation {
-                meta.annotation = updated;
-                events.push(WmEvent::WindowAnnotated { window });
-            }
-        }
-
-        if eval.focus_policy == FocusPolicy::Peek
-            && let Some(ws_id) = self.window_workspace(window)
-            && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
-        {
-            events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
-        }
     }
 
     fn matching_assign_for_meta(
@@ -2619,8 +2488,8 @@ impl WmState {
             WmCommand::AssignWindowToWorkspace { window, workspace } => {
                 events.extend(self.assign_window_to_workspace(window, &workspace, false));
             }
-            WmCommand::ApplySolvedLayout { workspace, layout } => {
-                events.extend(self.materialize_solved_layout(&workspace, &layout));
+            WmCommand::ApplyLayoutTree { workspace, root } => {
+                events.extend(self.materialize_layout_tree(&workspace, root.as_ref()));
             }
             WmCommand::OutputConfig { target, directives } => {
                 events.push(WmEvent::OutputConfigRequested { target, directives });
@@ -2664,38 +2533,38 @@ impl WmState {
         }
     }
 
-    /// Materialize a [`SolvedLayout`] container tree onto `workspace_name`, moving referenced
+    /// Materialize a recursive [`LayoutTreeNode`] onto `workspace_name`, moving referenced
     /// windows onto the workspace if needed, preserving any unreferenced tiled windows so zero
-    /// containers are ever orphaned, and preserving human focus when targeting an offscreen or
-    /// inactive workspace.
-    fn materialize_solved_layout(
+    /// containers are ever orphaned, and preserving focus when targeting an offscreen or inactive
+    /// workspace.
+    fn materialize_layout_tree(
         &mut self,
         workspace_name: &str,
-        solved: &SolvedLayout,
+        root: Option<&LayoutTreeNode>,
     ) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let Some(ws_id) = self.find_workspace_by_name(workspace_name) else {
             return events;
         };
-        let Some(root_solved) = &solved.root else {
+        let Some(root_tree) = root else {
             return events;
         };
 
-        // Take the windows of the solution out of wherever they are, then build the new tree from
-        // them. What else is tiled here keeps its windows, after the solved ones.
-        let solved_nodes: Vec<NodeId> = solved
-            .placements
-            .iter()
-            .filter_map(|pane| self.window_to_node.get(&pane.window_id).copied())
+        // Take the windows of the tree out of wherever they are, then build the new tree from
+        // them. What else is tiled here keeps its windows, after the placed ones.
+        let placed_nodes: Vec<NodeId> = root_tree
+            .window_ids()
+            .into_iter()
+            .filter_map(|wid| self.window_to_node.get(&wid).copied())
             .collect();
-        if solved_nodes.is_empty() {
+        if placed_nodes.is_empty() {
             return events;
         }
         let Some(root_id) = self.root_of(ws_id) else {
             return events;
         };
         let was_focused = self.focused_node;
-        for &id in &solved_nodes {
+        for &id in &placed_nodes {
             let parent = self.parent(id);
             self.scratchpad.retain(|n| *n != id);
             if let Some(c) = self.containers.get_mut(&id) {
@@ -2709,7 +2578,7 @@ impl WmState {
         let leftover: Vec<NodeId> = self
             .subtree(root_id)
             .into_iter()
-            .filter(|id| self.is_window(*id) && !solved_nodes.contains(id))
+            .filter(|id| self.is_window(*id) && !placed_nodes.contains(id))
             .collect();
         for &id in &leftover {
             let parent = self.parent(id);
@@ -2721,29 +2590,29 @@ impl WmState {
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
             ws.layout_engine = LayoutEngineKind::ManualTree;
         }
-        match root_solved {
-            SolvedNode::Leaf { .. } => {
+        match root_tree {
+            LayoutTreeNode::Leaf { .. } => {
                 self.set_layout(root_id, LayoutMode::SplitH);
-                self.materialize_solved_node(root_id, root_solved);
+                self.materialize_layout_node(root_id, root_tree);
             }
-            SolvedNode::Branch {
+            LayoutTreeNode::Branch {
                 layout, children, ..
             } => {
                 self.set_layout(root_id, *layout);
                 for child in children {
-                    self.materialize_solved_node(root_id, child);
+                    self.materialize_layout_node(root_id, child);
                 }
             }
         }
-        // Solved weights are relative to each other; the rest gets an average share.
+        // Tree weights are relative to each other; the rest gets an average share.
         for &id in &leftover {
             self.add_child(root_id, id);
             self.reset_size(id);
         }
-        // Focus a window of the solution, unless the user was on another one.
+        // Focus a window of the layout, unless the user was on another one.
         if self.active_workspace_id() == Some(ws_id)
             && was_focused.is_none_or(|f| !self.containers.contains_key(&f))
-            && let Some(&first) = solved_nodes.first()
+            && let Some(&first) = placed_nodes.first()
         {
             self.set_focus(first, &mut events);
         }
@@ -2752,26 +2621,23 @@ impl WmState {
     }
 
     /// Append the tree of `node` to `parent`. Its windows are on the workspace already.
-    fn materialize_solved_node(&mut self, parent: NodeId, node: &SolvedNode) {
+    fn materialize_layout_node(&mut self, parent: NodeId, node: &LayoutTreeNode) {
         let (id, weight) = match node {
-            SolvedNode::Leaf {
-                window_id, weight, ..
-            } => {
+            LayoutTreeNode::Leaf { window_id, weight } => {
                 let Some(&id) = self.window_to_node.get(window_id) else {
                     return;
                 };
                 self.add_child(parent, id);
                 (id, *weight)
             }
-            SolvedNode::Branch {
+            LayoutTreeNode::Branch {
                 layout,
                 weight,
                 children,
-                ..
             } => {
                 let id = self.add_branch(parent, *layout);
                 for child in children {
-                    self.materialize_solved_node(id, child);
+                    self.materialize_layout_node(id, child);
                 }
                 let id = match *self.children(id) {
                     [] => {
@@ -3537,201 +3403,6 @@ mod tests {
                 prop_assert_eq!(wm.focused_window(), Some(user_win));
             }
         }
-    }
-
-    #[test]
-    fn apply_and_dry_run_solved_layout_with_undo_and_offscreen_isolation() {
-        use crate::solver::{PaneConstraint, PaneRole, PinnedEdge, solve_spatial_constraints};
-
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1600.0, 900.0), 1.0);
-        let (human_win, _) = wm.open_window("human-editor", "nvim");
-        let human_ws = wm.active_workspace_id().unwrap();
-
-        let (agent_ws, _) = wm
-            .create_agent_workspace("agent:alpha", "alpha", Size::new(1200.0, 800.0))
-            .unwrap();
-        let (w1, _) = wm
-            .open_window_on_workspace(agent_ws, "primary", "code")
-            .unwrap();
-        let (w2, _) = wm
-            .open_window_on_workspace(agent_ws, "secondary", "term")
-            .unwrap();
-        let (w3, _) = wm
-            .open_window_on_workspace(agent_ws, "ref-docs", "docs")
-            .unwrap();
-
-        let orig_w1 = wm.window_rect(w1).unwrap();
-        let constraints = vec![
-            PaneConstraint {
-                window_id: w1,
-                role: PaneRole::Primary,
-                weight: 2.0,
-                min_width: Some(500.0),
-                min_height: None,
-                preferred_aspect: Some(1.5),
-                pinned_edge: None,
-            },
-            PaneConstraint {
-                window_id: w2,
-                role: PaneRole::Secondary,
-                weight: 1.0,
-                min_width: None,
-                min_height: None,
-                preferred_aspect: None,
-                pinned_edge: None,
-            },
-            PaneConstraint {
-                window_id: w3,
-                role: PaneRole::Reference,
-                weight: 0.6,
-                min_width: Some(260.0),
-                min_height: None,
-                preferred_aspect: None,
-                pinned_edge: Some(PinnedEdge::Right),
-            },
-        ];
-
-        let bounds = wm.workspace_area(agent_ws);
-        let solved = solve_spatial_constraints(bounds, wm.inner_gap, &constraints);
-
-        // Dry-run returns non-empty diff with zero live mutation.
-        let diff = wm.dry_run_solved_layout("agent:alpha", &solved);
-        assert!(diff.changed);
-        assert_eq!(wm.window_rect(w1).unwrap(), orig_w1);
-        assert_eq!(wm.history.undo_depth(), 0);
-
-        // Apply solved layout atomically with undo checkpoint; human focus stays untouched!
-        let outcome = wm.apply_solved_layout("agent:alpha", "solve:alpha", &solved);
-        assert!(outcome.checkpoint_id.is_some());
-        assert!(outcome.diff.changed);
-        assert!(wm.check_invariants().is_ok());
-        assert_eq!(wm.active_workspace_id(), Some(human_ws));
-        assert_eq!(wm.focused_window(), Some(human_win));
-
-        // Materialized window rects match the solver's exact placements!
-        for pane in &solved.placements {
-            let live = wm.window_rect(pane.window_id).unwrap();
-            assert!(
-                live.approx_eq(pane.rect, 1.5),
-                "window {} live rect {:?} != solved {:?}",
-                pane.window_id,
-                live,
-                pane.rect
-            );
-        }
-
-        // Undo reverts cleanly to exact prior geometry.
-        let undone = wm.undo().expect("undo solved layout");
-        assert!(undone.diff.changed);
-        assert!(wm.check_invariants().is_ok());
-        assert!(wm.window_rect(w1).unwrap().approx_eq(orig_w1, 1.0));
-    }
-
-    #[test]
-    fn semantic_rules_auto_route_agent_windows_without_stealing_human_focus() {
-        use crate::rules::{FocusPolicy, RuleAction, RuleMatcher, SemanticRule};
-
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let human_ws = wm.active_workspace_id().unwrap();
-        let (human_win, _) = wm.open_window("Human Editor", "zed");
-        assert_eq!(wm.focused_window(), Some(human_win));
-
-        // Register a rule routing `agent-*` to auto-created `agent:web` with NoFocus + working badge.
-        wm.add_semantic_rule(SemanticRule {
-            id: "route-agent-web".to_string(),
-            description: Some("Isolate agent browsers".to_string()),
-            matcher: RuleMatcher {
-                app_id_glob: Some("agent-*".to_string()),
-                title_contains: None,
-                initial_only: true,
-            },
-            action: RuleAction {
-                assign_workspace: Some("agent:web".to_string()),
-                auto_create_agent_workspace: true,
-                floating: Some(false),
-                mark: Some("auto-routed".to_string()),
-                annotation: Some(AgentAnnotation {
-                    badge: Some("WEB".to_string()),
-                    status: Some("working".to_string()),
-                    owner: Some("web-agent".to_string()),
-                    tags: BTreeMap::new(),
-                }),
-                focus_policy: FocusPolicy::NoFocus,
-            },
-            priority: 10,
-        })
-        .expect("add semantic rule");
-
-        // Open an agent browser: must land on auto-created WorkspaceKind::Agent `agent:web`,
-        // receive the annotation and mark, and NEVER steal focus or emit FocusChanged!
-        let (agent_win, open_events) = wm.open_window("Agent Browser", "agent-browser");
-        assert!(wm.check_invariants().is_ok());
-        assert_eq!(wm.focused_window(), Some(human_win));
-        assert_eq!(wm.active_workspace_id(), Some(human_ws));
-        assert!(
-            !open_events
-                .iter()
-                .any(|e| matches!(e, WmEvent::FocusChanged { .. })),
-            "FocusChanged must NOT be emitted on NoFocus agent routing: {open_events:?}"
-        );
-
-        let agent_ws_id = wm.find_workspace_by_name("agent:web").expect("agent:web");
-        assert!(wm.workspaces[&agent_ws_id].kind.is_agent());
-        assert_eq!(wm.window_workspace(agent_win), Some(agent_ws_id));
-        let ann = wm.window_annotation(agent_win).expect("annotation");
-        assert_eq!(ann.status.as_deref(), Some("working"));
-        assert_eq!(ann.badge.as_deref(), Some("WEB"));
-        assert_eq!(ann.owner.as_deref(), Some("web-agent"));
-        let agent_node = wm.window_to_node[&agent_win];
-        assert!(
-            wm.containers[&agent_node]
-                .marks
-                .contains(&"auto-routed".to_string())
-        );
-
-        // Dynamic non-initial rule triggers on title update and requests Peek without stealing focus.
-        wm.add_semantic_rule(SemanticRule {
-            id: "peek-on-approval".to_string(),
-            description: None,
-            matcher: RuleMatcher {
-                app_id_glob: Some("agent-*".to_string()),
-                title_contains: Some("APPROVAL".to_string()),
-                initial_only: false,
-            },
-            action: RuleAction {
-                assign_workspace: None,
-                auto_create_agent_workspace: false,
-                floating: None,
-                mark: None,
-                annotation: Some(AgentAnnotation {
-                    badge: None,
-                    status: Some("needs_approval".to_string()),
-                    owner: None,
-                    tags: BTreeMap::new(),
-                }),
-                focus_policy: FocusPolicy::Peek,
-            },
-            priority: 20,
-        })
-        .expect("add dynamic rule");
-
-        let upd_events = wm.update_window_metadata(
-            agent_win,
-            Some("Checkout - APPROVAL Required".to_string()),
-            None,
-        );
-        assert_eq!(wm.focused_window(), Some(human_win));
-        assert_eq!(
-            wm.window_annotation(agent_win)
-                .and_then(|a| a.status.as_deref()),
-            Some("needs_approval")
-        );
-        assert!(upd_events.iter().any(|e| matches!(
-            e,
-            WmEvent::AgentPeekRequested { workspace } if workspace == "agent:web"
-        )));
     }
 
     #[test]

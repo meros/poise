@@ -1387,7 +1387,7 @@ impl CompositionMode for AgentHudMode {
         });
 
         // Optional Focus Guard active indicator pill + pending approval count badge in header.
-        let focus_guard_on = self.focus_guard_active || wm.focus_guard.enabled;
+        let focus_guard_on = self.focus_guard_active;
         let mut header_pill_x = deck_rect.x + pad + 18.0 + title_w + 14.0;
         if focus_guard_on {
             let fg_w = 114.0_f32;
@@ -4408,32 +4408,21 @@ mod tests {
         );
 
         let mut stack = CompositionModeStack::new();
-        let ws_id = wm.active_workspace_id().unwrap();
-        let solved = poise_wm::solve_spatial_constraints(
-            wm.workspace_area(ws_id),
-            wm.inner_gap,
-            &[
-                poise_wm::PaneConstraint {
+        let tree = poise_wm::LayoutTreeNode::Branch {
+            layout: poise_wm::LayoutMode::SplitH,
+            weight: 1.0,
+            children: vec![
+                poise_wm::LayoutTreeNode::Leaf {
                     window_id: w1,
-                    role: poise_wm::PaneRole::Primary,
                     weight: 60.0,
-                    min_width: None,
-                    min_height: None,
-                    preferred_aspect: None,
-                    pinned_edge: Some(poise_wm::PinnedEdge::Left),
                 },
-                poise_wm::PaneConstraint {
+                poise_wm::LayoutTreeNode::Leaf {
                     window_id: w2,
-                    role: poise_wm::PaneRole::Secondary,
                     weight: 40.0,
-                    min_width: None,
-                    min_height: None,
-                    preferred_aspect: None,
-                    pinned_edge: Some(poise_wm::PinnedEdge::Right),
                 },
             ],
-        );
-        let diff = wm.dry_run_solved_layout("1", &solved);
+        };
+        let diff = wm.dry_run_layout_tree("1", Some(tree));
         stack.enter_command_palette(
             CommandPaletteMode::default()
                 .with_query("put")
@@ -4554,7 +4543,6 @@ mod tests {
                 ..poise_wm::AgentAnnotation::default()
             },
         );
-        wm.focus_guard.enabled = true;
 
         let mut scene = SceneGraph::new();
         let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());

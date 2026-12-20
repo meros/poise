@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::WindowId;
+use poise_wm::WindowId;
 
 /// Default human keyboard/pointer activity cooldown in milliseconds.
 pub const DEFAULT_FOCUS_GUARD_COOLDOWN_MS: u64 = 2_000;

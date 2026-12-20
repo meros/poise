@@ -8,15 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::Rect;
+use poise_wm::{AgentAnnotation, LayoutEngineKind, LayoutMode, WindowId, WmCommand, WmState};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::command::WmCommand;
-use crate::id::WindowId;
-use crate::layout::LayoutEngineKind;
 use crate::solver::{PaneConstraint, PaneRole, PinnedEdge, solve_spatial_constraints};
-use crate::state::WmState;
-use crate::tree::{AgentAnnotation, LayoutMode};
 
 /// Errors produced when managing or applying [`DesktopProfile`]s.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -737,10 +733,7 @@ impl ProfileStore {
 
         if !tiled_constraints.is_empty() {
             let solved = solve_spatial_constraints(bounds, gap, &tiled_constraints);
-            commands.push(WmCommand::ApplySolvedLayout {
-                workspace: target_ws.clone(),
-                layout: solved,
-            });
+            commands.push(solved.to_wm_command(target_ws.clone()));
         }
 
         if !is_agent_ws {
@@ -1004,9 +997,11 @@ mod tests {
             },
         );
 
-        let saved = wm
-            .save_profile("my-rust-dev", Some("Saved Rust setup".into()), None)
-            .expect("capture profile");
+        let mut store = ProfileStore::with_builtins();
+        let profile =
+            ProfileStore::build_from_wm(&wm, "my-rust-dev", Some("Saved Rust setup".into()), None)
+                .expect("capture profile");
+        let saved = store.save(profile).expect("save profile");
         assert!(!saved.builtin);
         assert_eq!(saved.slots.len(), 2);
         assert_eq!(saved.inner_gap, Some(12.0));
@@ -1025,8 +1020,7 @@ mod tests {
         assert!((wm.inner_gap - 2.0).abs() < 0.01);
 
         // Compile and apply saved profile atomically with undo checkpoint.
-        let plan = wm
-            .profiles
+        let plan = store
             .compile_apply(&wm, "my-rust-dev", None)
             .expect("compile saved profile");
         assert_eq!(plan.matched_windows.len(), 2);
@@ -1044,9 +1038,9 @@ mod tests {
         assert!(wm.check_invariants().is_ok());
 
         // Delete custom profile cleanly.
-        let deleted = wm.profiles.delete("my-rust-dev").expect("delete custom");
+        let deleted = store.delete("my-rust-dev").expect("delete custom");
         assert_eq!(deleted.name, "my-rust-dev");
-        assert!(wm.profiles.get("my-rust-dev").is_none());
+        assert!(store.get("my-rust-dev").is_none());
     }
 
     #[test]
@@ -1058,8 +1052,8 @@ mod tests {
         wm.create_agent_workspace("agent:alpha", "alpha", Size::new(1000.0, 700.0))
             .expect("agent ws");
 
-        let plan = wm
-            .profiles
+        let store = ProfileStore::with_builtins();
+        let plan = store
             .compile_apply(&wm, "ai-swarm-watch", None)
             .expect("compile ai-swarm-watch");
         assert_eq!(plan.peek_workspace.as_deref(), Some("agent:alpha"));

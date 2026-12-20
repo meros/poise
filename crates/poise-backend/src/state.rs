@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -8,18 +8,10 @@ use std::time::Instant;
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
-use poise_ai::{
-    AgentHandoffStore, AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
-    CommandPaletteResult, EventTopic, IntentAction, RgbaBuffer, RuntimeDesktopInfo,
-    TelemetryCollector, TimelineError, TimelineKeyframe, TimelineRecorder, TimelineScrubResult,
-    WorkspaceRecipe, build_semantic_snapshot, compile_intent_with_profiles, compile_recipe,
-    translate_wm_event,
-};
 use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
 use poise_input::{
-    AgentPeekStyle, CommandPaletteMode, CompositionModeStack, InputAction,
-    InputEvent, Keymap, LayoutPreviewMode, ModeOutcome, Modifiers, PaletteSuggestion,
-    PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
+    AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
+    ModeOutcome, Modifiers, PointerButton,
 };
 use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -29,10 +21,12 @@ use poise_scene::{
     SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
 };
 use poise_wm::{
-    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId, WmCommand,
-    WmEvent, WmState, arrange_layers,
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
+    WmCommand, WmEvent, WmState, arrange_layers,
 };
 use serde_json::json;
+
+use crate::ai_bridge::{AiRuntimeBridge, EventTopic, TelemetryBridge};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{
@@ -479,28 +473,10 @@ pub struct PoiseState {
     /// explicitly captured); live `wl_shm` buffers are decoded on demand without commit-time clones.
     pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
     pub queued_ipc_events: Vec<WmEvent>,
-    /// Live AI-plane event stream queued for `POISE_AI_SOCK` subscribers and wait triggers.
-    pub queued_ai_events: Vec<AiEvent>,
-    next_ai_event_seq: u64,
-    /// Multi-agent scoped capability token and active session registry (`POISE_AI_SOCK`).
-    pub session_registry: AgentSessionRegistry,
-    /// Bounded ring-buffer audit journal recording every AI control-plane RPC.
-    pub audit_journal: AuditJournal,
-    /// Bounded deterministic time-travel session timeline capturing restorable keyframes.
-    pub timeline: TimelineRecorder,
-    /// Real-time bounded-memory compositor and AI control-plane telemetry collector.
-    pub telemetry: TelemetryCollector,
-    /// Compositor-native human-in-the-loop approval queue for gated AI RPCs.
-    pub approval_queue: ApprovalQueue,
-    /// Bounded multi-agent handoff packet store (`ai.create_handoff` / `claim` / `complete`).
-    pub handoff_store: AgentHandoffStore,
-    /// Active AI session `agent_id` attributed to WM transitions triggered inside an AI RPC.
-    pub active_ai_actor: Option<String>,
-    /// Per-(session_id, window_id) last captured RGBA8 framebuffer used by `ai.capture_window_diff`.
-    pub session_last_frames: BTreeMap<(u64, WindowId), RgbaBuffer>,
-    /// Windows that committed a new buffer since the last AI visual-change notification pass
-    /// (drives zero-polling `ai.wait_for_visual_change` triggers inside the commit loop).
-    pub visually_dirty_windows: BTreeSet<WindowId>,
+    /// Cohesive AI control-plane runtime bridge (zero-sized no-op when `--no-default-features`).
+    pub ai: AiRuntimeBridge,
+    /// Real-time compositor and AI control-plane telemetry hook (zero-sized no-op when `ai` off).
+    pub telemetry: TelemetryBridge,
     pub pending_screenshot_path: Option<PathBuf>,
 
     /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
@@ -555,9 +531,7 @@ impl PoiseState {
         state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
         let init_ts = state.now_ms();
-        state
-            .timeline
-            .record(init_ts, "session:init", "system", &state.wm);
+        state.ai.record_initial_timeline(init_ts, &state.wm);
         state
     }
 
@@ -758,17 +732,8 @@ impl PoiseState {
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             queued_ipc_events: Vec::new(),
-            queued_ai_events: Vec::new(),
-            next_ai_event_seq: 1,
-            session_registry: AgentSessionRegistry::new(),
-            audit_journal: AuditJournal::default(),
-            timeline: TimelineRecorder::default(),
-            telemetry: TelemetryCollector::default(),
-            approval_queue: ApprovalQueue::default(),
-            handoff_store: AgentHandoffStore::default(),
-            active_ai_actor: None,
-            session_last_frames: BTreeMap::new(),
-            visually_dirty_windows: BTreeSet::new(),
+            ai: AiRuntimeBridge::new(),
+            telemetry: TelemetryBridge::new(),
             pending_screenshot_path: None,
             xwayland: Default::default(),
             popups: Default::default(),
@@ -1987,132 +1952,11 @@ impl PoiseState {
         }
     }
 
-    /// Emit a structured runtime [`AiEvent`] onto the live `POISE_AI_SOCK` notification queue.
-    pub fn push_ai_event(
-        &mut self,
-        topic: EventTopic,
-        kind: impl Into<String>,
-        payload: serde_json::Value,
-    ) {
-        let seq = self.next_ai_event_seq;
-        self.next_ai_event_seq += 1;
-        let timestamp_ms = self.now_ms();
-        self.queued_ai_events.push(AiEvent {
-            seq,
-            timestamp_ms,
-            topic,
-            kind: kind.into(),
-            window_id: None,
-            app_id: None,
-            title: None,
-            workspace: None,
-            annotation_status: None,
-            payload,
-        });
-    }
-
-    /// Emit a workspace-scoped structured [`AiEvent`] (optionally enriched with a window) so
-    /// `AiIpcServer::broadcast_events` enforces workspace sandbox scoping.
-    pub fn push_workspace_ai_event(
-        &mut self,
-        topic: EventTopic,
-        kind: impl Into<String>,
-        workspace: String,
-        window: Option<WindowId>,
-        payload: serde_json::Value,
-    ) {
-        let seq = self.next_ai_event_seq;
-        self.next_ai_event_seq += 1;
-        let timestamp_ms = self.now_ms();
-        let (window_id, app_id, title, annotation_status) = match window {
-            Some(win) => {
-                let meta = self
-                    .wm
-                    .window_to_node
-                    .get(&win)
-                    .and_then(|nid| self.wm.containers.get(nid))
-                    .and_then(|c| c.as_leaf());
-                (
-                    Some(win.raw()),
-                    meta.map(|m| m.app_id.clone()),
-                    meta.map(|m| m.title.clone()),
-                    meta.and_then(|m| m.annotation.status.clone()),
-                )
-            }
-            None => (None, None, None, None),
-        };
-        self.queued_ai_events.push(AiEvent {
-            seq,
-            timestamp_ms,
-            topic,
-            kind: kind.into(),
-            window_id,
-            app_id,
-            title,
-            workspace: Some(workspace),
-            annotation_status,
-            payload,
-        });
-    }
-
-    /// Emit a window-scoped structured [`AiEvent`] enriched with window metadata and workspace name
-    /// so `AiIpcServer::broadcast_events` enforces workspace sandbox scoping.
-    pub fn push_window_ai_event(
-        &mut self,
-        topic: EventTopic,
-        kind: impl Into<String>,
-        window: WindowId,
-        payload: serde_json::Value,
-    ) {
-        let seq = self.next_ai_event_seq;
-        self.next_ai_event_seq += 1;
-        let timestamp_ms = self.now_ms();
-        let (app_id, title, workspace, annotation_status) = self
-            .wm
-            .window_to_node
-            .get(&window)
-            .and_then(|nid| self.wm.containers.get(nid))
-            .map(|container| {
-                let ws_name = self
-                    .wm
-                    .workspaces
-                    .get(&container.workspace)
-                    .map(|w| w.name.clone());
-                match container.as_leaf() {
-                    Some(meta) => (
-                        Some(meta.app_id.clone()),
-                        Some(meta.title.clone()),
-                        ws_name,
-                        meta.annotation.status.clone(),
-                    ),
-                    None => (None, None, ws_name, None),
-                }
-            })
-            .unwrap_or((None, None, None, None));
-
-        self.queued_ai_events.push(AiEvent {
-            seq,
-            timestamp_ms,
-            topic,
-            kind: kind.into(),
-            window_id: Some(window.raw()),
-            app_id,
-            title,
-            workspace,
-            annotation_status,
-            payload,
-        });
-    }
-
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
         let now_ms = self.now_ms();
         for ev in &events {
-            if let Some(ai_ev) =
-                translate_wm_event(ev, &self.wm, &mut self.next_ai_event_seq, now_ms)
-            {
-                self.queued_ai_events.push(ai_ev);
-            }
+            self.ai.translate_wm_event(ev, &self.wm, now_ms);
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
                     if let Some(sid) = self.reconciler.surface_for_window(*window) {
@@ -2131,14 +1975,7 @@ impl PoiseState {
                     } else {
                         let closed = self.wm.close_window(*window);
                         for c_ev in &closed {
-                            if let Some(ai_ev) = translate_wm_event(
-                                c_ev,
-                                &self.wm,
-                                &mut self.next_ai_event_seq,
-                                now_ms,
-                            ) {
-                                self.queued_ai_events.push(ai_ev);
-                            }
+                            self.ai.translate_wm_event(c_ev, &self.wm, now_ms);
                         }
                         self.queued_ipc_events.extend(closed);
                     }
@@ -2153,20 +1990,17 @@ impl PoiseState {
                     self.mode_stack.toggle_agent_hud();
                 }
                 WmEvent::TimelineScrubToggled => {
-                    let _ = self.toggle_timeline_scrub(None, None);
+                    self.toggle_timeline_scrub_action();
                 }
                 WmEvent::CommandPaletteToggled => {
-                    let _ = self.toggle_command_palette(None, None);
+                    self.toggle_command_palette_action();
                 }
                 WmEvent::AgentPeekRequested { workspace } => {
                     self.mode_stack
                         .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
                 }
                 WmEvent::WindowClosed { window, .. } => {
-                    let closed_win = *window;
-                    self.session_last_frames
-                        .retain(|&(_, w), _| w != closed_win);
-                    self.visually_dirty_windows.remove(&closed_win);
+                    self.ai.on_window_closed(*window);
                 }
                 WmEvent::WorkspaceDestroyed { name, .. } => {
                     if self.mode_stack.peek_workspace() == Some(name.as_str()) {
@@ -2216,7 +2050,9 @@ impl PoiseState {
             }
         }
         self.sync_toplevel_fullscreen();
-        self.record_timeline_from_events(&events);
+        let timeline_now = self.now_ms();
+        self.ai
+            .record_timeline_from_events(&events, &self.wm, timeline_now);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
     }
@@ -2226,68 +2062,6 @@ impl PoiseState {
             self.wallpaper = wallpaper;
             // Nothing in the scene moved, so an idle output would keep the old one.
             self.scene.damage.mark_full();
-        }
-    }
-
-    fn record_timeline_from_events(&mut self, events: &[WmEvent]) {
-        let mut label: Option<String> = None;
-        let mut priority: u8 = 0;
-
-        for ev in events {
-            let candidate = match ev {
-                WmEvent::TransactionCommitted { label: lbl, .. } => Some((10, lbl.clone())),
-                WmEvent::HistoryRestored {
-                    label: lbl,
-                    is_redo,
-                } => Some((
-                    9,
-                    if *is_redo {
-                        format!("redo:{lbl}")
-                    } else {
-                        format!("undo:{lbl}")
-                    },
-                )),
-                WmEvent::WindowOpened { window, .. } => {
-                    Some((8, format!("window:open:{}", window.raw())))
-                }
-                WmEvent::WindowClosed { window, .. } => {
-                    Some((7, format!("window:close:{}", window.raw())))
-                }
-                WmEvent::WorkspaceCreated { name, .. } => {
-                    Some((6, format!("workspace:create:{name}")))
-                }
-                WmEvent::WorkspaceDestroyed { name, .. } => {
-                    Some((2, format!("workspace:destroy:{name}")))
-                }
-                WmEvent::WorkspaceRenamed { name, .. } => {
-                    Some((6, format!("workspace:rename:{name}")))
-                }
-                WmEvent::WorkspaceMoved { name, .. } => Some((6, format!("workspace:move:{name}"))),
-                WmEvent::WindowMoved { window, .. } => {
-                    Some((5, format!("window:move:{}", window.raw())))
-                }
-                WmEvent::LayoutChanged { .. } => Some((4, "layout:change".to_string())),
-                WmEvent::WorkspaceChanged { name, .. } => {
-                    Some((3, format!("workspace:focus:{name}")))
-                }
-                _ => None,
-            };
-            if let Some((prio, lbl)) = candidate
-                && prio > priority
-            {
-                priority = prio;
-                label = Some(lbl);
-            }
-        }
-
-        if let Some(lbl) = label {
-            let now_ms = self.now_ms();
-            let actor = self
-                .active_ai_actor
-                .clone()
-                .unwrap_or_else(|| "human".to_string());
-            self.timeline
-                .record_if_changed(now_ms, lbl, actor, &self.wm);
         }
     }
 
@@ -2713,9 +2487,11 @@ impl PoiseState {
                 | WmCommand::AssignWindowToWorkspace { window, .. } => {
                     windows.insert(*window);
                 }
-                WmCommand::ApplySolvedLayout { layout, .. } => {
-                    for pane in &layout.placements {
-                        windows.insert(pane.window_id);
+                WmCommand::ApplyLayoutTree {
+                    root: Some(tree), ..
+                } => {
+                    for win in tree.window_ids() {
+                        windows.insert(win);
                     }
                 }
                 _ => {}
@@ -2772,322 +2548,12 @@ impl PoiseState {
         );
     }
 
-    /// Restore a historical timeline keyframe atomically onto `self.wm`, recording an undo
-    /// checkpoint and emitting downstream Wayland configures + AI events.
-    pub fn restore_timeline_keyframe_live(
-        &mut self,
-        seq: u64,
-        actor: &str,
-    ) -> Result<(TimelineKeyframe, poise_wm::TransactionOutcome), AiBackendError> {
-        let entry = self
-            .timeline
-            .get(seq)
-            .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
-            .clone();
-        let label = format!("timeline:restore:{seq}");
-        let outcome = self
-            .wm
-            .restore_snapshot_with_undo(entry.snapshot, label.clone());
-        self.trigger_arrange_provenance(&outcome.diff, &[]);
-        let prev_actor = self.active_ai_actor.replace(actor.to_string());
-        self.process_wm_events(outcome.events.clone());
-        self.active_ai_actor = prev_actor;
-        Ok((entry.keyframe, outcome))
-    }
-
-    /// Toggle or enter/exit non-destructive Interactive Timeline Scrubbing Mode without mutating
-    /// `poise-wm`.
-    pub fn toggle_timeline_scrub(
-        &mut self,
-        enabled: Option<bool>,
-        seq: Option<u64>,
-    ) -> Result<TimelineScrubResult, AiBackendError> {
-        let scrub_entries: Vec<TimelineScrubKeyframe> = self
-            .timeline
-            .iter()
-            .map(|e| TimelineScrubKeyframe {
-                seq: e.keyframe.seq,
-                timestamp_ms: e.keyframe.timestamp_ms,
-                label: e.keyframe.label.clone(),
-                actor: e.keyframe.actor.clone(),
-                snapshot: e.snapshot.clone(),
-            })
-            .collect();
-        let keyframes: Vec<TimelineKeyframe> =
-            self.timeline.iter().map(|e| e.keyframe.clone()).collect();
-
-        if let Some(target_seq) = seq
-            && !keyframes.iter().any(|k| k.seq == target_seq)
-        {
-            return Err(AiBackendError::NotFound(
-                TimelineError::NotFound(target_seq).to_string(),
-            ));
-        }
-
-        let want_active = match enabled {
-            Some(on) => on,
-            None => seq.is_some() || !self.mode_stack.is_timeline_scrub_active(),
-        };
-
-        if want_active {
-            let mode = TimelineScrubMode::new(scrub_entries, seq);
-            self.mode_stack.enter_timeline_scrub(mode);
-        } else {
-            self.mode_stack.exit_timeline_scrub();
-        }
-        self.sync_scene(0.0);
-
-        let active = self.mode_stack.is_timeline_scrub_active();
-        let selected_index = self
-            .mode_stack
-            .active_timeline_scrub()
-            .map_or(0, |m| m.selected_index)
-            .min(keyframes.len().saturating_sub(1));
-        let selected_keyframe = keyframes.get(selected_index).cloned();
-        let res = TimelineScrubResult {
-            active,
-            composition_mode: self.mode_stack.active_mode_name().to_string(),
-            keyframe_count: keyframes.len(),
-            selected_index,
-            selected_keyframe: selected_keyframe.clone(),
-            keyframes,
-        };
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "composition_mode": res.composition_mode,
-                "timeline_scrub_active": res.active,
-                "keyframe_count": res.keyframe_count,
-                "selected_index": res.selected_index,
-                "selected_seq": selected_keyframe.map(|k| k.seq),
-            }),
-        );
-        Ok(res)
-    }
-
-    /// Build context-aware quick suggestion chips for [`CommandPaletteMode`] from live profiles,
-    /// recipes, active offscreen agent workspaces, and built-in compositor modes.
-    #[must_use]
-    pub fn build_palette_suggestions(&self) -> Vec<PaletteSuggestion> {
-        let mut list = Vec::new();
-        for profile in self.wm.profiles.list() {
-            if list.len() >= 3 {
-                break;
-            }
-            list.push(PaletteSuggestion::new(
-                profile.name.clone(),
-                format!("apply profile {}", profile.name),
-                "profile",
-            ));
-        }
-        list.push(PaletteSuggestion::new(
-            "side-by-side",
-            "recipe side-by-side",
-            "recipe",
-        ));
-        if let Some(agent_ws) = self.wm.workspaces.values().find(|ws| ws.kind.is_agent()) {
-            list.push(PaletteSuggestion::new(
-                format!("peek {}", agent_ws.name),
-                format!("peek {}", agent_ws.name),
-                "agent",
-            ));
-        } else {
-            list.push(PaletteSuggestion::new("agent hud", "hud", "mode"));
-        }
-        list.push(PaletteSuggestion::new(
-            "scrub timeline",
-            "scrub timeline",
-            "timeline",
-        ));
-        list
-    }
-
-    /// Purely compile `query` against the live desktop and compute a side-effect-free spatial
-    /// [`LayoutDiff`] preview when `query` resolves to a spatial layout, profile, or recipe.
-    #[must_use]
-    pub fn compute_palette_spatial_preview(
-        &self,
-        query: &str,
-    ) -> Option<(LayoutDiff, String, f32)> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let snap = build_semantic_snapshot(&self.wm, &RuntimeDesktopInfo::default());
-        let profiles: Vec<String> = self
-            .wm
-            .profiles
-            .list()
-            .into_iter()
-            .map(|p| p.name.clone())
-            .collect();
-        let compiled = compile_intent_with_profiles(trimmed, &snap, &profiles).ok()?;
-        match compiled.plan {
-            IntentAction::SolveLayout(spec) => {
-                let ws_name = spec.workspace.or_else(|| {
-                    self.wm
-                        .active_workspace_id()
-                        .and_then(|id| self.wm.workspaces.get(&id))
-                        .map(|w| w.name.clone())
-                })?;
-                let ws_id = self.wm.find_workspace_by_name(&ws_name)?;
-                let mut constraints = spec.constraints;
-                let explicit: BTreeSet<WindowId> =
-                    constraints.iter().map(|c| c.window_id).collect();
-                let mut extras: Vec<WindowId> = self
-                    .wm
-                    .window_to_node
-                    .iter()
-                    .filter_map(|(&win, &nid)| {
-                        let c = self.wm.containers.get(&nid)?;
-                        if c.workspace != ws_id
-                            || self.wm.is_scratchpad_hidden(nid)
-                            || self.wm.is_floating(nid)
-                        {
-                            return None;
-                        }
-                        (!explicit.contains(&win)).then_some(win)
-                    })
-                    .collect();
-                extras.sort_by_key(|w| w.raw());
-                for win in extras {
-                    constraints.push(poise_wm::PaneConstraint::new(
-                        win,
-                        poise_wm::PaneRole::Utility,
-                    ));
-                }
-                if constraints.is_empty() {
-                    return None;
-                }
-                let bounds = self.wm.workspace_area(ws_id);
-                let solved =
-                    poise_wm::solve_spatial_constraints(bounds, self.wm.inner_gap, &constraints);
-                let diff = self.wm.dry_run_solved_layout(&ws_name, &solved);
-                Some((diff, compiled.summary, compiled.confidence))
-            }
-            IntentAction::ApplyProfile { name, workspace } => {
-                let plan = self
-                    .wm
-                    .profiles
-                    .compile_apply(&self.wm, &name, workspace.as_deref())
-                    .ok()?;
-                let diff = self.wm.dry_run_transaction(&plan.commands);
-                Some((diff, compiled.summary, compiled.confidence))
-            }
-            IntentAction::ApplyRecipe {
-                recipe,
-                workspace,
-                target_window,
-            } => {
-                let parsed = WorkspaceRecipe::parse(&recipe).ok()?;
-                let plan = compile_recipe(
-                    &self.wm,
-                    parsed,
-                    workspace.as_deref(),
-                    target_window.map(WindowId),
-                )
-                .ok()?;
-                let diff = self.wm.dry_run_transaction(&plan.commands);
-                Some((diff, compiled.summary, compiled.confidence))
-            }
-            _ => None,
-        }
-    }
-
-    /// Refresh the live spatial ghost layout preview attached to an active [`CommandPaletteMode`].
-    pub fn refresh_command_palette_preview(&mut self) {
-        let Some(query) = self
-            .mode_stack
-            .active_command_palette()
-            .map(|p| p.query.clone())
-        else {
-            return;
-        };
-        let preview = self.compute_palette_spatial_preview(&query);
-        if let Some(palette) = self.mode_stack.active_command_palette_mut() {
-            match preview {
-                Some((diff, summary, conf)) => {
-                    palette.set_spatial_preview(Some(diff), Some(summary), Some(conf));
-                }
-                None => {
-                    palette.set_spatial_preview(None, None, None);
-                }
-            }
-        }
-    }
-
-    /// Toggle or enter/exit non-destructive native linear `F16` Liquid Glass Command Palette Mode.
-    pub fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<String>,
-    ) -> CommandPaletteResult {
-        let want_active = match enabled {
-            Some(on) => on,
-            None => initial_query.is_some() || !self.mode_stack.is_command_palette_active(),
-        };
-
-        if want_active {
-            let suggestions = self.build_palette_suggestions();
-            let mut mode = CommandPaletteMode::new(suggestions);
-            if let Some(q) = initial_query {
-                mode = mode.with_query(q);
-            }
-            self.mode_stack.enter_command_palette(mode);
-            self.refresh_command_palette_preview();
-        } else {
-            self.mode_stack.exit_command_palette();
-        }
-        self.sync_scene(0.0);
-
-        let active = self.mode_stack.is_command_palette_active();
-        let (query, suggestion_count, selected_index, has_spatial_preview, preview_summary) =
-            if let Some(pal) = self.mode_stack.active_command_palette() {
-                (
-                    pal.query.clone(),
-                    pal.suggestions.len(),
-                    pal.selected_index,
-                    pal.preview_diff.is_some(),
-                    pal.preview_summary.clone(),
-                )
-            } else {
-                (String::new(), 0, 0, false, None)
-            };
-
-        let res = CommandPaletteResult {
-            active,
-            composition_mode: self.mode_stack.active_mode_name().to_string(),
-            query,
-            suggestion_count,
-            selected_index,
-            has_spatial_preview,
-            preview_summary,
-        };
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "composition_mode": res.composition_mode,
-                "command_palette_active": res.active,
-                "query": res.query,
-                "has_spatial_preview": res.has_spatial_preview,
-            }),
-        );
-        res
-    }
-
     /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
     /// checkpoint) and emit a `mode.changed` notification.
     pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
         let preview = self.mode_stack.take_layout_preview()?;
         let outcome = if let Some(seq) = preview.restore_seq {
-            let actor = self
-                .active_ai_actor
-                .clone()
-                .unwrap_or_else(|| "human".to_string());
-            let (_, out) = self.restore_timeline_keyframe_live(seq, &actor).ok()?;
-            out
+            self.restore_timeline_keyframe_for_current_actor(seq).ok()?
         } else {
             let out = self
                 .wm
@@ -3205,11 +2671,7 @@ impl PoiseState {
                 self.process_wm_events(outcome.events);
             }
             InputAction::RestoreTimelineKeyframe { seq, .. } => {
-                let actor = self
-                    .active_ai_actor
-                    .clone()
-                    .unwrap_or_else(|| "human".to_string());
-                if let Err(err) = self.restore_timeline_keyframe_live(seq, &actor) {
+                if let Err(err) = self.restore_timeline_keyframe_for_current_actor(seq) {
                     warn!(seq, "failed to restore timeline keyframe: {err}");
                 }
                 self.push_ai_event(
@@ -3224,10 +2686,10 @@ impl PoiseState {
                 );
             }
             InputAction::ToggleTimelineScrub => {
-                let _ = self.toggle_timeline_scrub(None, None);
+                self.toggle_timeline_scrub_action();
             }
             InputAction::ToggleCommandPalette => {
-                let _ = self.toggle_command_palette(None, None);
+                self.toggle_command_palette_action();
             }
             InputAction::SubmitPaletteIntent { query } => {
                 crate::ai_ipc::dispatch_local_palette_intent(self, &query);
@@ -3282,8 +2744,8 @@ impl PoiseState {
                         "agent_hud_active": self.mode_stack.is_agent_hud_active(),
                         "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
                         "peek_workspace": self.mode_stack.peek_workspace(),
-                        "pending_approvals": self.approval_queue.pending_count(),
-                        "focus_guard_active": self.wm.focus_guard.enabled,
+                        "pending_approvals": self.ai.pending_approvals(),
+                        "focus_guard_active": self.ai.focus_guard_enabled(),
                     }),
                 );
             }
@@ -4274,8 +3736,8 @@ impl PoiseState {
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     /// Keep any active `AgentHudMode` synchronized with live pending approvals & Focus Guard state.
     pub fn sync_agent_hud_state(&mut self) {
-        let pending = self.approval_queue.pending_count();
-        let fg_active = self.wm.focus_guard.enabled;
+        let pending = self.ai.pending_approvals();
+        let fg_active = self.ai.focus_guard_enabled();
         if let Some(hud) = self.mode_stack.active_agent_hud_mut() {
             hud.pending_approvals = pending;
             hud.focus_guard_active = fg_active;
@@ -4285,7 +3747,7 @@ impl PoiseState {
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.wm.focus_guard.record_human_input(now_ms);
+        self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
 
@@ -4466,7 +3928,7 @@ impl PoiseState {
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.wm.focus_guard.record_human_input(now_ms);
+        self.ai.record_human_input(now_ms);
 
         if !pressed && let Some(drag) = self.floating_drag.take() {
             self.reconciler.set_interactive_resize(None);
@@ -4605,7 +4067,7 @@ impl PoiseState {
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.wm.focus_guard.record_human_input(now_ms);
+        self.ai.record_human_input(now_ms);
 
         // Scroll wheel / touchpad swipe over a tab bar cycles active tabs without scrolling clients.
         if !self.is_session_locked() && self.mode_stack.active_mode_name() == "normal" {
@@ -4973,7 +4435,9 @@ impl CompositorHandler for PoiseState {
             let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
             let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
 
-            let (window_id, mut events) = self.wm.open_window(title.clone(), app_id.clone());
+            let (window_id, mut events) =
+                self.ai
+                    .open_window(&mut self.wm, title.clone(), app_id.clone());
 
             if let Ok(client) = self.display_handle.get_client(surface.id())
                 && let Ok(creds) = client.get_credentials(&self.display_handle)
@@ -5037,7 +4501,9 @@ impl CompositorHandler for PoiseState {
                         handle.send_done();
                     }
                 }
-                let rule_events = self.wm.update_window_metadata(window_id, title, app_id);
+                let rule_events =
+                    self.ai
+                        .update_window_metadata(&mut self.wm, window_id, title, app_id);
                 if !rule_events.is_empty() {
                     self.process_wm_events(rule_events);
                 }
@@ -5057,7 +4523,7 @@ impl CompositorHandler for PoiseState {
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
-                    self.visually_dirty_windows.insert(window_id);
+                    self.ai.mark_window_visually_dirty(window_id);
                 }
             }
         }
@@ -5384,8 +4850,7 @@ impl XdgShellHandler for PoiseState {
                 self.reconciler.set_interactive_resize(None);
             }
             self.window_toplevels.remove(&window_id);
-            self.session_last_frames.retain(|&(_, w), _| w != window_id);
-            self.visually_dirty_windows.remove(&window_id);
+            self.ai.on_window_closed(window_id);
             self.toplevel_policy.forget(window_id);
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
