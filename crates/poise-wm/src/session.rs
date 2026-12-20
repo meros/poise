@@ -147,7 +147,13 @@ impl WmState {
             }
         }
         for (id, workspace) in &mut self.workspaces {
-            let home = self.workspace_home.get(id).and_then(|n| by_name.get(n));
+            // A workspace waits for its home output only if that was missing in the session; an
+            // entry for an output that was there is left as it was, and moves nothing.
+            let home = self
+                .workspace_home
+                .get(id)
+                .filter(|n| !session.outputs.iter().any(|o| &o.name == *n))
+                .and_then(|n| by_name.get(n));
             let old = workspace.output;
             let stays = old.and_then(|o| now.get(&o));
             workspace.output = home.or(stays).copied();

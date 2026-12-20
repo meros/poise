@@ -902,6 +902,25 @@ const COMMANDS: &[&str] = &[
     "agent",
 ];
 
+/// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
+/// switch must not act on that note and move the workspace away.
+#[test]
+fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
+    let mut desk = Desk::new(2);
+    let _ = desk.wm.create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
+    for text in ["move workspace to output right", "splith"] {
+        let commands = parse_sway_commands(text).expect("valid command");
+        desk.wm.apply_transaction(text, commands);
+    }
+    desk.wm.undo().expect("undo");
+    desk.open("w0");
+    let o1 = desk.wm.find_output_by_name("O1").expect("O1");
+    desk.wm.remove_output(o1);
+    desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
+    desk.wm.undo().expect("undo");
+    assert_eq!(desk.switched(&["O0", "O1"]).all(), desk.all());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 

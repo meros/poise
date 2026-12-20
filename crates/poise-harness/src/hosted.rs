@@ -161,9 +161,17 @@ impl HostedDesk {
 
     /// `kill -9` the running Poise, without waiting.
     pub fn kill(&self) -> u64 {
-        let generation = self.generation();
-        signal(self.poise_pid(), libc::SIGKILL);
-        generation + 1
+        // Right after a kill there may be no Poise for a moment.
+        let until = Instant::now() + LIMIT;
+        loop {
+            let status = self.status();
+            if let Some(pid) = status["poise_pid"].as_i64() {
+                signal(pid as i32, libc::SIGKILL);
+                return status["generation"].as_u64().unwrap_or(0) + 1;
+            }
+            assert!(Instant::now() < until, "no Poise to kill");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// `kill -9` the running Poise and wait for the next one.
