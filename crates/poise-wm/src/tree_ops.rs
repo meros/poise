@@ -23,11 +23,15 @@ use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
 
-/// Work that tree changes leave for the end of a command (see `WmState::flush_changes`).
+/// Work that tree changes leave for the end of a command (see `WmState::finish_changes`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PendingChanges {
-    /// Workspaces to lay out again.
-    pub dirty: BTreeSet<WorkspaceId>,
+    /// Workspaces whose tiled/full layout must be recomputed.
+    pub dirty_layout: BTreeSet<WorkspaceId>,
+    /// Floating toplevels whose geometry changed without affecting tiled layout.
+    pub dirty_floating: BTreeSet<NodeId>,
+    /// Focus stack changed without requiring a tiled relayout.
+    pub dirty_focus: bool,
     /// Windows that changed workspace, with the one they started on.
     pub moved: BTreeMap<WindowId, WorkspaceId>,
 }
@@ -276,7 +280,16 @@ impl WmState {
 /// Primitives.
 impl WmState {
     pub(crate) fn mark_dirty(&mut self, ws: WorkspaceId) {
-        self.pending.dirty.insert(ws);
+        self.pending.dirty_layout.insert(ws);
+    }
+
+    pub(crate) fn mark_dirty_focus(&mut self) {
+        self.pending.dirty_focus = true;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn mark_dirty_floating(&mut self, id: NodeId) {
+        self.pending.dirty_floating.insert(id);
     }
 
     fn mark_node_dirty(&mut self, id: NodeId) {

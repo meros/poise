@@ -96,8 +96,8 @@ Because Poise is different:
 Not there yet:
 
 - `urgent`, `window_role`, `window_type`, `tag` and sandbox criteria give an error.
-- `workspace_auto_back_and_forth` is not read.
-- `for_window` runs `floating`, `sticky`, `border` and `title_format` only.
+- `for_window` runs arbitrary Sway commands; `assign [criteria] [→] [number] <workspace>` places windows on the target workspace without stealing focus.
+- `workspace_auto_back_and_forth`, `smart_gaps`, `smart_borders`, `hide_edge_borders`, `default_floating_border`, `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `mouse_warping`, `focus_follows_mouse yes|no|always`, `focus_on_window_activation smart|urgent|focus|none`, `set $var`, `include <glob>`, line continuations (`\`), per-output `output <sel> bg ...`, and structured config warnings are supported.
 
 ## How it is built
 

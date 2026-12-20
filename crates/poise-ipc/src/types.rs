@@ -179,21 +179,49 @@ impl Default for IpcVersion {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IpcLibinputConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub natural_scroll: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middle_emulation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub click_method: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IpcInput {
     pub identifier: String,
     pub name: String,
     #[serde(rename = "type")]
     pub input_type: String,
+    pub vendor: u32,
+    pub product: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_delay: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_rate: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xkb_layout_names: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xkb_active_layout_index: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xkb_active_layout_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_factor: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub libinput: Option<IpcLibinputConfig>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IpcSeat {
     pub name: String,
     pub capabilities: i32,
@@ -564,9 +592,12 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.name = Some(title.clone());
             node.layout = "none".to_string();
             node.orientation = "none".to_string();
-            if !meta.border_none {
+            if !meta.border_none && context.border_width > 0 {
                 node.border = "pixel".to_string();
-                node.current_border_width = 1;
+                node.current_border_width = context.border_width;
+            } else {
+                node.border = "none".to_string();
+                node.current_border_width = 0;
             }
             node.window_rect = IpcRect { x: 0, y: 0, ..rect };
             node.geometry = rect;
@@ -614,31 +645,123 @@ pub fn default_inputs(xkb_layouts: &[String], active_layout: usize) -> Vec<IpcIn
             identifier: "1:1:poise-keyboard".to_string(),
             name: "Poise Keyboard".to_string(),
             input_type: "keyboard".to_string(),
+            vendor: 1,
+            product: 1,
+            repeat_delay: None,
+            repeat_rate: None,
             xkb_layout_names: Some(xkb_layouts.to_vec()),
             xkb_active_layout_index: Some(
                 active_layout.min(xkb_layouts.len().saturating_sub(1)) as i32
             ),
             xkb_active_layout_name: active,
+            scroll_factor: None,
+            libinput: None,
         },
         IpcInput {
             identifier: "2:1:poise-pointer".to_string(),
             name: "Poise Pointer".to_string(),
             input_type: "pointer".to_string(),
+            vendor: 2,
+            product: 1,
+            repeat_delay: None,
+            repeat_rate: None,
             xkb_layout_names: None,
             xkb_active_layout_index: None,
             xkb_active_layout_name: None,
+            scroll_factor: None,
+            libinput: None,
         },
     ]
 }
 
+fn on_off(v: bool) -> String {
+    if v { "enabled" } else { "disabled" }.to_string()
+}
+
+/// Serialize the live input devices registered on `wm`, falling back to [`default_inputs`] when
+/// no session devices were populated (e.g. headless unit tests).
+#[must_use]
+pub fn serialize_inputs(
+    wm: &WmState,
+    xkb_layouts: &[String],
+    active_layout: usize,
+) -> Vec<IpcInput> {
+    if wm.input_devices.is_empty() {
+        return default_inputs(xkb_layouts, active_layout);
+    }
+    let active_name = xkb_layouts
+        .get(active_layout)
+        .or_else(|| xkb_layouts.first())
+        .cloned();
+    let active_idx = active_layout.min(xkb_layouts.len().saturating_sub(1)) as i32;
+
+    wm.input_devices
+        .iter()
+        .map(|dev| {
+            let is_kbd = dev.input_type == "keyboard";
+            let has_libinput = dev.natural_scroll.is_some()
+                || dev.accel_profile.is_some()
+                || dev.pointer_accel.is_some()
+                || dev.tap.is_some()
+                || dev.dwt.is_some()
+                || dev.middle_emulation.is_some()
+                || dev.click_method.is_some();
+            IpcInput {
+                identifier: dev.identifier.clone(),
+                name: dev.name.clone(),
+                input_type: dev.input_type.clone(),
+                vendor: dev.vendor,
+                product: dev.product,
+                repeat_delay: dev.repeat_delay,
+                repeat_rate: dev.repeat_rate,
+                xkb_layout_names: is_kbd.then(|| xkb_layouts.to_vec()),
+                xkb_active_layout_index: is_kbd.then_some(active_idx),
+                xkb_active_layout_name: if is_kbd { active_name.clone() } else { None },
+                scroll_factor: dev.scroll_factor,
+                libinput: has_libinput.then(|| IpcLibinputConfig {
+                    natural_scroll: dev.natural_scroll.map(on_off),
+                    accel_profile: dev.accel_profile.clone(),
+                    accel_speed: dev.pointer_accel,
+                    tap: dev.tap.map(on_off),
+                    dwt: dev.dwt.map(on_off),
+                    middle_emulation: dev.middle_emulation.map(on_off),
+                    click_method: dev.click_method.clone(),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// Serialize the active seat with real seat name, computed capability bitmask
+/// (`1` = pointer, `2` = keyboard, `4` = touch), focused IPC container id, and live devices.
+#[must_use]
+pub fn serialize_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usize) -> Vec<IpcSeat> {
+    let devices = serialize_inputs(wm, xkb_layouts, active_layout);
+    let mut capabilities = 0i32;
+    for dev in &devices {
+        match dev.input_type.as_str() {
+            "pointer" | "touchpad" | "tablet_tool" => capabilities |= 1,
+            "keyboard" => capabilities |= 2,
+            "touch" => capabilities |= 4,
+            _ => {}
+        }
+    }
+    let name = if wm.seat_name.is_empty() {
+        "seat0".to_string()
+    } else {
+        wm.seat_name.clone()
+    };
+    vec![IpcSeat {
+        name,
+        capabilities,
+        focus: wm.focused_node.map_or(0, |n| node_ipc_id(wm, n) as i64),
+        devices,
+    }]
+}
+
 #[must_use]
 pub fn default_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usize) -> Vec<IpcSeat> {
-    vec![IpcSeat {
-        name: "seat0".to_string(),
-        capabilities: 3,
-        focus: wm.focused_node.map_or(0, |n| node_ipc_id(wm, n) as i64),
-        devices: default_inputs(xkb_layouts, active_layout),
-    }]
+    serialize_seats(wm, xkb_layouts, active_layout)
 }
 
 /// Full IPC node of a container, as carried by Sway `window` events.

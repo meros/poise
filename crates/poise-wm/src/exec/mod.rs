@@ -11,6 +11,7 @@ mod movement;
 mod navigation;
 mod resize;
 
+pub use floating::FLOATING_MIN;
 pub use navigation::FocusWrapping;
 
 use crate::command::{CommandError, WmCommand};

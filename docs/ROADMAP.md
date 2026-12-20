@@ -184,6 +184,27 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
+## Active Cycle: `v0.7` — Performance, True Sway Drop-In Parity & Architectural Hygiene
+
+### `v0.7` M1b — True Sway Drop-In Parity & WM Hot-Path Optimization (`feat/v0.7-m1b-sway-parity-wm-perf`)
+- **Status:** Shipped
+- **Scope:**
+  - **WM Hot-Path Optimization & Criteria Engine (`poise-wm`):**
+    - Fixed `WmState::clone_without_history()` to construct cloned state directly without deep-cloning `WmHistory` (up to 128 `WmSnapshot`s).
+    - Separated `dirty_layout`, `dirty_floating`, and `dirty_focus` in `PendingChanges`: `raw_focus` no longer triggers workspace relayouts unless a `Tabbed`/`Stacked` active child changes; `WmSnapshot::structural_eq` excludes monotonic `focus_seq`, paired with `WmState::layout_rev` so focus hovers never flood `TimelineRecorder`.
+    - Added `begin_floating_drag` / `update_floating_drag` / `end_floating_drag` on `WmState` updating only the dragged floating subtree without tiled `arrange_workspace` or `LayoutChanged` churn on 1000 Hz pointer motion, committing a single layout/timeline checkpoint on release and enforcing `floating_minimum_size`/`floating_maximum_size`.
+    - Pre-compiled regex caches on `WindowCriteria` and `WindowRule` (plus bounded cache in `pattern_matches`), and fixed split floating `[floating]`/`[tiling]` criteria to use `WmState::is_floating(c.id)`.
+  - **CSD Move/Resize & Configurable `floating_modifier` (`poise-backend`, `poise-scene`):**
+    - Implemented `XdgShellHandler::{move_request, resize_request}` supporting all 8 resize edges/corners with `xdg_toplevel::State::Resizing`, unified `floating_limits()`, and configurable `floating_modifier <mod|none> [normal|inverse]`.
+  - **Real-World Sway Config Parity & Complete Reload Diffing (`poise-config`, `poise-wm`, `poise-backend`):**
+    - Implemented `set $var <value>` (longest-name-first expansion), `\` line continuations, `include <path-or-glob>` (pure-Rust glob expansion, `~`/relative resolution, cycle guard), `assign [criteria] [→] [number] <workspace>`, `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `workspace_auto_back_and_forth` (and `--no-auto-back-and-forth`), `smart_gaps`, `smart_borders`, `hide_edge_borders`, `default_floating_border`, `mouse_warping`, per-output `output <sel> bg ...`, `focus_follows_mouse yes|no|always`, `focus_on_window_activation smart|urgent|focus|none`, and structured `ConfigWarning` diagnostics.
+    - Completed `ConfigDiff` (`layer_effects_changed`, `window_rules_changed`, `workspace_outputs_changed`, `behavior_changed`) and wired it into `reload_config()`: deleted `layer_effects` are cleanly removed and `applied_window_rules` is remapped for unchanged rules so `for_window` (e.g. `floating toggle`) never re-fires on reload.
+  - **Sway IPC Parity (`poise-ipc`, `poise-wm`, `poise-backend`):**
+    - Populated `"old"` workspace node in `workspace` `focus` events (including reaped empty workspaces), wired `MessageType::SendTick` to broadcast `EventType::Tick`, replaced hardcoded `Mod4`/`space` in `NopTriggered` binding events and hardcoded `current_border_width = 1` with real live values, and exposed real input/seat metadata in `GetInputs`/`GetSeats`.
+  - **Verification:** Added unit, `proptest`, `swayipc-types` decode, and Tier 3 Wayland integration tests (`crates/poise-harness/tests/v07_m1b_sway_parity_wm_perf.rs`).
+
+---
+
 ## Dogfood readiness
 
 Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out from the "dogfood readiness" review).
@@ -231,6 +252,7 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | `v0.5` M4 Multi-Agent Handoff Protocol, Role Presets, MCP Auto-Auth & AI-Native Guide | `main` (`1815c69`) | Shipped |
 | `v0.6` M1 Daily-Driver Dogfood Consolidation | `main` (`21664ea`) | Shipped |
 | `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `feat/v0.6-m2-vulkan-hdr` | Shipped |
+| `v0.7` M1b Sway Drop-In Parity & WM Hot-Path Optimization | `feat/v0.7-m1b-sway-parity-wm-perf` | Shipped |
 | SwayFX-parity scaling, show/hide & resize crossfade animations | `main` (`a47246e`) | Shipped |
 | First on-hardware shakedown fixes | `main` (`f595725`) | Shipped; hardware confirmation pending |
 | Virtual KMS DRM harness (`dev/run-vkms.sh`) | `main` (`4df82b3`) | Shipped; passes on vkms |

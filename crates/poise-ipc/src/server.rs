@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
     CommandReply, IpcTreeNode, IpcVersion, SubscribeReply, closed_window_node,
-    closed_workspace_node, container_node, default_inputs, default_seats, serialize_outputs,
+    closed_workspace_node, container_node, serialize_inputs, serialize_outputs, serialize_seats,
     serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
@@ -147,7 +147,8 @@ impl IpcRouter {
                 })
             }
             MessageType::GetInputs => {
-                let data = serde_json::to_vec(&default_inputs(
+                let data = serde_json::to_vec(&serialize_inputs(
+                    wm,
                     session.xkb_layouts,
                     session.xkb_active_layout,
                 ))?;
@@ -158,7 +159,7 @@ impl IpcRouter {
                 })
             }
             MessageType::GetSeats => {
-                let data = serde_json::to_vec(&default_seats(
+                let data = serde_json::to_vec(&serialize_seats(
                     wm,
                     session.xkb_layouts,
                     session.xkb_active_layout,
@@ -196,10 +197,15 @@ impl IpcRouter {
                 })
             }
             MessageType::SendTick => {
+                let payload = msg.payload_str()?.to_string();
                 let data = serde_json::to_vec(&json!({ "success": true }))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::SendTick, data),
-                    wm_events: Vec::new(),
+                    wm_events: vec![WmEvent::NopTriggered {
+                        payload,
+                        binding: None,
+                        is_tick: true,
+                    }],
                     subscribed_events: Vec::new(),
                 })
             }
@@ -295,8 +301,8 @@ fn encode_event(
         let payload = json!({ "change": change, "container": container });
         (EventType::Window, payload)
     };
-    let workspace = |change: &str, current: IpcTreeNode| {
-        let payload = json!({ "change": change, "current": current, "old": null });
+    let workspace = |change: &str, current: IpcTreeNode, old: Option<IpcTreeNode>| {
+        let payload = json!({ "change": change, "current": current, "old": old });
         (EventType::Workspace, payload)
     };
     let (event_type, payload) = match event {
@@ -315,14 +321,20 @@ fn encode_event(
             window(change.sway_name(), container_or_closed(batch, wm, *node)?)
         }
         WmEvent::WorkspaceChanged { workspace: id, .. } => {
-            workspace("focus", workspace_or_closed(batch, wm, *id)?)
+            let old = wm
+                .previous_workspace_id
+                .filter(|old_id| old_id != id)
+                .and_then(|old_id| workspace_or_closed(batch, wm, old_id));
+            workspace("focus", workspace_or_closed(batch, wm, *id)?, old)
         }
-        WmEvent::WorkspaceDestroyed { last, .. } => workspace("empty", closed_workspace_node(last)),
+        WmEvent::WorkspaceDestroyed { last, .. } => {
+            workspace("empty", closed_workspace_node(last), None)
+        }
         WmEvent::WorkspaceRenamed { workspace: id, .. } => {
-            workspace("rename", workspace_or_closed(batch, wm, *id)?)
+            workspace("rename", workspace_or_closed(batch, wm, *id)?, None)
         }
         WmEvent::WorkspaceMoved { workspace: id, .. } => {
-            workspace("move", workspace_or_closed(batch, wm, *id)?)
+            workspace("move", workspace_or_closed(batch, wm, *id)?, None)
         }
         WmEvent::OverviewToggled => (
             EventType::Mode,
@@ -332,19 +344,42 @@ fn encode_event(
             EventType::Mode,
             json!({ "change": mode, "pango_markup": false }),
         ),
-        WmEvent::NopTriggered { payload } => (
-            EventType::Binding,
-            json!({
-                "change": "run",
-                "binding": {
-                    "command": format!("nop {payload}"),
-                    "event_state_mask": ["Mod4"],
-                    "input_code": 0,
-                    "symbol": "space",
-                    "input_type": "keyboard"
-                }
-            }),
+        WmEvent::NopTriggered {
+            payload,
+            is_tick: true,
+            ..
+        } => (
+            EventType::Tick,
+            json!({ "first": false, "payload": payload }),
         ),
+        WmEvent::NopTriggered {
+            payload,
+            binding,
+            is_tick: false,
+        } => {
+            let (mask, input_code, symbol, input_type) = match binding {
+                Some(info) => (
+                    info.event_state_mask.clone(),
+                    info.input_code,
+                    info.symbol.clone(),
+                    info.input_type.as_str(),
+                ),
+                None => (Vec::new(), 0, None, "keyboard"),
+            };
+            (
+                EventType::Binding,
+                json!({
+                    "change": "run",
+                    "binding": {
+                        "command": format!("nop {payload}"),
+                        "event_state_mask": mask,
+                        "input_code": input_code,
+                        "symbol": symbol,
+                        "input_type": input_type
+                    }
+                }),
+            )
+        }
         WmEvent::OutputAdded(_) | WmEvent::OutputRemoved(_) => {
             (EventType::Output, json!({ "change": "unspecified" }))
         }

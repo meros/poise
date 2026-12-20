@@ -222,3 +222,172 @@ fn every_event_of_a_session_decodes() {
     let events = wm.remove_output(output);
     step(&wm, events);
 }
+
+#[test]
+fn workspace_focus_populates_old_node_for_live_and_empty_workspaces() {
+    let mut wm = session();
+    let _w1 = open(&mut wm, "foot");
+    let switched_to_2 = run(&mut wm, "workspace 2");
+    let events = decode(&wm, &switched_to_2);
+    let ws_ev = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Workspace(w) if w.change == WorkspaceChange::Focus => Some(w),
+            _ => None,
+        })
+        .expect("workspace focus event");
+    assert_eq!(ws_ev.current.as_ref().unwrap().name.as_deref(), Some("2"));
+    assert_eq!(
+        ws_ev
+            .old
+            .as_ref()
+            .expect("old workspace populated")
+            .name
+            .as_deref(),
+        Some("1")
+    );
+
+    // Switching back from empty workspace 2 reaps 2, yet `old` still carries workspace 2's node!
+    let switched_to_1 = run(&mut wm, "workspace 1");
+    let events_back = decode(&wm, &switched_to_1);
+    let ws_back = events_back
+        .iter()
+        .find_map(|e| match e {
+            Event::Workspace(w) if w.change == WorkspaceChange::Focus => Some(w),
+            _ => None,
+        })
+        .expect("workspace focus back");
+    assert_eq!(ws_back.current.as_ref().unwrap().name.as_deref(), Some("1"));
+    assert_eq!(
+        ws_back
+            .old
+            .as_ref()
+            .expect("old populated even when empty workspace was reaped")
+            .name
+            .as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
+    use poise_ipc::{IpcMessage, IpcSessionInfo, MessageType};
+
+    let mut wm = session();
+    let tick_msg = IpcMessage::new(MessageType::SendTick, b"hello-tick".to_vec());
+    let outcome =
+        IpcRouter::handle_message(&tick_msg, &mut wm, &IpcSessionInfo::default()).expect("tick");
+    let reply: serde_json::Value = serde_json::from_slice(&outcome.reply.payload).unwrap();
+    assert_eq!(reply["success"], true);
+
+    let encoded = IpcRouter::encode_wm_events(&outcome.wm_events, &wm);
+    assert_eq!(encoded.len(), 1);
+    assert_eq!(encoded[0].0, EventType::Tick);
+    let tick: TickEvent = parse(&encoded[0].1.payload);
+    assert!(!tick.first);
+    assert_eq!(tick.payload, "hello-tick");
+
+    // IPC `nop foo` must NOT fake `Mod4` + `space`.
+    let ipc_nop = run(&mut wm, "nop foo");
+    let encoded_nop = IpcRouter::encode_wm_events(&ipc_nop, &wm);
+    assert_eq!(encoded_nop[0].0, EventType::Binding);
+    let b_ipc: BindingEvent = parse(&encoded_nop[0].1.payload);
+    assert!(b_ipc.binding.event_state_mask.is_empty());
+    assert_eq!(b_ipc.binding.symbol, None);
+
+    // Keybinding-triggered `nop bar` carries the real modifier mask and keysym.
+    wm.active_binding_trigger = Some(poise_wm::BindingEventInfo::keyboard(
+        vec!["Mod1".to_string(), "Shift".to_string()],
+        0,
+        Some("Return".to_string()),
+    ));
+    let bound_nop = run(&mut wm, "nop bar");
+    wm.active_binding_trigger = None;
+    let encoded_bound = IpcRouter::encode_wm_events(&bound_nop, &wm);
+    let b_key: BindingEvent = parse(&encoded_bound[0].1.payload);
+    assert_eq!(b_key.binding.event_state_mask, vec!["Mod1", "Shift"]);
+    assert_eq!(b_key.binding.symbol.as_deref(), Some("Return"));
+}
+
+#[test]
+fn real_border_width_inputs_and_seats_reported_over_ipc() {
+    use poise_ipc::{IpcMessage, IpcSessionInfo, MessageType};
+
+    let mut wm = session();
+    wm.border_width = 4.0;
+    wm.seat_name = "seat-custom".to_string();
+    wm.input_devices = vec![
+        poise_wm::InputDeviceInfo {
+            identifier: "10:20:Real-Kbd".to_string(),
+            name: "Real Kbd".to_string(),
+            input_type: "keyboard".to_string(),
+            vendor: 10,
+            product: 20,
+            repeat_delay: Some(180),
+            repeat_rate: Some(45),
+            natural_scroll: None,
+            accel_profile: None,
+            pointer_accel: None,
+            tap: None,
+            dwt: None,
+            middle_emulation: None,
+            click_method: None,
+            scroll_factor: None,
+        },
+        poise_wm::InputDeviceInfo {
+            identifier: "30:40:Touchscreen".to_string(),
+            name: "Touchscreen".to_string(),
+            input_type: "touch".to_string(),
+            vendor: 30,
+            product: 40,
+            repeat_delay: None,
+            repeat_rate: None,
+            natural_scroll: None,
+            accel_profile: None,
+            pointer_accel: None,
+            tap: None,
+            dwt: None,
+            middle_emulation: None,
+            click_method: None,
+            scroll_factor: None,
+        },
+    ];
+    let _w = open(&mut wm, "foot");
+    let tree = poise_ipc::types::serialize_tree(&wm);
+    let tree: Node = parse(&serde_json::to_vec(&tree).unwrap());
+    let win_node = &tree.nodes[1].nodes[0].nodes[0];
+    assert_eq!(win_node.current_border_width, 4);
+
+    let layouts = vec!["English (US)".to_string()];
+    let info = IpcSessionInfo {
+        xkb_layouts: &layouts,
+        ..IpcSessionInfo::default()
+    };
+    let inputs_out = IpcRouter::handle_message(
+        &IpcMessage::new(MessageType::GetInputs, Vec::new()),
+        &mut wm,
+        &info,
+    )
+    .unwrap();
+    let inputs: Vec<swayipc_types::Input> = parse(&inputs_out.reply.payload);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].identifier, "10:20:Real-Kbd");
+    assert_eq!(inputs[0].vendor, Some(10));
+    assert_eq!(inputs[0].product, Some(20));
+    let raw_inputs: Vec<serde_json::Value> = parse(&inputs_out.reply.payload);
+    assert_eq!(raw_inputs[0]["repeat_delay"], 180);
+    assert_eq!(raw_inputs[0]["repeat_rate"], 45);
+
+    let seats_out = IpcRouter::handle_message(
+        &IpcMessage::new(MessageType::GetSeats, Vec::new()),
+        &mut wm,
+        &info,
+    )
+    .unwrap();
+    let seats: Vec<swayipc_types::Seat> = parse(&seats_out.reply.payload);
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0].name, "seat-custom");
+    // keyboard (2) | touch (4) = 6
+    assert_eq!(seats[0].capabilities, 6);
+    assert_eq!(seats[0].devices.len(), 2);
+}

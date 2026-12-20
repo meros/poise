@@ -1,5 +1,8 @@
 //! Sway criteria: `[app_id="foot" con_mark=x] <command>` and the matching part of `for_window`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +16,78 @@ const FOCUSED: &str = "__focused__";
 
 /// IPC ids of containers start here (see `poise-ipc`); raw node ids are accepted as well.
 const IPC_CONTAINER_BASE: u64 = 100_000;
+
+/// Maximum number of compiled patterns retained in the standalone [`pattern_matches`] cache.
+const PATTERN_CACHE_LIMIT: usize = 256;
+
+/// A pre-compiled pattern entry paired with its source string so direct mutations to public
+/// `Option<String>` fields never match against a stale compiled [`Regex`].
+#[derive(Debug, Clone)]
+pub(crate) struct CachedPattern {
+    source: String,
+    is_plain: bool,
+    regex: Option<Regex>,
+}
+
+impl CachedPattern {
+    pub(crate) fn compile(pattern: &str) -> Self {
+        let is_plain = is_plain_pattern(pattern);
+        let regex = if is_plain {
+            None
+        } else {
+            Regex::new(pattern).ok()
+        };
+        Self {
+            source: pattern.to_string(),
+            is_plain,
+            regex,
+        }
+    }
+
+    pub(crate) fn from_compiled(pattern: String, regex: Regex) -> Self {
+        let is_plain = is_plain_pattern(&pattern);
+        Self {
+            source: pattern,
+            is_plain,
+            regex: if is_plain { None } else { Some(regex) },
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn matches_if_same(&self, pattern: &str, value: &str) -> Option<bool> {
+        if self.source != pattern {
+            return None;
+        }
+        Some(if self.is_plain {
+            value.contains(pattern)
+        } else {
+            self.regex
+                .as_ref()
+                .map_or_else(|| value.contains(pattern), |r| r.is_match(value))
+        })
+    }
+}
+
+/// Pre-compiled regex cache attached to [`WindowCriteria`]. Excluded from equality and serde
+/// serialization so structural comparisons and config round-trips stay purely semantic.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct CompiledCriteria {
+    pub(crate) con_mark: Option<CachedPattern>,
+    pub(crate) app_id: Option<CachedPattern>,
+    pub(crate) title: Option<CachedPattern>,
+    pub(crate) class: Option<CachedPattern>,
+    pub(crate) shell: Option<CachedPattern>,
+    pub(crate) workspace: Option<CachedPattern>,
+}
+
+impl PartialEq for CompiledCriteria {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CompiledCriteria {}
 
 /// What a command list in `[...]` applies to. All given fields must match.
 ///
@@ -40,17 +115,55 @@ pub struct WindowCriteria {
     pub tiling: bool,
     /// `[all]`: every window.
     pub all: bool,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub compiled: CompiledCriteria,
+}
+
+#[inline]
+fn is_plain_pattern(pattern: &str) -> bool {
+    !pattern.contains(|c: char| r".^$*+?()[]{}|\".contains(c))
+}
+
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(existing) = guard.get(pattern) {
+            return existing.clone();
+        }
+        let compiled = Regex::new(pattern).ok();
+        if guard.len() >= PATTERN_CACHE_LIMIT {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+        return compiled;
+    }
+    Regex::new(pattern).ok()
 }
 
 /// Whether `pattern` matches somewhere in `value`. A pattern that is not a valid regular
 /// expression is compared as plain text; commands refuse such patterns when they are parsed.
 #[must_use]
 pub fn pattern_matches(pattern: &str, value: &str) -> bool {
-    let is_plain = !pattern.contains(|c: char| r".^$*+?()[]{}|\".contains(c));
-    if is_plain {
+    if is_plain_pattern(pattern) {
         return value.contains(pattern);
     }
-    Regex::new(pattern).map_or_else(|_| value.contains(pattern), |r| r.is_match(value))
+    cached_regex(pattern).map_or_else(|| value.contains(pattern), |r| r.is_match(value))
+}
+
+#[inline]
+pub(crate) fn pattern_matches_cached(
+    pattern: &str,
+    cached: Option<&CachedPattern>,
+    value: &str,
+) -> bool {
+    if let Some(entry) = cached
+        && let Some(hit) = entry.matches_if_same(pattern, value)
+    {
+        return hit;
+    }
+    pattern_matches(pattern, value)
 }
 
 impl WindowCriteria {
@@ -71,20 +184,30 @@ impl WindowCriteria {
         Ok(out)
     }
 
+    /// Pre-compile all regex fields so subsequent matches perform zero regex compilation.
+    pub fn precompile(&mut self) {
+        self.compiled.con_mark = self.con_mark.as_deref().map(CachedPattern::compile);
+        self.compiled.app_id = self.app_id.as_deref().map(CachedPattern::compile);
+        self.compiled.title = self.title.as_deref().map(CachedPattern::compile);
+        self.compiled.class = self.class.as_deref().map(CachedPattern::compile);
+        self.compiled.shell = self.shell.as_deref().map(CachedPattern::compile);
+        self.compiled.workspace = self.workspace.as_deref().map(CachedPattern::compile);
+    }
+
     fn set(&mut self, name: &str, value: Option<String>) -> Result<(), String> {
         match name {
             "all" => self.all = true,
             "floating" => self.floating = true,
             "tiling" => self.tiling = true,
             _ => {
-                let field = match name {
-                    "con_mark" => &mut self.con_mark,
-                    "app_id" => &mut self.app_id,
-                    "title" => &mut self.title,
-                    "class" => &mut self.class,
-                    "instance" => &mut self.instance,
-                    "shell" => &mut self.shell,
-                    "workspace" => &mut self.workspace,
+                let (field, cache_slot) = match name {
+                    "con_mark" => (&mut self.con_mark, Some(&mut self.compiled.con_mark)),
+                    "app_id" => (&mut self.app_id, Some(&mut self.compiled.app_id)),
+                    "title" => (&mut self.title, Some(&mut self.compiled.title)),
+                    "class" => (&mut self.class, Some(&mut self.compiled.class)),
+                    "instance" => (&mut self.instance, None),
+                    "shell" => (&mut self.shell, Some(&mut self.compiled.shell)),
+                    "workspace" => (&mut self.workspace, Some(&mut self.compiled.workspace)),
                     "con_id" | "id" | "pid" => {
                         let value =
                             value.ok_or_else(|| format!("Token '{name}' requires a value"))?;
@@ -102,8 +225,11 @@ impl WindowCriteria {
                     _ => return Err(format!("Token '{name}' is not recognized")),
                 };
                 let value = value.ok_or_else(|| format!("Token '{name}' requires a value"))?;
-                Regex::new(&value)
+                let compiled = Regex::new(&value)
                     .map_err(|_| format!("Invalid regular expression '{value}' for '{name}'"))?;
+                if let Some(slot) = cache_slot {
+                    *slot = Some(CachedPattern::from_compiled(value.clone(), compiled));
+                }
                 *field = Some(value);
             }
         }
@@ -198,10 +324,11 @@ impl WmState {
         let id_ok = criteria
             .con_id
             .is_none_or(|wanted| wanted == c.id.raw() || wanted == c.id.raw() + IPC_CONTAINER_BASE);
-        let mark_ok = criteria
-            .con_mark
-            .as_deref()
-            .is_none_or(|p| c.marks.iter().any(|m| pattern_matches(p, m)));
+        let mark_ok = criteria.con_mark.as_deref().is_none_or(|p| {
+            c.marks
+                .iter()
+                .any(|m| pattern_matches_cached(p, criteria.compiled.con_mark.as_ref(), m))
+        });
         if !id_ok || !mark_ok || (criteria.con_focused && self.focused_node != Some(c.id)) {
             return false;
         }
@@ -209,33 +336,51 @@ impl WmState {
             return criteria.can_match_branches();
         };
         let focused = self.focused_node.and_then(|n| self.containers.get(&n));
-        let text = |pattern: &Option<String>, get: &dyn Fn(&Container) -> Option<String>| {
+        let text = |pattern: &Option<String>,
+                    cached: Option<&CachedPattern>,
+                    get: &dyn Fn(&Container) -> Option<String>| {
             pattern.as_deref().is_none_or(|p| {
                 let value = get(c);
                 if p == FOCUSED {
                     focused.is_some_and(|f| f.is_leaf() && get(f) == value)
                 } else {
-                    pattern_matches(p, &value.unwrap_or_default())
+                    pattern_matches_cached(p, cached, &value.unwrap_or_default())
                 }
             })
         };
         let leaf = |get: fn(&WindowMeta) -> Option<&str>| {
             move |c: &Container| c.as_leaf().and_then(get).map(str::to_string)
         };
-        text(&criteria.title, &leaf(|m| Some(&m.title)))
-            && text(&criteria.app_id, &leaf(WindowMeta::wayland_app_id))
-            && text(&criteria.class, &leaf(WindowMeta::x11_class))
-            && text(&criteria.shell, &leaf(|m| Some(m.shell.sway_name())))
-            && text(&criteria.workspace, &|c| {
+        let is_floating = self.is_floating(c.id);
+        text(
+            &criteria.title,
+            criteria.compiled.title.as_ref(),
+            &leaf(|m| Some(&m.title)),
+        ) && text(
+            &criteria.app_id,
+            criteria.compiled.app_id.as_ref(),
+            &leaf(WindowMeta::wayland_app_id),
+        ) && text(
+            &criteria.class,
+            criteria.compiled.class.as_ref(),
+            &leaf(WindowMeta::x11_class),
+        ) && text(
+            &criteria.shell,
+            criteria.compiled.shell.as_ref(),
+            &leaf(|m| Some(m.shell.sway_name())),
+        ) && text(
+            &criteria.workspace,
+            criteria.compiled.workspace.as_ref(),
+            &|c| {
                 (!self.is_scratchpad_hidden(c.id))
                     .then(|| self.workspaces.get(&c.workspace).map(|w| w.name.clone()))
                     .flatten()
-            })
-            && criteria.pid.is_none_or(|pid| meta.pid == Some(pid))
+            },
+        ) && criteria.pid.is_none_or(|pid| meta.pid == Some(pid))
             && criteria.id.is_none()
             && criteria.instance.is_none()
-            && (!criteria.floating || c.floating)
-            && (!criteria.tiling || !c.floating)
+            && (!criteria.floating || is_floating)
+            && (!criteria.tiling || !is_floating)
     }
 
     pub(crate) fn container_with_mark(&self, mark: &str) -> Option<NodeId> {

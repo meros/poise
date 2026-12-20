@@ -21,7 +21,8 @@ use crate::rules::{EvaluatedRuleAction, FocusPolicy, RuleError, SemanticRule, Se
 use crate::solver::{SolvedLayout, SolvedNode};
 use crate::transaction::ConfigureTracker;
 use crate::tree::{
-    AgentAnnotation, Container, ContainerKind, FullscreenMode, LayoutMode, Output, WindowMeta,
+    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
+    InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
     WindowRule, Workspace, WorkspaceKind,
 };
 use crate::tree_ops::PendingChanges;
@@ -83,6 +84,10 @@ pub enum WmEvent {
     },
     NopTriggered {
         payload: String,
+        /// Trigger metadata for keyboard/gesture bindings (`None` when invoked via IPC).
+        binding: Option<BindingEventInfo>,
+        /// When `true`, encodes as a Sway IPC `tick` event (`SEND_TICK`) rather than `binding`.
+        is_tick: bool,
     },
     /// Something about a container that the events about windows do not say (Sway IPC `window`
     /// events `move`, `floating`, `fullscreen_mode` and `mark`).
@@ -163,6 +168,8 @@ pub struct ContainerContext {
     pub in_scratchpad: bool,
     /// Windows only.
     pub visible: bool,
+    /// Effective border width in logical pixels (`0` when border is `none` or suppressed).
+    pub border_width: i32,
 }
 
 /// A window just before it left the tree.
@@ -234,6 +241,22 @@ pub struct WmState {
     criteria_matches: Vec<NodeId>,
     pub inner_gap: f32,
     pub outer_gap: f32,
+    /// Sway `smart_gaps on|off|inverse_outer`.
+    pub smart_gaps: SmartGaps,
+    /// Configured default tiled border width in logical pixels (reported in IPC `current_border_width`).
+    pub border_width: f32,
+    /// Optional floating border width (`default_floating_border`); `None` inherits `border_width`.
+    pub floating_border_width: Option<f32>,
+    /// Sway `smart_borders on|no_gaps|off`.
+    pub smart_borders: SmartBorders,
+    /// Sway `hide_edge_borders none|vertical|horizontal|both|smart|smart_no_gaps`.
+    pub hide_edge_borders: HideEdgeBorders,
+    /// Sway `workspace_auto_back_and_forth yes|no`.
+    pub workspace_auto_back_and_forth: bool,
+    /// Sway `floating_minimum_size <w> x <h>` (`-1` = default `75x50`, `0` = unbounded).
+    pub floating_min_size: (i32, i32),
+    /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
+    pub floating_max_size: (i32, i32),
     /// Reserved logical height for a single tab/stack title bar row (`0.0` disables tab bars).
     pub tab_bar_height: f32,
     /// Hide the tab/stack title bar on single-child tabbed or stacked containers (`hide_lone_tab`).
@@ -255,12 +278,28 @@ pub struct WmState {
     /// Indices of `window_rules` already executed for each window (Sway `for_window` executes
     /// each matching rule at most once per container).
     applied_window_rules: BTreeMap<WindowId, BTreeSet<usize>>,
+    /// Sway `assign [criteria] [→] [number] <workspace>` rules evaluated on window open/metadata.
+    pub window_assigns: Vec<WindowAssignRule>,
+    /// Windows that have already matched an `assign` rule (applied at most once per window).
+    applied_window_assigns: BTreeSet<WindowId>,
     /// `workspace "<name>" output <outputs...>` assignments, in config order.
     pub workspace_outputs: Vec<WorkspaceAssignment>,
     /// Workspaces that key bindings switch to, in config order (names for new outputs).
     pub workspace_bindings: Vec<BoundWorkspace>,
     /// Name of the workspace that was active before this one (`workspace back_and_forth`).
     pub(crate) previous_workspace: Option<String>,
+    /// ID of the workspace that was active before the current one (for Sway IPC `workspace.old`).
+    pub previous_workspace_id: Option<WorkspaceId>,
+    /// Monotonic counter incremented on structural layout changes (not pure focus hovers).
+    pub layout_rev: u64,
+    /// Active floating toplevel undergoing interactive drag/resize, if any.
+    pub(crate) active_floating_drag: Option<NodeId>,
+    /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
+    pub active_binding_trigger: Option<BindingEventInfo>,
+    /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
+    pub input_devices: Vec<InputDeviceInfo>,
+    /// Active seat name reported via Sway IPC `get_seats`.
+    pub seat_name: String,
     /// Bounded transactional undo/redo checkpoint stack.
     pub history: WmHistory,
     /// Named semantic desktop context profiles (built-in + user-saved).
@@ -280,7 +319,7 @@ pub struct WmState {
     pub resize_command_seq: u64,
     /// Leaf windows resized by the latest incremental `resize grow|shrink` command.
     pub last_resized_windows: BTreeSet<WindowId>,
-    clock_ms: u64,
+    pub(crate) clock_ms: u64,
 }
 
 impl Default for WmState {
@@ -311,6 +350,14 @@ impl WmState {
             criteria_matches: Vec::new(),
             inner_gap: 0.0,
             outer_gap: 0.0,
+            smart_gaps: SmartGaps::Off,
+            border_width: 2.0,
+            floating_border_width: None,
+            smart_borders: SmartBorders::Off,
+            hide_edge_borders: HideEdgeBorders::None,
+            workspace_auto_back_and_forth: false,
+            floating_min_size: (75, 50),
+            floating_max_size: (-1, -1),
             tab_bar_height: DEFAULT_TAB_BAR_HEIGHT,
             hide_lone_tab: false,
             default_blur_enabled: false,
@@ -323,9 +370,17 @@ impl WmState {
             next_transform_revision: 1,
             window_rules: Vec::new(),
             applied_window_rules: BTreeMap::new(),
+            window_assigns: Vec::new(),
+            applied_window_assigns: BTreeSet::new(),
             workspace_outputs: Vec::new(),
             workspace_bindings: Vec::new(),
             previous_workspace: None,
+            previous_workspace_id: None,
+            layout_rev: 0,
+            active_floating_drag: None,
+            active_binding_trigger: None,
+            input_devices: Vec::new(),
+            seat_name: "seat0".to_string(),
             history: WmHistory::default(),
             profiles: ProfileStore::with_builtins(),
             semantic_rules: SemanticRuleEngine::new(),
@@ -397,9 +452,113 @@ impl WmState {
         events
     }
 
-    pub fn set_window_rules(&mut self, rules: Vec<WindowRule>) {
-        self.window_rules = rules;
-        self.applied_window_rules.clear();
+    /// Replace `for_window` rules, pre-compiling regexes and preserving `applied_window_rules`
+    /// indices for unchanged rules so hot-reloading config never re-fires existing rules
+    /// (such as `floating toggle`).
+    pub fn set_window_rules(&mut self, mut rules: Vec<WindowRule>) {
+        for rule in &mut rules {
+            rule.precompile();
+        }
+        let old_rules = std::mem::replace(&mut self.window_rules, rules);
+        for applied in self.applied_window_rules.values_mut() {
+            let mut remapped = BTreeSet::new();
+            for &old_idx in applied.iter() {
+                if let Some(old_rule) = old_rules.get(old_idx) {
+                    for (new_idx, new_rule) in self.window_rules.iter().enumerate() {
+                        if new_rule == old_rule && remapped.insert(new_idx) {
+                            break;
+                        }
+                    }
+                }
+            }
+            *applied = remapped;
+        }
+    }
+
+    /// Replace `assign [criteria] [→] [number] <workspace>` rules, pre-compiling all regexes.
+    pub fn set_window_assigns(&mut self, mut assigns: Vec<WindowAssignRule>) {
+        for assign in &mut assigns {
+            assign.precompile();
+        }
+        self.window_assigns = assigns;
+    }
+
+    /// Number of tiled leaf windows on `ws_id` (excluding floating and hidden scratchpad windows).
+    #[must_use]
+    pub fn tiled_window_count(&self, ws_id: WorkspaceId) -> usize {
+        let Some(root) = self.root_of(ws_id) else {
+            return 0;
+        };
+        self.subtree(root)
+            .into_iter()
+            .filter(|id| self.is_window(*id))
+            .count()
+    }
+
+    /// Effective border width in logical pixels for container `id`, honoring `border_none`,
+    /// `default_floating_border`, `smart_borders`, `hide_edge_borders`, and fullscreen state.
+    #[must_use]
+    pub fn effective_border_width(&self, id: NodeId) -> f32 {
+        let Some(c) = self.containers.get(&id) else {
+            return self.border_width.max(0.0);
+        };
+        if c.fullscreen.is_fullscreen() {
+            return 0.0;
+        }
+        if c.as_leaf().is_some_and(|m| m.border_none) {
+            return 0.0;
+        }
+        if self.is_floating(id) {
+            return self
+                .floating_border_width
+                .unwrap_or(self.border_width)
+                .max(0.0);
+        }
+        let tiled_count = self.tiled_window_count(c.workspace);
+        if tiled_count <= 1 {
+            let effective_gaps_zero = {
+                let (inner, outer) = self.effective_workspace_gaps(c.workspace);
+                inner <= 0.0 && outer <= 0.0
+            };
+            let suppress = match self.smart_borders {
+                SmartBorders::On => true,
+                SmartBorders::NoGaps => effective_gaps_zero,
+                SmartBorders::Off => false,
+            } || match self.hide_edge_borders {
+                HideEdgeBorders::Smart => true,
+                HideEdgeBorders::SmartNoGaps => effective_gaps_zero,
+                _ => false,
+            };
+            if suppress {
+                return 0.0;
+            }
+        }
+        self.border_width.max(0.0)
+    }
+
+    /// Effective `(inner_gap, outer_gap)` for `ws_id`, applying Sway's `smart_gaps` policy.
+    #[must_use]
+    pub fn effective_workspace_gaps(&self, ws_id: WorkspaceId) -> (f32, f32) {
+        let inner = self.inner_gap.max(0.0);
+        let outer = self.outer_gap.max(0.0);
+        let lone_tiled = self.tiled_window_count(ws_id) <= 1;
+        match self.smart_gaps {
+            SmartGaps::Off => (inner, outer),
+            SmartGaps::On => {
+                if lone_tiled {
+                    (0.0, 0.0)
+                } else {
+                    (inner, outer)
+                }
+            }
+            SmartGaps::InverseOuter => {
+                if lone_tiled {
+                    (0.0, outer)
+                } else {
+                    (inner, 0.0)
+                }
+            }
+        }
     }
 
     pub fn set_clock_ms(&mut self, now_ms: u64) {
@@ -924,7 +1083,7 @@ impl WmState {
         self.containers.retain(|_, c| c.workspace != ws_id);
         self.workspaces.remove(&ws_id);
         self.workspace_transforms.remove(&ws_id);
-        self.pending.dirty.remove(&ws_id);
+        self.pending.dirty_layout.remove(&ws_id);
         self.finish_changes(&mut events);
 
         events.push(WmEvent::WorkspaceDestroyed {
@@ -1167,20 +1326,33 @@ impl WmState {
         let app_id = app_id.into();
         let semantic_eval = self.semantic_rules.evaluate(&app_id, &title, true);
 
-        let ws_id = if let Some(target_ws_name) = semantic_eval.assign_workspace.as_deref() {
-            self.resolve_rule_target_workspace(target_ws_name, &semantic_eval, &mut events)
-        } else {
-            active_ws_id
-        };
+        let mut meta = self.new_window_meta(title, app_id);
+        let window_id = meta.window;
+        meta.annotation = semantic_eval.annotation.clone().unwrap_or_default();
+        let has_initial_annotation = !meta.annotation.is_empty();
+
+        // Check semantic rules first, then Sway `assign [criteria] [→] [number] <workspace>`.
+        let (ws_id, assigned_by_sway) =
+            if let Some(target_ws_name) = semantic_eval.assign_workspace.as_deref() {
+                (
+                    self.resolve_rule_target_workspace(target_ws_name, &semantic_eval, &mut events),
+                    false,
+                )
+            } else if let Some((target_ws, by_number)) =
+                self.matching_assign_for_meta(&meta, active_ws_id)
+            {
+                (self.find_or_create_workspace(&target_ws, by_number), true)
+            } else {
+                (active_ws_id, false)
+            };
+        if assigned_by_sway {
+            self.applied_window_assigns.insert(window_id);
+        }
         let is_agent = self
             .workspaces
             .get(&ws_id)
             .is_some_and(|w| w.kind.is_agent());
 
-        let mut meta = self.new_window_meta(title, app_id);
-        let window_id = meta.window;
-        meta.annotation = semantic_eval.annotation.clone().unwrap_or_default();
-        let has_initial_annotation = !meta.annotation.is_empty();
         let node_id = self.insert_new_window(ws_id, meta);
         if let Some(c) = self.containers.get_mut(&node_id) {
             c.marks = semantic_eval.marks.clone();
@@ -1542,9 +1714,67 @@ impl WmState {
     }
 
     fn clone_without_history(&self) -> Self {
-        let mut cloned = self.clone();
-        cloned.history = WmHistory::new(self.history.capacity());
-        cloned
+        Self {
+            next_output_id: self.next_output_id,
+            next_workspace_id: self.next_workspace_id,
+            next_node_id: self.next_node_id,
+            next_window_id: self.next_window_id,
+            outputs: self.outputs.clone(),
+            workspaces: self.workspaces.clone(),
+            containers: self.containers.clone(),
+            window_to_node: self.window_to_node.clone(),
+            scratchpad: self.scratchpad.clone(),
+            focused_output: self.focused_output,
+            focused_node: self.focused_node,
+            next_focus_seq: self.next_focus_seq,
+            focus_wrapping: self.focus_wrapping,
+            pointer: self.pointer,
+            pending: self.pending.clone(),
+            criteria_matches: self.criteria_matches.clone(),
+            inner_gap: self.inner_gap,
+            outer_gap: self.outer_gap,
+            smart_gaps: self.smart_gaps,
+            border_width: self.border_width,
+            floating_border_width: self.floating_border_width,
+            smart_borders: self.smart_borders,
+            hide_edge_borders: self.hide_edge_borders,
+            workspace_auto_back_and_forth: self.workspace_auto_back_and_forth,
+            floating_min_size: self.floating_min_size,
+            floating_max_size: self.floating_max_size,
+            tab_bar_height: self.tab_bar_height,
+            hide_lone_tab: self.hide_lone_tab,
+            default_blur_enabled: self.default_blur_enabled,
+            default_shadows_enabled: self.default_shadows_enabled,
+            default_layout: self.default_layout,
+            active_binding_mode: self.active_binding_mode.clone(),
+            configures: self.configures.clone(),
+            layer_effects: self.layer_effects.clone(),
+            workspace_transforms: self.workspace_transforms.clone(),
+            next_transform_revision: self.next_transform_revision,
+            window_rules: self.window_rules.clone(),
+            applied_window_rules: self.applied_window_rules.clone(),
+            window_assigns: self.window_assigns.clone(),
+            applied_window_assigns: self.applied_window_assigns.clone(),
+            workspace_outputs: self.workspace_outputs.clone(),
+            workspace_bindings: self.workspace_bindings.clone(),
+            previous_workspace: self.previous_workspace.clone(),
+            previous_workspace_id: self.previous_workspace_id,
+            layout_rev: self.layout_rev,
+            active_floating_drag: self.active_floating_drag,
+            active_binding_trigger: self.active_binding_trigger.clone(),
+            input_devices: self.input_devices.clone(),
+            seat_name: self.seat_name.clone(),
+            history: WmHistory::new(self.history.capacity()),
+            profiles: self.profiles.clone(),
+            semantic_rules: self.semantic_rules.clone(),
+            focus_guard: self.focus_guard.clone(),
+            workspace_home: self.workspace_home.clone(),
+            output_last_active: self.output_last_active.clone(),
+            disabled_outputs: self.disabled_outputs.clone(),
+            resize_command_seq: self.resize_command_seq,
+            last_resized_windows: self.last_resized_windows.clone(),
+            clock_ms: self.clock_ms,
+        }
     }
 
     fn restore_snapshot(
@@ -1703,6 +1933,7 @@ impl WmState {
                 changed
             });
         if changed {
+            self.apply_assign_for_window(window, &mut events);
             self.apply_rules_for_window(window, &mut events);
             self.finish_changes(&mut events);
         }
@@ -1808,6 +2039,7 @@ impl WmState {
         if changed {
             events.push(WmEvent::WindowMetadataChanged { window });
             self.apply_semantic_rules_on_update(window, &mut events);
+            self.apply_assign_for_window(window, &mut events);
             self.apply_rules_for_window(window, &mut events);
             self.finish_changes(&mut events);
         }
@@ -1884,6 +2116,43 @@ impl WmState {
             && let Some(ws_name) = self.workspaces.get(&ws_id).map(|w| w.name.clone())
         {
             events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
+        }
+    }
+
+    fn matching_assign_for_meta(
+        &self,
+        meta: &WindowMeta,
+        ws_id: WorkspaceId,
+    ) -> Option<(String, bool)> {
+        if self.window_assigns.is_empty() {
+            return None;
+        }
+        let probe = Container::new_leaf(NodeId(0), ws_id, meta.clone());
+        for assign in &self.window_assigns {
+            if self.container_matches(&probe, &assign.criteria) {
+                return Some((assign.workspace.clone(), assign.by_number));
+            }
+        }
+        None
+    }
+
+    fn apply_assign_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
+        if self.window_assigns.is_empty() || self.applied_window_assigns.contains(&window) {
+            return;
+        }
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return;
+        };
+        let Some(container) = self.containers.get(&node_id) else {
+            return;
+        };
+        let matched = self.window_assigns.iter().find_map(|assign| {
+            self.container_matches(container, &assign.criteria)
+                .then(|| (assign.workspace.clone(), assign.by_number))
+        });
+        if let Some((target_ws, by_number)) = matched {
+            self.applied_window_assigns.insert(window);
+            events.extend(self.assign_window_to_workspace(window, &target_ws, by_number));
         }
     }
 
@@ -2065,6 +2334,7 @@ impl WmState {
             visible: c
                 .as_leaf()
                 .is_some_and(|meta| self.is_window_visible(meta.window)),
+            border_width: self.effective_border_width(id).round() as i32,
         })
     }
 
@@ -2095,6 +2365,7 @@ impl WmState {
             .expect("a window has a container in the tree");
         self.window_to_node.remove(&window);
         self.applied_window_rules.remove(&window);
+        self.applied_window_assigns.remove(&window);
         self.configures.remove(window);
         let parent = self.parent(id);
         self.remove_container(id);
@@ -2159,8 +2430,27 @@ impl WmState {
                 });
             }
         }
-        for ws in changes.dirty {
+        for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
+        }
+        for top in changes.dirty_floating {
+            if let Some(ws) = self.workspace_of(top)
+                && let Some(rect) = self
+                    .containers
+                    .get(&top)
+                    .filter(|c| c.floating)
+                    .map(|c| c.floating_rect)
+            {
+                let (inner_gap, _) = self.effective_workspace_gaps(ws);
+                let spacing = Spacing {
+                    inner_gap,
+                    tab_bar_height: self.tab_bar_height.max(0.0),
+                    hide_lone_tab: self.hide_lone_tab,
+                };
+                layout_subtree(top, rect, spacing, &mut self.containers);
+                self.layout_rev = self.layout_rev.wrapping_add(1);
+                events.push(WmEvent::LayoutChanged { workspace: ws });
+            }
         }
     }
 
@@ -2174,7 +2464,11 @@ impl WmState {
         match cmd {
             WmCommand::Nop(payload) => {
                 if let Some(p) = payload {
-                    events.push(WmEvent::NopTriggered { payload: p });
+                    events.push(WmEvent::NopTriggered {
+                        payload: p,
+                        binding: self.active_binding_trigger.clone(),
+                        is_tick: false,
+                    });
                 }
             }
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
@@ -2209,7 +2503,8 @@ impl WmState {
             } => {
                 self.apply_workspace_transform(&target, scale, alpha, dx, dy, events)?;
             }
-            WmCommand::ForWindow(rule) => {
+            WmCommand::ForWindow(mut rule) => {
+                rule.precompile();
                 self.window_rules.push(*rule);
             }
             WmCommand::SetHideLoneTab(on) => {
@@ -2235,10 +2530,13 @@ impl WmState {
                 }
             }
             WmCommand::FocusWorkspace(name) => {
-                self.focus_workspace(&name, false, events)?;
+                self.focus_workspace(&name, false, true, events)?;
             }
             WmCommand::FocusWorkspaceNumber(name) => {
-                self.focus_workspace(&name, true, events)?;
+                self.focus_workspace(&name, true, true, events)?;
+            }
+            WmCommand::FocusWorkspaceNoBackAndForth { name, by_number } => {
+                self.focus_workspace(&name, by_number, false, events)?;
             }
             WmCommand::MoveWorkspaceToOutput(target) => {
                 self.move_active_workspace_to_output(&target, events)?;
@@ -2515,6 +2813,7 @@ impl WmState {
         &mut self,
         name: &str,
         match_by_number: bool,
+        allow_auto_back_and_forth: bool,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
         if self.global_fullscreen().is_some() {
@@ -2522,7 +2821,20 @@ impl WmState {
                 "Can't switch workspaces while fullscreen global",
             ));
         }
-        let target_ws_id = self.resolve_workspace_target(name, match_by_number)?;
+        let mut target_ws_id = self.resolve_workspace_target(name, match_by_number)?;
+        let is_relative = matches!(
+            name,
+            "current" | "next" | "prev" | "next_on_output" | "prev_on_output" | "back_and_forth"
+        );
+        if allow_auto_back_and_forth
+            && self.workspace_auto_back_and_forth
+            && !is_relative
+            && self.active_workspace_id() == Some(target_ws_id)
+            && let Some(prev) = self.previous_workspace.clone()
+            && self.workspaces.get(&target_ws_id).map(|w| w.name.as_str()) != Some(prev.as_str())
+        {
+            target_ws_id = self.find_or_create_workspace(&prev, false);
+        }
         self.activate_workspace_by_id(target_ws_id, events);
         Ok(())
     }
@@ -2552,8 +2864,10 @@ impl WmState {
                 .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area),
             None => Rect::new(0.0, 0.0, 1280.0, 720.0),
         };
-        // As in sway, the inner gap also separates the windows from the edges of the workspace.
-        let gap = self.outer_gap.max(0.0) + self.inner_gap.max(0.0);
+        // As in sway, the inner gap also separates the windows from the edges of the workspace,
+        // subject to `smart_gaps`.
+        let (inner, outer) = self.effective_workspace_gaps(ws_id);
+        let gap = outer + inner;
         if gap > 0.0 { raw.inset(gap) } else { raw }
     }
 
@@ -2587,8 +2901,9 @@ impl WmState {
             }
         }
 
+        let (effective_inner_gap, _) = self.effective_workspace_gaps(ws_id);
         let spacing = Spacing {
-            inner_gap: self.inner_gap.max(0.0),
+            inner_gap: effective_inner_gap,
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
@@ -2604,7 +2919,8 @@ impl WmState {
             layout_subtree(id, all, spacing, &mut self.containers);
         }
         // `carry_over` is part of this layout, not a reason for another one.
-        self.pending.dirty.remove(&ws_id);
+        self.pending.dirty_layout.remove(&ws_id);
+        self.layout_rev = self.layout_rev.wrapping_add(1);
 
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
@@ -3495,5 +3811,293 @@ mod tests {
         let pip_meta = wm.containers[&n_pip].as_leaf().unwrap();
         assert_eq!(pip_meta.blur, Some(false), "toggled from default true");
         assert_eq!(pip_meta.shadows, Some(true), "toggled from default false");
+    }
+
+    #[test]
+    fn clone_without_history_skips_history_and_preserves_state() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("a", "foot");
+        wm.apply_transaction(
+            "gap1",
+            vec![WmCommand::SetGaps {
+                inner: Some(6.0),
+                outer: None,
+            }],
+        );
+        wm.apply_transaction(
+            "gap2",
+            vec![WmCommand::SetGaps {
+                inner: Some(12.0),
+                outer: None,
+            }],
+        );
+        assert_eq!(wm.history.undo_depth(), 2);
+
+        let cloned = wm.clone_without_history();
+        assert_eq!(cloned.history.undo_depth(), 0);
+        assert_eq!(cloned.history.redo_depth(), 0);
+        assert_eq!(cloned.history.capacity(), wm.history.capacity());
+        assert_eq!(cloned.focused_window(), Some(w1));
+        assert!((cloned.inner_gap - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn focus_hover_avoids_relayout_and_structural_eq_ignores_focus_seq() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("left", "foot");
+        let (w2, _) = wm.open_window("right", "firefox");
+        assert_eq!(wm.focused_window(), Some(w2));
+
+        let snap_before = WmSnapshot::capture(&wm);
+        let rev_before = wm.layout_rev;
+
+        // Switching focus between tiled siblings must NOT emit LayoutChanged or bump layout_rev.
+        let ev1 = wm.apply(WmCommand::FocusWindow(w1));
+        assert!(
+            !ev1.iter()
+                .any(|e| matches!(e, WmEvent::LayoutChanged { .. })),
+            "focusing tiled sibling must not trigger relayout: {ev1:?}"
+        );
+        assert_eq!(wm.layout_rev, rev_before);
+
+        let ev2 = wm.apply(WmCommand::FocusWindow(w2));
+        assert!(
+            !ev2.iter()
+                .any(|e| matches!(e, WmEvent::LayoutChanged { .. })),
+            "focusing back must not trigger relayout: {ev2:?}"
+        );
+        assert_eq!(wm.layout_rev, rev_before);
+
+        // Focus A -> B -> A incremented `focus_seq`, yet snapshots remain structurally equal!
+        let snap_after = WmSnapshot::capture(&wm);
+        assert_ne!(snap_before.next_focus_seq, snap_after.next_focus_seq);
+        assert!(snap_before.structural_eq(&snap_after));
+
+        // By contrast, switching active tab inside a Tabbed container DOES mark layout dirty.
+        wm.run_commands("layout tabbed");
+        let rev_tab = wm.layout_rev;
+        let ev_tab = wm.apply(WmCommand::FocusWindow(w1));
+        assert!(
+            ev_tab
+                .iter()
+                .any(|e| matches!(e, WmEvent::LayoutChanged { .. })),
+            "changing active child of tabbed container must mark layout dirty"
+        );
+        assert!(wm.layout_rev > rev_tab);
+    }
+
+    #[test]
+    fn floating_drag_api_avoids_relayout_churn_and_commits_once_on_end() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        wm.floating_min_size = (100, 80);
+        wm.floating_max_size = (600, 500);
+        let (_tiled, _) = wm.open_window("tiled", "foot");
+        let (flt, _) = wm.open_window("dialog", "popup");
+        wm.run_commands("floating enable, resize set 400 300");
+        let start = wm.begin_floating_drag(flt).expect("floating start rect");
+        let rev_before = wm.layout_rev;
+
+        // 50 move ticks: zero LayoutChanged, zero ConfigureRequested, zero layout_rev bumps.
+        for i in 1..=50 {
+            let next = Rect::new(start.x + i as f32, start.y + i as f32, start.w, start.h);
+            let evs = wm.update_floating_drag(flt, next);
+            assert!(
+                !evs.iter()
+                    .any(|e| matches!(e, WmEvent::LayoutChanged { .. })),
+                "move tick {i} must not emit LayoutChanged"
+            );
+            assert!(
+                !evs.iter()
+                    .any(|e| matches!(e, WmEvent::ConfigureRequested { .. })),
+                "pure move tick {i} must not emit ConfigureRequested"
+            );
+            assert_eq!(wm.layout_rev, rev_before);
+        }
+
+        // Resize ticks clamp to floating_min_size / floating_max_size and emit ConfigureRequested
+        // without emitting LayoutChanged.
+        let too_small = Rect::new(start.x, start.y, 10.0, 10.0);
+        let resize_evs = wm.update_floating_drag(flt, too_small);
+        assert!(
+            !resize_evs
+                .iter()
+                .any(|e| matches!(e, WmEvent::LayoutChanged { .. }))
+        );
+        assert!(
+            resize_evs
+                .iter()
+                .any(|e| matches!(e, WmEvent::ConfigureRequested { window, .. } if *window == flt))
+        );
+        let clamped_rect = wm.window_rect(flt).unwrap();
+        assert!((clamped_rect.w - 100.0).abs() < 0.5);
+        assert!((clamped_rect.h - 80.0).abs() < 0.5);
+
+        // end_floating_drag emits exactly one LayoutChanged and bumps layout_rev once.
+        let end_evs = wm.end_floating_drag(flt);
+        let layout_count = end_evs
+            .iter()
+            .filter(|e| matches!(e, WmEvent::LayoutChanged { .. }))
+            .count();
+        assert_eq!(layout_count, 1);
+        assert_eq!(wm.layout_rev, rev_before + 1);
+        assert!(wm.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn split_floating_leaves_match_floating_criteria_not_tiling() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (t1, _) = wm.open_window("tiled", "foot");
+        let (f1, _) = wm.open_window("f1", "app1");
+        wm.run_commands("floating enable; splitv");
+        let (f2, _) = wm.open_window("f2", "app2");
+        let n_t1 = wm.window_to_node[&t1];
+        let n_f1 = wm.window_to_node[&f1];
+        let n_f2 = wm.window_to_node[&f2];
+
+        assert!(!wm.is_floating(n_t1));
+        assert!(wm.is_floating(n_f1));
+        assert!(wm.is_floating(n_f2));
+        // Inside a split floating container, leaf `c.floating` is false while `is_floating` is true!
+        assert!(!wm.containers[&n_f1].floating);
+        assert!(!wm.containers[&n_f2].floating);
+
+        let floating_crit = crate::criteria::WindowCriteria::parse("floating").unwrap();
+        let tiling_crit = crate::criteria::WindowCriteria::parse("tiling").unwrap();
+        let floating_matches = wm.match_criteria(&floating_crit);
+        let tiling_matches = wm.match_criteria(&tiling_crit);
+
+        assert!(floating_matches.contains(&n_f1));
+        assert!(floating_matches.contains(&n_f2));
+        assert!(!floating_matches.contains(&n_t1));
+        assert_eq!(tiling_matches, vec![n_t1]);
+    }
+
+    #[test]
+    fn reload_window_rules_preserves_applied_for_unchanged_rules() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let toggle_rule = crate::command::parse_for_window_rule(
+            r#"for_window [app_id="^toggle"] floating toggle"#,
+        )
+        .unwrap();
+        wm.set_window_rules(vec![toggle_rule.clone()]);
+
+        let (w, _) = wm.open_window("win", "toggle-app");
+        let nid = wm.window_to_node[&w];
+        assert!(wm.is_floating(nid), "first open should float");
+
+        // Reload with the same rule (plus a new rule): `floating toggle` MUST NOT re-fire.
+        let mark_rule =
+            crate::command::parse_for_window_rule(r#"for_window [app_id="^toggle"] mark reloaded"#)
+                .unwrap();
+        wm.set_window_rules(vec![mark_rule, toggle_rule]);
+        wm.update_window_metadata(w, Some("new title".to_string()), None);
+        assert!(
+            wm.is_floating(nid),
+            "unchanged floating toggle rule must not re-fire after reload"
+        );
+        assert!(
+            wm.containers[&nid].marks.contains(&"reloaded".to_string()),
+            "newly added rule should apply"
+        );
+    }
+
+    #[test]
+    fn assign_rules_auto_back_and_forth_and_smart_gaps_borders() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1200.0, 800.0), 1.0);
+        wm.workspace_auto_back_and_forth = true;
+        wm.set_window_assigns(vec![
+            crate::command::parse_assign_rule(r#"assign [app_id="^chat$"] → number 3:chat"#)
+                .unwrap(),
+        ]);
+
+        let (w_main, _) = wm.open_window("editor", "code");
+        let ws1 = wm.active_workspace_id().unwrap();
+        let (w_chat, _) = wm.open_window("Slack", "chat");
+
+        // Assigned window lands on 3:chat without stealing focus from ws1.
+        let chat_ws = wm.window_workspace(w_chat).unwrap();
+        assert_eq!(wm.workspaces[&chat_ws].name, "3:chat");
+        assert_eq!(wm.active_workspace_id(), Some(ws1));
+        assert_eq!(wm.focused_window(), Some(w_main));
+
+        // workspace_auto_back_and_forth: switch to 3:chat, then switching to 3:chat again goes back to 1.
+        wm.run_commands("workspace number 3:chat");
+        assert_eq!(wm.active_workspace_id(), Some(chat_ws));
+        wm.run_commands("workspace number 3:chat");
+        assert_eq!(wm.active_workspace_id(), Some(ws1));
+        // --no-auto-back-and-forth stays on ws1.
+        wm.run_commands("workspace --no-auto-back-and-forth 1");
+        assert_eq!(wm.active_workspace_id(), Some(ws1));
+
+        // smart_gaps + smart_borders + default_floating_border.
+        wm.inner_gap = 10.0;
+        wm.outer_gap = 20.0;
+        wm.border_width = 3.0;
+        wm.floating_border_width = Some(1.0);
+        wm.smart_gaps = SmartGaps::On;
+        wm.smart_borders = SmartBorders::On;
+        wm.set_gaps(10.0, 20.0);
+
+        let n_main = wm.window_to_node[&w_main];
+        // Single tiled window on ws1: smart_gaps omits gaps, smart_borders hides border.
+        assert_eq!(wm.effective_workspace_gaps(ws1), (0.0, 0.0));
+        assert_eq!(wm.effective_border_width(n_main), 0.0);
+        assert_eq!(
+            wm.window_rect(w_main).unwrap(),
+            Rect::new(0.0, 0.0, 1200.0, 800.0)
+        );
+
+        // Second tiled window restores gaps and border.
+        let (w_second, _) = wm.open_window("term", "foot");
+        assert_eq!(wm.effective_workspace_gaps(ws1), (10.0, 20.0));
+        assert_eq!(wm.effective_border_width(n_main), 3.0);
+
+        // Floating window uses floating_border_width.
+        wm.apply(WmCommand::FocusWindow(w_second));
+        wm.run_commands("floating enable");
+        let n_second = wm.window_to_node[&w_second];
+        assert_eq!(wm.effective_border_width(n_second), 1.0);
+    }
+
+    proptest! {
+        #[test]
+        fn prop_floating_drag_never_emits_relayout_and_clamps_limits(
+            steps in prop::collection::vec((-400.0f32..400.0, -400.0f32..400.0, 0.0f32..1400.0, 0.0f32..1000.0), 1..25)
+        ) {
+            let mut wm = WmState::new();
+            wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+            wm.floating_min_size = (80, 60);
+            wm.floating_max_size = (900, 600);
+            let (win, _) = wm.open_window("flt", "app");
+            wm.run_commands("floating enable");
+            prop_assert!(wm.begin_floating_drag(win).is_some());
+            let rev_before = wm.layout_rev;
+
+            for (x, y, w, h) in steps {
+                let evs = wm.update_floating_drag(win, Rect::new(x, y, w, h));
+                let has_layout = evs.iter().any(|e| matches!(e, WmEvent::LayoutChanged { .. }));
+                prop_assert!(!has_layout);
+                prop_assert_eq!(wm.layout_rev, rev_before);
+                let r = wm.window_rect(win).unwrap();
+                prop_assert!(r.w >= 79.9 && r.w <= 900.1);
+                prop_assert!(r.h >= 59.9 && r.h <= 600.1);
+                prop_assert!(wm.check_invariants().is_ok());
+            }
+
+            let end = wm.end_floating_drag(win);
+            let layout_count = end
+                .iter()
+                .filter(|e| matches!(e, WmEvent::LayoutChanged { .. }))
+                .count();
+            prop_assert_eq!(layout_count, 1);
+            prop_assert_eq!(wm.layout_rev, rev_before + 1);
+            prop_assert!(wm.check_invariants().is_ok());
+        }
     }
 }

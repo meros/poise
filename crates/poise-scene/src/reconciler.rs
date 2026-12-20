@@ -229,6 +229,7 @@ impl ProvenancePulse {
 pub struct ReconcilerConfig {
     pub spring: SpringConfig,
     pub border_width: f32,
+    pub floating_border_width: Option<f32>,
     pub corner_radius: f32,
     /// Superellipse exponent of window corners (`2.0` is a circular arc, as in SwayFX).
     pub corner_exponent: f32,
@@ -252,6 +253,7 @@ impl Default for ReconcilerConfig {
         Self {
             spring: SpringConfig::snappy(),
             border_width: 2.0,
+            floating_border_width: None,
             corner_radius: 0.0,
             corner_exponent: Squircle::smooth(0.0).exponent,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
@@ -759,7 +761,7 @@ impl SceneReconciler {
             + self.walkthrough_nodes.len()
     }
 
-    /// Border width in logical pixels drawn around `window` (`0.0` while fullscreen).
+    /// Border width in logical pixels drawn around `window` (`0.0` while fullscreen or borderless).
     #[must_use]
     pub fn window_border_width(&self, wm: &WmState, window: WindowId) -> f32 {
         let Some(&node_id) = wm.window_to_node.get(&window) else {
@@ -775,10 +777,35 @@ impl SceneReconciler {
             .as_leaf()
             .and_then(|meta| AgentStatus::from_annotation(&meta.annotation))
             .is_some();
-        if has_agent_status {
-            self.config.border_width.max(3.0)
+        if container.as_leaf().is_some_and(|meta| meta.border_none) && !has_agent_status {
+            return 0.0;
+        }
+        let is_floating = wm.is_floating(node_id);
+        let base = if is_floating {
+            self.config
+                .floating_border_width
+                .unwrap_or(self.config.border_width)
         } else {
-            self.config.border_width
+            let tiled_count = wm.tiled_window_count(container.workspace);
+            let suppress_smart = tiled_count <= 1 && {
+                let (inner, outer) = wm.effective_workspace_gaps(container.workspace);
+                let gaps_zero = inner <= 0.0 && outer <= 0.0;
+                matches!(wm.smart_borders, poise_wm::SmartBorders::On)
+                    || (matches!(wm.smart_borders, poise_wm::SmartBorders::NoGaps) && gaps_zero)
+                    || matches!(wm.hide_edge_borders, poise_wm::HideEdgeBorders::Smart)
+                    || (matches!(wm.hide_edge_borders, poise_wm::HideEdgeBorders::SmartNoGaps)
+                        && gaps_zero)
+            };
+            if suppress_smart {
+                0.0
+            } else {
+                self.config.border_width
+            }
+        };
+        if has_agent_status {
+            base.max(3.0)
+        } else {
+            base
         }
     }
 

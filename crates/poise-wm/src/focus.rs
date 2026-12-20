@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
-use crate::tree::{Container, FullscreenMode};
+use crate::tree::{Container, FullscreenMode, LayoutMode};
 
 impl WmState {
     /// The most recently focused of `ids`; among never focused ones, the oldest.
@@ -84,13 +84,27 @@ impl WmState {
     }
 
     /// Put `id` on top of the focus stack and do nothing else.
+    ///
+    /// Only marks the workspace's layout dirty when a `Tabbed` or `Stacked` parent's active child
+    /// actually changed, avoiding redundant relayouts on ordinary tiled/floating focus moves.
     pub(crate) fn raw_focus(&mut self, id: NodeId) {
+        let parent = self.containers.get(&id).and_then(|c| c.parent);
+        let tab_changed = parent.is_some_and(|p| {
+            matches!(
+                self.layout_of(p),
+                Some(LayoutMode::Tabbed | LayoutMode::Stacked)
+            ) && self.active_child(p) != Some(id)
+        });
         let seq = self.next_focus_seq;
         if let Some(c) = self.containers.get_mut(&id) {
             c.focus_seq = seq;
             let ws = c.workspace;
             self.next_focus_seq += 1;
-            self.mark_dirty(ws);
+            if tab_changed {
+                self.mark_dirty(ws);
+            } else {
+                self.mark_dirty_focus();
+            }
         }
     }
 
@@ -171,6 +185,7 @@ impl WmState {
             let name = name_of(&ws).unwrap_or_default();
             if previous.is_some() {
                 self.previous_workspace = previous;
+                self.previous_workspace_id = before;
             }
             events.push(WmEvent::WorkspaceChanged {
                 workspace: ws,

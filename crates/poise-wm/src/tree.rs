@@ -230,6 +230,23 @@ impl WindowShell {
     }
 }
 
+/// Pre-compiled regex cache attached to [`WindowRule`]. Excluded from equality and serde.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct CompiledRulePatterns {
+    app_id: Option<crate::criteria::CachedPattern>,
+    class: Option<crate::criteria::CachedPattern>,
+    title: Option<crate::criteria::CachedPattern>,
+}
+
+impl PartialEq for CompiledRulePatterns {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CompiledRulePatterns {}
+
 /// Rule matched against newly opened or updated windows (`for_window [...]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowRule {
@@ -258,9 +275,31 @@ pub struct WindowRule {
     /// Arbitrary Sway command sequence to dispatch on matching windows (`,` / `;` separated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub compiled: CompiledRulePatterns,
 }
 
 impl WindowRule {
+    /// Pre-compile all regex patterns on this rule (and its full criteria, if present).
+    pub fn precompile(&mut self) {
+        self.compiled.app_id = self
+            .app_id
+            .as_deref()
+            .map(crate::criteria::CachedPattern::compile);
+        self.compiled.class = self
+            .class
+            .as_deref()
+            .map(crate::criteria::CachedPattern::compile);
+        self.compiled.title = self
+            .title
+            .as_deref()
+            .map(crate::criteria::CachedPattern::compile);
+        if let Some(criteria) = &mut self.criteria {
+            criteria.precompile();
+        }
+    }
+
     /// Whether this rule has any criteria at all (rules without one are dropped by the parser).
     #[must_use]
     pub fn has_criteria(&self) -> bool {
@@ -273,14 +312,167 @@ impl WindowRule {
 
     #[must_use]
     pub fn matches(&self, meta: &WindowMeta) -> bool {
-        crate::criteria::criteria_match(
-            meta,
-            self.app_id.as_deref(),
-            self.class.as_deref(),
-            self.title.as_deref(),
-            self.shell,
-        )
+        let ok = |pattern: Option<&str>,
+                  cached: Option<&crate::criteria::CachedPattern>,
+                  value: Option<&str>| {
+            pattern.is_none_or(|p| {
+                value.is_some_and(|v| crate::criteria::pattern_matches_cached(p, cached, v))
+            })
+        };
+        (self.app_id.is_some()
+            || self.class.is_some()
+            || self.title.is_some()
+            || self.shell.is_some())
+            && ok(
+                self.app_id.as_deref(),
+                self.compiled.app_id.as_ref(),
+                meta.wayland_app_id(),
+            )
+            && ok(
+                self.class.as_deref(),
+                self.compiled.class.as_ref(),
+                meta.x11_class(),
+            )
+            && ok(
+                self.title.as_deref(),
+                self.compiled.title.as_ref(),
+                Some(&meta.title),
+            )
+            && self.shell.is_none_or(|s| s == meta.shell)
     }
+}
+
+/// Sway `assign [criteria] [→] [number] <workspace>` rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowAssignRule {
+    pub criteria: crate::criteria::WindowCriteria,
+    pub workspace: String,
+    #[serde(default)]
+    pub by_number: bool,
+}
+
+impl WindowAssignRule {
+    pub fn precompile(&mut self) {
+        self.criteria.precompile();
+    }
+}
+
+/// Sway `smart_gaps on|off|inverse_outer`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartGaps {
+    #[default]
+    Off,
+    On,
+    InverseOuter,
+}
+
+impl SmartGaps {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "no" | "false" | "0" | "disable" => Some(Self::Off),
+            "on" | "yes" | "true" | "1" | "enable" => Some(Self::On),
+            "inverse_outer" => Some(Self::InverseOuter),
+            _ => None,
+        }
+    }
+}
+
+/// Sway `smart_borders on|no_gaps|off`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartBorders {
+    #[default]
+    Off,
+    On,
+    NoGaps,
+}
+
+impl SmartBorders {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "no" | "false" | "0" | "disable" => Some(Self::Off),
+            "on" | "yes" | "true" | "1" | "enable" => Some(Self::On),
+            "no_gaps" => Some(Self::NoGaps),
+            _ => None,
+        }
+    }
+}
+
+/// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HideEdgeBorders {
+    #[default]
+    None,
+    Vertical,
+    Horizontal,
+    Both,
+    Smart,
+    SmartNoGaps,
+}
+
+impl HideEdgeBorders {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(Self::None),
+            "vertical" => Some(Self::Vertical),
+            "horizontal" => Some(Self::Horizontal),
+            "both" => Some(Self::Both),
+            "smart" => Some(Self::Smart),
+            "smart_no_gaps" => Some(Self::SmartNoGaps),
+            _ => None,
+        }
+    }
+}
+
+/// Real binding trigger metadata reported in Sway IPC `binding` events (`nop <payload>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingEventInfo {
+    pub event_state_mask: Vec<String>,
+    pub input_code: u32,
+    pub symbol: Option<String>,
+    pub input_type: String,
+}
+
+impl BindingEventInfo {
+    #[must_use]
+    pub fn keyboard(
+        event_state_mask: Vec<String>,
+        input_code: u32,
+        symbol: Option<String>,
+    ) -> Self {
+        Self {
+            event_state_mask,
+            input_code,
+            symbol,
+            input_type: "keyboard".to_string(),
+        }
+    }
+}
+
+/// Live input device metadata exposed via Sway IPC `get_inputs` and `get_seats`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputDeviceInfo {
+    pub identifier: String,
+    pub name: String,
+    /// Sway input type: `"keyboard"`, `"pointer"`, `"touchpad"`, `"touch"`, `"switch"`, etc.
+    pub input_type: String,
+    pub vendor: u32,
+    pub product: u32,
+    pub repeat_delay: Option<i32>,
+    pub repeat_rate: Option<i32>,
+    pub natural_scroll: Option<bool>,
+    pub accel_profile: Option<String>,
+    pub pointer_accel: Option<f64>,
+    pub tap: Option<bool>,
+    pub dwt: Option<bool>,
+    pub middle_emulation: Option<bool>,
+    pub click_method: Option<String>,
+    pub scroll_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -429,5 +621,25 @@ impl Container {
             ContainerKind::Branch { layout, .. } => Some(*layout),
             ContainerKind::Leaf(_) => None,
         }
+    }
+
+    /// Structural equality excluding monotonic `focus_seq` so focus-order updates alone do not
+    /// trigger redundant timeline checkpoints or diffs.
+    #[must_use]
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.parent == other.parent
+            && self.workspace == other.workspace
+            && self.kind == other.kind
+            && self.width_fraction == other.width_fraction
+            && self.height_fraction == other.height_fraction
+            && self.rect == other.rect
+            && self.marks == other.marks
+            && self.floating == other.floating
+            && self.floating_rect == other.floating_rect
+            && self.scratchpad_area == other.scratchpad_area
+            && self.sticky == other.sticky
+            && self.fullscreen == other.fullscreen
+            && self.prev_split_layout == other.prev_split_layout
     }
 }

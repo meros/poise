@@ -254,6 +254,12 @@ pub enum WmCommand {
     SetHideLoneTab(Option<bool>),
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
+    /// `workspace --no-auto-back-and-forth [number] <name>`.
+    FocusWorkspaceNoBackAndForth {
+        name: String,
+        #[serde(default)]
+        by_number: bool,
+    },
     MoveToWorkspace(String),
     MoveToWorkspaceNumber(String),
     /// `move container to output <name|direction>`.
@@ -496,7 +502,59 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
             _ => {}
         }
     }
+    rule.precompile();
     Ok(rule)
+}
+
+/// Parse Sway `assign [criteria] [→|->] [number] <workspace>`.
+pub fn parse_assign_rule(line: &str) -> Result<crate::tree::WindowAssignRule, ParseCommandError> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("assign")
+        .or_else(|| {
+            let prefix = trimmed.get(..6)?;
+            prefix
+                .eq_ignore_ascii_case("assign")
+                .then_some(&trimmed[6..])
+        })
+        .ok_or_else(|| ParseCommandError::Unknown(trimmed.to_string()))?;
+    if !rest.starts_with(char::is_whitespace) {
+        return Err(ParseCommandError::Unknown(trimmed.to_string()));
+    }
+    let Some((mut criteria, target_rest)) = parse_criteria_prefix(rest)? else {
+        return Err(ParseCommandError::Invalid(
+            "Expected 'assign [criteria] [→] [number] <workspace>'".to_string(),
+        ));
+    };
+    let mut target = target_rest.trim();
+    // Optional Sway arrow separator (`→` or `->`).
+    if let Some(after) = target
+        .strip_prefix('→')
+        .or_else(|| target.strip_prefix("->"))
+    {
+        target = after.trim();
+    }
+    if target.is_empty() {
+        return Err(ParseCommandError::MissingArg("assign"));
+    }
+    let tokens = split_shell_tokens(target);
+    let (by_number, ws_tokens) = match tokens.first().map(String::as_str) {
+        Some("number") => (true, &tokens[1..]),
+        Some("workspace") => match tokens.get(1).map(String::as_str) {
+            Some("number") => (true, &tokens[2..]),
+            _ => (false, &tokens[1..]),
+        },
+        _ => (false, tokens.as_slice()),
+    };
+    if ws_tokens.is_empty() {
+        return Err(ParseCommandError::MissingArg("assign"));
+    }
+    criteria.precompile();
+    Ok(crate::tree::WindowAssignRule {
+        criteria,
+        workspace: ws_tokens.join(" "),
+        by_number,
+    })
 }
 
 /// Like [`parse_sway_commands`], but also returns the commands before the first error: sway runs
@@ -755,16 +813,26 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Ok(WmCommand::SetFullscreen { enable, global })
         }
         "workspace" => {
-            let args = match rest.as_slice() {
-                ["--no-auto-back-and-forth", args @ ..] => args,
-                args => args,
+            let (no_back_and_forth, args) = match rest.as_slice() {
+                ["--no-auto-back-and-forth", args @ ..] => (true, args),
+                args => (false, args),
             };
             match args {
                 [] => Err(ParseCommandError::MissingArg("workspace")),
                 ["number"] => Err(ParseCommandError::MissingArg("workspace number")),
+                ["number", name @ ..] if no_back_and_forth => {
+                    Ok(WmCommand::FocusWorkspaceNoBackAndForth {
+                        name: name.join(" "),
+                        by_number: true,
+                    })
+                }
                 ["number", name @ ..] => Ok(WmCommand::FocusWorkspaceNumber(name.join(" "))),
                 // `workspace <name> output <outputs...>` is configuration, not a switch.
                 [_, "output", _, ..] => Ok(WmCommand::Nop(None)),
+                name if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
+                    name: name.join(" "),
+                    by_number: false,
+                }),
                 name => Ok(WmCommand::FocusWorkspace(name.join(" "))),
             }
         }

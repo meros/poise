@@ -293,6 +293,7 @@ impl PoiseState {
             self.refresh_command_palette_preview();
             self.sync_scene(0.0);
         }
+        self.wm.active_binding_trigger = None;
     }
 
     /// Decide what a key event does: whether clients get it, and the action to run.
@@ -330,6 +331,9 @@ impl PoiseState {
                 }
             };
             let (_, action) = self.dispatch_key(&reading, false, locked);
+            if action.is_some() {
+                self.wm.active_binding_trigger = Some(binding_trigger_from_reading(&reading));
+            }
             return (forward, action);
         }
 
@@ -361,6 +365,9 @@ impl PoiseState {
             }
         };
         let (forward, action) = self.dispatch_key(&reading, true, locked);
+        if action.is_some() {
+            self.wm.active_binding_trigger = Some(binding_trigger_from_reading(&reading));
+        }
         if forward {
             self.keys.intercepted.remove(&id);
         } else {
@@ -617,4 +624,28 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
             state, client, keyboard, data,
         );
     }
+}
+
+fn binding_trigger_from_reading(reading: &KeyReading) -> poise_wm::BindingEventInfo {
+    let mut mask = Vec::new();
+    if reading.modifiers.shift {
+        mask.push("Shift".to_string());
+    }
+    if reading.modifiers.ctrl {
+        mask.push("Ctrl".to_string());
+    }
+    if reading.modifiers.alt {
+        mask.push("Mod1".to_string());
+    }
+    if reading.modifiers.super_key {
+        mask.push("Mod4".to_string());
+    }
+    if reading.modifiers.mod5 {
+        mask.push("Mod5".to_string());
+    }
+    let (input_code, symbol) = match reading.key.strip_prefix("code:") {
+        Some(code) => (code.parse::<u32>().unwrap_or(0), None),
+        None => (0, Some(reading.key.clone())),
+    };
+    poise_wm::BindingEventInfo::keyboard(mask, input_code, symbol)
 }

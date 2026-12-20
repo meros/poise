@@ -13,10 +13,11 @@ use poise_input::{
 };
 use poise_math::{Oklch, SpringConfig};
 use poise_wm::{
-    BoundWorkspace, LayerEffects, LayoutMode, OutputDirective, OutputTransform, Wallpaper,
-    WindowBlur, WindowRule, WindowShadow, WorkspaceAssignment,
+    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
+    SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
+    WorkspaceAssignment,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -27,6 +28,188 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("invalid configuration value: {0}")]
     Validation(String),
+}
+
+/// Non-fatal diagnostic warning collected while parsing a Sway/SwayFX config file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigWarning {
+    pub file: Option<PathBuf>,
+    pub line: usize,
+    pub directive: String,
+    pub message: String,
+}
+
+/// Sway `focus_follows_mouse yes|no|always`.
+///
+/// Accepts legacy TOML booleans (`true` = `Yes`, `false` = `No`) as well as strings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusFollowsMouse {
+    No,
+    #[default]
+    Yes,
+    Always,
+}
+
+impl FocusFollowsMouse {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "no" | "false" | "off" | "0" | "disable" => Some(Self::No),
+            "yes" | "true" | "on" | "1" | "enable" => Some(Self::Yes),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::No)
+    }
+}
+
+impl<'de> Deserialize<'de> for FocusFollowsMouse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FocusFollowsMouse;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean or one of \"no\", \"yes\", \"always\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    FocusFollowsMouse::Yes
+                } else {
+                    FocusFollowsMouse::No
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                FocusFollowsMouse::parse(v).ok_or_else(|| {
+                    E::invalid_value(serde::de::Unexpected::Str(v), &"no, yes, or always")
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Sway `focus_on_window_activation smart|urgent|focus|none`.
+///
+/// Accepts legacy TOML booleans (`true` = `Smart`, `false` = `None`) as well as strings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusOnWindowActivation {
+    #[default]
+    Smart,
+    Urgent,
+    Focus,
+    None,
+}
+
+impl FocusOnWindowActivation {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "smart" => Some(Self::Smart),
+            "urgent" => Some(Self::Urgent),
+            "focus" => Some(Self::Focus),
+            "none" | "no" | "false" | "off" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FocusOnWindowActivation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FocusOnWindowActivation;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean or one of \"smart\", \"urgent\", \"focus\", \"none\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    FocusOnWindowActivation::Smart
+                } else {
+                    FocusOnWindowActivation::None
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                FocusOnWindowActivation::parse(v).ok_or_else(|| {
+                    E::invalid_value(
+                        serde::de::Unexpected::Str(v),
+                        &"smart, urgent, focus, or none",
+                    )
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Sway `mouse_warping output|container|none`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseWarping {
+    #[default]
+    Output,
+    Container,
+    None,
+}
+
+impl MouseWarping {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "output" => Some(Self::Output),
+            "container" => Some(Self::Container),
+            "none" | "off" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// Sway `floating_modifier <mod|none> [normal|inverse]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FloatingModifierConfig {
+    /// Required modifier mask (`None` disables modifier-drag on floating windows).
+    pub modifier: Option<Modifiers>,
+    /// When `true` (`inverse`), left button resizes and right button moves.
+    pub inverse: bool,
+}
+
+impl Default for FloatingModifierConfig {
+    fn default() -> Self {
+        Self {
+            modifier: Some(Modifiers::SUPER),
+            inverse: false,
+        }
+    }
+}
+
+impl FloatingModifierConfig {
+    /// Whether `held` satisfies the configured floating modifier (`false` if disabled).
+    #[must_use]
+    pub fn matches(self, held: Modifiers) -> bool {
+        let Some(req) = self.modifier else {
+            return false;
+        };
+        if req == Modifiers::NONE {
+            return false;
+        }
+        (!req.super_key || held.super_key)
+            && (!req.alt || held.alt)
+            && (!req.ctrl || held.ctrl)
+            && (!req.shift || held.shift)
+            && (!req.mod5 || held.mod5)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +331,14 @@ pub struct LayoutConfig {
     pub inner_gap: f32,
     pub outer_gap: f32,
     pub default_layout: LayoutMode,
+    /// Sway `smart_gaps on|off|inverse_outer`.
+    pub smart_gaps: SmartGaps,
+    /// Sway `workspace_auto_back_and_forth yes|no`.
+    pub workspace_auto_back_and_forth: bool,
+    /// Sway `floating_minimum_size <w> x <h>` (`-1` = default `75x50`, `0` = unbounded).
+    pub floating_minimum_size: (i32, i32),
+    /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
+    pub floating_maximum_size: (i32, i32),
 }
 
 impl Default for LayoutConfig {
@@ -156,6 +347,10 @@ impl Default for LayoutConfig {
             inner_gap: 4.0,
             outer_gap: 0.0,
             default_layout: LayoutMode::SplitH,
+            smart_gaps: SmartGaps::Off,
+            workspace_auto_back_and_forth: false,
+            floating_minimum_size: (75, 50),
+            floating_maximum_size: (-1, -1),
         }
     }
 }
@@ -164,6 +359,13 @@ impl Default for LayoutConfig {
 #[serde(default)]
 pub struct AppearanceConfig {
     pub border_width: f32,
+    /// Optional border width for floating containers (`default_floating_border`);
+    /// `None` inherits `border_width`.
+    pub floating_border_width: Option<f32>,
+    /// Sway `smart_borders on|no_gaps|off`.
+    pub smart_borders: SmartBorders,
+    /// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+    pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
     pub corner_exponent: f32,
@@ -190,6 +392,9 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             border_width: 2.0,
+            floating_border_width: None,
+            smart_borders: SmartBorders::Off,
+            hide_edge_borders: HideEdgeBorders::None,
             corner_radius: 12.0,
             corner_exponent: 3.2,
             tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
@@ -247,6 +452,8 @@ pub struct OutputConfig {
     pub direct_scanout: bool,
     /// Allow dedicated KMS hardware cursor plane on this output.
     pub hardware_cursor: bool,
+    /// Per-output wallpaper override (`output <selector> bg <path> <mode>`).
+    pub wallpaper: Option<WallpaperConfig>,
 }
 
 impl Default for OutputConfig {
@@ -263,6 +470,7 @@ impl Default for OutputConfig {
             sdr_brightness: None,
             direct_scanout: true,
             hardware_cursor: true,
+            wallpaper: None,
         }
     }
 }
@@ -322,6 +530,7 @@ impl OutputConfig {
             sdr_brightness: self.sdr_brightness.or(base.sdr_brightness),
             direct_scanout: self.direct_scanout && base.direct_scanout,
             hardware_cursor: self.hardware_cursor && base.hardware_cursor,
+            wallpaper: self.wallpaper.clone().or_else(|| base.wallpaper.clone()),
         }
     }
 }
@@ -330,16 +539,22 @@ impl OutputConfig {
 #[serde(default)]
 pub struct PoiseConfig {
     pub terminal: String,
-    pub focus_follows_mouse: bool,
+    pub focus_follows_mouse: FocusFollowsMouse,
     /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
     pub focus_wrapping: poise_wm::FocusWrapping,
-    pub focus_on_window_activation: bool,
+    pub focus_on_window_activation: FocusOnWindowActivation,
+    /// Sway `floating_modifier <mod|none> [normal|inverse]`.
+    pub floating_modifier: FloatingModifierConfig,
+    /// Sway `mouse_warping output|container|none`.
+    pub mouse_warping: MouseWarping,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
     pub wallpaper: WallpaperConfig,
     pub outputs: Vec<OutputConfig>,
     pub window_rules: Vec<WindowRule>,
+    /// Sway `assign [criteria] [→] [number] <workspace>` rules, in config order.
+    pub window_assigns: Vec<WindowAssignRule>,
     /// Sway `workspace <name> output <outputs...>`, in config order.
     pub workspace_outputs: Vec<WorkspaceAssignment>,
     pub layer_effects: BTreeMap<String, LayerEffects>,
@@ -353,6 +568,9 @@ pub struct PoiseConfig {
     pub xwayland: XwaylandMode,
     /// Plane 4 GPU renderer selection (`auto`, `gles`, `vulkan`).
     pub renderer: RendererBackendConfig,
+    /// Structured non-fatal warnings collected while parsing a Sway config file.
+    #[serde(skip)]
+    pub parse_warnings: Vec<ConfigWarning>,
 }
 
 /// Plane 4 GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
@@ -408,15 +626,18 @@ impl Default for PoiseConfig {
     fn default() -> Self {
         Self {
             terminal: "alacritty".to_string(),
-            focus_follows_mouse: true,
+            focus_follows_mouse: FocusFollowsMouse::Yes,
             focus_wrapping: poise_wm::FocusWrapping::default(),
-            focus_on_window_activation: true,
+            focus_on_window_activation: FocusOnWindowActivation::Smart,
+            floating_modifier: FloatingModifierConfig::default(),
+            mouse_warping: MouseWarping::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
             wallpaper: WallpaperConfig::default(),
             outputs: Vec::new(),
             window_rules: Vec::new(),
+            window_assigns: Vec::new(),
             workspace_outputs: Vec::new(),
             layer_effects: BTreeMap::new(),
             custom_keybindings: Vec::new(),
@@ -426,6 +647,7 @@ impl Default for PoiseConfig {
             startup_exec_always: Vec::new(),
             xwayland: XwaylandMode::default(),
             renderer: RendererBackendConfig::default(),
+            parse_warnings: Vec::new(),
         }
     }
 }
@@ -439,6 +661,10 @@ pub struct ConfigDiff {
     pub input_changed: bool,
     pub wallpaper_changed: bool,
     pub outputs_changed: bool,
+    pub layer_effects_changed: bool,
+    pub window_rules_changed: bool,
+    pub workspace_outputs_changed: bool,
+    pub behavior_changed: bool,
 }
 
 impl ConfigDiff {
@@ -450,6 +676,10 @@ impl ConfigDiff {
             || self.input_changed
             || self.wallpaper_changed
             || self.outputs_changed
+            || self.layer_effects_changed
+            || self.window_rules_changed
+            || self.workspace_outputs_changed
+            || self.behavior_changed
     }
 }
 
@@ -467,17 +697,17 @@ impl PoiseConfig {
 
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
-        let text = std::fs::read_to_string(path)?;
         let is_toml = path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
         if is_toml {
+            let text = std::fs::read_to_string(path)?;
             Self::from_toml(&text)
         } else {
-            let cfg = Self::from_sway_config(&text);
-            cfg.validate()?;
-            Ok(cfg)
+            let parsed = sway::parse_sway_config_file(path)?;
+            parsed.config.validate()?;
+            Ok(parsed.config)
         }
     }
 
@@ -618,6 +848,16 @@ impl PoiseConfig {
         self.outputs.last_mut().expect("just pushed")
     }
 
+    /// Effective wallpaper for an output: specific `output <name> bg ...`, then `output * bg ...`,
+    /// then the global `[wallpaper]` fallback.
+    #[must_use]
+    pub fn wallpaper_for_output(&self, name: &str, identifier: &str) -> Option<Wallpaper> {
+        self.output_config_for(name, identifier)
+            .and_then(|o| o.wallpaper)
+            .and_then(|w| w.wallpaper())
+            .or_else(|| self.wallpaper.wallpaper())
+    }
+
     #[must_use]
     pub fn diff(&self, next: &Self) -> ConfigDiff {
         ConfigDiff {
@@ -630,6 +870,15 @@ impl PoiseConfig {
             input_changed: self.input != next.input,
             wallpaper_changed: self.wallpaper != next.wallpaper,
             outputs_changed: self.outputs != next.outputs,
+            layer_effects_changed: self.layer_effects != next.layer_effects,
+            window_rules_changed: self.window_rules != next.window_rules
+                || self.window_assigns != next.window_assigns,
+            workspace_outputs_changed: self.workspace_outputs != next.workspace_outputs,
+            behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
+                || self.focus_wrapping != next.focus_wrapping
+                || self.focus_on_window_activation != next.focus_on_window_activation
+                || self.floating_modifier != next.floating_modifier
+                || self.mouse_warping != next.mouse_warping,
         }
     }
 

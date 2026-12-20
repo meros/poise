@@ -550,6 +550,38 @@ impl InputTestClient {
         self.roundtrip();
     }
 
+    pub fn virtual_pointer_button(&mut self, button: u32, pressed: bool) {
+        let vp = self
+            .state
+            .virtual_pointer
+            .as_ref()
+            .expect("virtual pointer");
+        let state = if pressed {
+            wl_pointer::ButtonState::Pressed
+        } else {
+            wl_pointer::ButtonState::Released
+        };
+        vp.button(1, button, state);
+        vp.frame();
+        self.roundtrip();
+    }
+
+    /// Issue `xdg_toplevel.move(seat, serial)` for client-side-decorated interactive move.
+    pub fn request_toplevel_move(&mut self, serial: u32) {
+        let seat = self.state.seat.clone().expect("wl_seat");
+        let toplevel = self.state.toplevel.as_ref().expect("xdg_toplevel");
+        toplevel._move(&seat, serial);
+        self.roundtrip();
+    }
+
+    /// Issue `xdg_toplevel.resize(seat, serial, edges)` for client-side-decorated interactive resize.
+    pub fn request_toplevel_resize(&mut self, serial: u32, edges: xdg_toplevel::ResizeEdge) {
+        let seat = self.state.seat.clone().expect("wl_seat");
+        let toplevel = self.state.toplevel.as_ref().expect("xdg_toplevel");
+        toplevel.resize(&seat, serial, edges);
+        self.roundtrip();
+    }
+
     /// Create a Flatpak-style `wp_security_context_v1` listener at `socket_path`. Clients that
     /// connect there are sandboxed. The listener lives until the returned guard is dropped.
     pub fn create_sandbox_listener(&mut self, socket_path: &Path) -> SandboxListener {
@@ -980,7 +1012,7 @@ mod tests {
         config.layout.outer_gap = 0.0;
         config.appearance.border_width = 0.0;
         config.appearance.animate_layout = false;
-        config.focus_follows_mouse = false;
+        config.focus_follows_mouse = poise_config::FocusFollowsMouse::No;
         config
     }
 

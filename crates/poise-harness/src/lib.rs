@@ -109,6 +109,18 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, false, false)
     }
 
+    pub fn start_with_config_file(width: u32, height: u32, config_path: PathBuf) -> Self {
+        let mut config = PoiseConfig::load_file(&config_path).expect("load test config file");
+        config.xwayland = poise_config::XwaylandMode::Disable;
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            config,
+            config_path: Some(config_path),
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start a headless compositor with a live Mesa `llvmpipe` offscreen GLES3 renderer enabled
     /// so tests can capture real GPU-rendered PNGs via [`Self::capture_png`].
     pub fn start_with_gles(

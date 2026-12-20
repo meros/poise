@@ -12,7 +12,7 @@ use poise_ai::{
     WorkspaceRecipe, build_semantic_snapshot, compile_intent_with_profiles, compile_recipe,
     translate_wm_event,
 };
-use poise_config::PoiseConfig;
+use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
 use poise_input::{
     AgentPeekStyle, CommandPaletteMode, CompositionModeStack, InputAction,
     InputEvent, Keymap, LayoutPreviewMode, ModeOutcome, Modifiers, PaletteSuggestion,
@@ -289,11 +289,51 @@ pub struct ManagedOutput {
     pub color_description: ColorDescription,
 }
 
-/// Active interactive floating move/resize drag (`Mod4 + Left/Right`).
+/// Kind of interactive floating window drag (move, or 8-way edge/corner resize).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingDragKind {
+    Move,
+    Resize {
+        left: bool,
+        right: bool,
+        top: bool,
+        bottom: bool,
+    },
+}
+
+impl FloatingDragKind {
+    #[must_use]
+    pub const fn is_resize(self) -> bool {
+        matches!(self, Self::Resize { .. })
+    }
+
+    #[must_use]
+    fn from_xdg_edge(edge: xdg_toplevel::ResizeEdge) -> Option<Self> {
+        let (left, right, top, bottom) = match edge {
+            xdg_toplevel::ResizeEdge::Top => (false, false, true, false),
+            xdg_toplevel::ResizeEdge::Bottom => (false, false, false, true),
+            xdg_toplevel::ResizeEdge::Left => (true, false, false, false),
+            xdg_toplevel::ResizeEdge::Right => (false, true, false, false),
+            xdg_toplevel::ResizeEdge::TopLeft => (true, false, true, false),
+            xdg_toplevel::ResizeEdge::BottomLeft => (true, false, false, true),
+            xdg_toplevel::ResizeEdge::TopRight => (false, true, true, false),
+            xdg_toplevel::ResizeEdge::BottomRight => (false, true, false, true),
+            _ => return None,
+        };
+        Some(Self::Resize {
+            left,
+            right,
+            top,
+            bottom,
+        })
+    }
+}
+
+/// Active interactive floating move/resize drag (`floating_modifier` or CSD `move`/`resize`).
 #[derive(Debug, Clone, Copy)]
 pub struct FloatingDrag {
     pub window: WindowId,
-    pub resize: bool,
+    pub kind: FloatingDragKind,
     pub start_pointer: Point,
     pub start_rect: Rect,
 }
@@ -549,13 +589,24 @@ impl PoiseState {
         wm.focus_wrapping = config.focus_wrapping;
         wm.inner_gap = config.layout.inner_gap;
         wm.outer_gap = config.layout.outer_gap;
+        wm.smart_gaps = config.layout.smart_gaps;
+        wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
+        wm.floating_min_size = config.layout.floating_minimum_size;
+        wm.floating_max_size = config.layout.floating_maximum_size;
+        wm.border_width = config.appearance.border_width;
+        wm.floating_border_width = config.appearance.floating_border_width;
+        wm.smart_borders = config.appearance.smart_borders;
+        wm.hide_edge_borders = config.appearance.hide_edge_borders;
         wm.tab_bar_height = config.appearance.tab_bar_height;
         wm.hide_lone_tab = config.appearance.hide_lone_tab;
         wm.default_blur_enabled = config.appearance.blur.enabled;
         wm.default_shadows_enabled = config.appearance.shadow.enabled;
         wm.set_window_rules(config.window_rules.clone());
+        wm.set_window_assigns(config.window_assigns.clone());
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
+        wm.seat_name = seat.name().to_string();
+        wm.input_devices = Self::build_wm_input_devices(&config);
         for (ns, fx) in &config.layer_effects {
             wm.layer_effects.insert(ns.clone(), fx.clone());
         }
@@ -564,6 +615,7 @@ impl PoiseState {
         let mut reconciler = SceneReconciler::new(ReconcilerConfig {
             spring: config.appearance.spring_config(),
             border_width: config.appearance.border_width,
+            floating_border_width: config.appearance.floating_border_width,
             corner_radius: config.appearance.corner_radius,
             corner_exponent: config.appearance.corner_exponent,
             focused_border: config.appearance.focused_border,
@@ -1972,7 +2024,71 @@ impl PoiseState {
         }
     }
 
-    /// Live-reload config from `self.config_path` and apply layout, appearance, rules, and keymap.
+    fn build_wm_input_devices(config: &PoiseConfig) -> Vec<poise_wm::InputDeviceInfo> {
+        let ptr_accel_name = match config.input.pointer.accel_profile {
+            poise_config::AccelProfile::Adaptive => "adaptive",
+            poise_config::AccelProfile::Flat => "flat",
+        };
+        let tp_accel_name = match config.input.touchpad.accel_profile {
+            poise_config::AccelProfile::Adaptive => "adaptive",
+            poise_config::AccelProfile::Flat => "flat",
+        };
+        vec![
+            poise_wm::InputDeviceInfo {
+                identifier: "1:1:poise-keyboard".to_string(),
+                name: "Poise Keyboard".to_string(),
+                input_type: "keyboard".to_string(),
+                vendor: 1,
+                product: 1,
+                repeat_delay: Some(config.input.repeat_delay),
+                repeat_rate: Some(config.input.repeat_rate),
+                natural_scroll: None,
+                accel_profile: None,
+                pointer_accel: None,
+                tap: None,
+                dwt: None,
+                middle_emulation: None,
+                click_method: None,
+                scroll_factor: None,
+            },
+            poise_wm::InputDeviceInfo {
+                identifier: "2:1:poise-pointer".to_string(),
+                name: "Poise Pointer".to_string(),
+                input_type: "pointer".to_string(),
+                vendor: 2,
+                product: 1,
+                repeat_delay: None,
+                repeat_rate: None,
+                natural_scroll: Some(config.input.pointer.natural_scroll),
+                accel_profile: Some(ptr_accel_name.to_string()),
+                pointer_accel: Some(config.input.pointer.pointer_accel),
+                tap: None,
+                dwt: None,
+                middle_emulation: None,
+                click_method: None,
+                scroll_factor: None,
+            },
+            poise_wm::InputDeviceInfo {
+                identifier: "2:2:poise-touchpad".to_string(),
+                name: "Poise Touchpad".to_string(),
+                input_type: "touchpad".to_string(),
+                vendor: 2,
+                product: 2,
+                repeat_delay: None,
+                repeat_rate: None,
+                natural_scroll: Some(config.input.touchpad.natural_scroll),
+                accel_profile: Some(tp_accel_name.to_string()),
+                pointer_accel: Some(config.input.touchpad.pointer_accel),
+                tap: Some(config.input.touchpad.tap),
+                dwt: Some(config.input.touchpad.dwt),
+                middle_emulation: Some(config.input.touchpad.middle_emulation),
+                click_method: Some(config.input.touchpad.click_method.clone()),
+                scroll_factor: Some(config.input.touchpad.scroll_factor),
+            },
+        ]
+    }
+
+    /// Live-reload config from `self.config_path`, applying only changed sections via `ConfigDiff`.
     pub fn reload_config(&mut self) {
         let Some(path) = self.config_path.clone() else {
             self.reload_outputs();
@@ -1981,41 +2097,101 @@ impl PoiseState {
         match PoiseConfig::load_file(&path) {
             Ok(next) => {
                 info!(path = %path.display(), "reloaded config");
-                self.wm.default_layout = next.layout.default_layout;
-                self.wm.focus_wrapping = next.focus_wrapping;
-                self.wm.inner_gap = next.layout.inner_gap;
-                self.wm.outer_gap = next.layout.outer_gap;
-                self.wm.tab_bar_height = next.appearance.tab_bar_height;
-                self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
-                self.wm.default_blur_enabled = next.appearance.blur.enabled;
-                self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
-                self.wm.set_window_rules(next.window_rules.clone());
-                self.wm.workspace_outputs = next.workspace_outputs.clone();
-                self.wm.workspace_bindings = next.bound_workspaces();
-                for (ns, fx) in &next.layer_effects {
-                    self.wm.layer_effects.insert(ns.clone(), fx.clone());
+                for w in &next.parse_warnings {
+                    warn!(
+                        line = w.line,
+                        directive = %w.directive,
+                        "config warning: {}",
+                        w.message
+                    );
                 }
-                self.reconciler.config.border_width = next.appearance.border_width;
-                self.reconciler.config.corner_radius = next.appearance.corner_radius;
-                self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
-                self.reconciler.config.focused_border = next.appearance.focused_border;
-                self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
-                self.reconciler.config.blur = next.appearance.blur;
-                self.reconciler.config.shadow = next.appearance.shadow;
-                self.reconciler.config.spring = next.appearance.spring_config();
-                self.reconciler.config.animate_layout = next.appearance.animate_layout;
-                self.reconciler.config.animation_duration_ms =
-                    next.appearance.animation_duration_ms;
-                self.reconciler.config.open_scale = next.appearance.open_scale;
-                self.set_wallpaper(next.wallpaper.wallpaper());
-                self.keymap = crate::keys::resolve_keymap(&next);
+                let diff = self.config.diff(&next);
+
+                if diff.layout_changed {
+                    self.wm.default_layout = next.layout.default_layout;
+                    self.wm.inner_gap = next.layout.inner_gap;
+                    self.wm.outer_gap = next.layout.outer_gap;
+                    self.wm.smart_gaps = next.layout.smart_gaps;
+                    self.wm.workspace_auto_back_and_forth =
+                        next.layout.workspace_auto_back_and_forth;
+                    self.wm.floating_min_size = next.layout.floating_minimum_size;
+                    self.wm.floating_max_size = next.layout.floating_maximum_size;
+                }
+                if diff.behavior_changed {
+                    self.wm.focus_wrapping = next.focus_wrapping;
+                }
+                if diff.appearance_changed {
+                    self.wm.border_width = next.appearance.border_width;
+                    self.wm.floating_border_width = next.appearance.floating_border_width;
+                    self.wm.smart_borders = next.appearance.smart_borders;
+                    self.wm.hide_edge_borders = next.appearance.hide_edge_borders;
+                    self.wm.tab_bar_height = next.appearance.tab_bar_height;
+                    self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
+                    self.wm.default_blur_enabled = next.appearance.blur.enabled;
+                    self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
+                    self.reconciler.config.border_width = next.appearance.border_width;
+                    self.reconciler.config.floating_border_width =
+                        next.appearance.floating_border_width;
+                    self.reconciler.config.corner_radius = next.appearance.corner_radius;
+                    self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
+                    self.reconciler.config.focused_border = next.appearance.focused_border;
+                    self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
+                    self.reconciler.config.blur = next.appearance.blur;
+                    self.reconciler.config.shadow = next.appearance.shadow;
+                    self.reconciler.config.spring = next.appearance.spring_config();
+                    self.reconciler.config.animate_layout = next.appearance.animate_layout;
+                    self.reconciler.config.animation_duration_ms =
+                        next.appearance.animation_duration_ms;
+                    self.reconciler.config.open_scale = next.appearance.open_scale;
+                    self.scene.damage.mark_full();
+                }
+                if diff.window_rules_changed {
+                    // Preserves `applied_window_rules` for unchanged rules so `for_window`
+                    // (e.g. `floating toggle`) never re-fires on reload.
+                    self.wm.set_window_rules(next.window_rules.clone());
+                    self.wm.set_window_assigns(next.window_assigns.clone());
+                }
+                if diff.workspace_outputs_changed {
+                    self.wm.workspace_outputs = next.workspace_outputs.clone();
+                }
+                if diff.keymap_changed {
+                    self.wm.workspace_bindings = next.bound_workspaces();
+                    self.keymap = crate::keys::resolve_keymap(&next);
+                }
+                if diff.layer_effects_changed {
+                    // Replace the entire map so deleted `layer_effects` namespaces are removed.
+                    self.wm.layer_effects = next.layer_effects.clone();
+                    self.scene.damage.mark_full();
+                }
+                if diff.wallpaper_changed || diff.outputs_changed {
+                    let wp = self
+                        .wm
+                        .focused_output
+                        .or(self.primary_output_id)
+                        .and_then(|oid| self.wm.outputs.get(&oid))
+                        .and_then(|o| {
+                            let id = format!("{} {} {}", o.make, o.model, o.serial);
+                            next.wallpaper_for_output(&o.name, id.trim())
+                        })
+                        .or_else(|| next.wallpaper.wallpaper());
+                    self.set_wallpaper(wp);
+                }
+
                 self.config_raw = next.to_toml_string();
                 let exec_always = next.startup_exec_always.clone();
                 self.config = next;
-                self.apply_input_config();
-                let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
-                self.process_wm_events(events);
-                self.reload_outputs();
+
+                if diff.input_changed {
+                    self.wm.input_devices = Self::build_wm_input_devices(&self.config);
+                    self.apply_input_config();
+                }
+                if diff.layout_changed || diff.appearance_changed {
+                    let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
+                    self.process_wm_events(events);
+                }
+                if diff.outputs_changed || diff.workspace_outputs_changed {
+                    self.reload_outputs();
+                }
                 for cmd in &exec_always {
                     self.spawn_command(cmd);
                 }
@@ -3701,22 +3877,42 @@ impl PoiseState {
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
             let dy = self.pointer_pos.y - drag.start_pointer.y;
-            let next_rect = if drag.resize {
-                Rect::new(
-                    drag.start_rect.x,
-                    drag.start_rect.y,
-                    (drag.start_rect.w + dx).max(160.0),
-                    (drag.start_rect.h + dy).max(120.0),
-                )
-            } else {
-                Rect::new(
+            let ((min_w, min_h), (max_w, max_h)) = self.wm.floating_limits();
+            let next_rect = match drag.kind {
+                FloatingDragKind::Move => Rect::new(
                     drag.start_rect.x + dx,
                     drag.start_rect.y + dy,
                     drag.start_rect.w,
                     drag.start_rect.h,
-                )
+                ),
+                FloatingDragKind::Resize {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                } => {
+                    let mut x = drag.start_rect.x;
+                    let mut y = drag.start_rect.y;
+                    let mut w = drag.start_rect.w;
+                    let mut h = drag.start_rect.h;
+                    if right {
+                        w = (drag.start_rect.w + dx).clamp(min_w, max_w);
+                    } else if left {
+                        let new_w = (drag.start_rect.w - dx).clamp(min_w, max_w);
+                        x = drag.start_rect.right() - new_w;
+                        w = new_w;
+                    }
+                    if bottom {
+                        h = (drag.start_rect.h + dy).clamp(min_h, max_h);
+                    } else if top {
+                        let new_h = (drag.start_rect.h - dy).clamp(min_h, max_h);
+                        y = drag.start_rect.bottom() - new_h;
+                        h = new_h;
+                    }
+                    Rect::new(x, y, w, h)
+                }
             };
-            let events = self.wm.set_floating_rect(drag.window, next_rect);
+            let events = self.wm.update_floating_drag(drag.window, next_rect);
             self.process_wm_events(events);
             return;
         }
@@ -3753,7 +3949,8 @@ impl PoiseState {
         }
         if let ModeOutcome::ForwardToClient { hit } = outcome {
             // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
-            if self.config.focus_follows_mouse && self.focused_layer_surface.is_none() {
+            if self.config.focus_follows_mouse.is_enabled() && self.focused_layer_surface.is_none()
+            {
                 self.focus_follows_pointer(hit.and_then(|h| h.window_id));
             }
 
@@ -3788,16 +3985,22 @@ impl PoiseState {
         }
     }
 
-    /// Focus what the pointer is over, when that changed. As in sway, moving the pointer inside a
-    /// window leaves focus where a key binding put it (`focus parent`, for one), and entering an
-    /// output between its windows focuses its workspace.
+    /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
     fn focus_follows_pointer(&mut self, window: Option<WindowId>) {
         let output = self.wm.output_at(self.pointer_pos);
         let under = (window, output);
+        let always = self.config.focus_follows_mouse == FocusFollowsMouse::Always;
         if self.pointer_over == under {
+            if always
+                && let Some(win) = window
+                && self.wm.focused_window() != Some(win)
+            {
+                let events = self.wm.apply(WmCommand::FocusWindow(win));
+                self.process_wm_events(events);
+            }
             return;
         }
-        let entered_window = window.filter(|w| self.pointer_over.0 != Some(*w));
+        let entered_window = window.filter(|w| always || self.pointer_over.0 != Some(*w));
         self.pointer_over = under;
         let command = match (entered_window, output) {
             (Some(win), _) => WmCommand::FocusWindow(win),
@@ -3850,9 +4053,18 @@ impl PoiseState {
         let now_ms = self.now_ms();
         self.wm.focus_guard.record_human_input(now_ms);
 
-        if !pressed && self.floating_drag.is_some() {
-            self.floating_drag = None;
+        if !pressed && let Some(drag) = self.floating_drag.take() {
             self.reconciler.set_interactive_resize(None);
+            if drag.kind.is_resize()
+                && let Some(toplevel) = self.window_toplevels.get(&drag.window)
+            {
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Resizing);
+                });
+                toplevel.send_pending_configure();
+            }
+            let events = self.wm.end_floating_drag(drag.window);
+            self.process_wm_events(events);
             return;
         }
         if pressed {
@@ -3880,25 +4092,32 @@ impl PoiseState {
             return;
         }
 
-        // Mod4 + Left/Right drag to move/resize floating windows (floating_modifier Mod4).
+        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows.
         if pressed
-            && self.current_modifiers.super_key
+            && self
+                .config
+                .floating_modifier
+                .matches(self.current_modifiers)
             && matches!(button_code, 0x110 | 0x111)
             && let Some(hit) = poise_input::hit_test(&self.scene, self.pointer_pos)
             && let Some(win) = hit.window_id
-            && let Some(start_rect) = self.wm.floating_rect(win)
-            && !self.wm.is_window_fullscreen(win)
+            && let Some(start_rect) = self.wm.begin_floating_drag(win)
         {
-            let is_resize = button_code == 0x111;
-            self.floating_drag = Some(FloatingDrag {
-                window: win,
-                resize: is_resize,
-                start_pointer: self.pointer_pos,
-                start_rect,
-            });
-            if is_resize {
-                self.reconciler.set_interactive_resize(Some(win));
-            }
+            let is_resize = (button_code == 0x111) ^ self.config.floating_modifier.inverse;
+            let kind = if is_resize {
+                let center = start_rect.center();
+                let left = self.pointer_pos.x < center.x;
+                let top = self.pointer_pos.y < center.y;
+                FloatingDragKind::Resize {
+                    left,
+                    right: !left,
+                    top,
+                    bottom: !top,
+                }
+            } else {
+                FloatingDragKind::Move
+            };
+            self.start_floating_drag(win, kind, start_rect);
             return;
         }
 
@@ -4483,10 +4702,20 @@ impl XdgActivationHandler for PoiseState {
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        if self.config.focus_on_window_activation
-            && token_data.timestamp.elapsed().as_secs() < 10
-            && let Some(&win) = self.surface_to_window.get(&surface.id())
-        {
+        if token_data.timestamp.elapsed().as_secs() >= 10 {
+            return;
+        }
+        let Some(&win) = self.surface_to_window.get(&surface.id()) else {
+            return;
+        };
+        let should_focus = match self.config.focus_on_window_activation {
+            FocusOnWindowActivation::Focus => true,
+            FocusOnWindowActivation::Smart => {
+                self.wm.window_workspace(win) == self.wm.active_workspace_id()
+            }
+            FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
+        };
+        if should_focus {
             let events = self.wm.apply(WmCommand::FocusWindow(win));
             self.process_wm_events(events);
         }
@@ -4548,6 +4777,13 @@ impl XdgShellHandler for PoiseState {
         self.pending_toplevels.remove(&key);
         self.toplevel_policy.forget_surface(&key);
         if let Some(window_id) = self.surface_to_window.remove(&key) {
+            if self
+                .floating_drag
+                .is_some_and(|drag| drag.window == window_id)
+            {
+                self.floating_drag = None;
+                self.reconciler.set_interactive_resize(None);
+            }
             self.window_toplevels.remove(&window_id);
             self.session_last_frames.retain(|&(_, w), _| w != window_id);
             self.visually_dirty_windows.remove(&window_id);
@@ -4605,6 +4841,46 @@ impl XdgShellHandler for PoiseState {
         self.toplevel_fullscreen_requested(&surface, false, None);
     }
 
+    fn move_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        _serial: smithay::utils::Serial,
+    ) {
+        if self.is_session_locked() {
+            return;
+        }
+        let Some(&win) = self.surface_to_window.get(&surface.wl_surface().id()) else {
+            return;
+        };
+        let Some(start_rect) = self.wm.begin_floating_drag(win) else {
+            return;
+        };
+        self.start_floating_drag(win, FloatingDragKind::Move, start_rect);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        _serial: smithay::utils::Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        if self.is_session_locked() {
+            return;
+        }
+        let Some(kind) = FloatingDragKind::from_xdg_edge(edges) else {
+            return;
+        };
+        let Some(&win) = self.surface_to_window.get(&surface.wl_surface().id()) else {
+            return;
+        };
+        let Some(start_rect) = self.wm.begin_floating_drag(win) else {
+            return;
+        };
+        self.start_floating_drag(win, kind, start_rect);
+    }
+
     // As in sway, windows are never maximized or minimized: the answer is what they have now.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         Self::answer_with_configure(&surface);
@@ -4616,6 +4892,26 @@ impl XdgShellHandler for PoiseState {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         Self::answer_with_configure(&surface);
+    }
+}
+
+impl PoiseState {
+    fn start_floating_drag(&mut self, win: WindowId, kind: FloatingDragKind, start_rect: Rect) {
+        self.floating_drag = Some(FloatingDrag {
+            window: win,
+            kind,
+            start_pointer: self.pointer_pos,
+            start_rect,
+        });
+        if kind.is_resize() {
+            self.reconciler.set_interactive_resize(Some(win));
+            if let Some(toplevel) = self.window_toplevels.get(&win) {
+                toplevel.with_pending_state(|state| {
+                    state.states.set(xdg_toplevel::State::Resizing);
+                });
+                toplevel.send_pending_configure();
+            }
+        }
     }
 }
 

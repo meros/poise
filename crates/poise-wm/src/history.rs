@@ -237,9 +237,15 @@ impl WmSnapshot {
 
     #[must_use]
     pub fn structural_eq(&self, other: &Self) -> bool {
+        let containers_eq = self.containers.len() == other.containers.len()
+            && self
+                .containers
+                .iter()
+                .zip(other.containers.iter())
+                .all(|((k1, c1), (k2, c2))| k1 == k2 && c1.structural_eq(c2));
         self.outputs == other.outputs
             && self.workspaces == other.workspaces
-            && self.containers == other.containers
+            && containers_eq
             && self.window_to_node == other.window_to_node
             && self.scratchpad == other.scratchpad
             && self.focused_output == other.focused_output
@@ -266,11 +272,7 @@ impl WmSnapshot {
         for id in nodes {
             let (old, new) = (self.containers.get(id), after.containers.get(id));
             let same = match (old, new) {
-                (Some(old), Some(new)) => {
-                    let mut old = old.clone();
-                    old.focus_seq = new.focus_seq;
-                    old == *new
-                }
+                (Some(old), Some(new)) => old.structural_eq(new),
                 _ => false,
             };
             if !same {

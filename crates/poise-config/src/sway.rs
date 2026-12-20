@@ -6,7 +6,8 @@
 //! `exec` / `exec_always`, `client.focused` colors, `bindgesture`, and
 //! `seat * shortcuts_inhibitor enable|disable`.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 use poise_input::{
     GestureBinding, InputAction, Keybinding, Modifiers, ShortcutsInhibitorPolicy, SwitchBinding,
@@ -14,11 +15,22 @@ use poise_input::{
 };
 use poise_math::Srgba;
 use poise_wm::{
-    FocusWrapping, LayerEffects, LayoutMode, WindowRule, WorkspaceAssignment,
-    parse_for_window_rule, parse_output_directive, parse_sway_commands, split_output_directives,
+    FocusWrapping, HideEdgeBorders, LayoutMode, SmartBorders, SmartGaps, WorkspaceAssignment,
+    parse_assign_rule, parse_for_window_rule, parse_output_directive, parse_sway_commands,
+    split_output_directives,
 };
 
-use crate::{AccelProfile, PoiseConfig};
+use crate::{
+    AccelProfile, ConfigWarning, FloatingModifierConfig, FocusFollowsMouse,
+    FocusOnWindowActivation, MouseWarping, PoiseConfig, WallpaperConfig,
+};
+
+/// Result of parsing a Sway/SwayFX configuration file or string, including structured warnings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwayParseResult {
+    pub config: PoiseConfig,
+    pub warnings: Vec<ConfigWarning>,
+}
 
 enum BlockKind {
     Mode(String),
@@ -29,238 +41,973 @@ enum BlockKind {
     Ignored,
 }
 
-/// Parse a Sway/SwayFX configuration string into a `PoiseConfig`.
-pub fn parse_sway_config(src: &str) -> PoiseConfig {
-    let mut cfg = PoiseConfig::default();
-    // A sway config expects SwayFX's round corners.
-    cfg.appearance.corner_exponent = 2.0;
-    let mut custom_bindings: Vec<Keybinding> = Vec::new();
-    let mut switch_bindings: Vec<SwitchBinding> = Vec::new();
-    let mut gesture_bindings: Vec<GestureBinding> = Vec::new();
-    let mut block: Option<BlockKind> = None;
-    let mut layer_fx_buf = String::new();
+struct ParseCtx {
+    cfg: PoiseConfig,
+    vars: BTreeMap<String, String>,
+    custom_bindings: Vec<Keybinding>,
+    switch_bindings: Vec<SwitchBinding>,
+    gesture_bindings: Vec<GestureBinding>,
+    warnings: Vec<ConfigWarning>,
+    include_stack: Vec<PathBuf>,
+}
 
-    for raw_line in src.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+impl ParseCtx {
+    fn new() -> Self {
+        let mut cfg = PoiseConfig::default();
+        // A sway config expects SwayFX's round corners.
+        cfg.appearance.corner_exponent = 2.0;
+        Self {
+            cfg,
+            vars: BTreeMap::new(),
+            custom_bindings: Vec::new(),
+            switch_bindings: Vec::new(),
+            gesture_bindings: Vec::new(),
+            warnings: Vec::new(),
+            include_stack: Vec::new(),
         }
+    }
 
-        // Handle closing brace of a block.
-        if line == "}" {
-            if let Some(BlockKind::LayerEffects(ns)) = block.take() {
-                let entry = cfg.layer_effects.entry(ns).or_default();
-                let _ = entry.apply_directives(&layer_fx_buf);
-                layer_fx_buf.clear();
-            } else {
-                block = None;
+    fn warn(
+        &mut self,
+        file: Option<&Path>,
+        line: usize,
+        directive: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        self.warnings.push(ConfigWarning {
+            file: file.map(Path::to_path_buf),
+            line,
+            directive: directive.into(),
+            message: message.into(),
+        });
+    }
+
+    fn finish(mut self) -> SwayParseResult {
+        if !self.custom_bindings.is_empty() {
+            self.cfg.custom_keybindings = self.custom_bindings;
+        }
+        self.cfg.switch_bindings = self.switch_bindings;
+        self.cfg.gesture_bindings = self.gesture_bindings;
+        self.cfg.parse_warnings = self.warnings.clone();
+        SwayParseResult {
+            config: self.cfg,
+            warnings: self.warnings,
+        }
+    }
+
+    fn parse_str(&mut self, src: &str, base_dir: Option<&Path>, current_file: Option<&Path>) {
+        let mut block: Option<BlockKind> = None;
+        let mut layer_fx_buf = String::new();
+
+        for (line_no, raw_line) in join_continuations(src) {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
             }
-            continue;
-        }
 
-        // Inside a block?
-        if let Some(active) = &block {
-            match active {
-                BlockKind::Mode(mode_name) => {
-                    if let Some(b) = parse_bindsym(line, mode_name) {
-                        custom_bindings.push(b);
-                    }
-                }
-                BlockKind::Input(selector) => {
-                    apply_input_directive(&mut cfg, selector, line);
-                }
-                BlockKind::Output(selector) => {
-                    apply_output_directive(&mut cfg, selector, &split_tokens(line));
-                }
-                BlockKind::Seat => {
-                    apply_seat_directive(&mut cfg, &split_tokens(line));
-                }
-                BlockKind::LayerEffects(_) => {
-                    layer_fx_buf.push_str(line);
-                    if !line.ends_with(';') {
-                        layer_fx_buf.push(';');
-                    }
-                    layer_fx_buf.push(' ');
-                }
-                BlockKind::Ignored => {}
+            // `set $var <value>` must NOT expand the LHS variable name, only its RHS value.
+            if block.is_none()
+                && let Some(rest) = strip_keyword(trimmed, "set")
+            {
+                self.handle_set(rest, current_file, line_no);
+                continue;
             }
-            continue;
-        }
 
-        // Opening a block (`{` at end of line)?
-        if let Some(header) = line.strip_suffix('{').map(str::trim) {
-            let tokens = split_tokens(header);
-            match tokens.first().map(String::as_str) {
-                Some("mode") => {
-                    let name = tokens.get(1).cloned().unwrap_or_else(|| "default".into());
-                    block = Some(BlockKind::Mode(name));
-                }
-                Some("input") => {
-                    let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
-                    block = Some(BlockKind::Input(sel));
-                }
-                Some("output") => {
-                    let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
-                    block = Some(BlockKind::Output(sel));
-                }
-                Some("seat") => {
-                    block = Some(BlockKind::Seat);
-                }
-                Some("layer_effects") => {
-                    let ns = tokens.get(1).cloned().unwrap_or_default();
+            let expanded = expand_vars(trimmed, &self.vars);
+            let line = expanded.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+
+            // Handle closing brace of a block.
+            if line == "}" {
+                if let Some(BlockKind::LayerEffects(ns)) = block.take() {
+                    let entry = self.cfg.layer_effects.entry(ns).or_default();
+                    let _ = entry.apply_directives(&layer_fx_buf);
                     layer_fx_buf.clear();
-                    block = Some(BlockKind::LayerEffects(ns));
+                } else {
+                    block = None;
                 }
-                _ => {
-                    block = Some(BlockKind::Ignored);
-                }
+                continue;
             }
-            continue;
-        }
 
-        // Single-line top-level directives.
-        if let Some(b) = parse_bindsym(line, "default") {
-            custom_bindings.push(b);
-            continue;
-        }
-        if let Some(sb) = parse_bindswitch(line) {
-            switch_bindings.push(sb);
-            continue;
-        }
-        if let Some(gb) = parse_bindgesture(line) {
-            gesture_bindings.push(gb);
-            continue;
-        }
+            // Inside a block?
+            if let Some(active) = &block {
+                match active {
+                    BlockKind::Mode(mode_name) => {
+                        if let Some(b) = parse_bindsym(line, mode_name) {
+                            self.custom_bindings.push(b);
+                        } else if !is_ignored_mode_directive(line) {
+                            let head = split_tokens(line)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| line.to_string());
+                            self.warn(
+                                current_file,
+                                line_no,
+                                head,
+                                format!("unrecognized directive inside mode '{mode_name}': {line}"),
+                            );
+                        }
+                    }
+                    BlockKind::Input(selector) => {
+                        let sel = selector.clone();
+                        apply_input_directive(&mut self.cfg, &sel, line);
+                    }
+                    BlockKind::Output(selector) => {
+                        let sel = selector.clone();
+                        apply_output_directive(&mut self.cfg, &sel, &split_tokens(line));
+                    }
+                    BlockKind::Seat => {
+                        apply_seat_directive(&mut self.cfg, &split_tokens(line));
+                    }
+                    BlockKind::LayerEffects(_) => {
+                        layer_fx_buf.push_str(line);
+                        if !line.ends_with(';') {
+                            layer_fx_buf.push(';');
+                        }
+                        layer_fx_buf.push(' ');
+                    }
+                    BlockKind::Ignored => {}
+                }
+                continue;
+            }
 
-        let tokens = split_tokens(line);
-        let Some(head) = tokens.first().map(String::as_str) else {
-            continue;
-        };
-        match head {
-            "gaps" => match (
-                tokens.get(1).map(String::as_str),
-                tokens.get(2).and_then(|v| v.parse::<f32>().ok()),
-            ) {
-                (Some("inner"), Some(v)) => cfg.layout.inner_gap = v.max(0.0),
-                (Some("outer"), Some(v)) => cfg.layout.outer_gap = v.max(0.0),
-                _ => {}
-            },
-            "corner_radius" => {
-                if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
-                    cfg.appearance.corner_radius = r.max(0.0);
+            // Opening a block (`{` at end of line)?
+            if let Some(header) = line.strip_suffix('{').map(str::trim) {
+                let tokens = split_tokens(header);
+                match tokens.first().map(String::as_str) {
+                    Some("mode") => {
+                        let name = tokens.get(1).cloned().unwrap_or_else(|| "default".into());
+                        block = Some(BlockKind::Mode(name));
+                    }
+                    Some("input") => {
+                        let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
+                        block = Some(BlockKind::Input(sel));
+                    }
+                    Some("output") => {
+                        let sel = tokens.get(1).cloned().unwrap_or_else(|| "*".into());
+                        block = Some(BlockKind::Output(sel));
+                    }
+                    Some("seat") => {
+                        block = Some(BlockKind::Seat);
+                    }
+                    Some("layer_effects") => {
+                        let ns = tokens.get(1).cloned().unwrap_or_default();
+                        layer_fx_buf.clear();
+                        block = Some(BlockKind::LayerEffects(ns));
+                    }
+                    Some("bar") => {
+                        block = Some(BlockKind::Ignored);
+                    }
+                    other => {
+                        let name = other.unwrap_or("{").to_string();
+                        self.warn(
+                            current_file,
+                            line_no,
+                            name,
+                            format!("unrecognized block directive: {header}"),
+                        );
+                        block = Some(BlockKind::Ignored);
+                    }
                 }
+                continue;
             }
-            name if name.starts_with("blur") || name.starts_with("shadow") => {
-                apply_window_effect(&mut cfg, name, &tokens[1..]);
-            }
-            "default_border" => {
-                if tokens.get(1).map(String::as_str) == Some("none") {
-                    cfg.appearance.border_width = 0.0;
-                } else if let Some(w) = tokens.get(2).and_then(|v| v.parse::<f32>().ok()) {
-                    cfg.appearance.border_width = w.max(0.0);
+
+            // Single-line top-level directives.
+            if line.starts_with("bindsym") || line.starts_with("bindcode") {
+                if let Some(b) = parse_bindsym(line, "default") {
+                    self.custom_bindings.push(b);
+                } else {
+                    let head = split_tokens(line)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "bindsym".to_string());
+                    self.warn(
+                        current_file,
+                        line_no,
+                        head,
+                        format!("could not parse keybinding: {line}"),
+                    );
                 }
+                continue;
             }
-            "xwayland" => {
-                if let Some(mode) = tokens.get(1).and_then(|v| crate::XwaylandMode::parse(v)) {
-                    cfg.xwayland = mode;
+            if line.starts_with("bindswitch") {
+                if let Some(sb) = parse_bindswitch(line) {
+                    self.switch_bindings.push(sb);
+                } else {
+                    self.warn(
+                        current_file,
+                        line_no,
+                        "bindswitch",
+                        format!("could not parse bindswitch: {line}"),
+                    );
                 }
+                continue;
             }
-            "focus_follows_mouse" => {
-                cfg.focus_follows_mouse = tokens.get(1).map(String::as_str) != Some("no");
-            }
-            "focus_wrapping" => {
-                if let Some(wrapping) = tokens.get(1).and_then(|v| FocusWrapping::parse(v)) {
-                    cfg.focus_wrapping = wrapping;
+            if line.starts_with("bindgesture") {
+                if let Some(gb) = parse_bindgesture(line) {
+                    self.gesture_bindings.push(gb);
+                } else {
+                    self.warn(
+                        current_file,
+                        line_no,
+                        "bindgesture",
+                        format!("could not parse bindgesture: {line}"),
+                    );
                 }
+                continue;
             }
-            // Layout of the containers that windows open in at the top of a workspace.
-            "workspace_layout" => {
-                cfg.layout.default_layout = match tokens.get(1).map(String::as_str) {
-                    Some("tabbed") => LayoutMode::Tabbed,
-                    Some("stacking" | "stacked") => LayoutMode::Stacked,
-                    _ => LayoutMode::SplitH,
-                };
-            }
-            "hide_lone_tab" => {
-                cfg.appearance.hide_lone_tab = matches!(
+
+            let tokens = split_tokens(line);
+            let Some(head) = tokens.first().map(String::as_str) else {
+                continue;
+            };
+            match head {
+                "include" => {
+                    self.handle_include(&tokens[1..], base_dir, current_file, line_no);
+                }
+                "assign" => match parse_assign_rule(line) {
+                    Ok(rule) => self.cfg.window_assigns.push(rule),
+                    Err(err) => self.warn(current_file, line_no, "assign", err.to_string()),
+                },
+                "gaps" => match (
                     tokens.get(1).map(String::as_str),
-                    Some("1" | "yes" | "on" | "true" | "enable" | "enabled" | "active")
-                );
-            }
-            "focus_on_window_activation" => {
-                cfg.focus_on_window_activation =
-                    matches!(tokens.get(1).map(String::as_str), Some("focus" | "smart"));
-            }
-            "animation_duration_ms" => {
-                if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
-                    cfg.appearance.animation_duration_ms = ms.max(0.0);
-                    cfg.appearance.animate_layout = ms > 0.0;
+                    tokens.get(2).and_then(|v| v.parse::<f32>().ok()),
+                ) {
+                    (Some("inner"), Some(v)) => self.cfg.layout.inner_gap = v.max(0.0),
+                    (Some("outer"), Some(v)) => self.cfg.layout.outer_gap = v.max(0.0),
+                    _ => self.warn(
+                        current_file,
+                        line_no,
+                        "gaps",
+                        format!("invalid gaps directive: {line}"),
+                    ),
+                },
+                "smart_gaps" => {
+                    if let Some(mode) = tokens.get(1).and_then(|v| SmartGaps::parse(v)) {
+                        self.cfg.layout.smart_gaps = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "smart_gaps",
+                            format!("expected on|off|inverse_outer: {line}"),
+                        );
+                    }
+                }
+                "smart_borders" => {
+                    if let Some(mode) = tokens.get(1).and_then(|v| SmartBorders::parse(v)) {
+                        self.cfg.appearance.smart_borders = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "smart_borders",
+                            format!("expected on|no_gaps|off: {line}"),
+                        );
+                    }
+                }
+                "hide_edge_borders" => {
+                    let arg = match tokens.get(1).map(String::as_str) {
+                        Some("--i3") => tokens.get(2).map(String::as_str),
+                        other => other,
+                    };
+                    if let Some(mode) = arg.and_then(HideEdgeBorders::parse) {
+                        self.cfg.appearance.hide_edge_borders = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "hide_edge_borders",
+                            format!("invalid hide_edge_borders directive: {line}"),
+                        );
+                    }
+                }
+                "corner_radius" => {
+                    if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                        self.cfg.appearance.corner_radius = r.max(0.0);
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "corner_radius",
+                            format!("expected numeric radius: {line}"),
+                        );
+                    }
+                }
+                name if name.starts_with("blur") || name.starts_with("shadow") => {
+                    apply_window_effect(&mut self.cfg, name, &tokens[1..]);
+                }
+                "default_border" => match parse_border_width(&tokens[1..]) {
+                    Some(w) => self.cfg.appearance.border_width = w,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        "default_border",
+                        format!("invalid default_border directive: {line}"),
+                    ),
+                },
+                "default_floating_border" => match parse_border_width(&tokens[1..]) {
+                    Some(w) => self.cfg.appearance.floating_border_width = Some(w),
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        "default_floating_border",
+                        format!("invalid default_floating_border directive: {line}"),
+                    ),
+                },
+                "floating_modifier" => match parse_floating_modifier(&tokens[1..]) {
+                    Some(fm) => self.cfg.floating_modifier = fm,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        "floating_modifier",
+                        format!("invalid floating_modifier directive: {line}"),
+                    ),
+                },
+                "floating_minimum_size" => match parse_size_pair(&tokens[1..]) {
+                    Some(sz) => self.cfg.layout.floating_minimum_size = sz,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        "floating_minimum_size",
+                        format!("expected '<width> x <height>': {line}"),
+                    ),
+                },
+                "floating_maximum_size" => match parse_size_pair(&tokens[1..]) {
+                    Some(sz) => self.cfg.layout.floating_maximum_size = sz,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        "floating_maximum_size",
+                        format!("expected '<width> x <height>': {line}"),
+                    ),
+                },
+                "workspace_auto_back_and_forth" => {
+                    if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
+                        self.cfg.layout.workspace_auto_back_and_forth = on;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "workspace_auto_back_and_forth",
+                            format!("expected yes|no: {line}"),
+                        );
+                    }
+                }
+                "mouse_warping" => {
+                    if let Some(mode) = tokens.get(1).and_then(|v| MouseWarping::parse(v)) {
+                        self.cfg.mouse_warping = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "mouse_warping",
+                            format!("expected output|container|none: {line}"),
+                        );
+                    }
+                }
+                "xwayland" => {
+                    if let Some(mode) = tokens.get(1).and_then(|v| crate::XwaylandMode::parse(v)) {
+                        self.cfg.xwayland = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "xwayland",
+                            format!("expected enable|disable|force: {line}"),
+                        );
+                    }
+                }
+                "focus_follows_mouse" => {
+                    if let Some(mode) = tokens.get(1).and_then(|v| FocusFollowsMouse::parse(v)) {
+                        self.cfg.focus_follows_mouse = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "focus_follows_mouse",
+                            format!("expected yes|no|always: {line}"),
+                        );
+                    }
+                }
+                "focus_wrapping" => {
+                    if let Some(wrapping) = tokens.get(1).and_then(|v| FocusWrapping::parse(v)) {
+                        self.cfg.focus_wrapping = wrapping;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "focus_wrapping",
+                            format!("expected yes|no|force|workspace: {line}"),
+                        );
+                    }
+                }
+                // Layout of the containers that windows open in at the top of a workspace.
+                "workspace_layout" => {
+                    self.cfg.layout.default_layout = match tokens.get(1).map(String::as_str) {
+                        Some("tabbed") => LayoutMode::Tabbed,
+                        Some("stacking" | "stacked") => LayoutMode::Stacked,
+                        _ => LayoutMode::SplitH,
+                    };
+                }
+                "hide_lone_tab" => {
+                    self.cfg.appearance.hide_lone_tab = matches!(
+                        tokens.get(1).map(String::as_str),
+                        Some("1" | "yes" | "on" | "true" | "enable" | "enabled" | "active")
+                    );
+                }
+                "focus_on_window_activation" => {
+                    if let Some(mode) = tokens
+                        .get(1)
+                        .and_then(|v| FocusOnWindowActivation::parse(v))
+                    {
+                        self.cfg.focus_on_window_activation = mode;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "focus_on_window_activation",
+                            format!("expected smart|urgent|focus|none: {line}"),
+                        );
+                    }
+                }
+                "animation_duration_ms" => {
+                    if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                        self.cfg.appearance.animation_duration_ms = ms.max(0.0);
+                        self.cfg.appearance.animate_layout = ms > 0.0;
+                    }
+                }
+                "client.focused" => {
+                    if let Some(c) = child_border(&tokens) {
+                        self.cfg.appearance.focused_border = c.to_linear().to_oklab().to_oklch();
+                    }
+                }
+                "client.unfocused" => {
+                    if let Some(c) = child_border(&tokens) {
+                        self.cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
+                    }
+                }
+                "output" if tokens.len() >= 3 => {
+                    apply_output_directive(&mut self.cfg, &tokens[1], &tokens[2..]);
+                }
+                "input" if tokens.len() >= 3 => {
+                    let rest = tokens[2..].join(" ");
+                    apply_input_directive(&mut self.cfg, &tokens[1], &rest);
+                }
+                "workspace" => {
+                    if tokens.len() >= 4 && tokens[2] == "output" {
+                        let workspace = tokens[1].clone();
+                        self.cfg
+                            .workspace_outputs
+                            .retain(|a| a.workspace != workspace);
+                        self.cfg.workspace_outputs.push(WorkspaceAssignment {
+                            workspace,
+                            outputs: tokens[3..].to_vec(),
+                        });
+                    }
+                }
+                "for_window" => match parse_for_window_rule(line) {
+                    Ok(rule) => self.cfg.window_rules.push(rule),
+                    Err(err) => self.warn(current_file, line_no, "for_window", err.to_string()),
+                },
+                "layer_effects" => {
+                    if tokens.len() >= 3 {
+                        let ns = tokens[1].clone();
+                        let directives = tokens[2..].join(" ");
+                        let entry = self.cfg.layer_effects.entry(ns).or_default();
+                        let _ = entry.apply_directives(&directives);
+                    }
+                }
+                "seat" if tokens.len() >= 3 => {
+                    apply_seat_directive(&mut self.cfg, &tokens[2..]);
+                }
+                "exec" => {
+                    let arg = strip_exec_prefix(line, "exec");
+                    if !arg.is_empty() {
+                        self.cfg.startup_exec.push(arg);
+                    }
+                }
+                "exec_always" => {
+                    let arg = strip_exec_prefix(line, "exec_always");
+                    if !arg.is_empty() {
+                        self.cfg.startup_exec_always.push(arg);
+                    }
+                }
+                // Known harmless Sway styling/chrome directives accepted without warning.
+                "font"
+                | "titlebar_border_thickness"
+                | "titlebar_padding"
+                | "title_align"
+                | "client.focused_inactive"
+                | "client.urgent"
+                | "client.placeholder"
+                | "client.background"
+                | "tiling_drag"
+                | "tiling_drag_threshold"
+                | "popup_during_fullscreen"
+                | "show_marks"
+                | "force_display_urgency_hint"
+                | "no_focus"
+                | "inhibit_idle"
+                | "bar" => {}
+                other => {
+                    self.warn(
+                        current_file,
+                        line_no,
+                        other,
+                        format!("unrecognized Sway directive '{other}'"),
+                    );
                 }
             }
-            "client.focused" => {
-                if let Some(c) = child_border(&tokens) {
-                    cfg.appearance.focused_border = c.to_linear().to_oklab().to_oklch();
-                }
-            }
-            "client.unfocused" => {
-                if let Some(c) = child_border(&tokens) {
-                    cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
-                }
-            }
-            "output" if tokens.len() >= 3 => {
-                apply_output_directive(&mut cfg, &tokens[1], &tokens[2..]);
-            }
-            "workspace" => {
-                if tokens.len() >= 4 && tokens[2] == "output" {
-                    let workspace = tokens[1].clone();
-                    cfg.workspace_outputs.retain(|a| a.workspace != workspace);
-                    cfg.workspace_outputs.push(WorkspaceAssignment {
-                        workspace,
-                        outputs: tokens[3..].to_vec(),
-                    });
-                }
-            }
-            "for_window" => {
-                if let Some(rule) = parse_for_window(line) {
-                    cfg.window_rules.push(rule);
-                }
-            }
-            "layer_effects" => {
-                if tokens.len() >= 3 {
-                    let ns = tokens[1].clone();
-                    let directives = tokens[2..].join(" ");
-                    let entry = cfg
-                        .layer_effects
-                        .entry(ns)
-                        .or_insert_with(LayerEffects::default);
-                    let _ = entry.apply_directives(&directives);
-                }
-            }
-            "seat" if tokens.len() >= 3 => {
-                apply_seat_directive(&mut cfg, &tokens[2..]);
-            }
-            "exec" => {
-                let arg = strip_exec_prefix(line, "exec");
-                if !arg.is_empty() {
-                    cfg.startup_exec.push(arg);
-                }
-            }
-            "exec_always" => {
-                let arg = strip_exec_prefix(line, "exec_always");
-                if !arg.is_empty() {
-                    cfg.startup_exec_always.push(arg);
-                }
-            }
-            _ => {}
         }
     }
 
-    if !custom_bindings.is_empty() {
-        cfg.custom_keybindings = custom_bindings;
+    fn handle_set(&mut self, rest: &str, current_file: Option<&Path>, line_no: usize) {
+        let rest = rest.trim_start();
+        let Some((name, val)) = rest.split_once(char::is_whitespace) else {
+            self.warn(
+                current_file,
+                line_no,
+                "set",
+                format!("expected 'set $<name> <value>': set {rest}"),
+            );
+            return;
+        };
+        if !name.starts_with('$') || name.len() < 2 {
+            self.warn(
+                current_file,
+                line_no,
+                "set",
+                format!("variable name must start with '$': {name}"),
+            );
+            return;
+        }
+        let expanded_val = expand_vars(val.trim(), &self.vars);
+        self.vars.insert(name.to_string(), expanded_val);
     }
-    cfg.switch_bindings = switch_bindings;
-    cfg.gesture_bindings = gesture_bindings;
-    cfg
+
+    fn handle_include(
+        &mut self,
+        args: &[String],
+        base_dir: Option<&Path>,
+        current_file: Option<&Path>,
+        line_no: usize,
+    ) {
+        if args.is_empty() {
+            self.warn(current_file, line_no, "include", "include requires a path");
+            return;
+        }
+        let pattern_str = args.join(" ");
+        let resolved = resolve_include_pattern(&pattern_str, base_dir);
+        let paths = expand_glob(&resolved);
+        for path in paths {
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if self.include_stack.contains(&canonical) {
+                self.warn(
+                    current_file,
+                    line_no,
+                    "include",
+                    format!("cyclic include skipped: {}", canonical.display()),
+                );
+                continue;
+            }
+            match std::fs::read_to_string(&canonical) {
+                Ok(text) => {
+                    self.include_stack.push(canonical.clone());
+                    let next_base = canonical.parent().map(Path::to_path_buf);
+                    self.parse_str(&text, next_base.as_deref(), Some(&canonical));
+                    self.include_stack.pop();
+                }
+                Err(err) => {
+                    self.warn(
+                        current_file,
+                        line_no,
+                        "include",
+                        format!("failed to read '{}': {err}", canonical.display()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Parse a Sway/SwayFX configuration string into a `PoiseConfig`.
+#[must_use]
+pub fn parse_sway_config(src: &str) -> PoiseConfig {
+    parse_sway_config_with_base(src, None, None).config
+}
+
+/// Parse a Sway/SwayFX configuration string with an optional base directory for relative
+/// `include` resolution, returning both the parsed config and structured warnings.
+#[must_use]
+pub fn parse_sway_config_with_base(
+    src: &str,
+    base_dir: Option<&Path>,
+    current_file: Option<&Path>,
+) -> SwayParseResult {
+    let mut ctx = ParseCtx::new();
+    if let Some(f) = current_file {
+        let canonical = std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+        ctx.include_stack.push(canonical);
+    }
+    ctx.parse_str(src, base_dir, current_file);
+    ctx.finish()
+}
+
+/// Parse a Sway/SwayFX configuration file from disk, resolving relative `include`s from its
+/// parent directory with cycle protection and structured warnings.
+pub fn parse_sway_config_file(path: &Path) -> Result<SwayParseResult, std::io::Error> {
+    let text = std::fs::read_to_string(path)?;
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let base_dir = canonical.parent().map(Path::to_path_buf);
+    Ok(parse_sway_config_with_base(
+        &text,
+        base_dir.as_deref(),
+        Some(&canonical),
+    ))
+}
+
+/// Join trailing-`\` line continuations (Sway semantics), returning `(1-based start line, text)`.
+fn join_continuations(src: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut start_line = 0usize;
+    let mut continuing = false;
+
+    for (idx, raw) in src.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if !continuing {
+            if line.trim_start().starts_with('#') {
+                out.push((line_no, line.to_string()));
+                continue;
+            }
+            start_line = line_no;
+            current.clear();
+        }
+        if let Some(stripped) = line.strip_suffix('\\') {
+            current.push_str(stripped);
+            continuing = true;
+        } else {
+            current.push_str(line);
+            out.push((start_line, std::mem::take(&mut current)));
+            continuing = false;
+        }
+    }
+    if continuing {
+        out.push((start_line, current));
+    }
+    out
+}
+
+fn strip_keyword<'a>(line: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(kw)?;
+    rest.starts_with(char::is_whitespace).then_some(rest)
+}
+
+/// Replace `$var` references using Sway's longest-name-first matching order.
+fn expand_vars(line: &str, vars: &BTreeMap<String, String>) -> String {
+    if vars.is_empty() || !line.contains('$') {
+        return line.to_string();
+    }
+    let mut ordered: Vec<(&str, &str)> =
+        vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    ordered.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
+
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = line;
+    while let Some(dollar_idx) = cursor.find('$') {
+        out.push_str(&cursor[..dollar_idx]);
+        let tail = &cursor[dollar_idx..];
+        if let Some(&(name, value)) = ordered.iter().find(|(name, _)| tail.starts_with(*name)) {
+            out.push_str(value);
+            cursor = &tail[name.len()..];
+        } else {
+            out.push('$');
+            cursor = &tail[1..];
+        }
+    }
+    out.push_str(cursor);
+    out
+}
+
+fn is_ignored_mode_directive(line: &str) -> bool {
+    line.starts_with("bindcode") || line.starts_with("bindsym")
+}
+
+fn parse_sway_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "1" | "yes" | "on" | "true" | "enable" | "enabled" => Some(true),
+        "0" | "no" | "off" | "false" | "disable" | "disabled" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_border_width(args: &[String]) -> Option<f32> {
+    match args.first().map(String::as_str) {
+        Some("none") => Some(0.0),
+        Some("pixel" | "normal" | "csd") => match args.get(1) {
+            Some(v) => v.parse::<f32>().ok().map(|n| n.max(0.0)),
+            None => Some(2.0),
+        },
+        _ => None,
+    }
+}
+
+fn parse_floating_modifier(args: &[String]) -> Option<FloatingModifierConfig> {
+    let first = args.first()?.as_str();
+    if first.eq_ignore_ascii_case("none") {
+        return Some(FloatingModifierConfig {
+            modifier: None,
+            inverse: false,
+        });
+    }
+    let mut mods = Modifiers::NONE;
+    for part in first.split('+').filter(|p| !p.is_empty()) {
+        if !mods.add_named(part) {
+            return None;
+        }
+    }
+    if mods == Modifiers::NONE {
+        return None;
+    }
+    let inverse = match args.get(1).map(String::as_str) {
+        None | Some("normal") => false,
+        Some("inverse") => true,
+        Some(_) => return None,
+    };
+    Some(FloatingModifierConfig {
+        modifier: Some(mods),
+        inverse,
+    })
+}
+
+fn parse_size_pair(args: &[String]) -> Option<(i32, i32)> {
+    match args {
+        [single] => {
+            let (w, h) = single.split_once('x').or_else(|| single.split_once('X'))?;
+            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+        }
+        [w, h] => Some((w.parse().ok()?, h.parse().ok()?)),
+        [w, sep, h] if sep.eq_ignore_ascii_case("x") => Some((w.parse().ok()?, h.parse().ok()?)),
+        _ => None,
+    }
+}
+
+fn resolve_include_pattern(raw: &str, base_dir: Option<&Path>) -> PathBuf {
+    let expanded = if let Some(tail) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            PathBuf::from(home).join(tail)
+        } else {
+            PathBuf::from(raw)
+        }
+    } else if raw == "~" {
+        std::env::var_os("HOME").map_or_else(|| PathBuf::from(raw), PathBuf::from)
+    } else {
+        PathBuf::from(raw)
+    };
+    if expanded.is_absolute() {
+        expanded
+    } else if let Some(base) = base_dir {
+        base.join(expanded)
+    } else {
+        expanded
+    }
+}
+
+/// Pure-Rust deterministic glob expansion supporting `*`, `?`, `[...]`, and `**`.
+fn expand_glob(pattern: &Path) -> Vec<PathBuf> {
+    let mut segments: Vec<String> = Vec::new();
+    let mut start = PathBuf::new();
+    let mut started_matching = false;
+
+    for comp in pattern.components() {
+        match comp {
+            Component::RootDir => start.push("/"),
+            Component::Prefix(p) => start.push(p.as_os_str()),
+            Component::CurDir => {
+                if !started_matching && start.as_os_str().is_empty() {
+                    start.push(".");
+                }
+            }
+            Component::ParentDir => {
+                if started_matching {
+                    segments.push("..".to_string());
+                } else {
+                    start.push("..");
+                }
+            }
+            Component::Normal(os) => {
+                let s = os.to_string_lossy();
+                if !started_matching && !has_glob_meta(&s) {
+                    start.push(os);
+                } else {
+                    started_matching = true;
+                    segments.push(s.into_owned());
+                }
+            }
+        }
+    }
+
+    if !started_matching {
+        return if start.is_file() {
+            vec![start]
+        } else {
+            Vec::new()
+        };
+    }
+
+    if start.as_os_str().is_empty() {
+        start.push(".");
+    }
+
+    let mut candidates = vec![start];
+    for seg in &segments {
+        let mut next = Vec::new();
+        if seg == "**" {
+            for dir in candidates {
+                collect_dirs_recursive(&dir, &mut next);
+            }
+        } else if seg == ".." {
+            for dir in candidates {
+                next.push(dir.join(".."));
+            }
+        } else if !has_glob_meta(seg) {
+            for dir in candidates {
+                let p = dir.join(seg);
+                if p.exists() {
+                    next.push(p);
+                }
+            }
+        } else {
+            for dir in candidates {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str.starts_with('.') && !seg.starts_with('.') {
+                        continue;
+                    }
+                    if glob_segment_matches(seg, &name_str) {
+                        next.push(entry.path());
+                    }
+                }
+            }
+        }
+        candidates = next;
+    }
+
+    candidates.retain(|p| p.is_file());
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
+fn collect_dirs_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    if !dir.is_dir() {
+        return;
+    }
+    out.push(dir.to_path_buf());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        collect_dirs_recursive(&sub, out);
+    }
+}
+
+fn has_glob_meta(s: &str) -> bool {
+    s.contains(['*', '?', '['])
+}
+
+fn glob_segment_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_match_slice(&p, &t)
+}
+
+fn glob_match_slice(p: &[char], t: &[char]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '?' {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len()
+            && p[pi] == '['
+            && let Some((matched, next_pi)) = match_char_class(&p[pi..], t[ti])
+        {
+            if matched {
+                pi += next_pi;
+                ti += 1;
+            } else if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            } else {
+                return false;
+            }
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn match_char_class(p: &[char], ch: char) -> Option<(bool, usize)> {
+    let mut i = 1usize;
+    if i >= p.len() {
+        return None;
+    }
+    let negated = p[i] == '!' || p[i] == '^';
+    if negated {
+        i += 1;
+    }
+    let mut matched = false;
+    let start = i;
+    while i < p.len() {
+        if p[i] == ']' && i > start {
+            return Some((if negated { !matched } else { matched }, i + 1));
+        }
+        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
+            if ch >= p[i] && ch <= p[i + 2] {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if ch == p[i] {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
 }
 
 fn strip_exec_prefix(line: &str, keyword: &str) -> String {
@@ -520,8 +1267,15 @@ fn apply_output_directive(cfg: &mut PoiseConfig, selector: &str, tokens: &[Strin
     let toks: Vec<&str> = tokens.iter().map(String::as_str).collect();
     for group in split_output_directives(&toks) {
         if matches!(group.first(), Some(&("bg" | "background"))) && group.len() >= 3 {
-            cfg.wallpaper.path = Some(PathBuf::from(group[1]));
-            cfg.wallpaper.mode = group[2].to_string();
+            let wp = WallpaperConfig {
+                path: Some(PathBuf::from(group[1])),
+                mode: group[2].to_string(),
+            };
+            if selector == "*" {
+                cfg.wallpaper = wp;
+            } else {
+                cfg.output_entry_mut(selector).wallpaper = Some(wp);
+            }
             continue;
         }
         if let Some(directive) = parse_output_directive(&group) {
@@ -530,10 +1284,6 @@ fn apply_output_directive(cfg: &mut PoiseConfig, selector: &str, tokens: &[Strin
             entry.apply_directive(&directive, enabled);
         }
     }
-}
-
-fn parse_for_window(line: &str) -> Option<WindowRule> {
-    parse_for_window_rule(line).ok()
 }
 
 /// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
@@ -925,8 +1675,12 @@ bindswitch --reload --locked lid:off output eDP-1 enable
         assert_eq!(dp.scale, Some(1.0));
         assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
         assert_eq!(
-            cfg.wallpaper.path.as_deref(),
+            dp.wallpaper.as_ref().and_then(|w| w.path.as_deref()),
             Some(std::path::Path::new("/tmp/wall.png"))
+        );
+        assert!(
+            cfg.wallpaper.path.is_none(),
+            "output-specific bg must not overwrite global wallpaper"
         );
         assert_eq!(cfg.switch_bindings.len(), 2);
         let lid_on = cfg
@@ -995,5 +1749,187 @@ layer_effects "tab-strip" {
                 .appearance
                 .hide_lone_tab
         );
+    }
+
+    #[test]
+    fn parses_variables_continuations_assign_and_new_sway_directives() {
+        let src = r#"
+set $mod Mod1
+set $term foot
+set $ws1 "1:code"
+set $ws10 "10:ops"
+set $launch $term --title=main
+
+floating_modifier $mod inverse
+floating_minimum_size 120 x 90
+floating_maximum_size 1600 x 900
+workspace_auto_back_and_forth yes
+smart_gaps inverse_outer
+smart_borders no_gaps
+hide_edge_borders --i3 smart_no_gaps
+default_border pixel 3
+default_floating_border pixel 1
+mouse_warping container
+focus_follows_mouse always
+focus_on_window_activation urgent
+
+assign [app_id="^firefox$"] → number 2:web
+assign [class="Slack"] -> $ws10
+
+bindsym $mod+Return \
+    exec $launch
+bindsym $mod+0 workspace $ws10
+bindsym $mod+1 workspace $ws1
+
+output * bg /wall/default.png fill
+output DP-1 bg /wall/dp1.png stretch
+
+unknown_magic_directive 42
+"#;
+        let parsed = parse_sway_config_with_base(src, None, None);
+        let cfg = &parsed.config;
+
+        assert_eq!(
+            cfg.floating_modifier.modifier,
+            Some(Modifiers {
+                alt: true,
+                ..Modifiers::NONE
+            })
+        );
+        assert!(cfg.floating_modifier.inverse);
+        assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
+        assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
+        assert!(cfg.layout.workspace_auto_back_and_forth);
+        assert_eq!(cfg.layout.smart_gaps, SmartGaps::InverseOuter);
+        assert_eq!(cfg.appearance.smart_borders, SmartBorders::NoGaps);
+        assert_eq!(
+            cfg.appearance.hide_edge_borders,
+            HideEdgeBorders::SmartNoGaps
+        );
+        assert_eq!(cfg.appearance.border_width, 3.0);
+        assert_eq!(cfg.appearance.floating_border_width, Some(1.0));
+        assert_eq!(cfg.mouse_warping, MouseWarping::Container);
+        assert_eq!(cfg.focus_follows_mouse, FocusFollowsMouse::Always);
+        assert_eq!(
+            cfg.focus_on_window_activation,
+            FocusOnWindowActivation::Urgent
+        );
+
+        // Longest-name-first variable expansion: `$ws10` must not be corrupted by `$ws1`.
+        assert_eq!(cfg.window_assigns.len(), 2);
+        assert_eq!(cfg.window_assigns[0].workspace, "2:web");
+        assert!(cfg.window_assigns[0].by_number);
+        assert_eq!(cfg.window_assigns[1].workspace, "10:ops");
+        assert!(!cfg.window_assigns[1].by_number);
+
+        // Line continuation + nested `$var` expansion in bindsym.
+        assert_eq!(cfg.custom_keybindings.len(), 3);
+        assert_eq!(
+            cfg.custom_keybindings[0].action,
+            InputAction::Spawn("foot --title=main".to_string())
+        );
+        assert_eq!(
+            cfg.custom_keybindings[1].raw_command,
+            r#"workspace "10:ops""#
+        );
+        assert_eq!(
+            cfg.custom_keybindings[2].raw_command,
+            r#"workspace "1:code""#
+        );
+
+        // Per-output bg does NOT overwrite global wildcard wallpaper.
+        assert_eq!(
+            cfg.wallpaper.path.as_deref(),
+            Some(Path::new("/wall/default.png"))
+        );
+        assert_eq!(
+            cfg.wallpaper_for_output("DP-1", ""),
+            poise_wm::Wallpaper::from_background("/wall/dp1.png", "stretch")
+        );
+        assert_eq!(
+            cfg.wallpaper_for_output("eDP-1", ""),
+            poise_wm::Wallpaper::from_background("/wall/default.png", "fill")
+        );
+
+        // Unknown directive produces structured warning rather than being silently ignored.
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|w| w.directive == "unknown_magic_directive"),
+            "expected structured warning for unknown directive, got {:?}",
+            parsed.warnings
+        );
+    }
+
+    #[test]
+    fn include_globs_share_vars_and_guard_cycles() {
+        let dir = std::env::temp_dir().join(format!("poise-sway-inc-{}", std::process::id()));
+        let conf_d = dir.join("conf.d");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&conf_d).expect("mkdir");
+
+        std::fs::write(dir.join("config"), "set $gap 8\ninclude conf.d/*.conf\n").unwrap();
+        std::fs::write(
+            conf_d.join("10-gaps.conf"),
+            "gaps inner $gap\nset $corner 12\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("20-cycle.conf"),
+            "corner_radius $corner\ninclude ../config\n",
+        )
+        .unwrap();
+
+        let parsed = parse_sway_config_file(&dir.join("config")).expect("parse file");
+        assert_eq!(parsed.config.layout.inner_gap, 8.0);
+        assert_eq!(parsed.config.appearance.corner_radius, 12.0);
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|w| w.directive == "include" && w.message.contains("cyclic")),
+            "expected cyclic include warning, got {:?}",
+            parsed.warnings
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toml_accepts_legacy_bool_and_sway_enum_variants_and_full_diff() {
+        let legacy = PoiseConfig::from_toml(
+            "focus_follows_mouse = false\nfocus_on_window_activation = true\n",
+        )
+        .expect("legacy bools");
+        assert_eq!(legacy.focus_follows_mouse, FocusFollowsMouse::No);
+        assert_eq!(
+            legacy.focus_on_window_activation,
+            FocusOnWindowActivation::Smart
+        );
+
+        let modern = PoiseConfig::from_toml(
+            "focus_follows_mouse = \"always\"\nfocus_on_window_activation = \"focus\"\n",
+        )
+        .expect("enum strings");
+        assert_eq!(modern.focus_follows_mouse, FocusFollowsMouse::Always);
+        assert_eq!(
+            modern.focus_on_window_activation,
+            FocusOnWindowActivation::Focus
+        );
+
+        let mut next = modern.clone();
+        next.layer_effects
+            .insert("bar".into(), poise_wm::LayerEffects::default());
+        let diff = modern.diff(&next);
+        assert!(diff.layer_effects_changed);
+        assert!(diff.any());
+
+        let mut next_rules = modern.clone();
+        next_rules
+            .window_assigns
+            .push(parse_assign_rule(r#"assign [app_id="a"] 2"#).unwrap());
+        assert!(modern.diff(&next_rules).window_rules_changed);
+        assert!(legacy.diff(&modern).behavior_changed);
     }
 }

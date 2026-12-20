@@ -30,11 +30,11 @@ pub mod workspace_transform;
 pub use command::{
     Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
     OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
-    Unit, WmCommand, parse_command_list, parse_for_window_rule, parse_sway_commands,
-    parse_workspace_num,
+    Unit, WmCommand, parse_assign_rule, parse_command_list, parse_for_window_rule,
+    parse_sway_commands, parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
-pub use exec::FocusWrapping;
+pub use exec::{FLOATING_MIN, FocusWrapping};
 pub use focus_guard::{
     DEFAULT_FOCUS_GUARD_COOLDOWN_MS, FocusGuard, FocusGuardStatus, FocusGuardVerdict,
 };
@@ -73,7 +73,8 @@ pub use state::{
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
-    AgentAnnotation, Container, ContainerKind, FullscreenMode, LayoutMode, Output, WindowMeta,
+    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
+    InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
     WindowRule, WindowShell, Workspace, WorkspaceKind,
 };
 pub use wallpaper::Wallpaper;

@@ -9,7 +9,7 @@ use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
 
 /// Smallest floating container (sway `floating_minimum_size`).
-pub(super) const FLOATING_MIN: (f32, f32) = (75.0, 50.0);
+pub const FLOATING_MIN: (f32, f32) = (75.0, 50.0);
 
 /// A tiled window that starts to float shrinks by this much on each side, so that it can be told
 /// from the tiled ones.
@@ -25,15 +25,187 @@ fn centered(within: Rect, w: f32, h: f32) -> Rect {
 }
 
 impl WmState {
-    /// The smallest and largest size of a floating container.
-    pub(super) fn floating_limits(&self) -> ((f32, f32), (f32, f32)) {
+    /// The smallest and largest size of a floating container, honoring configured
+    /// `floating_minimum_size` and `floating_maximum_size` (with Sway's `-1` = default,
+    /// `0` = unbounded semantics).
+    #[must_use]
+    pub fn floating_limits(&self) -> ((f32, f32), (f32, f32)) {
+        let min_w = match self.floating_min_size.0 {
+            v if v < 0 => FLOATING_MIN.0,
+            0 => 1.0,
+            v => v as f32,
+        };
+        let min_h = match self.floating_min_size.1 {
+            v if v < 0 => FLOATING_MIN.1,
+            0 => 1.0,
+            v => v as f32,
+        };
         let all = self
             .total_output_bounds()
             .map_or((f32::MAX, f32::MAX), |r| (r.w, r.h));
-        (
-            FLOATING_MIN,
-            (all.0.max(FLOATING_MIN.0), all.1.max(FLOATING_MIN.1)),
-        )
+        let max_w = match self.floating_max_size.0 {
+            v if v < 0 => all.0.max(min_w),
+            0 => f32::MAX,
+            v => (v as f32).max(min_w),
+        };
+        let max_h = match self.floating_max_size.1 {
+            v if v < 0 => all.1.max(min_h),
+            0 => f32::MAX,
+            v => (v as f32).max(min_h),
+        };
+        ((min_w, min_h), (max_w, max_h))
+    }
+
+    /// Begin an interactive floating move/resize drag for `window`, returning its initial floating
+    /// rectangle if `window` is inside a visible, non-fullscreen floating container.
+    pub fn begin_floating_drag(&mut self, window: crate::id::WindowId) -> Option<Rect> {
+        let node = *self.window_to_node.get(&window)?;
+        let top = self.toplevel(node);
+        let c = self.containers.get(&top)?;
+        if !c.floating || self.is_scratchpad_hidden(top) || self.is_window_fullscreen(window) {
+            return None;
+        }
+        let rect = c.floating_rect;
+        self.active_floating_drag = Some(top);
+        Some(rect)
+    }
+
+    /// Update the floating rectangle during an interactive drag/resize without re-running full
+    /// tiled `arrange_workspace` or emitting `WmEvent::LayoutChanged`.
+    ///
+    /// Emits `WmEvent::ConfigureRequested` only for leaf windows whose dimensions changed so
+    /// 1000 Hz pointer motion never triggers relayout or timeline snapshot storms.
+    pub fn update_floating_drag(
+        &mut self,
+        window: crate::id::WindowId,
+        rect: Rect,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&node) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let top = self.toplevel(node);
+        let Some(ws) = self
+            .containers
+            .get(&top)
+            .filter(|c| c.floating)
+            .map(|c| c.workspace)
+        else {
+            return events;
+        };
+        if self.is_scratchpad_hidden(top) {
+            return events;
+        }
+        let ((min_w, min_h), (max_w, max_h)) = self.floating_limits();
+        let clamped = Rect::new(
+            rect.x,
+            rect.y,
+            rect.w.clamp(min_w, max_w),
+            rect.h.clamp(min_h, max_h),
+        );
+        let before: Vec<(crate::id::WindowId, Rect)> = self
+            .subtree(top)
+            .into_iter()
+            .filter_map(|nid| {
+                let c = self.containers.get(&nid)?;
+                let meta = c.as_leaf()?;
+                Some((meta.window, c.rect))
+            })
+            .collect();
+
+        if let Some(c) = self.containers.get_mut(&top) {
+            c.floating_rect = clamped;
+        }
+        let spacing = crate::layout::Spacing {
+            inner_gap: self.inner_gap.max(0.0),
+            tab_bar_height: self.tab_bar_height.max(0.0),
+            hide_lone_tab: self.hide_lone_tab,
+        };
+        crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
+
+        // If the floating container crossed onto another output, follow it without triggering a
+        // full tiled relayout on either workspace.
+        let on_output = self.workspaces.get(&ws).is_some_and(|w| w.output.is_some());
+        if on_output
+            && let Some(to) = self
+                .output_nearest(clamped)
+                .and_then(|o| self.outputs.get(&o))
+                .map(|o| o.active_workspace)
+            && to != ws
+        {
+            self.add_floating(to, top);
+            self.remember_area(top);
+            self.pending.dirty_layout.remove(&ws);
+            self.pending.dirty_layout.remove(&to);
+            if let Some(focused) = self.focused_node
+                && (focused == top || self.has_ancestor(focused, top))
+            {
+                self.follow_focus(focused, &mut events);
+            }
+        }
+
+        for (win, prev_rect) in before {
+            if let Some(&nid) = self.window_to_node.get(&win)
+                && let Some(cur) = self.containers.get(&nid).map(|c| c.rect)
+                && !cur.is_empty()
+                && ((prev_rect.w - cur.w).abs() > 0.5 || (prev_rect.h - cur.h).abs() > 0.5)
+            {
+                let serial = self.configures.issue(win, cur, self.clock_ms);
+                events.push(WmEvent::ConfigureRequested {
+                    window: win,
+                    rect: cur,
+                    serial,
+                });
+            }
+        }
+        events
+    }
+
+    /// Finish an interactive floating drag/resize and emit a single layout/timeline checkpoint.
+    pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let active_top = self.active_floating_drag.take();
+        let top = self
+            .window_to_node
+            .get(&window)
+            .map(|&n| self.toplevel(n))
+            .or(active_top);
+        let Some(top) = top else {
+            return events;
+        };
+        let Some((ws, rect)) = self
+            .containers
+            .get(&top)
+            .filter(|c| c.floating)
+            .map(|c| (c.workspace, c.floating_rect))
+        else {
+            return events;
+        };
+        if self.is_scratchpad_hidden(top) {
+            return events;
+        }
+        self.place_floating(top, rect, &mut events);
+        // Ensure a single LayoutChanged checkpoint is committed on drag end.
+        self.pending.dirty_layout.remove(&ws);
+        self.layout_rev = self.layout_rev.wrapping_add(1);
+        let final_ws = self.workspace_of(top).unwrap_or(ws);
+        for (moved_win, from) in std::mem::take(&mut self.pending.moved) {
+            if let Some(to) = self.window_workspace(moved_win).filter(|to| *to != from) {
+                events.push(WmEvent::WindowMoved {
+                    window: moved_win,
+                    from_workspace: from,
+                    to_workspace: to,
+                });
+            }
+        }
+        self.pending.dirty_layout.remove(&final_ws);
+        self.pending.dirty_floating.remove(&top);
+        self.refresh_focus(&mut events);
+        self.reap_empty_workspaces(&mut events);
+        events.push(WmEvent::LayoutChanged {
+            workspace: final_ws,
+        });
+        events
     }
 
     /// Where a container without a size of its own floats: half the width and three quarters of
