@@ -2202,12 +2202,7 @@ impl PoiseState {
             Ok(next) => {
                 info!(path = %path.display(), "reloaded config");
                 for w in &next.parse_warnings {
-                    warn!(
-                        line = w.line,
-                        directive = %w.directive,
-                        "config warning: {}",
-                        w.message
-                    );
+                    warn!("config warning: {w}");
                 }
                 let diff = self.config.diff(&next);
 

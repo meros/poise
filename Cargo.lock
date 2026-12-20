@@ -1449,6 +1449,7 @@ dependencies = [
  "poise-math",
  "poise-wm",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
 ]

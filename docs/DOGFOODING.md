@@ -95,6 +95,8 @@ startup lines, which start swaypplet, the idle manager, the lock screen and the 
 systemd user services.
 
 Check a config without starting anything: `poise --check-config [--config <path>]` (exit 0 = OK).
+It prints a warning, with file and line, for every setting Poise ignores or applies differently;
+warnings do not change the exit code. The same warnings go to the log at start and on reload.
 
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
 
