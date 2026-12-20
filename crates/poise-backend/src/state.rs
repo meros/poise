@@ -13,12 +13,13 @@ use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
     ModeOutcome, Modifiers, PointerButton,
 };
+use poise_look_fx::{AgentStatus, ProvenanceKind, ReconcilerConfig, SceneReconciler};
 use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    AgentStatus, BufferHandle, InputRegion, InputRegionOp, ProvenanceKind, ReconcilerConfig,
-    SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind,
+    SceneOverride, SurfaceId,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,

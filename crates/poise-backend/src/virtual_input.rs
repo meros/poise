@@ -9,7 +9,7 @@ use poise_ai::{
     AiBackendError, EventTopic, KeyAction, KeyStroke, PointerAction, VirtualInputCommand,
     VirtualInputResult, VirtualPointerButton,
 };
-use poise_scene::ProvenanceKind;
+use poise_look_fx::ProvenanceKind;
 use poise_wm::WindowId;
 use serde_json::json;
 use smithay::reexports::wayland_server::Resource;

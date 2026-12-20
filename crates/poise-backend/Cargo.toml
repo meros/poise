@@ -16,6 +16,7 @@ ai = ["dep:poise-ai"]
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
 poise-scene = { workspace = true }
+poise-look-fx = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-config = { workspace = true }

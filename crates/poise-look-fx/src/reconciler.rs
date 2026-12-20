@@ -1,17 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, Spring, SpringConfig, SpringUnit, Squircle};
-use poise_wm::{
-    AgentAnnotation, GlassSurfaceKind, LayerEffects, LayoutMode, NodeId, TabBarLayout, WindowBlur,
-    WindowId, WindowShadow, WmState, WorkspaceId,
+use poise_scene::{
+    BufferHandle, CalloutAccent, CalloutKind, CrossfadeParams, OverlayState, ResizeSnapshot,
+    SceneGraph, SceneNodeId, SceneNodeKind, SpatialCallout, SurfaceId, clamp_local_rect,
+    project_local_rect,
 };
+use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur, WindowId, WindowShadow};
+use poise_wm::{AgentAnnotation, LayoutMode, NodeId, TabBarLayout, WmState, WorkspaceId};
 use serde::{Deserialize, Serialize};
-
-use crate::graph::{CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
-use crate::overlay::{
-    CalloutAccent, CalloutKind, OverlayState, SpatialCallout, clamp_local_rect, project_local_rect,
-};
-use crate::surface::{BufferHandle, ResizeSnapshot, SurfaceId};
 
 /// Default decay window for a visual provenance pulse triggered by AI observation/actions.
 pub const DEFAULT_PROVENANCE_PULSE_MS: u64 = 1_200;
@@ -607,7 +604,7 @@ pub struct SceneReconciler {
     last_tab_extras: Vec<(f32, f32, Option<Rect>)>,
     last_tab_hover: Option<(NodeId, NodeId)>,
     last_tab_style: Option<(Oklch, Oklch, f32)>,
-    last_tab_glass: Option<poise_wm::LayerEffects>,
+    last_tab_glass: Option<LayerEffects>,
 }
 
 impl SceneReconciler {
@@ -1226,7 +1223,7 @@ impl SceneReconciler {
             let has_subsurfaces = scene
                 .surfaces
                 .get(surface_id)
-                .is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
+                .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
             let use_frozen = wm.configures.should_hold_snapshot(win, now_ms);
             let is_focused = wm
                 .focused_node
@@ -3527,7 +3524,7 @@ mod tests {
 
     #[test]
     fn spatial_callouts_spotlight_and_expiration_reconcile_cleanly() {
-        use crate::overlay::{SpotlightConfig, WalkthroughGuide, WalkthroughStep};
+        use poise_scene::{SpotlightConfig, WalkthroughGuide, WalkthroughStep};
 
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);

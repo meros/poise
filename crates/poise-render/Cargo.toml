@@ -28,4 +28,5 @@ libc = { workspace = true, optional = true }
 [dev-dependencies]
 poise-ai = { workspace = true }
 poise-input = { workspace = true }
+poise-look-fx = { workspace = true }
 poise-wm = { workspace = true }

@@ -1424,7 +1424,7 @@ fn collect_subsurface_group_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_scene::{ReconcilerConfig, SceneReconciler};
+    use poise_look_fx::{ReconcilerConfig, SceneReconciler};
     use poise_wm::WmState;
 
     #[test]

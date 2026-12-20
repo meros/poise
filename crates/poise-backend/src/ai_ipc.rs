@@ -28,8 +28,8 @@ use poise_ai::{
     dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
+use poise_look_fx::ProvenanceKind;
 use poise_math::Rect;
-use poise_scene::ProvenanceKind;
 use poise_wm::{
     LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
 };

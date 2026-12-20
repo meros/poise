@@ -1408,6 +1408,7 @@ dependencies = [
  "poise-config",
  "poise-input",
  "poise-ipc",
+ "poise-look-fx",
  "poise-math",
  "poise-render",
  "poise-scene",
@@ -1481,6 +1482,7 @@ dependencies = [
 name = "poise-input"
 version = "0.1.0"
 dependencies = [
+ "poise-look-fx",
  "poise-math",
  "poise-scene",
  "poise-wm",
@@ -1500,6 +1502,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-look-fx"
+version = "0.1.0"
+dependencies = [
+ "poise-math",
+ "poise-scene",
+ "poise-types",
+ "poise-wm",
+ "serde",
+]
+
+[[package]]
 name = "poise-math"
 version = "0.1.0"
 dependencies = [
@@ -1516,6 +1529,7 @@ dependencies = [
  "libc",
  "poise-ai",
  "poise-input",
+ "poise-look-fx",
  "poise-math",
  "poise-scene",
  "poise-types",
@@ -1532,7 +1546,6 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "poise-types",
- "poise-wm",
  "serde",
 ]
 
