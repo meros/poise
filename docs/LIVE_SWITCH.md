@@ -1,6 +1,6 @@
 # Live switch: replace a running Poise while the apps stay open
 
-Status: proposal, 2026-12-20. Nothing here is built except the spike in `docs/live-switch-spike/`.
+Status: direction accepted by the owner 2026-12-20 (host + ledger). Not built yet; phase 1 is next. The spike is in `docs/live-switch-spike/`.
 
 ## Recommendation
 
