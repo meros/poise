@@ -29,10 +29,10 @@ Compiles visible `poise-scene` subtrees per output into an explicit DAG of passe
 1. **Zero-copy fast-path analyzer (runs first):** Promotes fullscreen opaque windows (when unobstructed by blur/overlays/rounded clips) to **DRM Direct Scanout**, and video/cursor layers to **KMS Hardware Overlays** (`libliftoff` / atomic KMS).
 2. **Damage-aware scheduler & blur caching:** Expands damage rectangles by blur radius for blurred surfaces and caches static backdrop Kawase blur pyramids (with optional `blur_xray` mode).
 3. **Mipmapped thumbnail pre-pass:** Downscales high-DPI textures when rendered as tiny Exposé/switcher clones to avoid aliasing shimmer.
-4. **Linear `F16` color pipeline:** Blends, blurs, shadows, and Oklab/Oklch gradients operate in linear half-float space, then tone-map/encode for `wp-color-management-v1`.
-5. **Two-stage `RenderBackend` trait:**
-   - **Stage 1 (v0.1 → daily driver):** Extended GLES3 (`GlesRenderer` + custom FBOs, `F16` targets, Dual-Kawase blur, explicit sync).
-   - **Stage 2:** Native Vulkan 1.3 (`ash`, dynamic rendering, `VK_EXT_image_drm_format_modifier`, `VK_EXT_semaphore_drm_syncobj`) for full HDR10/scRGB and multi-GPU.
+4. **Linear `F16` color pipeline & `wp-color-management-v1` (v2):** Surfaces decode via exact per-surface EOTF (sRGB, Gamma 2.2/2.8, BT.1886, ST 2084 PQ, HLG, ExtendedLinear/scRGB, Power) anchored to reference white (`1.0 = reference_white_nits`) and convert via 3×3 Bradford-adapted gamut matrices into linear half-float (`RGBA16F`) working space where Oklch halos, Dual-Kawase blurs, shadows, and Liquid Glass optics execute. The presentation pass applies ITU-R BT.2408 Hermite knee tone-mapping and encodes to SDR sRGB, wide-gamut Display-P3, HDR10 BT.2020/PQ (including 10-bit `A2B10G10R10` + DRM `HDR_OUTPUT_METADATA` / `Colorspace=BT2020_RGB`), HLG, or scRGB. Direct scanout automatically demotes on `ColorSpaceMismatch` and promotes when surface and output color descriptions match.
+5. **Two-stage `Plane4Renderer` (`--renderer auto|gles|vulkan`):**
+   - **Stage 1 (GLES3):** Extended GLES3 (`GlesRenderer` + custom FBOs, `F16` targets, Dual-Kawase blur, explicit sync), acting as the default fallback whenever Vulkan 1.3 or an ICD is unavailable.
+   - **Stage 2 (Vulkan 1.3):** Native Vulkan 1.3 compute pipeline (`crates/poise-render/src/vulkan/`, dynamically loading `libvulkan.so.1` with GLSL 450 → SPIR-V 1.3 compute shaders) executing `RGBA16F` composition, Liquid Glass, Oklch wide-gamut halos, and HDR10/scRGB output; verified hermetically on Mesa Lavapipe inside `nix flake check`.
 6. **Dedicated KMS/cursor thread (Phase 3):** Offloads atomic page-flips and hardware cursor plane updates off the main loop.
 
 ---
@@ -172,4 +172,4 @@ crates/
 - **v0.1 Alpha (MVP Foundation):** SOTA Nix/Cargo workspace, fast incremental build setup, `poise-wm` i3 tree + property tests, `poise-scene` with spring animations + zero-copy clone primitives, `poise-input` hit-testing + basic mode stack, `poise-render` Render Graph with GLES3 + headless/noop backend, Smithay nested (winit/wayland) + headless backend, minimal `xdg-shell` clients tiling & moving/splitting/focusing, `SWAYSOCK` IPC basics, `poisectl`, and automated headless Wayland client integration tests.
 - **v0.2 Daily Driver:** Full DRM/KMS + `libinput` + `libseat`, `XWayland`, `wlr-layer-shell`, `linux-drm-syncobj-v1`, multi-output fractional scaling, full Sway IPC parity.
 - **v0.3 Visual Craft & Cloned Compositions:** Direct scanout & KMS overlay fast-path, `F16` linear blending, cached Dual-Kawase blur + `ext-background-effect-v1`, $C^2$ squircles + 1px HiDPI specular rims, Oklch borders, modern GPU tab/stack chrome, Exposé, Workspace Overview, Live Switcher, PiP mirror.
-- **v0.4+ Scale-Up:** Dedicated KMS/cursor thread, `fifo-v1`/`commit-timing-v1`, custom shaders & sandboxed WASM/Lua extensions, Vulkan 1.3 (`ash`) + `wp-color-management-v1` HDR10.
+- **v0.4+ Scale-Up:** Dedicated KMS/cursor thread, `fifo-v1`/`commit-timing-v1`, custom shaders & sandboxed WASM/Lua extensions, Vulkan 1.3 linear `F16` backend + `wp-color-management-v1` HDR10 (shipped in `v0.6` M2).

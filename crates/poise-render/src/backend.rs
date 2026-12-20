@@ -1,6 +1,154 @@
+use poise_math::ColorDescription;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::graph::{PassKind, RenderGraph};
+use crate::png::RgbaFrame;
+
+/// User/CLI preference for selecting Poise's Plane 4 GPU renderer backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RendererPreference {
+    /// Automatically choose the best available renderer (prefers hardware Vulkan 1.3 when HDR
+    /// is active or Vulkan hardware is available, falling back seamlessly to GLES3).
+    #[default]
+    Auto,
+    /// Force the Stage 1 GLES3 linear-`F16` renderer.
+    Gles,
+    /// Prefer the Stage 2 Vulkan 1.3 linear-`F16`/HDR renderer (falling back to GLES3 if Vulkan
+    /// cannot be initialized).
+    Vulkan,
+}
+
+impl RendererPreference {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "gles" | "gles3" | "gl" => Some(Self::Gles),
+            "vulkan" | "vk" => Some(Self::Vulkan),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gles => "gles",
+            Self::Vulkan => "vulkan",
+        }
+    }
+}
+
+/// Concrete Plane 4 renderer backend active at runtime.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActiveRendererKind {
+    #[default]
+    Recording,
+    Gles,
+    Vulkan,
+}
+
+/// High-precision floating-point RGBA frame produced by linear/HDR render passes.
+///
+/// Channel semantics depend on `color_description`:
+/// - For `TransferFunction::St2084Pq`: `[0, 1]` PQ-encoded BT.2020 code values (`1.0 = 10000 nits`).
+/// - For `TransferFunction::Hlg`: `[0, 1]` HLG-encoded BT.2020 code values.
+/// - For `TransferFunction::ExtendedLinear`: scene-referred linear light (may exceed `1.0` or be `< 0.0`).
+/// - For `TransferFunction::Srgb` / `Gamma22`: `[0, 1]` SDR electrical code values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HdrFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba_f32: Vec<f32>,
+    pub color_description: ColorDescription,
+}
+
+impl HdrFrame {
+    pub fn from_f32(
+        width: u32,
+        height: u32,
+        rgba_f32: Vec<f32>,
+        color_description: ColorDescription,
+    ) -> Result<Self, RenderError> {
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if rgba_f32.len() != expected {
+            return Err(RenderError::Backend(format!(
+                "HDR frame buffer length {} != expected {} ({}x{}x4)",
+                rgba_f32.len(),
+                expected,
+                width,
+                height
+            )));
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba_f32,
+            color_description,
+        })
+    }
+
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> [f32; 4] {
+        let idx = ((y * self.width + x) * 4) as usize;
+        [
+            self.rgba_f32[idx],
+            self.rgba_f32[idx + 1],
+            self.rgba_f32[idx + 2],
+            self.rgba_f32[idx + 3],
+        ]
+    }
+
+    /// Quantize `[0, 1]` encoded channels to an 8-bit `RgbaFrame`.
+    #[must_use]
+    pub fn to_rgba8(&self) -> RgbaFrame {
+        let mut bytes = Vec::with_capacity(self.rgba_f32.len());
+        for &c in &self.rgba_f32 {
+            bytes.push((c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+        RgbaFrame::from_rgba(self.width, self.height, bytes)
+            .expect("HDR frame dimensions match RGBA8 buffer")
+    }
+
+    /// Pack `[0, 1]` encoded RGB channels into 10-bit-per-channel `A2B10G10R10` (`u32`) words
+    /// (`R` in bits `0..10`, `G` in `10..20`, `B` in `20..30`, `A` in `30..32`), suitable for
+    /// 10-bit HDR10 KMS scanout (`DRM_FORMAT_ABGR2101010` / `XBGR2101010`).
+    #[must_use]
+    pub fn pack_abgr2101010(&self) -> Vec<u32> {
+        let count = (self.width as usize).saturating_mul(self.height as usize);
+        let mut out = Vec::with_capacity(count);
+        for px in self.rgba_f32.chunks_exact(4) {
+            let r = (px[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let g = (px[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let b = (px[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let a = (px[3].clamp(0.0, 1.0) * 3.0).round() as u32;
+            out.push((r & 0x3FF) | ((g & 0x3FF) << 10) | ((b & 0x3FF) << 20) | ((a & 0x3) << 30));
+        }
+        out
+    }
+
+    /// Pack `[0, 1]` encoded RGB channels into 10-bit-per-channel `A2R10G10B10` (`u32`) words
+    /// (`B` in bits `0..10`, `G` in `10..20`, `R` in `20..30`, `A` in `30..32`), matching
+    /// `DRM_FORMAT_XRGB2101010` / `ARGB2101010`.
+    #[must_use]
+    pub fn pack_argb2101010(&self) -> Vec<u32> {
+        let count = (self.width as usize).saturating_mul(self.height as usize);
+        let mut out = Vec::with_capacity(count);
+        for px in self.rgba_f32.chunks_exact(4) {
+            let r = (px[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let g = (px[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let b = (px[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
+            let a = (px[3].clamp(0.0, 1.0) * 3.0).round() as u32;
+            out.push((b & 0x3FF) | ((g & 0x3FF) << 10) | ((r & 0x3FF) << 20) | ((a & 0x3) << 30));
+        }
+        out
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -21,6 +169,10 @@ pub struct FrameStats {
     pub unique_surface_sources: usize,
     /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.
     pub missing_textures: usize,
+    /// True when the output frame was rendered in HDR / wide-gamut mode.
+    pub hdr_active: bool,
+    /// Which Plane 4 renderer executed this frame.
+    pub renderer_kind: ActiveRendererKind,
 }
 
 /// Two-stage RenderBackend trait (Noop/Recording for Tier 2, GLES3 for Stage 1, Vulkan for Stage 2).
@@ -54,6 +206,8 @@ impl RenderBackend for RecordingBackend {
             direct_scanout: graph.direct_scanout,
             hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
+            hdr_active: graph.output_color.is_hdr(),
+            renderer_kind: ActiveRendererKind::Recording,
             ..FrameStats::default()
         };
 
@@ -261,6 +415,7 @@ mod tests {
             cursor_max_size: (64, 64),
             scale: 1.5,
             session_locked: false,
+            output_color: ColorDescription::srgb(),
         };
         let cursor = CursorDescriptor {
             position: Point::new(2020.0, 100.0),
@@ -272,8 +427,13 @@ mod tests {
         };
 
         let mut backend = RecordingBackend::new();
-        let g_hw =
-            RenderGraph::compile_for_output(&scene, output, vec![output], caps, Some(cursor));
+        let g_hw = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            caps.clone(),
+            Some(cursor),
+        );
         let s_hw = backend.execute(&g_hw).unwrap();
         assert!(
             s_hw.direct_scanout,
@@ -299,8 +459,13 @@ mod tests {
             size: (128, 128),
             ..cursor
         };
-        let g_sw =
-            RenderGraph::compile_for_output(&scene, output, vec![output], caps, Some(huge_cursor));
+        let g_sw = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            caps.clone(),
+            Some(huge_cursor),
+        );
         let s_sw = backend.execute(&g_sw).unwrap();
         assert!(!s_sw.direct_scanout);
         assert!(!s_sw.hardware_cursor_plane);
@@ -314,7 +479,7 @@ mod tests {
         // Session lock unconditionally blocks direct scanout of regular client surfaces.
         let locked_caps = KmsCapabilities {
             session_locked: true,
-            ..caps
+            ..caps.clone()
         };
         let g_locked = RenderGraph::compile_for_output(
             &scene,

@@ -1408,6 +1408,7 @@ dependencies = [
 name = "poise-math"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
 ]
 
@@ -1416,10 +1417,12 @@ name = "poise-render"
 version = "0.1.0"
 dependencies = [
  "image",
+ "libc",
  "poise-input",
  "poise-math",
  "poise-scene",
  "poise-wm",
+ "serde",
  "smithay",
  "thiserror 2.0.21",
  "tracing",

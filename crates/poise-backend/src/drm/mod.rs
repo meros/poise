@@ -9,6 +9,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod hdr;
 pub mod health;
 pub mod output;
 pub mod scanout;
@@ -22,8 +23,9 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, Mode as CalloopMode, PostAction, RegistrationToken};
 use poise_config::{AccelProfile, PoiseConfig};
-use poise_math::Point;
+use poise_math::{ColorDescription, Point};
 use poise_render::gles::GlesRenderBackend;
+use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType};
@@ -52,6 +54,7 @@ use serde_json::json;
 use tracing::{debug, error, info, warn};
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
+use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::EmergencyChord;
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
@@ -88,6 +91,8 @@ pub struct DrmConfig {
     /// Read input devices with libinput. Off for a test run beside a real session: libinput on
     /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
     pub libinput: bool,
+    /// Plane 4 GPU renderer preference (`auto`, `gles`, `vulkan`).
+    pub renderer: RendererPreference,
 }
 
 impl Default for DrmConfig {
@@ -107,6 +112,7 @@ impl Default for DrmConfig {
             seat: None,
             devices: Vec::new(),
             libinput: true,
+            renderer: RendererPreference::Auto,
         }
     }
 }
@@ -189,6 +195,23 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut display: Display<PoiseState> = Display::new()?;
     let dh = display.handle();
+
+    if cfg.renderer != RendererPreference::Gles {
+        match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
+            Some(caps) => info!(
+                requested = cfg.renderer.as_str(),
+                vk_device = %caps.device_name,
+                vk_api = %caps.api_version_string(),
+                hdr10 = caps.supports_hdr10_format,
+                dmabuf = caps.supports_dmabuf_import,
+                "Vulkan 1.3 HDR device probed (KMS scanout active with GLES3/GBM bridge)"
+            ),
+            None => warn!(
+                requested = cfg.renderer.as_str(),
+                "Vulkan 1.3 unavailable on this host; falling back to Stage 1 GLES3 backend"
+            ),
+        }
+    }
 
     let listening_socket = match &cfg.wayland_socket {
         Some(name) => ListeningSocket::bind(name)?,
@@ -355,6 +378,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut backend)?;
         let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
         let _ = display.dispatch_clients(&mut backend.poise);
+        backend.poise.color_management_state.flush_pending_infos();
         backend.poise.tick_key_repeat();
         {
             let gpus = &backend.gpus;
@@ -963,6 +987,10 @@ impl DrmBackendState {
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
+        let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
+        let sdr_brightness = cfg.as_ref().and_then(|c| c.sdr_brightness).unwrap_or(203.0);
+        let mut hdr_state = ConnectorHdrState::probe(&gpu.drm, conn);
+        let prefer_10bit = hdr_requested && hdr_state.caps.supports_hdr10();
 
         // Placeholder id until the head is enabled below (the presenter needs one up front).
         let mut presenter = KmsOutputPresenter::new(
@@ -979,11 +1007,19 @@ impl DrmBackendState {
             import_node,
             &renderer_formats,
             cursor_size,
+            prefer_10bit,
         );
         if p.transform != OutputTransform::Normal {
             presenter.test_transform(p.transform)?;
             presenter.set_transform(p.transform);
         }
+        let target_color = if prefer_10bit {
+            ColorDescription::hdr10_bt2020_pq(1000.0, sdr_brightness)
+        } else {
+            ColorDescription::srgb()
+        };
+        let hdr_active = hdr_state.apply(&gpu.drm, conn, &p.name, &target_color);
+        presenter.hdr = hdr_state;
         if let Some(h) = self.poise.output_mgmt.heads.get_mut(&p.name) {
             h.caps.gamma_size = gamma_size;
         }
@@ -992,6 +1028,10 @@ impl DrmBackendState {
             .enable_head(p)
             .ok_or("head vanished while enabling")?;
         presenter.output_id = output_id;
+        if hdr_active {
+            self.poise
+                .set_output_color_description(output_id, target_color);
+        }
         info!(
             output = %p.name,
             w = p.mode.width,

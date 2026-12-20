@@ -1,0 +1,40 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform image2D u_scene;
+layout(set = 0, binding = 1) uniform sampler2D u_atlas;
+
+layout(push_constant) uniform TextPush {
+    vec4 u_rect;    // (x, y, w, h)
+    vec4 u_uv_rect; // (u0, v0, u_span, v_span)
+    vec4 u_color;   // linear RGBA in working primaries
+    vec4 u_params;  // (opacity, output_w, output_h, 0.0)
+} pc;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = ivec2(floor(pc.u_rect.xy));
+    ivec2 px = origin + coord;
+    ivec2 out_sz = ivec2(pc.u_params.yz);
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+        return;
+    }
+
+    vec2 local_px = (vec2(px) + vec2(0.5)) - pc.u_rect.xy;
+    if (local_px.x < 0.0 || local_px.y < 0.0 || local_px.x > pc.u_rect.z || local_px.y > pc.u_rect.w) {
+        return;
+    }
+
+    vec2 v_uv = local_px / max(pc.u_rect.zw, vec2(1.0));
+    vec2 uv = pc.u_uv_rect.xy + v_uv * pc.u_uv_rect.zw;
+    float glyph_a = texture(u_atlas, uv).a;
+    if (glyph_a <= 0.01) {
+        return;
+    }
+
+    float a = clamp(pc.u_color.a * pc.u_params.x * glyph_a, 0.0, 1.0);
+    vec4 src = vec4(pc.u_color.rgb * a, a);
+    vec4 dst = imageLoad(u_scene, px);
+    imageStore(u_scene, px, src + dst * (1.0 - src.a));
+}

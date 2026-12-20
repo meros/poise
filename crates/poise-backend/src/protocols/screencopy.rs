@@ -403,6 +403,7 @@ fn compile_capture(
         cursor_max_size: (64, 64),
         scale: geo.scale,
         session_locked: locked,
+        ..KmsCapabilities::default()
     };
     let toplevel = matches!(source, CaptureSource::Toplevel(_));
     let cursor = (paint_cursor && !locked && !toplevel).then(|| state.cursor_descriptor((24, 24)));

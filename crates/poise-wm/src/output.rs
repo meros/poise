@@ -122,6 +122,7 @@ pub enum OutputDirective {
     Scale(f32),
     Transform(OutputTransform),
     AdaptiveSync(bool),
+    Hdr(bool),
 }
 
 /// Parse the tokens after `output <name>` (e.g. `["mode", "2560x1440@144Hz"]`).
@@ -153,6 +154,7 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
         }
         "transform" => OutputTransform::parse(rest.first()?).map(OutputDirective::Transform),
         "adaptive_sync" => parse_bool(rest.first()?).map(OutputDirective::AdaptiveSync),
+        "hdr" => parse_bool(rest.first()?).map(OutputDirective::Hdr),
         _ => None,
     }
 }
@@ -172,6 +174,7 @@ const OUTPUT_KEYWORDS: &[&str] = &[
     "scale",
     "transform",
     "adaptive_sync",
+    "hdr",
     "bg",
     "background",
     "power",

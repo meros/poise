@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Mat4, Point, Rect, Squircle, Srgba};
+use poise_math::{
+    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba,
+};
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
@@ -11,7 +13,7 @@ pub struct PassId(pub usize);
 
 /// Hardware & policy capabilities for a KMS output, supplied by `poise-backend` without
 /// leaking any DRM/Smithay types into `poise-render`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct KmsCapabilities {
     /// Whether the underlying DRM device supports atomic modesetting.
     pub atomic: bool,
@@ -25,6 +27,8 @@ pub struct KmsCapabilities {
     pub scale: f32,
     /// Whether `ext-session-lock-v1` is active (must prevent regular client scanout).
     pub session_locked: bool,
+    /// Output target color space / HDR10 description.
+    pub output_color: ColorDescription,
 }
 
 impl Default for KmsCapabilities {
@@ -36,6 +40,7 @@ impl Default for KmsCapabilities {
             cursor_max_size: (64, 64),
             scale: 1.0,
             session_locked: false,
+            output_color: ColorDescription::srgb(),
         }
     }
 }
@@ -73,6 +78,7 @@ pub enum ScanoutDemotionReason {
     BoundsMismatch,
     NonOpaqueBuffer,
     NoBufferAttached,
+    ColorSpaceMismatch,
     AtomicTestRejected,
 }
 
@@ -178,6 +184,10 @@ pub enum DrawOp {
         srgb_blend: bool,
         is_clone: bool,
         mipmapped: bool,
+        /// Per-surface colorimetry from `wp-color-management-v1` (default sRGB).
+        color_description: ColorDescription,
+        /// Per-surface rendering intent from `wp-color-management-v1`.
+        rendering_intent: RenderingIntent,
     },
     /// Single-pass overlap-only resize crossfade (SwayFX PR #48 + PR #54) blending `old_buffer`
     /// and `new_buffer` at native 1:1 pixels (or scaled for mixed-sign resizes), with optional
@@ -199,6 +209,10 @@ pub enum DrawOp {
         opacity: f32,
         clip: Option<Squircle>,
         srgb_blend: bool,
+        /// Per-surface colorimetry from `wp-color-management-v1` (default sRGB).
+        color_description: ColorDescription,
+        /// Per-surface rendering intent from `wp-color-management-v1`.
+        rendering_intent: RenderingIntent,
     },
     LiquidGlassOverlay {
         node_id: SceneNodeId,
@@ -286,6 +300,8 @@ pub struct RenderGraph {
     pub direct_scanout: bool,
     pub unique_surface_sources: usize,
     pub kms_plan: KmsScanoutPlan,
+    /// Active target color space / HDR10 description for this output frame.
+    pub output_color: ColorDescription,
 }
 
 impl RenderGraph {
@@ -314,10 +330,11 @@ impl RenderGraph {
     ) -> Self {
         let paint_list = scene.collect_paint_order();
         let scale = caps.scale.clamp(0.25, 8.0);
-        let cursor_plan = plan_cursor_plane(cursor, output_rect, caps);
+        let cursor_plan = plan_cursor_plane(cursor, output_rect, &caps);
+        let output_color = caps.output_color.clone();
 
         // Step 1: Fast-path Direct Scanout Analyzer.
-        match analyze_direct_scanout(&paint_list, output_rect, caps, cursor_plan) {
+        match analyze_direct_scanout(&paint_list, output_rect, &caps, cursor_plan) {
             Ok((surface, buffer, src_rect, dst_rect)) => {
                 let kms_plan = KmsScanoutPlan {
                     primary: PrimaryPlanePlan::DirectScanout {
@@ -340,6 +357,7 @@ impl RenderGraph {
                     direct_scanout: true,
                     unique_surface_sources: 1,
                     kms_plan,
+                    output_color,
                 }
             }
             Err(demotion_reason) => Self::compile_composited_internal(
@@ -353,6 +371,7 @@ impl RenderGraph {
                     cursor: cursor_plan,
                     scale,
                 },
+                output_color,
             ),
         }
     }
@@ -370,7 +389,8 @@ impl RenderGraph {
     ) -> Self {
         let paint_list = scene.collect_paint_order();
         let scale = caps.scale.clamp(0.25, 8.0);
-        let cursor_plan = plan_cursor_plane(cursor, output_rect, caps);
+        let cursor_plan = plan_cursor_plane(cursor, output_rect, &caps);
+        let output_color = caps.output_color;
         Self::compile_composited_internal(
             &paint_list,
             output_rect,
@@ -380,6 +400,7 @@ impl RenderGraph {
                 cursor: cursor_plan,
                 scale,
             },
+            output_color,
         )
     }
 
@@ -388,6 +409,7 @@ impl RenderGraph {
         output_rect: Rect,
         initial_damage: Vec<Rect>,
         kms_plan: KmsScanoutPlan,
+        output_color: ColorDescription,
     ) -> Self {
         let mut passes = Vec::new();
         let mut main_deps = Vec::new();
@@ -617,6 +639,8 @@ impl RenderGraph {
                         opacity: node.opacity,
                         clip: node.clip,
                         srgb_blend: true,
+                        color_description: node.color_description.clone(),
+                        rendering_intent: node.rendering_intent,
                     });
                 }
                 SceneNodeKind::SurfaceInstance { surface, .. }
@@ -652,6 +676,8 @@ impl RenderGraph {
                             srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
                             is_clone: false,
                             mipmapped: false,
+                            color_description: node.color_description.clone(),
+                            rendering_intent: node.rendering_intent,
                         });
                     }
                 }
@@ -689,6 +715,8 @@ impl RenderGraph {
                             srgb_blend: true,
                             is_clone: true,
                             mipmapped: *prefer_mipmapped,
+                            color_description: node.color_description.clone(),
+                            rendering_intent: node.rendering_intent,
                         });
                     }
                 }
@@ -710,6 +738,7 @@ impl RenderGraph {
             direct_scanout: false,
             unique_surface_sources: unique_sources.len(),
             kms_plan,
+            output_color,
         }
     }
 }
@@ -733,7 +762,7 @@ fn node_visible_on_output(node: &ResolvedNode, output_rect: Rect) -> bool {
 fn plan_cursor_plane(
     cursor: Option<CursorDescriptor>,
     output_rect: Rect,
-    caps: KmsCapabilities,
+    caps: &KmsCapabilities,
 ) -> CursorPlanePlan {
     let Some(cur) = cursor else {
         return CursorPlanePlan::Hidden;
@@ -783,7 +812,7 @@ fn plan_cursor_plane(
 fn analyze_direct_scanout(
     paint_list: &[ResolvedNode],
     output_rect: Rect,
-    caps: KmsCapabilities,
+    caps: &KmsCapabilities,
     cursor_plan: CursorPlanePlan,
 ) -> Result<(SurfaceId, BufferHandle, Rect, Rect), ScanoutDemotionReason> {
     if !caps.direct_scanout_enabled {
@@ -848,6 +877,12 @@ fn analyze_direct_scanout(
         .ok_or(ScanoutDemotionReason::NoBufferAttached)?;
     if !buffer.opaque {
         return Err(ScanoutDemotionReason::NonOpaqueBuffer);
+    }
+    if !candidate
+        .color_description
+        .scanout_compatible_with(&caps.output_color)
+    {
+        return Err(ScanoutDemotionReason::ColorSpaceMismatch);
     }
 
     let scale = caps.scale.clamp(0.25, 8.0);

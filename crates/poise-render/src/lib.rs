@@ -1,7 +1,7 @@
 //! Plane 4: Explicit Render Graph DAG, Direct Scanout & KMS Hardware Cursor analyzer,
 //! Liquid Glass / Dual-Kawase blur passes, Recording backend (Tier 2 tests), RGBA PNG
-//! golden-frame diffing, and optional Smithay GLES3 (windowed, DRM/KMS, and headless
-//! `llvmpipe` offscreen) backend.
+//! golden-frame diffing, Stage 1 Smithay GLES3 backend, and Stage 2 Vulkan 1.3 linear
+//! `F16` / HDR10 backend.
 
 pub mod backend;
 pub mod font;
@@ -10,13 +10,24 @@ pub mod gles;
 pub mod graph;
 #[cfg(feature = "gles")]
 pub mod offscreen;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+pub mod pipeline;
 pub mod png;
 #[cfg(feature = "gles")]
 pub mod shaders;
+#[cfg(feature = "vulkan")]
+pub mod vulkan;
 
-pub use backend::{FrameStats, RecordingBackend, RenderBackend, RenderError};
+pub use backend::{
+    ActiveRendererKind, FrameStats, HdrFrame, RecordingBackend, RenderBackend, RenderError,
+    RendererPreference,
+};
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, DrawOp, KmsCapabilities, KmsScanoutPlan, PassId, PassKind,
     PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason,
 };
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+pub use pipeline::{Plane4Renderer, RendererSelectionReport};
 pub use png::{GoldenDiff, PngError, RgbaFrame};
+#[cfg(feature = "vulkan")]
+pub use vulkan::{VulkanCapabilities, VulkanDevicePreference, VulkanRenderBackend};

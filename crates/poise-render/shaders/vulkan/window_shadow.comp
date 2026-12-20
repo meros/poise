@@ -1,0 +1,102 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform image2D u_scene;
+
+layout(push_constant) uniform ShadowPush {
+    vec4 u_rect;    // (quad_x, quad_y, quad_w, quad_h)
+    vec4 u_color;   // sRGB (r, g, b, a)
+    vec4 u_window;  // (win_w, win_h, offset_x, offset_y)
+    vec4 u_params;  // (blur_radius, corner_radius, squircle_exp, output_w_packed)
+    vec4 u_out_sz;  // (W, H, 0, 0)
+} pc;
+
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+float gaussian(float x, float sigma) {
+    return exp(-(x * x) / (2.0 * sigma * sigma)) / (2.5066282746 * sigma);
+}
+
+vec2 erf_approx(vec2 x) {
+    vec2 s = sign(x);
+    vec2 a = abs(x);
+    x = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    x *= x;
+    return s - s / (x * x);
+}
+
+float shadow_row(float x, float y, float sigma, float corner, vec2 half_size) {
+    float delta = min(half_size.y - corner - abs(y), 0.0);
+    float curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    vec2 integral = 0.5 + 0.5 * erf_approx((x + vec2(-curved, curved)) * (sqrt(0.5) / sigma));
+    return integral.y - integral.x;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = ivec2(floor(pc.u_rect.xy));
+    ivec2 px = origin + coord;
+    ivec2 out_sz = ivec2(pc.u_out_sz.xy);
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+        return;
+    }
+
+    vec2 local_px = (vec2(px) + vec2(0.5)) - pc.u_rect.xy;
+    if (local_px.x < 0.0 || local_px.y < 0.0 || local_px.x > pc.u_rect.z || local_px.y > pc.u_rect.w) {
+        return;
+    }
+
+    float blur_radius = pc.u_params.x;
+    float corner_radius = pc.u_params.y;
+    float squircle_exp = pc.u_params.z;
+    vec2 window_size = pc.u_window.xy;
+    vec2 offset = pc.u_window.zw;
+
+    vec2 in_shadow = local_px - blur_radius;
+    float outside = smoothstep(-0.65, 0.65,
+        sd_squircle(in_shadow + offset, window_size, corner_radius, squircle_exp));
+    if (outside <= 0.0005) {
+        return;
+    }
+
+    vec2 half_size = window_size * 0.5;
+    vec2 p = in_shadow - half_size;
+    float corner = min(corner_radius, min(half_size.x, half_size.y));
+    float sigma = max(blur_radius * 0.5, 0.25);
+    float low = clamp(-3.0 * sigma, p.y - half_size.y, p.y + half_size.y);
+    float high = clamp(3.0 * sigma, p.y - half_size.y, p.y + half_size.y);
+    float dy = (high - low) / 4.0;
+    float y = low + dy * 0.5;
+    float value = 0.0;
+    for (int i = 0; i < 4; i++) {
+        value += shadow_row(p.x, p.y - y, sigma, corner, half_size) * gaussian(y, sigma) * dy;
+        y += dy;
+    }
+
+    float a = clamp(pc.u_color.a * value * outside, 0.0, 1.0);
+    vec4 src = vec4(srgb_to_linear(pc.u_color.rgb * a), 1.0 - srgb_to_linear(vec3(1.0 - a)).r);
+    vec4 dst = imageLoad(u_scene, px);
+    imageStore(u_scene, px, src + dst * (1.0 - src.a));
+}

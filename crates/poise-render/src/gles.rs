@@ -28,7 +28,7 @@ use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
-use crate::backend::{FrameStats, RenderError};
+use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::font::{ATLAS_H, ATLAS_W, GLYPH_CELL_H, build_atlas_rgba8, layout_text_line};
 use crate::graph::{CursorPlanePlan, DrawOp, PassKind, RenderGraph};
 pub use crate::offscreen::OffscreenGlesRenderer;
@@ -535,6 +535,8 @@ impl GlesRenderBackend {
             direct_scanout: graph.direct_scanout,
             hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
+            hdr_active: graph.output_color.is_hdr(),
+            renderer_kind: ActiveRendererKind::Gles,
             ..FrameStats::default()
         };
 

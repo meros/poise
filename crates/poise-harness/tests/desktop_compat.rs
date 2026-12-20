@@ -335,6 +335,7 @@ fn desktop_ecosystem_globals_are_advertised() {
         "wp_presentation",
         "wp_tearing_control_manager_v1",
         "wp_content_type_manager_v1",
+        "wp_color_manager_v1",
         "zwlr_data_control_manager_v1",
         "ext_data_control_manager_v1",
         "wp_security_context_manager_v1",

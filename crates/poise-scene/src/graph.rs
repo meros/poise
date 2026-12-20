@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use poise_math::{
-    LinearRgba, Mat4, Point, Rect, Spring, SpringConfig, SpringRect, Squircle, Srgba,
+    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Spring, SpringConfig,
+    SpringRect, Squircle, Srgba,
 };
 use poise_wm::{FillKey, LayerEffects, NodeId, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,10 @@ pub struct ResolvedNode {
     pub fill_key: Option<FillKey>,
     /// When `Some`, restrict rendering of this node to the output matching this rect.
     pub only_output: Option<Rect>,
+    /// Effective colorimetry of this surface (default sRGB when unset or non-surface).
+    pub color_description: ColorDescription,
+    /// Preferred rendering intent for mapping this surface's colorimetry to an output.
+    pub rendering_intent: RenderingIntent,
 }
 
 impl ResolvedNode {
@@ -478,6 +483,8 @@ impl SceneGraph {
                 glass: None,
                 fill_key: None,
                 only_output: None,
+                color_description: ColorDescription::srgb(),
+                rendering_intent: RenderingIntent::Perceptual,
             });
         } else {
             self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, None, &mut out);
@@ -525,6 +532,8 @@ impl SceneGraph {
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(kind),
                     only_output: None,
+                    color_description: resolved.color_description,
+                    rendering_intent: resolved.rendering_intent,
                 });
             }
         }
@@ -589,6 +598,8 @@ impl SceneGraph {
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(&node.kind),
                     only_output,
+                    color_description: resolved.color_description,
+                    rendering_intent: resolved.rendering_intent,
                 });
             }
         }
@@ -642,6 +653,12 @@ impl SceneGraph {
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
                 });
+                let color_description = src.map_or_else(
+                    ColorDescription::srgb,
+                    crate::surface::SurfaceSource::effective_color_description,
+                );
+                let rendering_intent =
+                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
                     buffer,
                     src_rect,
@@ -650,6 +667,8 @@ impl SceneGraph {
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
                     glass,
+                    color_description,
+                    rendering_intent,
                 }
             }
             SceneNodeKind::CrossfadeSurface {
@@ -680,6 +699,12 @@ impl SceneGraph {
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
                 });
+                let color_description = src.map_or_else(
+                    ColorDescription::srgb,
+                    crate::surface::SurfaceSource::effective_color_description,
+                );
+                let rendering_intent =
+                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
                     buffer,
                     src_rect,
@@ -688,6 +713,8 @@ impl SceneGraph {
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
                     glass,
+                    color_description,
+                    rendering_intent,
                 }
             }
             SceneNodeKind::LayerSurface { surface, namespace } => {
@@ -715,6 +742,12 @@ impl SceneGraph {
                         node_opacity * surf_alpha,
                     )
                 });
+                let color_description = src.map_or_else(
+                    ColorDescription::srgb,
+                    crate::surface::SurfaceSource::effective_color_description,
+                );
+                let rendering_intent =
+                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
                     buffer,
                     src_rect,
@@ -723,6 +756,8 @@ impl SceneGraph {
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
                     glass,
+                    color_description,
+                    rendering_intent,
                 }
             }
             SceneNodeKind::CloneNode { source, .. } => {
@@ -731,6 +766,12 @@ impl SceneGraph {
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
                 let src_rect = src.and_then(|s| s.sample_rect(buffer?));
+                let color_description = src.map_or_else(
+                    ColorDescription::srgb,
+                    crate::surface::SurfaceSource::effective_color_description,
+                );
+                let rendering_intent =
+                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
                     buffer,
                     src_rect,
@@ -739,6 +780,8 @@ impl SceneGraph {
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
                     glass: None,
+                    color_description,
+                    rendering_intent,
                 }
             }
             SceneNodeKind::Group { offscreen_required } => ResolvedMedia {
@@ -749,6 +792,8 @@ impl SceneGraph {
                 needs_offscreen: *offscreen_required || rounded,
                 surf_alpha: 1.0,
                 glass: None,
+                color_description: ColorDescription::srgb(),
+                rendering_intent: RenderingIntent::Perceptual,
             },
             SceneNodeKind::LiquidGlassRect {
                 material,
@@ -779,6 +824,8 @@ impl SceneGraph {
                     needs_offscreen: false,
                     surf_alpha: 1.0,
                     glass,
+                    color_description: ColorDescription::srgb(),
+                    rendering_intent: RenderingIntent::Perceptual,
                 }
             }
             _ => ResolvedMedia {
@@ -789,6 +836,8 @@ impl SceneGraph {
                 needs_offscreen: false,
                 surf_alpha: 1.0,
                 glass: None,
+                color_description: ColorDescription::srgb(),
+                rendering_intent: RenderingIntent::Perceptual,
             },
         }
     }
@@ -859,6 +908,8 @@ struct ResolvedMedia {
     needs_offscreen: bool,
     surf_alpha: f32,
     glass: Option<ResolvedGlass>,
+    color_description: ColorDescription,
+    rendering_intent: RenderingIntent,
 }
 
 #[must_use]

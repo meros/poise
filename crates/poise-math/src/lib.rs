@@ -3,12 +3,22 @@
 //! Zero OS, Wayland, or GPU dependencies.
 
 pub mod color;
+pub mod color_management;
 pub mod geom;
 pub mod mat4;
 pub mod sdf;
 pub mod spring;
 
 pub use color::{LinearRgba, Oklab, Oklch, Srgba};
+pub use color_management::{
+    CEA861_CHROMATICITY_SCALE, Chromaticity, ColorDescription, ColorPrimaries, ContentLightLevel,
+    LuminanceRange, MasteringDisplayMetadata, Mat3, NamedPrimaries, OutputColorTransform,
+    PrimariesSpec, RenderingIntent, SurfaceColorTransform, TransferFunction, WP_CHROMATICITY_SCALE,
+    WP_MIN_LUMINANCE_SCALE, bradford_adaptation_matrix, gamut_conversion_matrix, hlg_oetf,
+    hlg_oetf_inv, nits_to_pq, oklch_to_working_linear, pq_eotf, pq_oetf, pq_to_nits,
+    srgb_eotf_extended, srgb_oetf_extended, tonemap_bt2408_rgb, tonemap_bt2408_scalar,
+    transform_pixel,
+};
 pub use geom::{Point, Rect, Size};
 pub use mat4::Mat4;
 pub use sdf::Squircle;

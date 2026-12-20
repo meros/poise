@@ -1,0 +1,143 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_scene;
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2D u_out_f32;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D u_out_rgba8;
+
+layout(set = 0, binding = 3, std140) uniform PresentParams {
+    uvec4 dims_flags;  // (width, height, dst_tf_code, is_sdr)
+    vec4 tone_params;  // (src_peak_ref, dst_peak_ref, encode_scale, power_exponent)
+    vec4 gamut_row0;
+    vec4 gamut_row1;
+    vec4 gamut_row2;
+} u;
+
+const float PQ_M1 = 2610.0 / 16384.0;
+const float PQ_M2 = (2523.0 / 4096.0) * 128.0;
+const float PQ_C1 = 3424.0 / 4096.0;
+const float PQ_C2 = (2413.0 / 4096.0) * 32.0;
+const float PQ_C3 = (2392.0 / 4096.0) * 32.0;
+
+const float HLG_A = 0.17883277;
+const float HLG_B = 1.0 - 4.0 * 0.17883277;
+const float HLG_C = 0.55991073;
+
+float srgb_oetf_ch(float c) {
+    float s = sign(c);
+    float a = abs(c);
+    float out_v = (a <= 0.0031308) ? (a * 12.92) : (1.055 * pow(max(a, 1e-6), 1.0 / 2.4) - 0.055);
+    return s * out_v;
+}
+
+float pq_oetf_ch(float y) {
+    float c = clamp(y, 0.0, 1.0);
+    if (c <= 0.0) return 0.0;
+    float yp = pow(c, PQ_M1);
+    return pow((PQ_C1 + PQ_C2 * yp) / (1.0 + PQ_C3 * yp), PQ_M2);
+}
+
+float hlg_oetf_ch(float e) {
+    float c = clamp(e, 0.0, 1.0);
+    if (c <= 1.0 / 12.0) {
+        return sqrt(3.0 * c);
+    }
+    return HLG_A * log(12.0 * c - HLG_B) + HLG_C;
+}
+
+float mirrored_pow(float v, float e) {
+    if (v == 0.0) return 0.0;
+    return sign(v) * pow(abs(v), e);
+}
+
+vec3 encode_transfer(vec3 rgb, uint code, float power_exp) {
+    if (code == 0u) {
+        return vec3(srgb_oetf_ch(rgb.r), srgb_oetf_ch(rgb.g), srgb_oetf_ch(rgb.b));
+    } else if (code == 1u) {
+        return vec3(mirrored_pow(rgb.r, 1.0 / 2.2), mirrored_pow(rgb.g, 1.0 / 2.2), mirrored_pow(rgb.b, 1.0 / 2.2));
+    } else if (code == 2u) {
+        return vec3(mirrored_pow(rgb.r, 1.0 / 2.8), mirrored_pow(rgb.g, 1.0 / 2.8), mirrored_pow(rgb.b, 1.0 / 2.8));
+    } else if (code == 3u) {
+        return vec3(mirrored_pow(rgb.r, 1.0 / 2.4), mirrored_pow(rgb.g, 1.0 / 2.4), mirrored_pow(rgb.b, 1.0 / 2.4));
+    } else if (code == 4u) {
+        return vec3(pq_oetf_ch(rgb.r), pq_oetf_ch(rgb.g), pq_oetf_ch(rgb.b));
+    } else if (code == 5u) {
+        return vec3(hlg_oetf_ch(rgb.r), hlg_oetf_ch(rgb.g), hlg_oetf_ch(rgb.b));
+    } else if (code == 6u) {
+        return rgb;
+    } else {
+        float inv = 1.0 / max(power_exp, 1.0);
+        return vec3(mirrored_pow(rgb.r, inv), mirrored_pow(rgb.g, inv), mirrored_pow(rgb.b, inv));
+    }
+}
+
+float tonemap_bt2408_scalar(float x, float src_peak, float dst_peak) {
+    float v = max(x, 0.0);
+    if (src_peak <= dst_peak * 1.0001 || dst_peak <= 0.0) {
+        return min(v, max(dst_peak, 0.0));
+    }
+    float max_lum = clamp(dst_peak / src_peak, 0.01, 1.0);
+    float ks = clamp(1.5 * max_lum - 0.5, 0.0, max_lum * 0.85);
+    float e = clamp(v / src_peak, 0.0, 1.0);
+    float mapped;
+    if (e <= ks) {
+        mapped = e;
+    } else {
+        float t = clamp((e - ks) / max(1.0 - ks, 1e-6), 0.0, 1.0);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        float h10 = t3 - 2.0 * t2 + t;
+        float h01 = -2.0 * t3 + 3.0 * t2;
+        mapped = clamp(h00 * ks + h10 * (1.0 - ks) + h01 * max_lum, ks, max_lum);
+    }
+    return mapped * src_peak;
+}
+
+vec3 tonemap_bt2408_rgb(vec3 rgb, float src_peak, float dst_peak) {
+    float max_c = max(max(rgb.r, rgb.g), rgb.b);
+    if (max_c <= 1e-6) {
+        return vec3(0.0);
+    }
+    float mapped_max = tonemap_bt2408_scalar(max_c, src_peak, dst_peak);
+    return max(rgb * (mapped_max / max_c), vec3(0.0));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = ivec2(u.dims_flags.xy);
+    if (px.x >= sz.x || px.y >= sz.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(px) + vec2(0.5)) / vec2(sz);
+    vec3 lin = texture(u_scene, uv).rgb;
+
+    vec3 rgb = vec3(
+        dot(u.gamut_row0.xyz, lin),
+        dot(u.gamut_row1.xyz, lin),
+        dot(u.gamut_row2.xyz, lin)
+    );
+
+    uint dst_tf = u.dims_flags.z;
+    if (dst_tf != 6u) {
+        rgb = max(rgb, vec3(0.0));
+    }
+
+    float src_peak = u.tone_params.x;
+    float dst_peak = u.tone_params.y;
+    vec3 mapped;
+    if (src_peak > dst_peak * 1.001) {
+        mapped = tonemap_bt2408_rgb(rgb, src_peak, dst_peak);
+    } else if (u.dims_flags.w != 0u) {
+        // Gentle SDR specular highlight roll-off matching GLES3.
+        mapped = rgb / (1.0 + max(rgb - vec3(0.92), vec3(0.0)) * 0.85);
+    } else {
+        mapped = rgb;
+    }
+
+    vec3 encoded = encode_transfer(mapped * u.tone_params.z, dst_tf, u.tone_params.w);
+    imageStore(u_out_f32, px, vec4(encoded, 1.0));
+    imageStore(u_out_rgba8, px, vec4(clamp(encoded, 0.0, 1.0), 1.0));
+}

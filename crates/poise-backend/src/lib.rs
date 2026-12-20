@@ -24,4 +24,5 @@ pub use ai_ipc::{AiIpcServer, default_ai_socket_for_ipc};
 pub use drm::{DrmConfig, run_drm};
 pub use headless::{HeadlessConfig, run_headless, run_headless_with_ready};
 pub use nested::{NestedConfig, run_nested, run_offscreen_gles};
+pub use poise_render::RendererPreference;
 pub use state::PoiseState;

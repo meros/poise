@@ -11,15 +11,18 @@ workspace = true
 [features]
 default = []
 gles = ["dep:smithay", "dep:image"]
+vulkan = ["dep:libc"]
 
 [dependencies]
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
 poise-scene = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 poise-input = { workspace = true }

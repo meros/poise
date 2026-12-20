@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Point, Rect, Srgba};
+use poise_math::{ColorDescription, LinearRgba, Point, Rect, RenderingIntent, Srgba};
 use serde::{Deserialize, Serialize};
 
 /// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
@@ -295,6 +295,10 @@ pub struct SurfaceSource {
     /// `xdg_surface.set_window_geometry` of a toplevel in surface-local logical coordinates: the
     /// window without the shadow margins a client draws around itself. Only this part is shown.
     pub window_geometry: Option<Rect>,
+    /// Committed `wp-color-management-v1` image description (`None` = default sRGB).
+    pub color_description: Option<ColorDescription>,
+    /// Committed `wp-color-management-v1` rendering intent (default `Perceptual`).
+    pub rendering_intent: RenderingIntent,
 }
 
 impl SurfaceSource {
@@ -318,7 +322,17 @@ impl SurfaceSource {
             viewport_dst: None,
             buffer_scale: 1,
             window_geometry: None,
+            color_description: None,
+            rendering_intent: RenderingIntent::Perceptual,
         }
+    }
+
+    /// Effective `ColorDescription` for rendering (defaults to standard SDR sRGB when unset).
+    #[must_use]
+    pub fn effective_color_description(&self) -> ColorDescription {
+        self.color_description
+            .clone()
+            .unwrap_or_else(ColorDescription::srgb)
     }
 
     /// Surface-local position shown at the top-left corner of the surface's scene node.
@@ -695,6 +709,21 @@ impl SurfaceStore {
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
         entry.window_geometry = geometry;
+    }
+
+    /// Update a surface's committed `wp-color-management-v1` color description and intent.
+    pub fn set_color_description(
+        &mut self,
+        id: SurfaceId,
+        description: Option<ColorDescription>,
+        intent: RenderingIntent,
+    ) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.color_description = description;
+        entry.rendering_intent = intent;
     }
 
     pub fn set_buffer_scale(&mut self, id: SurfaceId, scale: i32) {

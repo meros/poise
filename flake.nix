@@ -26,6 +26,7 @@
           libgbm
           libglvnd
           mesa
+          vulkan-loader
           libdrm
           pixman
           libx11
@@ -46,6 +47,7 @@
           pkg-config
           clang
           mold
+          glslang
           rustPlatform.bindgenHook
         ];
 
@@ -54,6 +56,8 @@
         let
           xmlFilter = path: _type: builtins.match ".*\\.xml$" path != null;
           pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
+          compFilter = path: _type: builtins.match ".*\\.comp$" path != null;
+          spvFilter = path: _type: builtins.match ".*\\.spv$" path != null;
           distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
         in
         pkgs.lib.cleanSourceWith {
@@ -62,6 +66,8 @@
             path: type:
             (xmlFilter path type)
             || (pngFilter path type)
+            || (compFilter path type)
+            || (spvFilter path type)
             || (distFilter path type)
             || (craneLib.filterCargoSources path type);
         };
@@ -291,7 +297,7 @@
 
                 wayland-info > globals.txt
                 for g in zwlr_foreign_toplevel_manager_v1 wp_presentation wp_tearing_control_manager_v1 \
-                         wp_content_type_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 \
+                         wp_content_type_manager_v1 wp_color_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 \
                          wp_security_context_manager_v1 xdg_wm_dialog_v1 \
                          zwlr_layer_shell_v1 ext_session_lock_manager_v1 ext_idle_notifier_v1; do
                   grep -q "'$g'" globals.txt || { echo "missing global $g"; cat globals.txt poise.log; exit 1; }
@@ -344,6 +350,8 @@
               POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs);
               __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+              VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+              VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
               LIBGL_ALWAYS_SOFTWARE = "1";
               GALLIUM_DRIVER = "llvmpipe";
               MESA_SHADER_CACHE_DISABLE = "true";

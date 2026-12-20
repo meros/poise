@@ -1,0 +1,211 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform image2D u_scene;
+layout(set = 0, binding = 1) uniform sampler2D u_tex_old;
+layout(set = 0, binding = 2) uniform sampler2D u_tex_new;
+
+layout(set = 0, binding = 3, std140) uniform CrossfadeParams {
+    vec4 rect;            // (x, y, w, h) top-left physical pixels
+    vec4 old_src_uv;      // (u0, v0, u_span, v_span)
+    vec4 new_src_uv;      // (u0, v0, u_span, v_span)
+    vec4 sizes_px;        // (old_w_px, old_h_px, new_w_px, new_h_px)
+    vec4 clip_params;     // (corner_radius, squircle_exp, opacity, decode_scale)
+    vec4 blend_params;    // (blend, edge_fill_alpha, power_exponent, 0.0)
+    vec4 edge_fill_color; // (r, g, b, a) linear working primaries (straight)
+    uvec4 flags0;         // (old_y_inv, old_opaque, new_y_inv, new_opaque)
+    uvec4 flags1;         // (scale_both, srgb_blend, src_tf_code, 0)
+    vec4 gamut_row0;
+    vec4 gamut_row1;
+    vec4 gamut_row2;
+    uvec4 output_size;    // (W, H, 0, 0)
+} u;
+
+const float PQ_M1 = 2610.0 / 16384.0;
+const float PQ_M2 = (2523.0 / 4096.0) * 128.0;
+const float PQ_C1 = 3424.0 / 4096.0;
+const float PQ_C2 = (2413.0 / 4096.0) * 32.0;
+const float PQ_C3 = (2392.0 / 4096.0) * 32.0;
+
+const float HLG_A = 0.17883277;
+const float HLG_B = 1.0 - 4.0 * 0.17883277;
+const float HLG_C = 0.55991073;
+
+float srgb_eotf_ch(float c) {
+    float s = sign(c);
+    float a = abs(c);
+    float out_v = (a <= 0.04045) ? (a / 12.92) : pow((a + 0.055) / 1.055, 2.4);
+    return s * out_v;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    return vec3(srgb_eotf_ch(c.r), srgb_eotf_ch(c.g), srgb_eotf_ch(c.b));
+}
+
+float pq_eotf_ch(float e) {
+    float c = clamp(e, 0.0, 1.0);
+    if (c <= 0.0) return 0.0;
+    float ep = pow(c, 1.0 / PQ_M2);
+    float num = max(ep - PQ_C1, 0.0);
+    float den = max(PQ_C2 - PQ_C3 * ep, 1e-6);
+    return pow(num / den, 1.0 / PQ_M1);
+}
+
+float hlg_oetf_inv_ch(float v) {
+    float c = clamp(v, 0.0, 1.0);
+    if (c <= 0.5) {
+        return (c * c) / 3.0;
+    }
+    return (exp((c - HLG_C) / HLG_A) + HLG_B) / 12.0;
+}
+
+float mirrored_pow(float v, float e) {
+    if (v == 0.0) return 0.0;
+    return sign(v) * pow(abs(v), e);
+}
+
+vec3 decode_transfer(vec3 rgb, uint code, float power_exp) {
+    if (code == 0u) {
+        return srgb_to_linear(rgb);
+    } else if (code == 1u) {
+        return vec3(mirrored_pow(rgb.r, 2.2), mirrored_pow(rgb.g, 2.2), mirrored_pow(rgb.b, 2.2));
+    } else if (code == 2u) {
+        return vec3(mirrored_pow(rgb.r, 2.8), mirrored_pow(rgb.g, 2.8), mirrored_pow(rgb.b, 2.8));
+    } else if (code == 3u) {
+        return vec3(mirrored_pow(rgb.r, 2.4), mirrored_pow(rgb.g, 2.4), mirrored_pow(rgb.b, 2.4));
+    } else if (code == 4u) {
+        return vec3(pq_eotf_ch(rgb.r), pq_eotf_ch(rgb.g), pq_eotf_ch(rgb.b));
+    } else if (code == 5u) {
+        return vec3(hlg_oetf_inv_ch(rgb.r), hlg_oetf_inv_ch(rgb.g), hlg_oetf_inv_ch(rgb.b));
+    } else if (code == 6u) {
+        return rgb;
+    } else {
+        return vec3(
+            mirrored_pow(rgb.r, power_exp),
+            mirrored_pow(rgb.g, power_exp),
+            mirrored_pow(rgb.b, power_exp)
+        );
+    }
+}
+
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+vec4 decode_sample(vec4 s, uint is_opaque) {
+    float a = (is_opaque != 0u) ? 1.0 : clamp(s.a, 0.0, 1.0);
+    vec3 straight = (a > 0.001) ? (s.rgb / a) : vec3(0.0);
+
+    vec3 lin;
+    float cover = a;
+    if (u.flags1.y != 0u && u.flags1.z == 0u && a < 0.999) {
+        vec3 clamped = clamp(straight, 0.0, 1.0);
+        lin = srgb_to_linear(clamped * a) * u.clip_params.w;
+        cover = 1.0 - srgb_eotf_ch(1.0 - a);
+    } else {
+        vec3 decoded = decode_transfer(straight, u.flags1.z, u.blend_params.z) * u.clip_params.w;
+        lin = decoded * a;
+    }
+
+    vec3 mapped = vec3(
+        dot(u.gamut_row0.xyz, lin),
+        dot(u.gamut_row1.xyz, lin),
+        dot(u.gamut_row2.xyz, lin)
+    );
+    return vec4(mapped, cover);
+}
+
+vec4 sample_old_at(vec2 norm_uv) {
+    vec2 uv = u.old_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u.old_src_uv.zw;
+    if (u.flags0.x != 0u) {
+        uv.y = 1.0 - uv.y;
+    }
+    return decode_sample(texture(u_tex_old, uv), u.flags0.y);
+}
+
+vec4 sample_new_at(vec2 norm_uv) {
+    vec2 uv = u.new_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u.new_src_uv.zw;
+    if (u.flags0.z != 0u) {
+        uv.y = 1.0 - uv.y;
+    }
+    return decode_sample(texture(u_tex_new, uv), u.flags0.w);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = ivec2(floor(u.rect.xy));
+    ivec2 px = origin + coord;
+    ivec2 out_sz = ivec2(u.output_size.xy);
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+        return;
+    }
+
+    vec2 local_px = (vec2(px) + vec2(0.5)) - u.rect.xy;
+    if (local_px.x < 0.0 || local_px.y < 0.0 || local_px.x > u.rect.z || local_px.y > u.rect.w) {
+        return;
+    }
+
+    float mask = 1.0;
+    if (u.clip_params.x > 0.001) {
+        float dist = sd_squircle(local_px, u.rect.zw, u.clip_params.x, u.clip_params.y);
+        mask = smoothstep(0.65, -0.65, dist);
+        if (mask <= 0.0005) {
+            return;
+        }
+    }
+
+    vec4 out_c;
+    if (u.flags1.x != 0u) {
+        vec2 v_uv = local_px / max(u.rect.zw, vec2(1.0));
+        vec4 old_c = sample_old_at(v_uv);
+        vec4 new_c = sample_new_at(v_uv);
+        out_c = mix(old_c, new_c, clamp(u.blend_params.x, 0.0, 1.0));
+    } else {
+        vec2 old_sz = max(u.sizes_px.xy, vec2(1.0));
+        vec2 new_sz = max(u.sizes_px.zw, vec2(1.0));
+        bool in_old = local_px.x <= old_sz.x && local_px.y <= old_sz.y;
+        bool in_new = local_px.x <= new_sz.x && local_px.y <= new_sz.y;
+        float b = clamp(u.blend_params.x, 0.0, 1.0);
+
+        if (in_old && in_new) {
+            vec4 old_c = sample_old_at(local_px / old_sz);
+            vec4 new_c = sample_new_at(local_px / new_sz);
+            out_c = mix(old_c, new_c, b);
+        } else if (in_old) {
+            out_c = sample_old_at(local_px / old_sz);
+        } else {
+            float fill_a = clamp(u.blend_params.y, 0.0, 1.0);
+            float fa = clamp(u.edge_fill_color.a, 0.0, 1.0);
+            vec4 fill_c = vec4(u.edge_fill_color.rgb * fa, fa);
+            if (in_new) {
+                vec4 new_c = sample_new_at(local_px / new_sz);
+                out_c = (fill_a > 0.001) ? mix(new_c, fill_c, fill_a) : new_c;
+            } else if (fill_a > 0.001) {
+                out_c = fill_c * fill_a;
+            } else {
+                return;
+            }
+        }
+    }
+
+    float k = u.clip_params.z * mask;
+    vec4 src = out_c * k;
+    vec4 dst = imageLoad(u_scene, px);
+    vec4 blended = src + dst * (1.0 - clamp(src.a, 0.0, 1.0));
+    imageStore(u_scene, px, blended);
+}

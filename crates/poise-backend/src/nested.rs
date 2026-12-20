@@ -7,8 +7,10 @@ use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction};
 use poise_config::PoiseConfig;
 use poise_math::Point;
-use poise_render::RenderGraph;
 use poise_render::gles::{GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer};
+use poise_render::{
+    Plane4Renderer, RenderGraph, RendererPreference, VulkanDevicePreference, VulkanRenderBackend,
+};
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
@@ -40,6 +42,7 @@ pub struct NestedConfig {
     pub config_path: Option<PathBuf>,
     pub exec_on_start: Option<String>,
     pub run_config_exec: bool,
+    pub renderer: RendererPreference,
 }
 
 impl Default for NestedConfig {
@@ -58,6 +61,7 @@ impl Default for NestedConfig {
             config_path: None,
             exec_on_start: None,
             run_config_exec: false,
+            renderer: RendererPreference::Auto,
         }
     }
 }
@@ -112,6 +116,20 @@ pub(crate) fn flush_pending_buffer_uploads(renderer: &mut GlesRenderer, state: &
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
+    if cfg.renderer != RendererPreference::Gles {
+        match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
+            Some(caps) => info!(
+                requested = cfg.renderer.as_str(),
+                vk_device = %caps.device_name,
+                vk_api = %caps.api_version_string(),
+                "Vulkan 1.3 available; nested winit host presenting via GLES3 window surface"
+            ),
+            None => warn!(
+                requested = cfg.renderer.as_str(),
+                "Vulkan 1.3 unavailable; using GLES3 renderer"
+            ),
+        }
+    }
     let (mut backend, mut winit_evt_loop) = winit::init::<GlesRenderer>()?;
     let initial_size = backend.window_size();
     let width = initial_size.w.max(1) as u32;
@@ -265,6 +283,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
+        state.color_management_state.flush_pending_infos();
         state.tick_key_repeat();
         poll_ipc_with_state(&mut ipc_server, &mut state);
         poll_ai_ipc(&mut ai_server, &mut state);
@@ -362,6 +381,17 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 /// Wayland apps (`swaypplet`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
 /// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
 pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
+    if cfg.renderer == RendererPreference::Vulkan {
+        let (_probe, report) = Plane4Renderer::new(RendererPreference::Vulkan, false)?;
+        info!(
+            requested = report.requested.as_str(),
+            active = ?report.active,
+            device = %report.device_name,
+            hdr10 = report.supports_hdr10,
+            fallback = ?report.fallback_reason,
+            "probed Plane 4 offscreen renderer"
+        );
+    }
     let mut offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
 
     let mut display: Display<PoiseState> = Display::new()?;
@@ -442,6 +472,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     while state.running && !crate::safety::shutdown_requested() {
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut state)?;
         let _ = display.dispatch_clients(&mut state);
+        state.color_management_state.flush_pending_infos();
         state.tick_key_repeat();
         poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, Some(&mut offscreen));
         poll_ai_ipc(&mut ai_server, &mut state);

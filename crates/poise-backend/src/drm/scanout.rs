@@ -35,6 +35,7 @@ use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transfor
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
+use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::mode_refresh_mhz;
 use crate::state::PoiseState;
@@ -102,6 +103,8 @@ pub struct KmsOutputPresenter {
     pub stats: OutputStats,
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
+    /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
+    pub hdr: ConnectorHdrState,
 }
 
 impl KmsOutputPresenter {
@@ -120,17 +123,19 @@ impl KmsOutputPresenter {
         import_node: Option<DrmNode>,
         renderer_formats: &[DrmFormat],
         cursor_size: (u32, u32),
+        prefer_10bit: bool,
     ) -> Self {
         let (phys_w, phys_h) = mode.size();
         let (fourcc, modifiers) = {
             let plane_formats: Vec<DrmFormat> =
                 surface.plane_info().formats.iter().copied().collect();
-            choose_swapchain_format(&plane_formats, renderer_formats)
+            choose_swapchain_format(&plane_formats, renderer_formats, prefer_10bit)
         };
         tracing::info!(
             output = %name,
             ?fourcc,
             modifiers = ?modifiers,
+            prefer_10bit,
             "selected KMS swapchain format"
         );
         let allocator = GbmAllocator::new(
@@ -183,6 +188,7 @@ impl KmsOutputPresenter {
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
             transform: OutputTransform::Normal,
+            hdr: ConnectorHdrState::default(),
         }
     }
 
@@ -334,6 +340,8 @@ impl KmsOutputPresenter {
             "needs_redraw": self.needs_redraw,
             "last_direct_scanout": self.last_direct_scanout,
             "last_hardware_cursor": self.last_hardware_cursor,
+            "hdr_supported": self.hdr.caps.supports_hdr10(),
+            "hdr_enabled": self.hdr.hdr_enabled,
             "stats": self.stats,
         })
     }
@@ -387,6 +395,7 @@ impl KmsOutputPresenter {
             cursor_max_size: self.cursor_size,
             scale: self.scale,
             session_locked: state.is_session_locked(),
+            output_color: state.output_color_description_for(self.output_id),
         };
         let cursor = Some(state.cursor_descriptor(self.cursor_size));
         let mut damage = state.scene.damage.clipped(output_rect);
@@ -397,7 +406,7 @@ impl KmsOutputPresenter {
             &state.scene,
             output_rect,
             damage.clone(),
-            caps,
+            caps.clone(),
             cursor,
         );
 
@@ -770,24 +779,42 @@ impl KmsOutputPresenter {
     }
 }
 
-/// Choose the highest-priority scanout format supported by both the KMS primary plane and GLES3.
+/// Choose the highest-priority scanout format supported by both the KMS primary plane and renderer.
 ///
+/// When `prefer_10bit` is `true` (HDR10 output), prefers 10-bit formats (`XRGB2101010`,
+/// `XBGR2101010`, `ARGB2101010`, `ABGR2101010`) before falling back to 8-bit formats.
 /// Only modifiers both sides accept are offered to GBM (on Intel Xe2 that is the tiled/CCS set
 /// plus `Linear`). `Linear` is kept as a fallback only when both sides support it, and the
 /// implicit-modifier fallback never mixes `Invalid` with explicit modifiers (GBM rejects that).
 pub(crate) fn choose_swapchain_format(
     plane_formats: &[DrmFormat],
     renderer_formats: &[DrmFormat],
+    prefer_10bit: bool,
 ) -> (Fourcc, Vec<Modifier>) {
-    let preferred_fourccs = [
+    let sdr_fourccs = [
         Fourcc::Xrgb8888,
         Fourcc::Argb8888,
         Fourcc::Xbgr8888,
         Fourcc::Abgr8888,
     ];
+    let hdr_fourccs = [
+        Fourcc::Xrgb2101010,
+        Fourcc::Xbgr2101010,
+        Fourcc::Argb2101010,
+        Fourcc::Abgr2101010,
+        Fourcc::Xrgb8888,
+        Fourcc::Argb8888,
+        Fourcc::Xbgr8888,
+        Fourcc::Abgr8888,
+    ];
+    let preferred_fourccs: &[Fourcc] = if prefer_10bit {
+        &hdr_fourccs
+    } else {
+        &sdr_fourccs
+    };
     let renderer_has = |f: &DrmFormat| renderer_formats.contains(f);
 
-    for fourcc in preferred_fourccs {
+    for &fourcc in preferred_fourccs {
         let mut modifiers: Vec<Modifier> = plane_formats
             .iter()
             .filter(|f| f.code == fourcc && f.modifier != Modifier::Invalid && renderer_has(f))
@@ -807,7 +834,7 @@ pub(crate) fn choose_swapchain_format(
 
     // No explicit-modifier overlap (legacy plane without IN_FORMATS, or a driver without
     // modifier support): let GBM pick an implicit layout the scanout engine accepts.
-    for fourcc in preferred_fourccs {
+    for &fourcc in preferred_fourccs {
         let plane_ok = plane_formats.iter().any(|f| f.code == fourcc);
         let renderer_ok = renderer_formats.iter().any(|f| f.code == fourcc);
         if plane_ok && renderer_ok {
@@ -867,7 +894,7 @@ mod format_tests {
             f(Fourcc::Xrgb8888, Modifier::Linear),
             f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
         ];
-        let (code, mods) = choose_swapchain_format(&plane, &renderer);
+        let (code, mods) = choose_swapchain_format(&plane, &renderer, false);
         assert_eq!(code, Fourcc::Xrgb8888);
         assert_eq!(mods, vec![Modifier::from(TILED_4), Modifier::Linear]);
     }
@@ -879,7 +906,7 @@ mod format_tests {
             f(Fourcc::Xrgb8888, Modifier::Linear),
             f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
         ];
-        let (_, mods) = choose_swapchain_format(&plane, &renderer);
+        let (_, mods) = choose_swapchain_format(&plane, &renderer, false);
         assert_eq!(mods, vec![Modifier::from(TILED_4)]);
     }
 
@@ -887,7 +914,7 @@ mod format_tests {
     fn implicit_fallback_never_mixes_invalid_with_explicit() {
         let plane = vec![f(Fourcc::Argb8888, Modifier::Invalid)];
         let renderer = vec![f(Fourcc::Argb8888, Modifier::Linear)];
-        let (code, mods) = choose_swapchain_format(&plane, &renderer);
+        let (code, mods) = choose_swapchain_format(&plane, &renderer, false);
         assert_eq!(code, Fourcc::Argb8888);
         assert_eq!(mods, vec![Modifier::Invalid]);
     }
@@ -898,7 +925,23 @@ mod format_tests {
             f(Fourcc::Argb8888, Modifier::Linear),
             f(Fourcc::Xrgb8888, Modifier::Linear),
         ];
-        let (code, _) = choose_swapchain_format(&both, &both);
+        let (code, _) = choose_swapchain_format(&both, &both, false);
         assert_eq!(code, Fourcc::Xrgb8888);
+    }
+
+    #[test]
+    fn prefers_10bit_format_when_hdr_requested_and_falls_back_cleanly() {
+        let formats = vec![
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb2101010, Modifier::from(TILED_4)),
+            f(Fourcc::Xrgb2101010, Modifier::Linear),
+        ];
+        let (code_hdr, mods_hdr) = choose_swapchain_format(&formats, &formats, true);
+        assert_eq!(code_hdr, Fourcc::Xrgb2101010);
+        assert_eq!(mods_hdr, vec![Modifier::from(TILED_4), Modifier::Linear]);
+
+        let sdr_only = vec![f(Fourcc::Xrgb8888, Modifier::Linear)];
+        let (code_fb, _) = choose_swapchain_format(&sdr_only, &sdr_only, true);
+        assert_eq!(code_fb, Fourcc::Xrgb8888);
     }
 }

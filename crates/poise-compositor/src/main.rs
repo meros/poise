@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use poise_backend::safety;
 use poise_backend::{
-    DrmConfig, HeadlessConfig, NestedConfig, run_drm, run_headless, run_nested, run_offscreen_gles,
+    DrmConfig, HeadlessConfig, NestedConfig, RendererPreference, run_drm, run_headless, run_nested,
+    run_offscreen_gles,
 };
-use poise_config::PoiseConfig;
+use poise_config::{PoiseConfig, RendererBackendConfig};
 use tracing::{error, info};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut seat: Option<String> = None;
     let mut drm_devices: Vec<PathBuf> = Vec::new();
     let mut libinput = true;
+    let mut renderer_override: Option<RendererPreference> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -95,6 +97,12 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--no-libinput" => libinput = false,
             "--seat" => seat = args.next(),
             "--drm-device" => drm_devices.extend(args.next().map(PathBuf::from)),
+            "--renderer" => {
+                let val = args.next().ok_or("--renderer requires auto|gles|vulkan")?;
+                renderer_override = Some(RendererPreference::parse(&val).ok_or_else(|| {
+                    format!("unknown --renderer '{val}' (expected auto|gles|vulkan)")
+                })?);
+            }
             "--width" => {
                 if let Some(v) = args.next() {
                     width = v.parse()?;
@@ -124,6 +132,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
+                       --renderer <auto|gles|vulkan> Select Plane 4 GPU renderer (default: config.renderer / auto)\n  \
                        --width <px>                  Output width (default: 1280)\n  \
                        --height <px>                 Output height (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
@@ -162,6 +171,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    let renderer = renderer_override.unwrap_or(match config.renderer {
+        RendererBackendConfig::Auto => RendererPreference::Auto,
+        RendererBackendConfig::Gles => RendererPreference::Gles,
+        RendererBackendConfig::Vulkan => RendererPreference::Vulkan,
+    });
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
     // SAFETY: `getuid` is always safe and side-effect free.
     let uid = unsafe { libc::getuid() };
@@ -185,6 +199,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 seat,
                 devices: drm_devices,
                 libinput,
+                renderer,
             };
             run_drm(cfg)
         }
@@ -199,6 +214,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 config_path: loaded_config_path,
                 exec_on_start,
                 run_config_exec,
+                renderer,
             };
             run_nested(cfg)
         }
@@ -213,6 +229,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 config_path: loaded_config_path,
                 exec_on_start,
                 run_config_exec,
+                renderer,
             };
             run_offscreen_gles(cfg)
         }

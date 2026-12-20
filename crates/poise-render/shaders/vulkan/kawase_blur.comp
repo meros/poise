@@ -1,0 +1,59 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D u_dst;
+layout(set = 0, binding = 1) uniform sampler2D u_src;
+
+layout(push_constant) uniform KawasePush {
+    vec4 u_params; // (halfpixel_x, halfpixel_y, offset, mode: 0=down, 1=up, 2=encode_srgb)
+    uvec4 u_size;  // (dst_w, dst_h, 0, 0)
+} pc;
+
+vec3 linear_to_srgb(vec3 c) {
+    vec3 cl = clamp(c, 0.0, 1.0);
+    vec3 lo = cl * 12.92;
+    vec3 hi = 1.055 * pow(max(cl, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), cl));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dst_sz = ivec2(pc.u_size.xy);
+    if (px.x >= dst_sz.x || px.y >= dst_sz.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(px) + vec2(0.5)) / vec2(dst_sz);
+    float mode = pc.u_params.w;
+
+    if (mode > 1.5) {
+        // Linear -> sRGB encoding copy for Liquid Glass / SwayFX blur compatibility.
+        vec3 lin = texture(u_src, uv).rgb;
+        imageStore(u_dst, px, vec4(linear_to_srgb(lin), 1.0));
+        return;
+    }
+
+    vec2 hp = pc.u_params.xy * pc.u_params.z;
+    if (mode < 0.5) {
+        // 5-tap Dual-Kawase downsample.
+        vec4 sum = texture(u_src, uv) * 4.0;
+        sum += texture(u_src, clamp(uv - hp, vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + hp, vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + vec2(hp.x, -hp.y), vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv - vec2(hp.x, -hp.y), vec2(0.0), vec2(1.0)));
+        imageStore(u_dst, px, sum * 0.125);
+    } else {
+        // 8-tap Dual-Kawase tent upsample.
+        vec4 sum = vec4(0.0);
+        sum += texture(u_src, clamp(uv + vec2(-hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + vec2(-hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2(0.0,  hp.y * 2.0), vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + vec2( hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2( hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + vec2( hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2(0.0, -hp.y * 2.0), vec2(0.0), vec2(1.0)));
+        sum += texture(u_src, clamp(uv + vec2(-hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+        imageStore(u_dst, px, sum / 12.0);
+    }
+}

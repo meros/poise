@@ -174,10 +174,13 @@ Living tracker of shipped milestones, active branches, and queued milestones for
     - **Desktop Compat & Sway/SwayFX Parity (`main` `dd11e77`, `8364e63`, `3355ec2`, `e860aca`, `95ba8c3`, `02a6fac`, `4bbacfb`, `7e3236c`, `feat/v0.6-m1-dogfood-consolidation`):** full Sway tree commands & IPC parity, client fullscreen, SceneFX glass + window blur/shadows (including per-window `blur` and `shadows` overrides), arbitrary-command `for_window` rules, `workspace_transform`, tabbed/stacked views (`hide_lone_tab` + optional `tab-strip` frosted `LiquidGlassRect` styling), 1:1 logical surface clipping, and systemd/D-Bus session activation.
     - **Hardware Crash-Safety & Shakedown (`main` `ed9b53e`, `f595725`, `9664a80`, `4df82b3`, `a79f422`):** DRM/KMS device reset resilience, panic-safe VT restoration, explicit sync acquire waits, clean child environment, login session (`poise-session`), and virtual KMS harness (`dev/run-vkms.sh`).
 
-### `v0.6` M2 — Vulkan / HDR Linear Compositor Backend
-- **Status:** Queued (Next) (active on `feat/v0.6-m2-vulkan-hdr`)
+### `v0.6` M2 — Vulkan / HDR Linear Compositor Backend (`feat/v0.6-m2-vulkan-hdr`)
+- **Status:** Shipped
 - **Scope:**
-  - Next-generation Vulkan/wgpu Plane 4 renderer alongside GLES3 with wide-gamut / HDR10 scanout (`wp-color-management-v1`), preserving linear-light Oklch halos and Liquid Glass refraction fidelity.
+  - **Pure-Rust Color Management & HDR Domain Model (`poise-math/src/color_management.rs`, `poise-scene/src/surface.rs`, zero Smithay/Wayland/DRM/GPU deps):** CIE 1931 chromaticities, named & custom color primaries (sRGB/BT.709, Display-P3, DCI-P3, BT.2020, Adobe RGB, PAL/NTSC/XYZ), transfer functions (sRGB, Gamma 2.2/2.8, BT.1886, SMPTE ST 2084 PQ, ARIB STD-B67 HLG, ExtendedLinear/scRGB, arbitrary Power), exact RGB↔XYZ + Bradford chromatic adaptation 3×3 gamut matrices, reference-white luminance anchoring, ITU-R BT.2408 Hermite knee tone-mapping, Oklch working-space gamut conversion, and per-surface/per-output `ColorDescription` + `RenderingIntent` with deterministic unit & `proptest` invariants.
+  - **Wayland `wp-color-management-v1` (version 2) Protocol (`poise-backend/src/protocols/color_management.rs`):** Advertises supported intents (including `absolute_no_adaptation`), parametric/HDR/Windows-scRGB features, non-deprecated named TFs, and named primaries; implements per-output color descriptions (`wp_color_management_output_v1`), double-buffered per-surface descriptions (`wp_color_management_surface_v1`), preferred feedback (`wp_color_management_surface_feedback_v1`), live `image_description_changed` / `preferred_changed2` notifications, and `wp-security-context-v1` Flatpak sandbox allowlist compatibility, verified by Tier 3 Wayland client E2E tests (`crates/poise-harness/tests/color_management.rs`).
+  - **Stage 2 Native Vulkan 1.3 Linear `F16` / HDR10 Plane 4 Renderer (`poise-render/src/vulkan/`, `poise-render/src/pipeline.rs`, `poise-render/shaders/vulkan/*.comp`):** Dynamically loaded `libvulkan.so.1` Vulkan 1.3 compute pipeline operating on `RGBA16F` working targets across all `RenderGraph` passes (Oklch halos & $C^2$ squircles, per-surface color-managed composition, Dual-Kawase frosted blur, analytical shadows, Liquid Glass optics, glyph atlas text, and BT.2408 tone-mapped SDR / HDR10 BT.2020 PQ / HLG / scRGB / 10-bit `A2B10G10R10` output), selectable via `--renderer auto|gles|vulkan` and `config.renderer` with graceful GLES3 fallback, plus direct-scanout `ColorSpaceMismatch` protection.
+  - **DRM/KMS HDR10 Connector Properties (`poise-backend/src/drm/hdr.rs`, `drm/scanout.rs`):** CTA-861-G `HDR_OUTPUT_METADATA` property blobs, `Colorspace` (`BT2020_RGB` / `Default`), `max bpc`, 10-bit `XRGB2101010`/`ABGR2101010` swapchain negotiation when `output <name> hdr on` is enabled and supported, and hermetic Mesa Lavapipe Vulkan 1.3 HDR tests inside `nix flake check` (`crates/poise-render/tests/vulkan_hdr.rs`).
 
 ---
 
@@ -226,9 +229,9 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | `v0.5` M2 Spatial Visual Callouts, Spotlight Focus Dimming & Guided Walkthroughs | `main` (`b19a06d`) | Shipped |
 | `v0.5` M3 Human-in-the-Loop Approval Queue & Human-Priority Focus Guard | `main` (`066216d`) | Shipped |
 | `v0.5` M4 Multi-Agent Handoff Protocol, Role Presets, MCP Auto-Auth & AI-Native Guide | `main` (`1815c69`) | Shipped |
-| `v0.6` M1 Daily-Driver Dogfood Consolidation | `feat/v0.6-m1-dogfood-consolidation` | Shipped (ready to merge) |
-| `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `feat/v0.6-m2-vulkan-hdr` | Queued (Next) / Active |
-| SwayFX-parity scaling, show/hide & resize crossfade animations | `feat/swayfx-scaling-show-hide-animations` | Active |
+| `v0.6` M1 Daily-Driver Dogfood Consolidation | `main` (`21664ea`) | Shipped |
+| `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `feat/v0.6-m2-vulkan-hdr` | Shipped |
+| SwayFX-parity scaling, show/hide & resize crossfade animations | `main` (`a47246e`) | Shipped |
 | First on-hardware shakedown fixes | `main` (`f595725`) | Shipped; hardware confirmation pending |
 | Virtual KMS DRM harness (`dev/run-vkms.sh`) | `main` (`4df82b3`) | Shipped; passes on vkms |
 | Input injection hidden from sandboxed clients | `main` (`700dc72`) | Shipped |

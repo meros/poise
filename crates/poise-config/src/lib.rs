@@ -239,6 +239,10 @@ pub struct OutputConfig {
     pub transform: Option<OutputTransform>,
     /// Optional variable refresh rate (`adaptive_sync on|off`).
     pub adaptive_sync: Option<bool>,
+    /// Optional HDR10 / BT.2020 PQ scanout mode (`hdr on|off`).
+    pub hdr: Option<bool>,
+    /// Reference SDR white brightness on HDR displays in `cd/m²` (default `203.0`).
+    pub sdr_brightness: Option<f32>,
     /// Allow zero-copy atomic KMS direct scanout on this output.
     pub direct_scanout: bool,
     /// Allow dedicated KMS hardware cursor plane on this output.
@@ -255,6 +259,8 @@ impl Default for OutputConfig {
             enabled: None,
             transform: None,
             adaptive_sync: None,
+            hdr: None,
+            sdr_brightness: None,
             direct_scanout: true,
             hardware_cursor: true,
         }
@@ -297,6 +303,7 @@ impl OutputConfig {
             OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
             OutputDirective::Transform(t) => self.transform = Some(t),
             OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
+            OutputDirective::Hdr(on) => self.hdr = Some(on),
         }
     }
 
@@ -311,6 +318,8 @@ impl OutputConfig {
             enabled: self.enabled.or(base.enabled),
             transform: self.transform.or(base.transform),
             adaptive_sync: self.adaptive_sync.or(base.adaptive_sync),
+            hdr: self.hdr.or(base.hdr),
+            sdr_brightness: self.sdr_brightness.or(base.sdr_brightness),
             direct_scanout: self.direct_scanout && base.direct_scanout,
             hardware_cursor: self.hardware_cursor && base.hardware_cursor,
         }
@@ -342,6 +351,30 @@ pub struct PoiseConfig {
     pub startup_exec_always: Vec<String>,
     /// Sway `xwayland enable|disable|force`.
     pub xwayland: XwaylandMode,
+    /// Plane 4 GPU renderer selection (`auto`, `gles`, `vulkan`).
+    pub renderer: RendererBackendConfig,
+}
+
+/// Plane 4 GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RendererBackendConfig {
+    #[default]
+    Auto,
+    Gles,
+    Vulkan,
+}
+
+impl RendererBackendConfig {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "gles" | "gles3" | "gl" => Some(Self::Gles),
+            "vulkan" | "vk" => Some(Self::Vulkan),
+            _ => None,
+        }
+    }
 }
 
 /// Sway-compatible `xwayland` setting.
@@ -392,6 +425,7 @@ impl Default for PoiseConfig {
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
             xwayland: XwaylandMode::default(),
+            renderer: RendererBackendConfig::default(),
         }
     }
 }

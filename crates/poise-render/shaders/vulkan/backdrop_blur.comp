@@ -1,0 +1,76 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform image2D u_scene;
+layout(set = 0, binding = 1) uniform sampler2D u_blur_tex;
+
+layout(push_constant) uniform BackdropBlurPush {
+    vec4 u_rect;        // (x, y, w, h)
+    vec4 u_params;      // (corner_radius, squircle_exp, opacity, 0.0)
+    vec4 u_effects;     // (brightness, contrast, saturation, noise)
+    vec4 u_output_size; // (W, H, 0, 0)
+} pc;
+
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+float noise_at(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z) - 0.5;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = ivec2(floor(pc.u_rect.xy));
+    ivec2 px = origin + coord;
+    ivec2 out_sz = ivec2(pc.u_output_size.xy);
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+        return;
+    }
+
+    vec2 local_px = (vec2(px) + vec2(0.5)) - pc.u_rect.xy;
+    if (local_px.x < 0.0 || local_px.y < 0.0 || local_px.x > pc.u_rect.z || local_px.y > pc.u_rect.w) {
+        return;
+    }
+
+    float mask = 1.0;
+    if (pc.u_params.x > 0.001) {
+        float dist = sd_squircle(local_px, pc.u_rect.zw, pc.u_params.x, pc.u_params.y);
+        mask = smoothstep(0.65, -0.65, dist);
+        if (mask <= 0.0005) {
+            return;
+        }
+    }
+
+    vec2 screen_uv = (vec2(px) + vec2(0.5)) / max(pc.u_output_size.xy, vec2(1.0));
+    vec3 c = texture(u_blur_tex, screen_uv).rgb;
+    c = mix(vec3(dot(c, vec3(0.3086, 0.6094, 0.0820))), c, pc.u_effects.z);
+    c = (c - 0.5) * pc.u_effects.y + 0.5;
+    c += pc.u_effects.x - 1.0 + noise_at(screen_uv) * pc.u_effects.w;
+    float a = clamp(pc.u_params.z, 0.0, 1.0) * mask;
+    vec4 src = vec4(srgb_to_linear(c) * a, a);
+    vec4 dst = imageLoad(u_scene, px);
+    imageStore(u_scene, px, src + dst * (1.0 - src.a));
+}

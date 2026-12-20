@@ -18,7 +18,7 @@ use poise_input::{
     InputEvent, Keymap, LayoutPreviewMode, ModeOutcome, Modifiers, PaletteSuggestion,
     PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
 };
-use poise_math::{LinearRgba, Mat4, Point, Rect};
+use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
@@ -130,13 +130,19 @@ use tracing::{debug, info, warn};
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::{AlphaModifierGlobalState, commit_surface_alpha};
+use crate::protocols::color_management::{
+    ColorManagementHandler, ColorManagementState, commit_surface_color_description,
+};
 use crate::protocols::effect_shape::{EffectShapeGlobalState, commit_surface_effect_shape};
 use crate::protocols::layer_shell::{
     LayerShellGlobalState, LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
     commit_layer_surface_state,
 };
 use crate::protocols::screencopy::ScreencopyState;
-use crate::{delegate_alpha_modifier, delegate_effect_shape, delegate_poise_layer_shell};
+use crate::{
+    delegate_alpha_modifier, delegate_color_management, delegate_effect_shape,
+    delegate_poise_layer_shell,
+};
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
 
 /// Per-client Wayland state attached to each connected Wayland client.
@@ -279,6 +285,8 @@ pub struct ManagedOutput {
     pub refresh_mhz: i32,
     pub scale: f32,
     pub transform: poise_wm::OutputTransform,
+    /// Active colorimetric & HDR description advertised via `wp-color-management-v1`.
+    pub color_description: ColorDescription,
 }
 
 /// Active interactive floating move/resize drag (`Mod4 + Left/Right`).
@@ -326,6 +334,7 @@ pub struct PoiseState {
     pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
+    pub color_management_state: ColorManagementState,
     pub input_protocols: InputProtocolState,
     pub desktop_compat: DesktopCompatState,
     pub loop_handle: LoopHandle<'static, Self>,
@@ -513,6 +522,7 @@ impl PoiseState {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
+        let color_management_state = ColorManagementState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
         let screencopy = ScreencopyState::new(&display_handle);
@@ -606,6 +616,7 @@ impl PoiseState {
             output_manager_state,
             effect_shape_state,
             alpha_modifier_state,
+            color_management_state,
             input_protocols,
             desktop_compat,
             loop_handle,
@@ -1089,6 +1100,7 @@ impl PoiseState {
                 refresh_mhz: refresh_mhz.max(1_000),
                 scale,
                 transform: poise_wm::OutputTransform::Normal,
+                color_description: ColorDescription::srgb(),
             },
         );
         self.process_wm_events(events);
@@ -1174,6 +1186,7 @@ impl PoiseState {
     /// Remove a hot-unplugged output, migrating its workspaces cleanly and destroying its Wayland global.
     pub fn remove_managed_output(&mut self, output_id: OutputId) {
         if let Some(managed) = self.outputs.remove(&output_id) {
+            self.color_management_state.remove_output(&managed.name);
             self.display_handle.remove_global::<Self>(managed.global_id);
         }
         if let Some(surfaces) = self.session_lock.surfaces_mut()
@@ -1217,6 +1230,34 @@ impl PoiseState {
         self.outputs
             .get(&output_id)
             .map_or(1.0, |o| o.scale.clamp(0.25, 8.0))
+    }
+
+    #[must_use]
+    pub fn output_color_description_for(&self, output_id: OutputId) -> ColorDescription {
+        self.outputs
+            .get(&output_id)
+            .map_or_else(ColorDescription::srgb, |o| o.color_description.clone())
+    }
+
+    /// Update an output's active `ColorDescription` (e.g. SDR <-> HDR10) and notify
+    /// `wp-color-management-v1` output & surface-feedback clients.
+    pub fn set_output_color_description(
+        &mut self,
+        output_id: OutputId,
+        description: ColorDescription,
+    ) {
+        let output_name = if let Some(out) = self.outputs.get_mut(&output_id) {
+            if out.color_description == description {
+                return;
+            }
+            out.color_description = description;
+            out.name.clone()
+        } else {
+            return;
+        };
+        let _ = self
+            .color_management_state
+            .notify_output_color_changed(&output_name);
     }
 
     #[must_use]
@@ -3131,6 +3172,73 @@ impl PoiseState {
             })
             .to_string();
             return Some((reply, Vec::new()));
+        } else if trimmed == "poise_inspect_color" {
+            let outputs: Vec<_> = self
+                .outputs
+                .values()
+                .map(|o| {
+                    json!({
+                        "id": o.id.0,
+                        "name": o.name,
+                        "is_hdr": o.color_description.is_hdr(),
+                        "is_wide_gamut": o.color_description.is_wide_gamut(),
+                        "color_description": o.color_description,
+                    })
+                })
+                .collect();
+            let surfaces: Vec<_> = self
+                .surface_to_id
+                .values()
+                .filter_map(|&sid| {
+                    let src = self.scene.surfaces.get(sid)?;
+                    let window_id = self
+                        .surface_id_to_wl
+                        .get(&sid)
+                        .and_then(|wl| self.surface_to_window.get(&wl.id()))
+                        .map(|w| w.0);
+                    Some(json!({
+                        "surface_id": sid.0,
+                        "window_id": window_id,
+                        "has_explicit_description": src.color_description.is_some(),
+                        "color_description": src.effective_color_description(),
+                        "rendering_intent": src.rendering_intent,
+                    }))
+                })
+                .collect();
+            let reply = json!({
+                "outputs": outputs,
+                "surfaces": surfaces,
+            })
+            .to_string();
+            return Some((reply, Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {
+                let enable = matches!(*toggle, "on" | "enable" | "true" | "1" | "hdr10");
+                let peak = rest_args
+                    .first()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(1000.0);
+                let ids: Vec<OutputId> = self
+                    .outputs
+                    .values()
+                    .filter(|o| *target == "*" || o.name == *target)
+                    .map(|o| o.id)
+                    .collect();
+                let desc = if enable {
+                    ColorDescription::hdr10_bt2020_pq(peak, 203.0)
+                } else {
+                    ColorDescription::srgb()
+                };
+                for oid in &ids {
+                    self.set_output_color_description(*oid, desc.clone());
+                }
+                !ids.is_empty()
+            } else {
+                false
+            };
+            let reply = json!([{ "success": ok }]).to_string();
+            return Some((reply, Vec::new()));
         } else if let Some(trigger) = trimmed.strip_prefix("poise_switch ") {
             // Simulate a hardware switch (`poise_switch lid:on`) for tests and debugging.
             self.handle_switch_trigger(trigger.trim());
@@ -3220,6 +3328,11 @@ impl PoiseState {
         }
         if let Some(effect_shape) = commit_surface_effect_shape(surface) {
             self.scene.surfaces.set_effect_shape(sid, effect_shape);
+        }
+        if let Some((color_desc, intent)) = commit_surface_color_description(surface) {
+            self.scene
+                .surfaces
+                .set_color_description(sid, color_desc, intent);
         }
 
         // Sync buffer scale, input/opaque regions, and wp_viewporter src/dst.
@@ -4673,4 +4786,45 @@ delegate_data_device!(PoiseState);
 delegate_primary_selection!(PoiseState);
 delegate_output!(PoiseState);
 delegate_effect_shape!(PoiseState);
+impl ColorManagementHandler for PoiseState {
+    fn color_management_state(&mut self) -> &mut ColorManagementState {
+        &mut self.color_management_state
+    }
+
+    fn output_color_description(&self, output_name: &str) -> Option<ColorDescription> {
+        self.outputs
+            .values()
+            .find(|o| o.name == output_name)
+            .map(|o| o.color_description.clone())
+    }
+
+    fn preferred_surface_color_description(&self, surface: &WlSurface) -> ColorDescription {
+        // Prefer the color description of the output currently hosting this window or layer surface,
+        // falling back to the focused/primary output and finally standard SDR sRGB.
+        if let Some(&win_id) = self.surface_to_window.get(&surface.id())
+            && let Some(out_id) = self
+                .wm
+                .window_rect(win_id)
+                .and_then(|r| self.wm.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
+            && let Some(out) = self.outputs.get(&out_id)
+        {
+            return out.color_description.clone();
+        }
+        if let Some(out_id) = self
+            .layer_surfaces
+            .get(&surface.id())
+            .and_then(|l| l.output_id)
+            && let Some(out) = self.outputs.get(&out_id)
+        {
+            return out.color_description.clone();
+        }
+        self.wm
+            .focused_output
+            .or(self.primary_output_id)
+            .and_then(|id| self.outputs.get(&id))
+            .map_or_else(ColorDescription::srgb, |o| o.color_description.clone())
+    }
+}
+
 delegate_alpha_modifier!(PoiseState);
+delegate_color_management!(PoiseState);
