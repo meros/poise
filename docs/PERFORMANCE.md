@@ -39,7 +39,7 @@ Every value is the median of the runs. Spread is (highest run − lowest run) / 
 
 Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, and idle wakeups. A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
 
-Checked: with a baseline whose `workspace_switch/10/instructions` was lowered by 20%, the tool fails on that metric. Against the real baseline, 3 runs pass with every gated count within 0.2%.
+Checked: with a baseline whose `workspace_switch/10/instructions` was lowered by 20%, `--runs 3` fails on that metric and nothing else (+25%). The same 3 runs on step 2 (`poise-look-fx`, `7583983`) pass: no gated count got worse, the largest change is −10% (fewer scene rebuilds when a busy compositor takes two commits in one pass).
 
 Compare times only between runs on the same day and load, for example by running the tool on the old and the new commit one after the other.
 
