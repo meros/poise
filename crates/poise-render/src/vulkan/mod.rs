@@ -27,7 +27,7 @@ use poise_wm::{GlassSurfaceKind, MAX_BLUR_PASSES, parse_hex_rgb};
 use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
-use crate::font::{ATLAS_H, ATLAS_W, GLYPH_CELL_H, build_atlas_rgba8, layout_text_line};
+use crate::font::{GlyphAtlas, PositionedGlyph};
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 use crate::png::RgbaFrame;
 use ffi::*;
@@ -276,6 +276,7 @@ pub struct VulkanRenderBackend {
     ubo_cursor: usize,
     dummy_tex: VkGpuImage,
     glyph_atlas: VkGpuImage,
+    glyph_atlas_cpu: GlyphAtlas,
     solid_pipe: ComputePipelineBundle,
     surface_pipe: ComputePipelineBundle,
     crossfade_pipe: ComputePipelineBundle,
@@ -699,7 +700,8 @@ impl VulkanRenderBackend {
             VK_FORMAT_R8G8B8A8_UNORM,
             &[0, 0, 0, 0],
         )?;
-        let atlas_pixels = build_atlas_rgba8();
+        let mut glyph_atlas_cpu = GlyphAtlas::new();
+        let _ = glyph_atlas_cpu.take_dirty_rect();
         let glyph_atlas = upload_image_bytes(
             &dev_fns,
             device,
@@ -707,10 +709,10 @@ impl VulkanRenderBackend {
             queue,
             cmd_buf,
             fence,
-            ATLAS_W,
-            ATLAS_H,
+            glyph_atlas_cpu.width(),
+            glyph_atlas_cpu.height(),
             VK_FORMAT_R8G8B8A8_UNORM,
-            &atlas_pixels,
+            glyph_atlas_cpu.pixels(),
         )?;
 
         info!(
@@ -741,6 +743,7 @@ impl VulkanRenderBackend {
             ubo_cursor: 0,
             dummy_tex,
             glyph_atlas,
+            glyph_atlas_cpu,
             solid_pipe,
             surface_pipe,
             crossfade_pipe,
@@ -1092,6 +1095,47 @@ impl VulkanRenderBackend {
         let height = (graph.output_rect.h * scale).round().max(1.0) as u32;
         self.ensure_targets(width, height)?;
 
+        // Pre-shape and rasterize all text runs into `glyph_atlas_cpu` before beginning the
+        // command buffer so any dirty atlas upload completes cleanly prior to rendering.
+        let mut laid_out_text: Vec<(Vec<PositionedGlyph>, f32)> = Vec::new();
+        for pass in &graph.passes {
+            if let PassKind::MainComposite { ops } = &pass.kind {
+                for op in ops {
+                    if let DrawOp::Text {
+                        rect,
+                        text,
+                        font_size,
+                        ..
+                    } = op
+                    {
+                        let (glyphs, _total_w, line_h) = self.glyph_atlas_cpu.layout_text_line(
+                            text,
+                            rect.w * scale,
+                            *font_size * scale,
+                        );
+                        laid_out_text.push((glyphs, line_h));
+                    }
+                }
+            }
+        }
+        if self.glyph_atlas_cpu.take_dirty_rect().is_some() {
+            let updated = upload_image_bytes(
+                &self.dev_fns,
+                self.device,
+                &self.mem_props,
+                self.queue,
+                self.cmd_buf,
+                self.fence,
+                self.glyph_atlas_cpu.width(),
+                self.glyph_atlas_cpu.height(),
+                VK_FORMAT_R8G8B8A8_UNORM,
+                self.glyph_atlas_cpu.pixels(),
+            )?;
+            let old = std::mem::replace(&mut self.glyph_atlas, updated);
+            destroy_image(&self.dev_fns, self.device, old);
+        }
+        let mut text_cursor = 0usize;
+
         // Reset per-frame descriptor pool & UBO cursor.
         vk_check(
             unsafe { (self.dev_fns.reset_descriptor_pool)(self.device, self.desc_pool, 0) },
@@ -1160,6 +1204,8 @@ impl VulkanRenderBackend {
             direct_scanout: graph.direct_scanout,
             hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
+            culled_nodes: graph.culled_nodes,
+            overlay_planes: graph.kms_plan.overlays.len(),
             hdr_active: graph.output_color.is_hdr(),
             renderer_kind: ActiveRendererKind::Vulkan,
             ..FrameStats::default()
@@ -1213,6 +1259,7 @@ impl VulkanRenderBackend {
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
+                PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => {
                     for op in ops {
                         stats.draw_op_count += 1;
@@ -1222,6 +1269,7 @@ impl VulkanRenderBackend {
                                 color,
                                 opacity,
                                 clip,
+                                ..
                             } => {
                                 let mapped = srgb_to_working.mul_vec3([color.r, color.g, color.b]);
                                 let (cr, exp) =
@@ -1250,6 +1298,7 @@ impl VulkanRenderBackend {
                                 opacity,
                                 clip,
                                 rim_highlight,
+                                ..
                             } => {
                                 let mapped = srgb_to_working.mul_vec3([color.r, color.g, color.b]);
                                 let (cr, exp) =
@@ -1273,10 +1322,9 @@ impl VulkanRenderBackend {
                             }
                             DrawOp::Text {
                                 rect,
-                                text,
                                 color,
-                                font_size,
                                 opacity,
+                                ..
                             } => {
                                 let mapped = srgb_to_working.mul_vec3([color.r, color.g, color.b]);
                                 let col = [
@@ -1285,15 +1333,17 @@ impl VulkanRenderBackend {
                                     mapped[2].max(0.0),
                                     color.a,
                                 ];
-                                let px_scale = (*font_size / GLYPH_CELL_H as f32).max(0.5);
-                                let (glyphs, _total_w, line_h) =
-                                    layout_text_line(text, rect.w, px_scale);
-                                let base_x = rect.x.round();
-                                let base_y = (rect.y + (rect.h - line_h) * 0.5).round();
+                                let (glyphs, line_h) = &laid_out_text[text_cursor];
+                                text_cursor += 1;
+                                let phys = to_phys_rect(*rect);
+                                let base_x = phys[0].round();
+                                let base_y = (phys[1] + (phys[3] - *line_h) * 0.5).round();
+                                if !glyphs.is_empty() {
+                                    stats.text_draw_calls += 1;
+                                }
                                 for g in glyphs {
-                                    let gr = Rect::new(base_x + g.x.round(), base_y, g.w, g.h);
                                     self.record_text_draw(
-                                        to_phys_rect(gr),
+                                        [base_x + g.x, base_y + g.y, g.w, g.h],
                                         g.uv,
                                         col,
                                         *opacity,
@@ -1302,6 +1352,7 @@ impl VulkanRenderBackend {
                                     )?;
                                 }
                             }
+                            DrawOp::OffscreenGroup { .. } => {}
                             DrawOp::Surface {
                                 buffer,
                                 src_rect,

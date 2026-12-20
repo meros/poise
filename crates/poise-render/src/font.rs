@@ -1,502 +1,630 @@
-//! Pure-Rust embedded crisp 8x12 proportional UI bitmap font and texture atlas generator.
+//! Real vector HiDPI typography powered by `cosmic-text` + `swash` with a dynamic
+//! shelf-packed GPU glyph atlas texture.
 //!
-//! Zero external font dependencies: compiles cleanly in offline/sandboxed `nix flake check`
-//! builds and produces deterministic pixel-sharp tab titles on GLES3 (`llvmpipe`, Intel, AMD,
-//! Nvidia) at both integer and fractional HiDPI scales.
+//! Embeds a compact, permissive-licensed sans-serif font (`Inter Regular`, SIL OFL 1.1) so
+//! offline/sandboxed `nix flake check` builds and Mesa `llvmpipe` golden-frame tests produce
+//! 100% deterministic, razor-sharp anti-aliased text with zero host font dependency.
 
-/// Cell width of each glyph in the baked atlas (pixels).
-pub const GLYPH_CELL_W: u32 = 8;
-/// Cell height of each glyph in the baked atlas (pixels).
-pub const GLYPH_CELL_H: u32 = 12;
-/// Columns per row in the baked glyph atlas texture.
-pub const ATLAS_COLS: u32 = 16;
-/// Rows in the baked glyph atlas texture (supports up to 128 glyphs).
-pub const ATLAS_ROWS: u32 = 8;
-/// Atlas texture width in pixels.
-pub const ATLAS_W: u32 = ATLAS_COLS * GLYPH_CELL_W; // 128
-/// Atlas texture height in pixels.
-pub const ATLAS_H: u32 = ATLAS_ROWS * GLYPH_CELL_H; // 96
+use std::collections::HashMap;
+use std::sync::Arc;
 
-const EXTRA_GLYPH_BASE: usize = 95;
-const FALLBACK_GLYPH_IDX: usize = EXTRA_GLYPH_BASE + 16;
+use cosmic_text::fontdb::{Database, Source};
+use cosmic_text::{
+    Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap,
+};
 
-/// One laid-out glyph quad ready for GPU submission.
+/// Embedded SIL OFL 1.1 `Inter Regular` vector font bytes (deterministic, zero host dependency).
+pub const EMBEDDED_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+
+/// Default dynamic shelf-packed glyph atlas width in pixels.
+pub const DEFAULT_ATLAS_W: u32 = 1024;
+/// Default dynamic shelf-packed glyph atlas height in pixels.
+pub const DEFAULT_ATLAS_H: u32 = 1024;
+/// Transparent pixel gutter between packed glyphs to prevent bilinear texture bleed.
+const GLYPH_PAD: u32 = 1;
+
+/// One laid-out vector glyph quad ready for batched GPU submission.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionedGlyph {
     /// Horizontal offset from the start of the text run in physical pixels.
     pub x: f32,
-    /// Width of the glyph ink quad in physical pixels.
+    /// Vertical offset from the top of the text run line box in physical pixels.
+    pub y: f32,
+    /// Width of the rasterized glyph quad in physical pixels.
     pub w: f32,
-    /// Height of the glyph cell in physical pixels.
+    /// Height of the rasterized glyph quad in physical pixels.
     pub h: f32,
-    /// Normalized `(u0, v0, u_span, v_span)` inside the glyph atlas texture.
+    /// Normalized `(u0, v0, u_span, v_span)` inside the dynamic glyph atlas texture.
     pub uv: [f32; 4],
 }
 
-/// Proportional metrics derived automatically from a glyph's bitmap ink bounds.
+/// Dirty sub-rectangle of the RGBA8 glyph atlas pending upload to the GPU texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GlyphMetrics {
-    min_x: u8,
-    ink_w: u8,
-    advance: u8,
+pub struct AtlasDirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
-/// Map any Unicode scalar value to a glyph slot in the baked atlas.
-#[must_use]
-pub fn glyph_index(ch: char) -> usize {
-    let code = ch as u32;
-    if (0x20..=0x7E).contains(&code) {
-        return (code - 0x20) as usize;
-    }
-    match ch {
-        'Å' => EXTRA_GLYPH_BASE,
-        'Ä' => EXTRA_GLYPH_BASE + 1,
-        'Ö' => EXTRA_GLYPH_BASE + 2,
-        'å' => EXTRA_GLYPH_BASE + 3,
-        'ä' => EXTRA_GLYPH_BASE + 4,
-        'ö' => EXTRA_GLYPH_BASE + 5,
-        'É' => EXTRA_GLYPH_BASE + 6,
-        'é' => EXTRA_GLYPH_BASE + 7,
-        'Ü' => EXTRA_GLYPH_BASE + 8,
-        'ü' => EXTRA_GLYPH_BASE + 9,
-        'Ø' => EXTRA_GLYPH_BASE + 10,
-        'ø' => EXTRA_GLYPH_BASE + 11,
-        '—' => EXTRA_GLYPH_BASE + 12,
-        '–' | '−' => EXTRA_GLYPH_BASE + 13,
-        '…' => EXTRA_GLYPH_BASE + 14,
-        '•' | '·' => EXTRA_GLYPH_BASE + 15,
-        // Common typographic quotes/spaces fold cleanly onto crisp ASCII equivalents.
-        '\u{00A0}' | '\t' => 0,
-        '‘' | '’' => (b'\'' - 0x20) as usize,
-        '“' | '”' => (b'"' - 0x20) as usize,
-        _ => FALLBACK_GLYPH_IDX,
+impl AtlasDirtyRect {
+    fn union(self, other: Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = (self.x + self.width).max(other.x + other.width);
+        let y1 = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        }
     }
 }
 
-fn glyph_bitmap(idx: usize) -> &'static [u8; 12] {
-    if idx < ASCII_GLYPHS.len() {
-        &ASCII_GLYPHS[idx]
-    } else if idx >= EXTRA_GLYPH_BASE && (idx - EXTRA_GLYPH_BASE) < EXTRA_GLYPHS.len() {
-        &EXTRA_GLYPHS[idx - EXTRA_GLYPH_BASE]
-    } else {
-        &EXTRA_GLYPHS[EXTRA_GLYPHS.len() - 1]
+#[derive(Debug, Clone, Copy)]
+struct Shelf {
+    y: u32,
+    height: u32,
+    next_x: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedGlyph {
+    atlas_x: u32,
+    atlas_y: u32,
+    width: u32,
+    height: u32,
+    placement_left: i32,
+    placement_top: i32,
+    is_empty: bool,
+}
+
+/// Dynamic shelf-packed RGBA8 glyph atlas backed by `cosmic-text` shaping & `swash` rasterization.
+pub struct GlyphAtlas {
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    shelves: Vec<Shelf>,
+    next_shelf_y: u32,
+    cache: HashMap<CacheKey, CachedGlyph>,
+    generation: u64,
+    dirty_rect: Option<AtlasDirtyRect>,
+}
+
+impl Default for GlyphAtlas {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-fn glyph_metrics(idx: usize) -> GlyphMetrics {
-    if idx == 0 {
-        return GlyphMetrics {
-            min_x: 0,
-            ink_w: 0,
-            advance: 4,
+impl GlyphAtlas {
+    /// Create a new dynamic shelf-packed glyph atlas with default `1024x1024` dimensions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_dimensions(DEFAULT_ATLAS_W, DEFAULT_ATLAS_H)
+    }
+
+    /// Create a new dynamic shelf-packed glyph atlas with explicit dimensions.
+    #[must_use]
+    pub fn with_dimensions(width: u32, height: u32) -> Self {
+        let width = width.max(64);
+        let height = height.max(64);
+        let font_system = build_embedded_font_system();
+        let swash_cache = SwashCache::new();
+        Self {
+            font_system,
+            swash_cache,
+            width,
+            height,
+            pixels: vec![0u8; (width as usize) * (height as usize) * 4],
+            shelves: Vec::new(),
+            next_shelf_y: GLYPH_PAD,
+            cache: HashMap::new(),
+            generation: 1,
+            dirty_rect: Some(AtlasDirtyRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// Monotonic generation bumped whenever the atlas is cleared/repacked.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn cached_glyph_count(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Return and clear the pending dirty region to upload to the GPU atlas texture.
+    pub fn take_dirty_rect(&mut self) -> Option<AtlasDirtyRect> {
+        self.dirty_rect.take()
+    }
+
+    /// Extract tightly packed RGBA8 sub-rectangle pixels for `glTexSubImage2D`.
+    #[must_use]
+    pub fn extract_subrect_rgba8(&self, rect: AtlasDirtyRect) -> Vec<u8> {
+        let mut out = Vec::with_capacity((rect.width as usize) * (rect.height as usize) * 4);
+        let stride = (self.width as usize) * 4;
+        let row_bytes = (rect.width as usize) * 4;
+        for row in rect.y..(rect.y + rect.height) {
+            let start = (row as usize) * stride + (rect.x as usize) * 4;
+            out.extend_from_slice(&self.pixels[start..start + row_bytes]);
+        }
+        out
+    }
+
+    /// Measure the shaped horizontal advance width of `text` at `font_size_px` physical pixels.
+    pub fn measure_text_width(&mut self, text: &str, font_size_px: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let font_size = font_size_px.clamp(6.0, 256.0);
+        let line_height = (font_size * 1.25).ceil().max(font_size + 2.0);
+        let buf = self.shape_single_line(text, font_size, line_height);
+        buf.layout_runs().next().map_or(0.0, |run| run.line_w)
+    }
+
+    /// Shape, truncate with `…` if wider than `max_width_px`, rasterize into the shelf-packed
+    /// atlas, and return `(glyphs, total_width_px, line_height_px)`.
+    pub fn layout_text_line(
+        &mut self,
+        text: &str,
+        max_width_px: f32,
+        font_size_px: f32,
+    ) -> (Vec<PositionedGlyph>, f32, f32) {
+        let font_size = font_size_px.clamp(6.0, 256.0);
+        let line_height = (font_size * 1.25).ceil().max(font_size + 2.0);
+        if text.is_empty() || max_width_px <= 1.0 {
+            return (Vec::new(), 0.0, line_height);
+        }
+
+        let buf = self.shape_truncated_line(text, max_width_px, font_size, line_height);
+        let Some(run) = buf.layout_runs().next() else {
+            return (Vec::new(), 0.0, line_height);
         };
-    }
-    let rows = glyph_bitmap(idx);
-    let mut combined = 0u8;
-    for &r in rows {
-        combined |= r;
-    }
-    if combined == 0 {
-        return GlyphMetrics {
-            min_x: 0,
-            ink_w: 0,
-            advance: 4,
-        };
-    }
-    let min_x = combined.leading_zeros() as u8;
-    let right_zeros = combined.trailing_zeros() as u8;
-    let max_x = 7u8.saturating_sub(right_zeros);
-    let ink_w = (max_x - min_x + 1).max(1);
-    let pad = if ink_w <= 2 { 2 } else { 1 };
-    GlyphMetrics {
-        min_x,
-        ink_w,
-        advance: ink_w + pad,
-    }
-}
+        let total_w = run.line_w;
+        let line_y = run.line_y;
 
-/// Generate the `ATLAS_W * ATLAS_H * 4` RGBA8 white-on-transparent texture atlas.
-#[must_use]
-pub fn build_atlas_rgba8() -> Vec<u8> {
-    let mut pixels = vec![0u8; (ATLAS_W * ATLAS_H * 4) as usize];
-    let total = ASCII_GLYPHS.len() + EXTRA_GLYPHS.len();
-    for idx in 0..total {
-        let cell_x = (idx as u32 % ATLAS_COLS) * GLYPH_CELL_W;
-        let cell_y = (idx as u32 / ATLAS_COLS) * GLYPH_CELL_H;
-        let rows = glyph_bitmap(idx);
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..GLYPH_CELL_W {
-                if (bits & (0x80 >> rx)) != 0 {
-                    let px = cell_x + rx;
-                    let py = cell_y + ry as u32;
-                    let off = ((py * ATLAS_W + px) * 4) as usize;
-                    pixels[off] = 255;
-                    pixels[off + 1] = 255;
-                    pixels[off + 2] = 255;
-                    pixels[off + 3] = 255;
+        // Collect physical glyph descriptors first to avoid borrowing `buf` while mutating atlas.
+        let physical_glyphs: Vec<(i32, i32, CacheKey)> = run
+            .glyphs
+            .iter()
+            .map(|g| {
+                let phys = g.physical((0.0, line_y), 1.0);
+                (phys.x, phys.y, phys.cache_key)
+            })
+            .collect();
+
+        // Ensure every glyph fits in the current atlas generation. If packing triggers a reset
+        // mid-run, retry once cleanly so all returned UVs belong to the same atlas state.
+        for attempt in 0..2 {
+            let start_gen = self.generation;
+            let mut out = Vec::with_capacity(physical_glyphs.len());
+            let mut reset_happened = false;
+
+            let atlas_w = self.width as f32;
+            let atlas_h = self.height as f32;
+
+            for &(px_x, px_y, key) in &physical_glyphs {
+                let entry = self.get_or_rasterize(key);
+                if self.generation != start_gen {
+                    reset_happened = true;
+                    break;
+                }
+                if entry.is_empty || entry.width == 0 || entry.height == 0 {
+                    continue;
+                }
+                let gx = (px_x + entry.placement_left) as f32;
+                let gy = (px_y - entry.placement_top) as f32;
+                let u0 = entry.atlas_x as f32 / atlas_w;
+                let v0 = entry.atlas_y as f32 / atlas_h;
+                let u_span = entry.width as f32 / atlas_w;
+                let v_span = entry.height as f32 / atlas_h;
+                out.push(PositionedGlyph {
+                    x: gx,
+                    y: gy,
+                    w: entry.width as f32,
+                    h: entry.height as f32,
+                    uv: [u0, v0, u_span, v_span],
+                });
+            }
+
+            if !reset_happened || attempt == 1 {
+                return (out, total_w, line_height);
+            }
+        }
+
+        (Vec::new(), total_w, line_height)
+    }
+
+    fn shape_single_line(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
+        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
+        buffer.set_wrap(Wrap::None);
+        buffer.set_size(None, Some(line_height * 2.0));
+        let attrs = Attrs::new().family(Family::SansSerif);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+        buffer
+    }
+
+    fn shape_truncated_line(
+        &mut self,
+        text: &str,
+        max_width_px: f32,
+        font_size: f32,
+        line_height: f32,
+    ) -> Buffer {
+        let full = self.shape_single_line(text, font_size, line_height);
+        let full_w = full.layout_runs().next().map_or(0.0, |r| r.line_w);
+        if full_w <= max_width_px + 0.5 {
+            return full;
+        }
+
+        // Binary-search the longest character prefix that fits with `"…"` appended.
+        let char_ends: Vec<usize> = text
+            .char_indices()
+            .map(|(i, ch)| i + ch.len_utf8())
+            .collect();
+        let mut lo = 0usize;
+        let mut hi = char_ends.len();
+        let mut best_buf: Option<Buffer> = None;
+
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let prefix = text[..char_ends[mid - 1]].trim_end();
+            let candidate = format!("{prefix}…");
+            let buf = self.shape_single_line(&candidate, font_size, line_height);
+            let w = buf.layout_runs().next().map_or(0.0, |r| r.line_w);
+            if w <= max_width_px + 0.5 {
+                best_buf = Some(buf);
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        if let Some(buf) = best_buf {
+            return buf;
+        }
+
+        // Even 1 char + ellipsis didn't fit; fall back to just `"…"` if it fits.
+        let ell = self.shape_single_line("…", font_size, line_height);
+        let ell_w = ell.layout_runs().next().map_or(0.0, |r| r.line_w);
+        if ell_w <= max_width_px + 0.5 {
+            ell
+        } else {
+            self.shape_single_line("", font_size, line_height)
+        }
+    }
+
+    fn get_or_rasterize(&mut self, key: CacheKey) -> CachedGlyph {
+        if let Some(&cached) = self.cache.get(&key) {
+            return cached;
+        }
+
+        let Some(image) = self
+            .swash_cache
+            .get_image_uncached(&mut self.font_system, key)
+        else {
+            let empty = CachedGlyph {
+                atlas_x: 0,
+                atlas_y: 0,
+                width: 0,
+                height: 0,
+                placement_left: 0,
+                placement_top: 0,
+                is_empty: true,
+            };
+            self.cache.insert(key, empty);
+            return empty;
+        };
+
+        let gw = image.placement.width;
+        let gh = image.placement.height;
+        if gw == 0 || gh == 0 {
+            let empty = CachedGlyph {
+                atlas_x: 0,
+                atlas_y: 0,
+                width: 0,
+                height: 0,
+                placement_left: image.placement.left,
+                placement_top: image.placement.top,
+                is_empty: true,
+            };
+            self.cache.insert(key, empty);
+            return empty;
+        }
+
+        // Allocate space in a shelf; reset the atlas once if full.
+        let (ax, ay) = match self.allocate_shelf_rect(gw, gh) {
+            Some(pos) => pos,
+            None => {
+                self.reset_atlas();
+                match self.allocate_shelf_rect(gw, gh) {
+                    Some(pos) => pos,
+                    None => {
+                        let empty = CachedGlyph {
+                            atlas_x: 0,
+                            atlas_y: 0,
+                            width: 0,
+                            height: 0,
+                            placement_left: 0,
+                            placement_top: 0,
+                            is_empty: true,
+                        };
+                        return empty;
+                    }
+                }
+            }
+        };
+
+        // Blit rasterized swash coverage/color pixels into RGBA8 atlas backing store.
+        let stride = (self.width as usize) * 4;
+        match image.content {
+            SwashContent::Mask => {
+                for row in 0..gh {
+                    let dst_y = (ay + row) as usize;
+                    let src_row = (row * gw) as usize;
+                    for col in 0..gw {
+                        let alpha = image.data[src_row + col as usize];
+                        let dst_off = dst_y * stride + ((ax + col) as usize) * 4;
+                        self.pixels[dst_off] = 255;
+                        self.pixels[dst_off + 1] = 255;
+                        self.pixels[dst_off + 2] = 255;
+                        self.pixels[dst_off + 3] = alpha;
+                    }
+                }
+            }
+            SwashContent::Color => {
+                for row in 0..gh {
+                    let dst_y = (ay + row) as usize;
+                    let src_row = (row * gw * 4) as usize;
+                    let dst_off = dst_y * stride + (ax as usize) * 4;
+                    let row_bytes = (gw as usize) * 4;
+                    self.pixels[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&image.data[src_row..src_row + row_bytes]);
+                }
+            }
+            SwashContent::SubpixelMask => {
+                for row in 0..gh {
+                    let dst_y = (ay + row) as usize;
+                    let src_row = (row * gw * 4) as usize;
+                    for col in 0..gw {
+                        let s = src_row + (col as usize) * 4;
+                        let r = u16::from(image.data[s]);
+                        let g = u16::from(image.data[s + 1]);
+                        let b = u16::from(image.data[s + 2]);
+                        let cov = ((r + g + b) / 3) as u8;
+                        let dst_off = dst_y * stride + ((ax + col) as usize) * 4;
+                        self.pixels[dst_off] = 255;
+                        self.pixels[dst_off + 1] = 255;
+                        self.pixels[dst_off + 2] = 255;
+                        self.pixels[dst_off + 3] = cov;
+                    }
                 }
             }
         }
-    }
-    pixels
-}
 
-/// Measure the total horizontal advance of `text` at pixel multiplier `px_scale`.
-#[must_use]
-pub fn measure_text_width(text: &str, px_scale: f32) -> f32 {
-    let scale = px_scale.max(0.5);
-    text.chars()
-        .map(|ch| f32::from(glyph_metrics(glyph_index(ch)).advance) * scale)
-        .sum()
-}
+        let dirty = AtlasDirtyRect {
+            x: ax.saturating_sub(GLYPH_PAD),
+            y: ay.saturating_sub(GLYPH_PAD),
+            width: (gw + GLYPH_PAD * 2).min(self.width - ax.saturating_sub(GLYPH_PAD)),
+            height: (gh + GLYPH_PAD * 2).min(self.height - ay.saturating_sub(GLYPH_PAD)),
+        };
+        self.dirty_rect = Some(match self.dirty_rect {
+            Some(prev) => prev.union(dirty),
+            None => dirty,
+        });
 
-/// Lay out a single line of text within `max_width_px`, cleanly truncating with `…` if needed.
-///
-/// Returns `(glyphs, total_width_px, line_height_px)`.
-#[must_use]
-pub fn layout_text_line(
-    text: &str,
-    max_width_px: f32,
-    px_scale: f32,
-) -> (Vec<PositionedGlyph>, f32, f32) {
-    let scale = px_scale.max(0.5);
-    let line_h = (GLYPH_CELL_H as f32) * scale;
-    if text.is_empty() || max_width_px <= 1.0 {
-        return (Vec::new(), 0.0, line_h);
+        let cached = CachedGlyph {
+            atlas_x: ax,
+            atlas_y: ay,
+            width: gw,
+            height: gh,
+            placement_left: image.placement.left,
+            placement_top: image.placement.top,
+            is_empty: false,
+        };
+        self.cache.insert(key, cached);
+        cached
     }
 
-    let indices: Vec<usize> = text.chars().map(glyph_index).collect();
-    let full_w: f32 = indices
-        .iter()
-        .map(|&idx| f32::from(glyph_metrics(idx).advance) * scale)
-        .sum();
+    fn allocate_shelf_rect(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let need_w = w.checked_add(GLYPH_PAD)?;
+        let need_h = h.checked_add(GLYPH_PAD)?;
+        if need_w + GLYPH_PAD > self.width || need_h + GLYPH_PAD > self.height {
+            return None;
+        }
 
-    let emit_indices: Vec<usize> = if full_w <= max_width_px + 0.25 {
-        indices
-    } else {
-        let ellipsis_idx = glyph_index('…');
-        let ellipsis_w = f32::from(glyph_metrics(ellipsis_idx).advance) * scale;
-        let budget = (max_width_px - ellipsis_w).max(0.0);
-        let mut kept = Vec::new();
-        let mut used = 0.0_f32;
-        for idx in indices {
-            let adv = f32::from(glyph_metrics(idx).advance) * scale;
-            if used + adv > budget {
-                break;
+        // Best-fit existing shelf whose height matches closely (within 1.5x).
+        let mut best_idx = None;
+        let mut best_waste = u32::MAX;
+        for (idx, shelf) in self.shelves.iter().enumerate() {
+            if shelf.height >= h
+                && shelf.height <= h.saturating_mul(2).max(16)
+                && shelf.next_x + need_w <= self.width
+            {
+                let waste = shelf.height - h;
+                if waste < best_waste {
+                    best_waste = waste;
+                    best_idx = Some(idx);
+                }
             }
-            kept.push(idx);
-            used += adv;
         }
-        // Trim trailing whitespace before the ellipsis so `"foo   …"` becomes `"foo…"`.
-        while kept.last() == Some(&0) {
-            kept.pop();
-        }
-        if ellipsis_w <= max_width_px {
-            kept.push(ellipsis_idx);
-        }
-        kept
-    };
 
-    let atlas_w = ATLAS_W as f32;
-    let atlas_h = ATLAS_H as f32;
-    let mut cursor_x = 0.0_f32;
-    let mut out = Vec::with_capacity(emit_indices.len());
+        if let Some(idx) = best_idx {
+            let shelf = &mut self.shelves[idx];
+            let x = shelf.next_x;
+            let y = shelf.y;
+            shelf.next_x += need_w;
+            return Some((x, y));
+        }
 
-    for idx in emit_indices {
-        let m = glyph_metrics(idx);
-        if m.ink_w > 0 {
-            let cell_x = ((idx as u32 % ATLAS_COLS) * GLYPH_CELL_W) as f32;
-            let cell_y = ((idx as u32 / ATLAS_COLS) * GLYPH_CELL_H) as f32;
-            let u0 = (cell_x + f32::from(m.min_x)) / atlas_w;
-            let v0 = cell_y / atlas_h;
-            let u_span = f32::from(m.ink_w) / atlas_w;
-            let v_span = (GLYPH_CELL_H as f32) / atlas_h;
-            out.push(PositionedGlyph {
-                x: cursor_x,
-                w: f32::from(m.ink_w) * scale,
-                h: line_h,
-                uv: [u0, v0, u_span, v_span],
+        // Open a new shelf.
+        if self.next_shelf_y + need_h <= self.height {
+            let y = self.next_shelf_y;
+            let shelf_h = h.max(12);
+            self.next_shelf_y = y + shelf_h + GLYPH_PAD;
+            self.shelves.push(Shelf {
+                y,
+                height: shelf_h,
+                next_x: GLYPH_PAD + need_w,
             });
+            return Some((GLYPH_PAD, y));
         }
-        cursor_x += f32::from(m.advance) * scale;
+
+        None
     }
 
-    (out, cursor_x, line_h)
+    fn reset_atlas(&mut self) {
+        self.pixels.fill(0);
+        self.shelves.clear();
+        self.next_shelf_y = GLYPH_PAD;
+        self.cache.clear();
+        self.generation = self.generation.saturating_add(1);
+        self.dirty_rect = Some(AtlasDirtyRect {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        });
+    }
 }
 
-// Crisp 8x12 UI bitmap glyphs (row 0 = diacritic, rows 1..=9 = cap/body, rows 10..=11 = descender).
-// Bit 7 (0x80) is leftmost pixel; proportional advances are computed automatically from ink bounds.
-#[rustfmt::skip]
-const ASCII_GLYPHS: [[u8; 12]; 95] = [
-    // 0x20 ' '
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x21 '!'
-    [0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00, 0x00],
-    // 0x22 '"'
-    [0x00, 0xA0, 0xA0, 0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x23 '#'
-    [0x00, 0x00, 0x50, 0x50, 0xF8, 0x50, 0x50, 0xF8, 0x50, 0x50, 0x00, 0x00],
-    // 0x24 '$'
-    [0x00, 0x20, 0x78, 0xA0, 0xA0, 0x70, 0x28, 0x28, 0xF0, 0x20, 0x00, 0x00],
-    // 0x25 '%'
-    [0x00, 0xC4, 0xC8, 0x10, 0x20, 0x20, 0x40, 0x8C, 0x0C, 0x00, 0x00, 0x00],
-    // 0x26 '&'
-    [0x00, 0x70, 0x88, 0x88, 0x70, 0xA0, 0x94, 0x88, 0x88, 0x74, 0x00, 0x00],
-    // 0x27 '\''
-    [0x00, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x28 '('
-    [0x00, 0x20, 0x40, 0x40, 0x80, 0x80, 0x80, 0x80, 0x40, 0x40, 0x20, 0x00],
-    // 0x29 ')'
-    [0x00, 0x80, 0x40, 0x40, 0x20, 0x20, 0x20, 0x20, 0x40, 0x40, 0x80, 0x00],
-    // 0x2A '*'
-    [0x00, 0x00, 0x20, 0xA8, 0x70, 0xA8, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x2B '+'
-    [0x00, 0x00, 0x00, 0x20, 0x20, 0xF8, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00],
-    // 0x2C ','
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x40, 0x80, 0x00],
-    // 0x2D '-'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x2E '.'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00],
-    // 0x2F '/'
-    [0x00, 0x08, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40, 0x80, 0x80, 0x00],
-    // 0x30 '0'
-    [0x00, 0x70, 0x88, 0x88, 0x98, 0xA8, 0xC8, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 0x31 '1'
-    [0x00, 0x20, 0x60, 0xA0, 0x20, 0x20, 0x20, 0x20, 0x20, 0xF8, 0x00, 0x00],
-    // 0x32 '2'
-    [0x00, 0x70, 0x88, 0x08, 0x08, 0x10, 0x20, 0x40, 0x80, 0xF8, 0x00, 0x00],
-    // 0x33 '3'
-    [0x00, 0x70, 0x88, 0x08, 0x08, 0x30, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00],
-    // 0x34 '4'
-    [0x00, 0x10, 0x30, 0x50, 0x50, 0x90, 0xF8, 0x10, 0x10, 0x10, 0x00, 0x00],
-    // 0x35 '5'
-    [0x00, 0xF8, 0x80, 0x80, 0xF0, 0x08, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00],
-    // 0x36 '6'
-    [0x00, 0x70, 0x88, 0x80, 0x80, 0xF0, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 0x37 '7'
-    [0x00, 0xF8, 0x08, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40, 0x00, 0x00],
-    // 0x38 '8'
-    [0x00, 0x70, 0x88, 0x88, 0x88, 0x70, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 0x39 '9'
-    [0x00, 0x70, 0x88, 0x88, 0x88, 0x78, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00],
-    // 0x3A ':'
-    [0x00, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00],
-    // 0x3B ';'
-    [0x00, 0x00, 0x00, 0x40, 0x40, 0x00, 0x00, 0x00, 0x40, 0x40, 0x80, 0x00],
-    // 0x3C '<'
-    [0x00, 0x00, 0x10, 0x20, 0x40, 0x80, 0x40, 0x20, 0x10, 0x00, 0x00, 0x00],
-    // 0x3D '='
-    [0x00, 0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00],
-    // 0x3E '>'
-    [0x00, 0x00, 0x80, 0x40, 0x20, 0x10, 0x20, 0x40, 0x80, 0x00, 0x00, 0x00],
-    // 0x3F '?'
-    [0x00, 0x70, 0x88, 0x08, 0x10, 0x20, 0x20, 0x00, 0x20, 0x20, 0x00, 0x00],
-    // 0x40 '@'
-    [0x00, 0x70, 0x88, 0x88, 0x98, 0xA8, 0xA8, 0x98, 0x80, 0x78, 0x00, 0x00],
-    // 0x41 'A'
-    [0x00, 0x30, 0x48, 0x48, 0x84, 0x84, 0xFC, 0x84, 0x84, 0x84, 0x00, 0x00],
-    // 0x42 'B'
-    [0x00, 0xF0, 0x88, 0x88, 0x88, 0xF0, 0x88, 0x88, 0x88, 0xF0, 0x00, 0x00],
-    // 0x43 'C'
-    [0x00, 0x70, 0x88, 0x80, 0x80, 0x80, 0x80, 0x80, 0x88, 0x70, 0x00, 0x00],
-    // 0x44 'D'
-    [0x00, 0xF0, 0x88, 0x84, 0x84, 0x84, 0x84, 0x84, 0x88, 0xF0, 0x00, 0x00],
-    // 0x45 'E'
-    [0x00, 0xF8, 0x80, 0x80, 0x80, 0xF0, 0x80, 0x80, 0x80, 0xF8, 0x00, 0x00],
-    // 0x46 'F'
-    [0x00, 0xF8, 0x80, 0x80, 0x80, 0xF0, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00],
-    // 0x47 'G'
-    [0x00, 0x70, 0x88, 0x80, 0x80, 0x9C, 0x84, 0x84, 0x88, 0x74, 0x00, 0x00],
-    // 0x48 'H'
-    [0x00, 0x88, 0x88, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00],
-    // 0x49 'I'
-    [0x00, 0xE0, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0xE0, 0x00, 0x00],
-    // 0x4A 'J'
-    [0x00, 0x3C, 0x08, 0x08, 0x08, 0x08, 0x08, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 0x4B 'K'
-    [0x00, 0x88, 0x88, 0x90, 0xA0, 0xC0, 0xA0, 0x90, 0x88, 0x88, 0x00, 0x00],
-    // 0x4C 'L'
-    [0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xF8, 0x00, 0x00],
-    // 0x4D 'M'
-    [0x00, 0x82, 0xC6, 0xAA, 0x92, 0x82, 0x82, 0x82, 0x82, 0x82, 0x00, 0x00],
-    // 0x4E 'N'
-    [0x00, 0x84, 0xC4, 0xC4, 0xA4, 0xA4, 0x94, 0x94, 0x8C, 0x84, 0x00, 0x00],
-    // 0x4F 'O'
-    [0x00, 0x78, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x78, 0x00, 0x00],
-    // 0x50 'P'
-    [0x00, 0xF0, 0x88, 0x88, 0x88, 0xF0, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00],
-    // 0x51 'Q'
-    [0x00, 0x78, 0x84, 0x84, 0x84, 0x84, 0x84, 0x94, 0x88, 0x74, 0x00, 0x00],
-    // 0x52 'R'
-    [0x00, 0xF0, 0x88, 0x88, 0x88, 0xF0, 0x90, 0x88, 0x88, 0x88, 0x00, 0x00],
-    // 0x53 'S'
-    [0x00, 0x70, 0x88, 0x80, 0x80, 0x70, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00],
-    // 0x54 'T'
-    [0x00, 0xFC, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00],
-    // 0x55 'U'
-    [0x00, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x78, 0x00, 0x00],
-    // 0x56 'V'
-    [0x00, 0x84, 0x84, 0x84, 0x84, 0x48, 0x48, 0x48, 0x30, 0x30, 0x00, 0x00],
-    // 0x57 'W'
-    [0x00, 0x82, 0x82, 0x82, 0x82, 0x92, 0x92, 0xAA, 0xC6, 0x44, 0x00, 0x00],
-    // 0x58 'X'
-    [0x00, 0x84, 0x84, 0x48, 0x30, 0x30, 0x30, 0x48, 0x84, 0x84, 0x00, 0x00],
-    // 0x59 'Y'
-    [0x00, 0x84, 0x84, 0x48, 0x48, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00],
-    // 0x5A 'Z'
-    [0x00, 0xFC, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x80, 0xFC, 0x00, 0x00],
-    // 0x5B '['
-    [0x00, 0xE0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xE0, 0x00],
-    // 0x5C '\\'
-    [0x00, 0x80, 0x80, 0x40, 0x40, 0x20, 0x20, 0x10, 0x10, 0x08, 0x08, 0x00],
-    // 0x5D ']'
-    [0x00, 0xE0, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xE0, 0x00],
-    // 0x5E '^'
-    [0x00, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x5F '_'
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00],
-    // 0x60 '`'
-    [0x00, 0x80, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 0x61 'a'
-    [0x00, 0x00, 0x00, 0x70, 0x08, 0x08, 0x78, 0x88, 0x88, 0x74, 0x00, 0x00],
-    // 0x62 'b'
-    [0x00, 0x80, 0x80, 0xB0, 0xC8, 0x88, 0x88, 0x88, 0xC8, 0xB0, 0x00, 0x00],
-    // 0x63 'c'
-    [0x00, 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x80, 0x88, 0x70, 0x00, 0x00],
-    // 0x64 'd'
-    [0x00, 0x08, 0x08, 0x68, 0x98, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00],
-    // 0x65 'e'
-    [0x00, 0x00, 0x00, 0x70, 0x88, 0x88, 0xF8, 0x80, 0x88, 0x70, 0x00, 0x00],
-    // 0x66 'f'
-    [0x00, 0x30, 0x40, 0xF0, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x00, 0x00],
-    // 0x67 'g'
-    [0x00, 0x00, 0x00, 0x68, 0x98, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x70],
-    // 0x68 'h'
-    [0x00, 0x80, 0x80, 0xB0, 0xC8, 0x88, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00],
-    // 0x69 'i'
-    [0x00, 0x80, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00],
-    // 0x6A 'j'
-    [0x00, 0x20, 0x00, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xA0, 0x40],
-    // 0x6B 'k'
-    [0x00, 0x80, 0x80, 0x88, 0x90, 0xA0, 0xC0, 0xA0, 0x90, 0x88, 0x00, 0x00],
-    // 0x6C 'l'
-    [0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40, 0x00, 0x00],
-    // 0x6D 'm'
-    [0x00, 0x00, 0x00, 0xEC, 0x92, 0x92, 0x92, 0x92, 0x92, 0x92, 0x00, 0x00],
-    // 0x6E 'n'
-    [0x00, 0x00, 0x00, 0xB0, 0xC8, 0x88, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00],
-    // 0x6F 'o'
-    [0x00, 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 0x70 'p'
-    [0x00, 0x00, 0x00, 0xB0, 0xC8, 0x88, 0x88, 0x88, 0xC8, 0xB0, 0x80, 0x80],
-    // 0x71 'q'
-    [0x00, 0x00, 0x00, 0x68, 0x98, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x08],
-    // 0x72 'r'
-    [0x00, 0x00, 0x00, 0xB0, 0xC8, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00],
-    // 0x73 's'
-    [0x00, 0x00, 0x00, 0x70, 0x88, 0x80, 0x70, 0x08, 0x88, 0x70, 0x00, 0x00],
-    // 0x74 't'
-    [0x00, 0x40, 0x40, 0xF0, 0x40, 0x40, 0x40, 0x40, 0x40, 0x30, 0x00, 0x00],
-    // 0x75 'u'
-    [0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00],
-    // 0x76 'v'
-    [0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x50, 0x50, 0x20, 0x20, 0x00, 0x00],
-    // 0x77 'w'
-    [0x00, 0x00, 0x00, 0x82, 0x82, 0x82, 0x92, 0x92, 0xAA, 0x44, 0x00, 0x00],
-    // 0x78 'x'
-    [0x00, 0x00, 0x00, 0x88, 0x88, 0x50, 0x20, 0x50, 0x88, 0x88, 0x00, 0x00],
-    // 0x79 'y'
-    [0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x70],
-    // 0x7A 'z'
-    [0x00, 0x00, 0x00, 0xF8, 0x08, 0x10, 0x20, 0x40, 0x80, 0xF8, 0x00, 0x00],
-    // 0x7B '{'
-    [0x00, 0x30, 0x40, 0x40, 0x40, 0x80, 0x40, 0x40, 0x40, 0x40, 0x30, 0x00],
-    // 0x7C '|'
-    [0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
-    // 0x7D '}'
-    [0x00, 0xC0, 0x20, 0x20, 0x20, 0x10, 0x20, 0x20, 0x20, 0x20, 0xC0, 0x00],
-    // 0x7E '~'
-    [0x00, 0x00, 0x00, 0x00, 0x64, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-];
+fn build_embedded_font_system() -> FontSystem {
+    let mut db = Database::new();
+    db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
+    db.set_sans_serif_family("Inter");
+    db.set_serif_family("Inter");
+    db.set_monospace_family("Inter");
+    FontSystem::new_with_locale_and_db("en-US".to_string(), db)
+}
 
-// Extra Latin-1 / Nordic + UI punctuation glyphs (indices 95..112).
-#[rustfmt::skip]
-const EXTRA_GLYPHS: [[u8; 12]; 17] = [
-    // 95 'Å'
-    [0x30, 0x00, 0x30, 0x48, 0x84, 0x84, 0xFC, 0x84, 0x84, 0x84, 0x00, 0x00],
-    // 96 'Ä'
-    [0x48, 0x00, 0x30, 0x48, 0x84, 0x84, 0xFC, 0x84, 0x84, 0x84, 0x00, 0x00],
-    // 97 'Ö'
-    [0x48, 0x00, 0x78, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x78, 0x00, 0x00],
-    // 98 'å'
-    [0x20, 0x50, 0x20, 0x70, 0x08, 0x08, 0x78, 0x88, 0x88, 0x74, 0x00, 0x00],
-    // 99 'ä'
-    [0x00, 0x50, 0x00, 0x70, 0x08, 0x08, 0x78, 0x88, 0x88, 0x74, 0x00, 0x00],
-    // 100 'ö'
-    [0x00, 0x50, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00],
-    // 101 'É'
-    [0x18, 0x20, 0xF8, 0x80, 0x80, 0xF0, 0x80, 0x80, 0x80, 0xF8, 0x00, 0x00],
-    // 102 'é'
-    [0x00, 0x10, 0x20, 0x70, 0x88, 0x88, 0xF8, 0x80, 0x88, 0x70, 0x00, 0x00],
-    // 103 'Ü'
-    [0x48, 0x00, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x78, 0x00, 0x00],
-    // 104 'ü'
-    [0x00, 0x50, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00],
-    // 105 'Ø'
-    [0x00, 0x7C, 0x8C, 0x94, 0x94, 0xA4, 0xA4, 0xC4, 0xC4, 0xF8, 0x00, 0x00],
-    // 106 'ø'
-    [0x00, 0x00, 0x08, 0x70, 0x98, 0xA8, 0xA8, 0xC8, 0xC8, 0x70, 0x80, 0x00],
-    // 107 '—' (em dash)
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 108 '–' (en dash)
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    // 109 '…' (ellipsis)
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xA8, 0xA8, 0x00, 0x00],
-    // 110 '•' (bullet)
-    [0x00, 0x00, 0x00, 0x00, 0x60, 0xF0, 0xF0, 0x60, 0x00, 0x00, 0x00, 0x00],
-    // 111 fallback box
-    [0x00, 0x00, 0xF8, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0xF8, 0x00, 0x00],
-];
+/// Convenience one-shot text width measurement at `font_size_px` physical pixels.
+#[must_use]
+pub fn measure_text_width(text: &str, font_size_px: f32) -> f32 {
+    let mut atlas = GlyphAtlas::with_dimensions(256, 256);
+    atlas.measure_text_width(text, font_size_px)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn atlas_has_expected_dimensions_and_non_empty_ink() {
-        let rgba = build_atlas_rgba8();
-        assert_eq!(rgba.len(), (ATLAS_W * ATLAS_H * 4) as usize);
-        let lit_pixels = rgba.chunks_exact(4).filter(|px| px[3] == 255).count();
+    fn vector_glyph_atlas_packs_hidpi_antialiased_glyphs_and_tracks_dirty_rect() {
+        let mut atlas = GlyphAtlas::new();
+        assert!(atlas.take_dirty_rect().is_some());
+        assert!(atlas.take_dirty_rect().is_none());
+
+        let (glyphs_1x, w_1x, h_1x) = atlas.layout_text_line("Poise Compositor", 400.0, 14.0);
+        assert!(!glyphs_1x.is_empty());
+        assert!(w_1x > 60.0);
+        assert!(h_1x >= 16.0);
+        let dirty_1x = atlas
+            .take_dirty_rect()
+            .expect("packing new glyphs marks dirty rect");
+        assert!(dirty_1x.width > 0 && dirty_1x.height > 0);
+
+        // Second identical layout hits the shelf cache with zero dirty pixels.
+        let (glyphs_repeat, _, _) = atlas.layout_text_line("Poise Compositor", 400.0, 14.0);
+        assert_eq!(glyphs_1x, glyphs_repeat);
         assert!(
-            lit_pixels > 500,
-            "atlas should contain rasterized glyph ink"
+            atlas.take_dirty_rect().is_none(),
+            "cached glyphs must not re-dirty the GPU atlas"
+        );
+
+        // HiDPI 2x renders sharper, larger vector glyphs (approx 2x dimensions).
+        let (glyphs_2x, w_2x, h_2x) = atlas.layout_text_line("Poise Compositor", 800.0, 28.0);
+        assert!(!glyphs_2x.is_empty());
+        assert!(
+            w_2x > w_1x * 1.7 && w_2x < w_1x * 2.3,
+            "2x HiDPI width should scale cleanly: 1x={w_1x}, 2x={w_2x}"
+        );
+        assert!(h_2x > h_1x * 1.7);
+
+        // Verify real anti-aliased grayscale coverage values (intermediate alpha, not 1-bit bitmap).
+        let has_antialiased_edge = atlas
+            .pixels()
+            .chunks_exact(4)
+            .any(|px| px[3] > 16 && px[3] < 240);
+        assert!(
+            has_antialiased_edge,
+            "swash rasterization must emit smooth anti-aliased coverage"
         );
     }
 
     #[test]
     fn layout_truncates_with_ellipsis_when_width_is_constrained() {
-        let (glyphs, total_w, line_h) =
-            layout_text_line("Alacritty — ~/git/personal/poise", 60.0, 1.0);
+        let mut atlas = GlyphAtlas::new();
+        let text = "Alacritty — ~/git/personal/poise";
+        let full_w = atlas.measure_text_width(text, 14.0);
+        assert!(full_w > 150.0);
+
+        let (glyphs, total_w, line_h) = atlas.layout_text_line(text, 80.0, 14.0);
         assert!(!glyphs.is_empty());
-        assert!(total_w <= 60.5);
-        assert!((line_h - GLYPH_CELL_H as f32).abs() < 0.01);
-        // Full untruncated string would be much wider than 60px.
-        assert!(measure_text_width("Alacritty — ~/git/personal/poise", 1.0) > 120.0);
+        assert!(
+            total_w <= 80.5,
+            "truncated width {total_w} must fit within 80px"
+        );
+        assert!(line_h >= 16.0);
     }
 
     #[test]
     fn proportional_advances_give_narrow_i_and_wide_m() {
-        let wi = measure_text_width("i", 1.0);
-        let wm = measure_text_width("m", 1.0);
-        assert!(wi < wm, "expected proportional width: i={wi} < m={wm}");
+        let mut atlas = GlyphAtlas::new();
+        let wi = atlas.measure_text_width("i", 16.0);
+        let wm = atlas.measure_text_width("m", 16.0);
+        assert!(
+            wi < wm * 0.5,
+            "expected proportional width: i={wi} << m={wm}"
+        );
     }
 
     #[test]
-    fn nordic_characters_map_to_dedicated_glyphs() {
-        for ch in ['Å', 'Ä', 'Ö', 'å', 'ä', 'ö', '—', '…'] {
-            let idx = glyph_index(ch);
-            assert_ne!(idx, FALLBACK_GLYPH_IDX, "expected dedicated glyph for {ch}");
+    fn nordic_and_unicode_punctuation_rasterize_cleanly() {
+        let mut atlas = GlyphAtlas::new();
+        let (glyphs, width, _) = atlas.layout_text_line("ÅÄÖ åäö Øø Éé — – … •", 500.0, 16.0);
+        assert!(glyphs.len() >= 12);
+        assert!(width > 80.0);
+    }
+
+    #[test]
+    fn shelf_packer_resets_cleanly_when_small_atlas_fills() {
+        let mut atlas = GlyphAtlas::with_dimensions(64, 64);
+        let gen0 = atlas.generation();
+        // Pack large glyphs until the tiny 64x64 atlas wraps around.
+        for size in [20.0, 24.0, 28.0, 32.0, 36.0] {
+            let (glyphs, _, _) = atlas.layout_text_line("ABCDEFGH", 500.0, size);
+            assert!(!glyphs.is_empty());
         }
+        assert!(
+            atlas.generation() > gen0,
+            "expected atlas generation bump on overflow reset"
+        );
     }
 }

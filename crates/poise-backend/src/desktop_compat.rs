@@ -42,7 +42,10 @@ use tracing::{debug, info, warn};
 use crate::protocols::foreign_toplevel_management::{
     ToplevelInfo, WlrForeignToplevelHandler, WlrForeignToplevelState,
 };
-use crate::protocols::tearing_control::{TearingControlState, commit_surface_tearing};
+use crate::protocols::tearing_control::{
+    TearingControlState, commit_surface_tearing,
+    surface_allows_tearing as wl_surface_allows_tearing,
+};
 use crate::state::{PoiseClientState, PoiseState};
 use crate::{delegate_tearing_control, delegate_wlr_foreign_toplevel};
 
@@ -134,6 +137,15 @@ impl PoiseState {
     /// Apply per-commit double-buffered state of the compat protocols.
     pub fn commit_desktop_compat(surface: &WlSurface) {
         let _ = commit_surface_tearing(surface);
+    }
+
+    /// Returns `true` when the surface identified by `sid` has a committed `wp_tearing_control_v1`
+    /// `PresentationHint::Async` request.
+    #[must_use]
+    pub fn surface_allows_tearing(&self, sid: poise_scene::SurfaceId) -> bool {
+        self.surface_id_to_wl
+            .get(&sid)
+            .is_some_and(|wl| wl.is_alive() && wl_surface_allows_tearing(wl))
     }
 
     /// Mark committed `wp_presentation_feedback`s on surfaces visible on `output_id` as presented,

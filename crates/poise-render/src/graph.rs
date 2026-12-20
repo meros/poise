@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba,
@@ -29,6 +29,12 @@ pub struct KmsCapabilities {
     pub session_locked: bool,
     /// Output target color space / HDR10 description.
     pub output_color: ColorDescription,
+    /// Number of dedicated KMS hardware overlay planes available on this CRTC (`0` disables overlay offload).
+    pub overlay_planes_available: usize,
+    /// Whether the underlying DRM driver advertises asynchronous tearing page flips (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`).
+    pub async_flip_supported: bool,
+    /// Whether the active fullscreen scanout surface requested `wp_tearing_control_v1` `PresentationHint::Async`.
+    pub tearing_requested: bool,
 }
 
 impl Default for KmsCapabilities {
@@ -41,6 +47,9 @@ impl Default for KmsCapabilities {
             scale: 1.0,
             session_locked: false,
             output_color: ColorDescription::srgb(),
+            overlay_planes_available: 0,
+            async_flip_supported: false,
+            tearing_requested: false,
         }
     }
 }
@@ -124,12 +133,29 @@ pub enum CursorPlanePlan {
     },
 }
 
+/// Planned assignment for a dedicated KMS hardware overlay plane sitting above the primary plane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayPlanePlan {
+    pub node_id: SceneNodeId,
+    pub surface: SurfaceId,
+    pub buffer: BufferHandle,
+    /// Source crop in buffer pixels.
+    pub src_rect: Rect,
+    /// Destination rectangle on CRTC in physical pixels.
+    pub dst_rect: Rect,
+    /// Plane alpha multiplier (`1.0` for opaque surfaces).
+    pub alpha: f32,
+}
+
 /// Complete atomic KMS plane plan produced by `poise-render`'s fast-path analyzer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KmsScanoutPlan {
     pub primary: PrimaryPlanePlan,
+    pub overlays: Vec<OverlayPlanePlan>,
     pub cursor: CursorPlanePlan,
     pub scale: f32,
+    /// True when an atomic async tearing page flip (`DRM_MODE_PAGE_FLIP_ASYNC`) should be attempted.
+    pub async_flip: bool,
 }
 
 impl KmsScanoutPlan {
@@ -142,18 +168,59 @@ impl KmsScanoutPlan {
     pub fn uses_hardware_cursor(&self) -> bool {
         matches!(self.cursor, CursorPlanePlan::HardwarePlane { .. })
     }
+
+    #[must_use]
+    pub fn has_overlays(&self) -> bool {
+        !self.overlays.is_empty()
+    }
+
+    #[must_use]
+    pub fn overlay_count(&self) -> usize {
+        self.overlays.len()
+    }
+
+    #[must_use]
+    pub fn uses_async_flip(&self) -> bool {
+        self.async_flip
+    }
+}
+
+/// Typed uniform parameter attached to an extensible [`CustomPassSpec`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustomUniformValue {
+    Float(f32),
+    Vec2([f32; 2]),
+    Vec4([f32; 4]),
+    Int(i32),
+}
+
+/// Extensible custom fragment shader pass descriptor attached to a compiled [`RenderGraph`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomPassSpec {
+    /// Stable identifier of the fragment shader registered on the render backend.
+    pub effect_id: String,
+    /// Target region in global logical compositor coordinates (`None` = full output).
+    pub region: Option<Rect>,
+    /// Custom uniform values uploaded when executing the fragment shader.
+    pub uniforms: Vec<(String, CustomUniformValue)>,
+    /// When `true`, snapshots the linear `F16` scene buffer into `u_scene_tex` (unit 0) before drawing.
+    pub reads_scene: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
     SolidRect {
         rect: Rect,
+        local_rect: Rect,
+        world_transform: Mat4,
         color: LinearRgba,
         opacity: f32,
         clip: Option<Squircle>,
     },
     HaloOutline {
         rect: Rect,
+        local_rect: Rect,
+        world_transform: Mat4,
         color: LinearRgba,
         thickness: f32,
         opacity: f32,
@@ -162,6 +229,8 @@ pub enum DrawOp {
     },
     Text {
         rect: Rect,
+        local_rect: Rect,
+        world_transform: Mat4,
         text: String,
         color: LinearRgba,
         font_size: f32,
@@ -201,6 +270,8 @@ pub enum DrawOp {
         new_buffer: BufferHandle,
         new_src_rect: Option<Rect>,
         new_logical_size: (f32, f32),
+        local_rect: Rect,
+        world_transform: Mat4,
         world_bounds: Rect,
         blend: f32,
         scale_both: bool,
@@ -213,6 +284,16 @@ pub enum DrawOp {
         color_description: ColorDescription,
         /// Per-surface rendering intent from `wp-color-management-v1`.
         rendering_intent: RenderingIntent,
+    },
+    /// Composite the linear `F16` offscreen group rendered by `PassKind::OffscreenGroup` through
+    /// its shared $C^2$ squircle clip once (eliminating subsurface corner bleed).
+    OffscreenGroup {
+        pass_id: PassId,
+        bounds: Rect,
+        local_rect: Rect,
+        world_transform: Mat4,
+        clip: Squircle,
+        opacity: f32,
     },
     LiquidGlassOverlay {
         node_id: SceneNodeId,
@@ -230,6 +311,8 @@ pub enum DrawOp {
     BackdropBlurOverlay {
         node_id: SceneNodeId,
         rect: Rect,
+        local_rect: Rect,
+        world_transform: Mat4,
         blur: WindowBlur,
         /// Take the result of `XrayBlur`, not what is under `rect` now.
         xray: bool,
@@ -254,7 +337,7 @@ pub enum PassKind {
         surface: SurfaceId,
         buffer: BufferHandle,
     },
-    /// Deduplicated mipmap chain pre-pass for downscaled clone thumbnails.
+    /// Deduplicated mipmap / Lanczos-2 downscale chain pre-pass for minified clone thumbnails.
     MipmapDownscale {
         source: SurfaceId,
         buffer: BufferHandle,
@@ -264,6 +347,8 @@ pub enum PassKind {
         node_id: SceneNodeId,
         surface: SurfaceId,
         clip: Squircle,
+        bounds: Rect,
+        ops: Vec<DrawOp>,
     },
     /// Dual-Kawase blur of `region`: the output once for all `xray` nodes, or behind one window.
     BackdropBlur {
@@ -280,6 +365,8 @@ pub enum PassKind {
         effective_alpha: f32,
         scaled_frost_radius: f32,
     },
+    /// Extensible custom fragment shader pass registered on the GPU backend.
+    CustomPass(CustomPassSpec),
     /// Final output composition pass.
     MainComposite { ops: Vec<DrawOp> },
 }
@@ -299,12 +386,27 @@ pub struct RenderGraph {
     pub expanded_damage: Vec<Rect>,
     pub direct_scanout: bool,
     pub unique_surface_sources: usize,
+    /// Number of visible nodes culled before GPU submission by front-to-back opaque occlusion.
+    pub culled_nodes: usize,
     pub kms_plan: KmsScanoutPlan,
     /// Active target color space / HDR10 description for this output frame.
     pub output_color: ColorDescription,
 }
 
 impl RenderGraph {
+    /// Attach an extensible custom fragment shader pass to execute after the current final pass
+    /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
+    pub fn push_custom_pass(&mut self, spec: CustomPassSpec) -> PassId {
+        let depends_on = self.passes.last().map(|p| vec![p.id]).unwrap_or_default();
+        let id = PassId(self.passes.len());
+        self.passes.push(RenderPass {
+            id,
+            depends_on,
+            kind: PassKind::CustomPass(spec),
+        });
+        id
+    }
+
     /// Compile `scene` for `output_rect` into an explicit pass DAG using default KMS capabilities.
     #[must_use]
     pub fn compile(scene: &SceneGraph, output_rect: Rect, initial_damage: Vec<Rect>) -> Self {
@@ -336,6 +438,7 @@ impl RenderGraph {
         // Step 1: Fast-path Direct Scanout Analyzer.
         match analyze_direct_scanout(&paint_list, output_rect, &caps, cursor_plan) {
             Ok((surface, buffer, src_rect, dst_rect)) => {
+                let async_flip = caps.async_flip_supported && caps.tearing_requested;
                 let kms_plan = KmsScanoutPlan {
                     primary: PrimaryPlanePlan::DirectScanout {
                         surface,
@@ -343,8 +446,10 @@ impl RenderGraph {
                         src_rect,
                         dst_rect,
                     },
+                    overlays: Vec::new(),
                     cursor: cursor_plan,
                     scale,
+                    async_flip,
                 };
                 Self {
                     output_rect,
@@ -356,20 +461,25 @@ impl RenderGraph {
                     expanded_damage: initial_damage,
                     direct_scanout: true,
                     unique_surface_sources: 1,
+                    culled_nodes: 0,
                     kms_plan,
                     output_color,
                 }
             }
             Err(demotion_reason) => Self::compile_composited_internal(
+                scene,
                 &paint_list,
                 output_rect,
                 initial_damage,
+                &caps,
                 KmsScanoutPlan {
                     primary: PrimaryPlanePlan::GpuComposite {
                         reason: demotion_reason,
                     },
+                    overlays: Vec::new(),
                     cursor: cursor_plan,
                     scale,
+                    async_flip: false,
                 },
                 output_color,
             ),
@@ -390,42 +500,62 @@ impl RenderGraph {
         let paint_list = scene.collect_paint_order();
         let scale = caps.scale.clamp(0.25, 8.0);
         let cursor_plan = plan_cursor_plane(cursor, output_rect, &caps);
-        let output_color = caps.output_color;
+        let output_color = caps.output_color.clone();
         Self::compile_composited_internal(
+            scene,
             &paint_list,
             output_rect,
             initial_damage,
+            &caps,
             KmsScanoutPlan {
                 primary: PrimaryPlanePlan::GpuComposite { reason },
+                overlays: Vec::new(),
                 cursor: cursor_plan,
                 scale,
+                async_flip: false,
             },
             output_color,
         )
     }
 
     fn compile_composited_internal(
+        scene: &SceneGraph,
         paint_list: &[ResolvedNode],
         output_rect: Rect,
         initial_damage: Vec<Rect>,
-        kms_plan: KmsScanoutPlan,
+        caps: &KmsCapabilities,
+        mut kms_plan: KmsScanoutPlan,
         output_color: ColorDescription,
     ) -> Self {
+        let (culled, culled_nodes) =
+            compute_occlusion_culling(paint_list, output_rect, kms_plan.scale);
+        let (overlays, overlay_node_indices) =
+            plan_overlay_planes(paint_list, &culled, output_rect, caps);
+        kms_plan.overlays = overlays;
+
         let mut passes = Vec::new();
         let mut main_deps = Vec::new();
         let mut mipmap_passes: BTreeMap<SurfaceId, PassId> = BTreeMap::new();
         let mut unique_sources = BTreeMap::<SurfaceId, ()>::new();
         let mut expanded_damage = initial_damage;
         let mut ops = Vec::new();
-        let mut xray_blur = paint_list.iter().find_map(|n| match n.kind {
-            SceneNodeKind::BackdropBlur {
-                blur, xray: true, ..
-            } if node_visible_on_output(n, output_rect) => Some(blur),
-            _ => None,
-        });
+        let mut consumed_by_group: HashSet<usize> = HashSet::new();
+        let mut xray_blur = paint_list
+            .iter()
+            .enumerate()
+            .find_map(|(i, n)| match n.kind {
+                SceneNodeKind::BackdropBlur {
+                    blur, xray: true, ..
+                } if !culled[i] && node_visible_on_output(n, output_rect) => Some(blur),
+                _ => None,
+            });
 
-        for node in paint_list {
-            if !node_visible_on_output(node, output_rect) {
+        for (node_idx, node) in paint_list.iter().enumerate() {
+            if culled[node_idx]
+                || overlay_node_indices.contains(&node_idx)
+                || consumed_by_group.contains(&node_idx)
+                || !node_visible_on_output(node, output_rect)
+            {
                 continue;
             }
             let of_window = matches!(
@@ -502,6 +632,8 @@ impl RenderGraph {
                 SceneNodeKind::SolidRect { color } => {
                     ops.push(DrawOp::SolidRect {
                         rect: node.world_bounds,
+                        local_rect: node.local_rect,
+                        world_transform: node.world_transform,
                         color: *color,
                         opacity: node.opacity,
                         clip: node.clip,
@@ -511,6 +643,8 @@ impl RenderGraph {
                     if color.a > 0.001 {
                         ops.push(DrawOp::SolidRect {
                             rect: node.world_bounds,
+                            local_rect: node.local_rect,
+                            world_transform: node.world_transform,
                             color: *color,
                             opacity: node.opacity,
                             clip: node.clip,
@@ -525,6 +659,8 @@ impl RenderGraph {
                     if !text.is_empty() {
                         ops.push(DrawOp::Text {
                             rect: node.world_bounds,
+                            local_rect: node.local_rect,
+                            world_transform: node.world_transform,
                             text: text.clone(),
                             color: *color,
                             font_size: *font_size,
@@ -539,6 +675,8 @@ impl RenderGraph {
                 } => {
                     ops.push(DrawOp::HaloOutline {
                         rect: node.world_bounds,
+                        local_rect: node.local_rect,
+                        world_transform: node.world_transform,
                         color: *color,
                         thickness: *thickness,
                         opacity: node.opacity,
@@ -573,6 +711,8 @@ impl RenderGraph {
                     ops.push(DrawOp::BackdropBlurOverlay {
                         node_id: node.id,
                         rect: node.world_bounds,
+                        local_rect: node.local_rect,
+                        world_transform: node.world_transform,
                         blur: *blur,
                         xray: *xray,
                         opacity: node.opacity,
@@ -604,22 +744,7 @@ impl RenderGraph {
                 } => {
                     let new_buffer = node.buffer.unwrap_or(params.old_buffer);
                     unique_sources.insert(*surface, ());
-                    if node.needs_offscreen_clip
-                        && let Some(clip) = node.clip
-                    {
-                        let pass_id = PassId(passes.len());
-                        passes.push(RenderPass {
-                            id: pass_id,
-                            depends_on: Vec::new(),
-                            kind: PassKind::OffscreenGroup {
-                                node_id: node.id,
-                                surface: *surface,
-                                clip,
-                            },
-                        });
-                        main_deps.push(pass_id);
-                    }
-                    ops.push(DrawOp::CrossfadeSurface {
+                    let crossfade_op = DrawOp::CrossfadeSurface {
                         node_id: node.id,
                         surface: *surface,
                         old_buffer: params.old_buffer,
@@ -631,25 +756,102 @@ impl RenderGraph {
                             node.surface_bounds.w.max(1.0),
                             node.surface_bounds.h.max(1.0),
                         ),
+                        local_rect: node.local_rect,
+                        world_transform: node.world_transform,
                         world_bounds: node.world_bounds,
                         blend: params.blend,
                         scale_both: params.scale_both,
                         edge_fill_color: params.edge_fill_color,
                         edge_fill_alpha: params.edge_fill_alpha,
-                        opacity: node.opacity,
-                        clip: node.clip,
+                        opacity: if node.needs_offscreen_clip && node.clip.is_some() {
+                            1.0
+                        } else {
+                            node.opacity
+                        },
+                        clip: if node.needs_offscreen_clip && node.clip.is_some() {
+                            None
+                        } else {
+                            node.clip
+                        },
                         srgb_blend: true,
                         color_description: node.color_description.clone(),
                         rendering_intent: node.rendering_intent,
-                    });
+                    };
+                    if node.needs_offscreen_clip
+                        && let Some(clip) = node.clip
+                    {
+                        let mut group_ops = vec![crossfade_op];
+                        collect_subsurface_group_ops(
+                            scene,
+                            *surface,
+                            paint_list,
+                            node_idx,
+                            &culled,
+                            &overlay_node_indices,
+                            &mut consumed_by_group,
+                            &mut unique_sources,
+                            &mut group_ops,
+                        );
+                        let pass_id = PassId(passes.len());
+                        passes.push(RenderPass {
+                            id: pass_id,
+                            depends_on: Vec::new(),
+                            kind: PassKind::OffscreenGroup {
+                                node_id: node.id,
+                                surface: *surface,
+                                clip,
+                                bounds: node.world_bounds,
+                                ops: group_ops,
+                            },
+                        });
+                        main_deps.push(pass_id);
+                        ops.push(DrawOp::OffscreenGroup {
+                            pass_id,
+                            bounds: node.world_bounds,
+                            local_rect: node.local_rect,
+                            world_transform: node.world_transform,
+                            clip,
+                            opacity: node.opacity,
+                        });
+                    } else {
+                        ops.push(crossfade_op);
+                    }
                 }
                 SceneNodeKind::SurfaceInstance { surface, .. }
                 | SceneNodeKind::LayerSurface { surface, .. } => {
                     if let Some(buffer) = node.buffer {
                         unique_sources.insert(*surface, ());
-                        if node.needs_offscreen_clip
-                            && let Some(clip) = node.clip
-                        {
+                        let use_offscreen = node.needs_offscreen_clip && node.clip.is_some();
+                        let surf_op = DrawOp::Surface {
+                            node_id: node.id,
+                            surface: *surface,
+                            buffer,
+                            src_rect: node.src_rect,
+                            local_rect: node.local_rect,
+                            world_transform: node.world_transform,
+                            world_bounds: node.surface_bounds,
+                            opacity: if use_offscreen { 1.0 } else { node.opacity },
+                            clip: if use_offscreen { None } else { node.clip },
+                            fill_key: node.fill_key,
+                            srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
+                            is_clone: false,
+                            mipmapped: false,
+                            color_description: node.color_description.clone(),
+                            rendering_intent: node.rendering_intent,
+                        };
+                        if use_offscreen && let Some(clip) = node.clip {
+                            let mut group_ops = vec![surf_op];
+                            collect_subsurface_group_ops(
+                                scene,
+                                *surface,
+                                paint_list,
+                                node_idx,
+                                &culled,
+                                &overlay_node_indices,
+                                &mut consumed_by_group,
+                                &mut unique_sources,
+                                &mut group_ops,
+                            );
                             let pass_id = PassId(passes.len());
                             passes.push(RenderPass {
                                 id: pass_id,
@@ -658,27 +860,22 @@ impl RenderGraph {
                                     node_id: node.id,
                                     surface: *surface,
                                     clip,
+                                    bounds: node.world_bounds,
+                                    ops: group_ops,
                                 },
                             });
                             main_deps.push(pass_id);
+                            ops.push(DrawOp::OffscreenGroup {
+                                pass_id,
+                                bounds: node.world_bounds,
+                                local_rect: node.local_rect,
+                                world_transform: node.world_transform,
+                                clip,
+                                opacity: node.opacity,
+                            });
+                        } else {
+                            ops.push(surf_op);
                         }
-                        ops.push(DrawOp::Surface {
-                            node_id: node.id,
-                            surface: *surface,
-                            buffer,
-                            src_rect: node.src_rect,
-                            local_rect: node.local_rect,
-                            world_transform: node.world_transform,
-                            world_bounds: node.surface_bounds,
-                            opacity: node.opacity,
-                            clip: node.clip,
-                            fill_key: node.fill_key,
-                            srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
-                            is_clone: false,
-                            mipmapped: false,
-                            color_description: node.color_description.clone(),
-                            rendering_intent: node.rendering_intent,
-                        });
                     }
                 }
                 SceneNodeKind::CloneNode {
@@ -737,6 +934,7 @@ impl RenderGraph {
             expanded_damage,
             direct_scanout: false,
             unique_surface_sources: unique_sources.len(),
+            culled_nodes,
             kms_plan,
             output_color,
         }
@@ -913,6 +1111,316 @@ fn expand_damage_for_region(damage: &mut Vec<Rect>, region: Rect, radius: f32, o
     damage.extend(additions);
 }
 
+/// Subtract `cut` from `rect`, pushing non-empty residual rectangles into `out`.
+fn subtract_rect(rect: Rect, cut: Rect, out: &mut Vec<Rect>) {
+    let Some(hit) = rect.intersection(cut) else {
+        out.push(rect);
+        return;
+    };
+    const EPS: f32 = 1e-3;
+    // Top strip
+    let top_h = hit.y - rect.y;
+    if top_h > EPS {
+        out.push(Rect::new(rect.x, rect.y, rect.w, top_h));
+    }
+    // Bottom strip
+    let bot_h = rect.bottom() - hit.bottom();
+    if bot_h > EPS {
+        out.push(Rect::new(rect.x, hit.bottom(), rect.w, bot_h));
+    }
+    // Left middle strip
+    let left_w = hit.x - rect.x;
+    if left_w > EPS {
+        out.push(Rect::new(rect.x, hit.y, left_w, hit.h));
+    }
+    // Right middle strip
+    let right_w = rect.right() - hit.right();
+    if right_w > EPS {
+        out.push(Rect::new(hit.right(), hit.y, right_w, hit.h));
+    }
+}
+
+/// Returns `true` when `target` is 100% covered by the union of `occluders`.
+///
+/// Caps residual fragmentation at 64 pieces so worst-case runtime stays bounded.
+fn rect_fully_covered_by(target: Rect, occluders: &[Rect]) -> bool {
+    if target.is_empty() || occluders.is_empty() {
+        return false;
+    }
+    let mut remaining = vec![target];
+    let mut next = Vec::new();
+    for &occ in occluders {
+        if remaining.is_empty() {
+            return true;
+        }
+        next.clear();
+        for r in &remaining {
+            subtract_rect(*r, occ, &mut next);
+            if next.len() > 64 {
+                return false;
+            }
+        }
+        std::mem::swap(&mut remaining, &mut next);
+    }
+    remaining.is_empty()
+}
+
+/// Return the opaque rectangular footprint of `node` clipped to `output_rect`, if `node` is a
+/// solid, non-rounded, untransformed, opaque occluder.
+fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect) -> Option<Rect> {
+    if node.opacity < 0.999
+        || node.clip.is_some_and(|c| !c.is_sharp())
+        || !node.world_transform.is_pure_2d_translation()
+        || node.glass.is_some()
+        || node.fill_key.is_some()
+    {
+        return None;
+    }
+    match &node.kind {
+        SceneNodeKind::SurfaceInstance { .. } | SceneNodeKind::LayerSurface { .. } => {
+            if node.buffer.is_some_and(|b| b.opaque) {
+                node.surface_bounds.intersection(output_rect)
+            } else {
+                None
+            }
+        }
+        SceneNodeKind::SolidRect { color } if color.a >= 0.999 => {
+            node.world_bounds.intersection(output_rect)
+        }
+        _ => None,
+    }
+}
+
+/// Front-to-back opaque occlusion culling over `paint_list`.
+///
+/// Culls any visible node whose on-output footprint is completely covered by opaque non-rounded
+/// untransformed surfaces in front of it, while preserving any node whose pixels are read by an
+/// active (non-culled) `BackdropBlur`, `XrayBlur`, or `LiquidGlass` node in front of it.
+fn compute_occlusion_culling(
+    paint_list: &[ResolvedNode],
+    output_rect: Rect,
+    scale: f32,
+) -> (Vec<bool>, usize) {
+    let mut culled = vec![false; paint_list.len()];
+    let mut culled_count = 0usize;
+    let mut occluders: Vec<Rect> = Vec::new();
+    let mut backdrop_reads: Vec<Rect> = Vec::new();
+    let mut xray_active = false;
+    let inv_scale = 1.0 / scale.clamp(0.25, 8.0);
+
+    for (idx, node) in paint_list.iter().enumerate().rev() {
+        if !node_visible_on_output(node, output_rect) {
+            continue;
+        }
+        if matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
+            continue;
+        }
+
+        let is_window_node = matches!(
+            node.kind,
+            SceneNodeKind::BackdropBlur { .. }
+                | SceneNodeKind::WindowShadow { .. }
+                | SceneNodeKind::HaloOutline { .. }
+                | SceneNodeKind::SurfaceInstance { .. }
+                | SceneNodeKind::CrossfadeSurface { .. }
+        );
+
+        let clipped = node
+            .world_bounds
+            .union(node.surface_bounds)
+            .intersection(output_rect);
+
+        if let Some(target) = clipped {
+            let needed_for_xray = xray_active && !is_window_node;
+            let needed_for_backdrop = backdrop_reads.iter().any(|r| r.intersects(target));
+            if !needed_for_xray && !needed_for_backdrop && rect_fully_covered_by(target, &occluders)
+            {
+                culled[idx] = true;
+                culled_count += 1;
+                continue;
+            }
+        }
+
+        // Non-culled node: record any backdrop regions it samples from below.
+        if let Some(glass) = &node.glass {
+            let reach = glass.material.backdrop_reach();
+            for s in &glass.shapes {
+                let world_shape = Rect::new(
+                    node.world_bounds.x + s.rect.x,
+                    node.world_bounds.y + s.rect.y,
+                    s.rect.w,
+                    s.rect.h,
+                );
+                if let Some(r) = world_shape.expand(reach).intersection(output_rect) {
+                    backdrop_reads.push(r);
+                }
+            }
+        }
+        if let SceneNodeKind::BackdropBlur { blur, xray, .. } = node.kind {
+            if xray {
+                xray_active = true;
+            } else {
+                let reach = blur.reach() * inv_scale;
+                if let Some(r) = node.world_bounds.expand(reach).intersection(output_rect) {
+                    backdrop_reads.push(r);
+                }
+            }
+        }
+
+        // Record opaque occluder footprint for nodes further behind.
+        if let Some(occ) = opaque_occluder_rect(node, output_rect) {
+            occluders.push(occ);
+        }
+    }
+
+    (culled, culled_count)
+}
+
+/// Promote up to `caps.overlay_planes_available` topmost opaque, untransformed, non-rounded,
+/// color-space-compatible `SurfaceInstance` nodes onto dedicated KMS hardware overlay planes.
+///
+/// Only promotes nodes that have NO visible unculled node intersecting them above in paint order
+/// (so glass/HUD/floating overlays above a window are never drawn underneath it) and ensures
+/// promoted overlay planes do not overlap one another.
+fn plan_overlay_planes(
+    paint_list: &[ResolvedNode],
+    culled: &[bool],
+    output_rect: Rect,
+    caps: &KmsCapabilities,
+) -> (Vec<OverlayPlanePlan>, HashSet<usize>) {
+    if !caps.atomic || caps.session_locked || caps.overlay_planes_available == 0 {
+        return (Vec::new(), HashSet::new());
+    }
+    let scale = caps.scale.clamp(0.25, 8.0);
+    let mut promoted = Vec::new();
+    let mut promoted_indices = HashSet::new();
+    let mut above_bounds: Vec<Rect> = Vec::new();
+
+    for (idx, node) in paint_list.iter().enumerate().rev() {
+        if culled[idx] || !node_visible_on_output(node, output_rect) {
+            continue;
+        }
+        if matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
+            continue;
+        }
+        let bounds = node.world_bounds.union(node.surface_bounds);
+        let obstructed_above = above_bounds.iter().any(|r| r.intersects(bounds));
+
+        let eligible = !obstructed_above
+            && promoted.len() < caps.overlay_planes_available
+            && node.opacity >= 0.999
+            && node.clip.is_none_or(|c| c.is_sharp())
+            && node.world_transform.is_pure_2d_translation()
+            && node.glass.is_none()
+            && node.fill_key.is_none()
+            && !node.needs_offscreen_clip
+            && node
+                .color_description
+                .scanout_compatible_with(&caps.output_color)
+            && node.surface_bounds.x >= output_rect.x - 0.5
+            && node.surface_bounds.y >= output_rect.y - 0.5
+            && node.surface_bounds.right() <= output_rect.right() + 0.5
+            && node.surface_bounds.bottom() <= output_rect.bottom() + 0.5;
+
+        if eligible
+            && let SceneNodeKind::SurfaceInstance { surface, .. } = node.kind
+            && let Some(buffer) = node.buffer
+            && buffer.opaque
+            && !node.surface_bounds.is_empty()
+        {
+            let src_rect = node
+                .src_rect
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32));
+            let dst_rect = Rect::new(
+                ((node.surface_bounds.x - output_rect.x) * scale).round(),
+                ((node.surface_bounds.y - output_rect.y) * scale).round(),
+                (node.surface_bounds.w * scale).round().max(1.0),
+                (node.surface_bounds.h * scale).round().max(1.0),
+            );
+            promoted.push(OverlayPlanePlan {
+                node_id: node.id,
+                surface,
+                buffer,
+                src_rect,
+                dst_rect,
+                alpha: 1.0,
+            });
+            promoted_indices.insert(idx);
+        }
+        above_bounds.push(bounds);
+    }
+
+    // Preserve back-to-front paint order in the returned plan.
+    promoted.reverse();
+    (promoted, promoted_indices)
+}
+
+/// Collect all descendant subsurface IDs of `parent` from `scene.surfaces`.
+fn collect_descendant_subsurfaces(
+    scene: &SceneGraph,
+    parent: SurfaceId,
+    out: &mut HashSet<SurfaceId>,
+) {
+    let Some(src) = scene.surfaces.get(parent) else {
+        return;
+    };
+    for &child in &src.subsurfaces {
+        if out.insert(child) {
+            collect_descendant_subsurfaces(scene, child, out);
+        }
+    }
+}
+
+/// Pull matching subsurface `SurfaceInstance` nodes into an `OffscreenGroup` pass so they render
+/// into the shared offscreen FBO and clip once through the parent's $C^2$ squircle clip.
+#[allow(clippy::too_many_arguments)]
+fn collect_subsurface_group_ops(
+    scene: &SceneGraph,
+    parent_surface: SurfaceId,
+    paint_list: &[ResolvedNode],
+    parent_idx: usize,
+    culled: &[bool],
+    overlay_node_indices: &HashSet<usize>,
+    consumed_by_group: &mut HashSet<usize>,
+    unique_sources: &mut BTreeMap<SurfaceId, ()>,
+    group_ops: &mut Vec<DrawOp>,
+) {
+    let mut sub_ids = HashSet::new();
+    collect_descendant_subsurfaces(scene, parent_surface, &mut sub_ids);
+    if sub_ids.is_empty() {
+        return;
+    }
+    for (idx, sub_node) in paint_list.iter().enumerate().skip(parent_idx + 1) {
+        if culled[idx] || overlay_node_indices.contains(&idx) || consumed_by_group.contains(&idx) {
+            continue;
+        }
+        if let SceneNodeKind::SurfaceInstance { surface, .. } = sub_node.kind
+            && sub_ids.contains(&surface)
+            && let Some(buffer) = sub_node.buffer
+        {
+            consumed_by_group.insert(idx);
+            unique_sources.insert(surface, ());
+            group_ops.push(DrawOp::Surface {
+                node_id: sub_node.id,
+                surface,
+                buffer,
+                src_rect: sub_node.src_rect,
+                local_rect: sub_node.local_rect,
+                world_transform: sub_node.world_transform,
+                world_bounds: sub_node.surface_bounds,
+                opacity: sub_node.opacity,
+                clip: None,
+                fill_key: sub_node.fill_key,
+                srgb_blend: true,
+                is_clone: false,
+                mipmapped: false,
+                color_description: sub_node.color_description.clone(),
+                rendering_intent: sub_node.rendering_intent,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,5 +1492,308 @@ mod tests {
             g2.direct_scanout,
             "ws 1 spilling past out1's right edge must not bleed into out2 or break its direct scanout"
         );
+    }
+
+    #[test]
+    fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdrops() {
+        let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+        let mut scene = SceneGraph::new();
+
+        // Background solid rect + hidden window completely covered by a sharp opaque top window.
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.1, 0.2, 0.3, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = 0;
+
+        let hidden_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            hidden_surf,
+            Some(BufferHandle {
+                id: 10,
+                generation: 1,
+                width: 300,
+                height: 200,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        let hidden_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: hidden_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(100.0, 80.0, 300.0, 200.0),
+        );
+        scene.get_mut(hidden_node).unwrap().z_index = 10;
+
+        let cover_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            cover_surf,
+            Some(BufferHandle {
+                id: 11,
+                generation: 1,
+                width: 640,
+                height: 360,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        let cover_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: cover_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+        scene.get_mut(cover_node).unwrap().z_index = 20;
+
+        let graph = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            KmsCapabilities {
+                direct_scanout_enabled: false,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+        assert_eq!(
+            graph.culled_nodes, 2,
+            "both background rect and hidden window must be culled behind sharp opaque cover"
+        );
+        let main_ops = graph
+            .passes
+            .iter()
+            .find_map(|p| match &p.kind {
+                PassKind::MainComposite { ops } => Some(ops),
+                _ => None,
+            })
+            .expect("MainComposite pass");
+        assert_eq!(
+            main_ops.len(),
+            1,
+            "only the top cover surface should remain"
+        );
+
+        // Rounded cover does NOT occlude behind its rounded corners -> zero nodes culled.
+        scene.get_mut(cover_node).unwrap().clip = Some(Squircle::new(12.0, 3.2));
+        let graph_rounded = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            KmsCapabilities {
+                direct_scanout_enabled: false,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+        assert_eq!(
+            graph_rounded.culled_nodes, 0,
+            "rounded top surface must not cull nodes behind it"
+        );
+        scene.get_mut(cover_node).unwrap().clip = None;
+
+        // Active BackdropBlur above preserves intersecting backdrop nodes below it.
+        let blur_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            blur_surf,
+            Some(BufferHandle {
+                id: 12,
+                generation: 1,
+                width: 300,
+                height: 200,
+                opaque: false,
+            }),
+            Vec::new(),
+        );
+        let blur_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::BackdropBlur {
+                surface: blur_surf,
+                blur: poise_wm::WindowBlur::default(),
+                xray: false,
+            },
+            Rect::new(100.0, 80.0, 300.0, 200.0),
+        );
+        scene.get_mut(blur_node).unwrap().z_index = 30;
+        let graph_with_blur = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            KmsCapabilities {
+                direct_scanout_enabled: false,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+        assert_eq!(
+            graph_with_blur.culled_nodes, 0,
+            "active BackdropBlur above must conservatively preserve intersecting backdrop nodes"
+        );
+    }
+
+    #[test]
+    fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut scene = SceneGraph::new();
+
+        // Background desktop surface + floating opaque video surface above it.
+        let bg_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            bg_surf,
+            Some(BufferHandle {
+                id: 1,
+                generation: 1,
+                width: 1280,
+                height: 720,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        let bg_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: bg_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+        scene.get_mut(bg_node).unwrap().z_index = 0;
+
+        let video_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            video_surf,
+            Some(BufferHandle {
+                id: 2,
+                generation: 1,
+                width: 640,
+                height: 360,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        let video_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: video_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(320.0, 180.0, 640.0, 360.0),
+        );
+        scene.get_mut(video_node).unwrap().z_index = 10;
+
+        let caps = KmsCapabilities {
+            direct_scanout_enabled: true,
+            overlay_planes_available: 1,
+            async_flip_supported: true,
+            tearing_requested: true,
+            ..KmsCapabilities::default()
+        };
+        let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+        assert!(
+            !graph.direct_scanout,
+            "two stacked surfaces cannot direct-scanout"
+        );
+        assert_eq!(
+            graph.kms_plan.overlays.len(),
+            1,
+            "topmost opaque untransformed video surface should be promoted to overlay plane"
+        );
+        assert_eq!(graph.kms_plan.overlays[0].surface, video_surf);
+        assert_eq!(
+            graph.kms_plan.overlays[0].dst_rect,
+            Rect::new(320.0, 180.0, 640.0, 360.0)
+        );
+        assert!(
+            !graph.kms_plan.async_flip,
+            "async flip only activates on fullscreen direct scanout"
+        );
+
+        // Fullscreen single-surface scanout + tearing_requested + async_flip_supported => async_flip!
+        let mut fs_scene = SceneGraph::new();
+        let game_surf = fs_scene.surfaces.create_surface();
+        fs_scene.surfaces.commit_buffer(
+            game_surf,
+            Some(BufferHandle {
+                id: 99,
+                generation: 1,
+                width: 1280,
+                height: 720,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        fs_scene.add_node(
+            fs_scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: game_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+        let fs_graph = RenderGraph::compile_for_output(
+            &fs_scene,
+            output,
+            vec![output],
+            KmsCapabilities {
+                direct_scanout_enabled: true,
+                async_flip_supported: true,
+                tearing_requested: true,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+        assert!(fs_graph.direct_scanout);
+        assert!(
+            fs_graph.kms_plan.async_flip,
+            "fullscreen tearing game must negotiate async flip"
+        );
+
+        // When driver does not support async flip, gracefully fall back to vsync.
+        let vsync_graph = RenderGraph::compile_for_output(
+            &fs_scene,
+            output,
+            vec![output],
+            KmsCapabilities {
+                direct_scanout_enabled: true,
+                async_flip_supported: false,
+                tearing_requested: true,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+        assert!(vsync_graph.direct_scanout);
+        assert!(!vsync_graph.kms_plan.async_flip);
+    }
+
+    #[test]
+    fn push_custom_pass_appends_dependent_pass() {
+        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let scene = SceneGraph::new();
+        let mut graph = RenderGraph::compile(&scene, output, vec![output]);
+        let before_len = graph.passes.len();
+        let id = graph.push_custom_pass(CustomPassSpec {
+            effect_id: "invert".to_string(),
+            region: Some(output),
+            reads_scene: true,
+            uniforms: vec![("u_strength".into(), CustomUniformValue::Float(1.0))],
+        });
+        assert_eq!(graph.passes.len(), before_len + 1);
+        assert_eq!(graph.passes.last().unwrap().id, id);
+        assert!(matches!(
+            graph.passes.last().unwrap().kind,
+            PassKind::CustomPass(_)
+        ));
     }
 }

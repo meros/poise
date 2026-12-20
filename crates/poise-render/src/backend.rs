@@ -167,6 +167,16 @@ pub struct FrameStats {
     pub liquid_glass_passes: usize,
     pub blur_passes: usize,
     pub unique_surface_sources: usize,
+    /// Number of scene nodes skipped before GPU submission via front-to-back opaque occlusion culling.
+    pub culled_nodes: usize,
+    /// Number of surfaces offloaded to dedicated KMS hardware overlay planes.
+    pub overlay_planes: usize,
+    /// Number of custom fragment shader passes executed in this frame.
+    pub custom_passes: usize,
+    /// True when partial-damage `GL_SCISSOR_TEST` restricted rendering to damaged regions.
+    pub partial_damage_active: bool,
+    /// Number of GPU draw calls emitted for text runs (batched: 1 per text run).
+    pub text_draw_calls: usize,
     /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.
     pub missing_textures: usize,
     /// True when the output frame was rendered in HDR / wide-gamut mode.
@@ -206,6 +216,8 @@ impl RenderBackend for RecordingBackend {
             direct_scanout: graph.direct_scanout,
             hardware_cursor_plane: graph.kms_plan.uses_hardware_cursor(),
             unique_surface_sources: graph.unique_surface_sources,
+            culled_nodes: graph.culled_nodes,
+            overlay_planes: graph.kms_plan.overlays.len(),
             hdr_active: graph.output_color.is_hdr(),
             renderer_kind: ActiveRendererKind::Recording,
             ..FrameStats::default()
@@ -218,6 +230,7 @@ impl RenderBackend for RecordingBackend {
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
+                PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => stats.draw_op_count += ops.len(),
             }
         }
@@ -416,6 +429,7 @@ mod tests {
             scale: 1.5,
             session_locked: false,
             output_color: ColorDescription::srgb(),
+            ..KmsCapabilities::default()
         };
         let cursor = CursorDescriptor {
             position: Point::new(2020.0, 100.0),

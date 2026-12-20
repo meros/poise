@@ -287,7 +287,7 @@ fn collect_graph_buffer_ids(graph: &RenderGraph, out: &mut Vec<u64>) {
             PassKind::MipmapDownscale { buffer, .. } | PassKind::DirectScanout { buffer, .. } => {
                 out.push(buffer.id);
             }
-            PassKind::MainComposite { ops } => {
+            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
                 for op in ops {
                     match op {
                         DrawOp::Surface { buffer, .. } => out.push(buffer.id),

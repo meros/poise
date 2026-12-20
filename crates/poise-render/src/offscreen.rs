@@ -134,6 +134,15 @@ impl OffscreenGlesRenderer {
         &self.gl_version_name
     }
 
+    #[must_use]
+    pub fn backend(&self) -> &GlesRenderBackend {
+        &self.backend
+    }
+
+    pub fn backend_mut(&mut self) -> &mut GlesRenderBackend {
+        &mut self.backend
+    }
+
     /// Upload an RGBA8 pixel buffer into the internal texture cache keyed by `buffer_id`.
     ///
     /// Opacity is respected per draw op from `BufferHandle::opaque`.
@@ -222,19 +231,32 @@ impl OffscreenGlesRenderer {
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        let w = graph.output_rect.w.round().max(1.0) as u32;
-        let h = graph.output_rect.h.round().max(1.0) as u32;
+        self.render_rgba_with_age(graph, textures, 1)
+    }
+
+    /// Render `graph` with an explicit swapchain `buffer_age` (`0` = fresh/unknown, `1` = last
+    /// frame, `2` = double-buffered, `3` = triple-buffered) and return `(FrameStats, RgbaFrame)`.
+    pub fn render_rgba_with_age(
+        &mut self,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        buffer_age: u8,
+    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
+        let scale = graph.kms_plan.scale.clamp(0.25, 8.0);
+        let w = (graph.output_rect.w * scale).round().max(1.0) as u32;
+        let h = (graph.output_rect.h * scale).round().max(1.0) as u32;
         self.ensure_target(w, h)?;
         let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
         let mut target = self
             .renderer
             .bind(target_tex)
             .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
-        let (stats, pixels) = self.backend.render_into_frame_with_readback(
+        let (stats, pixels) = self.backend.render_into_frame_with_readback_and_age(
             &mut self.renderer,
             &mut target,
             graph,
             textures,
+            buffer_age,
         )?;
         let frame = RgbaFrame::from_rgba(w, h, pixels)
             .map_err(|e| RenderError::Backend(format!("rgba readback size mismatch: {e}")))?;
@@ -1079,6 +1101,571 @@ mod tests {
         assert!(
             br[0] < 60 && br[1] > 120 && br[2] > 120,
             "mixed-sign resize must cover bottom-right corner without background bleed, got {br:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_partial_damage_scissor_and_buffer_age_history() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let textures = HashMap::new();
+
+        // Frame 1 (age 0 = full): left blue rect, right green rect.
+        let mut scene = SceneGraph::new();
+        let left_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.05, 0.2, 0.9, 1.0),
+            },
+            Rect::new(20.0, 40.0, 100.0, 100.0),
+        );
+        let right_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.05, 0.85, 0.15, 1.0),
+            },
+            Rect::new(180.0, 40.0, 100.0, 100.0),
+        );
+        let (stats1, img1) = offscreen
+            .render_rgba_with_age(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+                0,
+            )
+            .expect("frame 1");
+        assert!(
+            !stats1.partial_damage_active,
+            "first frame must render full"
+        );
+        assert!(img1.pixel(70, 90)[2] > 200, "left should be blue");
+        assert!(img1.pixel(230, 90)[1] > 200, "right should be green");
+
+        // Frame 2 (age 1 = partial): change BOTH rects in scene, but ONLY damage left rect.
+        // Scissor partial rendering MUST update left to bright red while preserving green on right!
+        scene.get_mut(left_node).unwrap().kind = SceneNodeKind::SolidRect {
+            color: LinearRgba::new(0.95, 0.05, 0.05, 1.0),
+        };
+        scene.get_mut(right_node).unwrap().kind = SceneNodeKind::SolidRect {
+            color: LinearRgba::new(0.95, 0.95, 0.05, 1.0),
+        };
+        let left_dmg = Rect::new(20.0, 40.0, 100.0, 100.0);
+        let (stats2, img2) = offscreen
+            .render_rgba_with_age(
+                &RenderGraph::compile(&scene, output, vec![left_dmg]),
+                &textures,
+                1,
+            )
+            .expect("frame 2 partial");
+        assert!(
+            stats2.partial_damage_active,
+            "frame 2 with sub-output damage must activate partial-damage scissor rendering"
+        );
+        let left_px = img2.pixel(70, 90);
+        let right_px = img2.pixel(230, 90);
+        assert!(
+            left_px[0] > 210 && left_px[2] < 80,
+            "damaged left rect must update to red, got {left_px:?}"
+        );
+        assert!(
+            right_px[1] > 200 && right_px[0] < 90,
+            "undamaged right rect must stay green under GL_SCISSOR_TEST, got {right_px:?}"
+        );
+
+        // Frame 3 (age 2 = double-buffered swapchain slot): damage right rect only; present
+        // unions frame 2's left damage with frame 3's right damage so both rects are up-to-date.
+        let right_dmg = Rect::new(180.0, 40.0, 100.0, 100.0);
+        let (stats3, img3) = offscreen
+            .render_rgba_with_age(
+                &RenderGraph::compile(&scene, output, vec![right_dmg]),
+                &textures,
+                2,
+            )
+            .expect("frame 3 age 2");
+        assert!(stats3.partial_damage_active);
+        let left3 = img3.pixel(70, 90);
+        let right3 = img3.pixel(230, 90);
+        assert!(
+            left3[0] > 210 && left3[2] < 80,
+            "age-2 present must preserve red left rect, got {left3:?}"
+        );
+        assert!(
+            right3[0] > 210 && right3[1] > 210,
+            "damaged right rect must update to yellow, got {right3:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_per_output_fbo_pools_and_xray_cache_isolation() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
+            .expect("software EGL context available");
+        let out_a = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let out_b = Rect::new(320.0, 0.0, 400.0, 240.0);
+        let textures = HashMap::new();
+
+        let build_scene = |out: Rect, tint: LinearRgba| {
+            let mut scene = SceneGraph::new();
+            let bg = scene.add_node(scene.root, SceneNodeKind::SolidRect { color: tint }, out);
+            scene.get_mut(bg).unwrap().z_index = 0;
+            let blur_surf = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                blur_surf,
+                Some(BufferHandle {
+                    id: 50,
+                    generation: 1,
+                    width: 160,
+                    height: 100,
+                    opaque: false,
+                }),
+                Vec::new(),
+            );
+            let blur = scene.add_node(
+                scene.root,
+                SceneNodeKind::BackdropBlur {
+                    surface: blur_surf,
+                    blur: poise_wm::WindowBlur::default(),
+                    xray: true,
+                },
+                Rect::new(out.x + 40.0, out.y + 40.0, 160.0, 100.0),
+            );
+            scene.get_mut(blur).unwrap().z_index = 10;
+            scene
+        };
+
+        let scene_a = build_scene(out_a, LinearRgba::new(0.8, 0.1, 0.2, 1.0));
+        let scene_b = build_scene(out_b, LinearRgba::new(0.1, 0.2, 0.85, 1.0));
+        let graph_a = RenderGraph::compile(&scene_a, out_a, vec![out_a]);
+        let graph_b = RenderGraph::compile(&scene_b, out_b, vec![out_b]);
+
+        // Render A, B, A, B — heterogeneous outputs must allocate ONLY 2 pools total (no thrash)
+        // and hit their independent per-output XrayBlurCaches on the second pass!
+        let (sa1, _) = offscreen.render_rgba(&graph_a, &textures).expect("A1");
+        let (sb1, _) = offscreen.render_rgba(&graph_b, &textures).expect("B1");
+        let (sa2, _) = offscreen.render_rgba(&graph_a, &textures).expect("A2");
+        let (sb2, _) = offscreen.render_rgba(&graph_b, &textures).expect("B2");
+
+        assert_eq!(sa1.blur_passes, 1, "first A frame computes xray blur");
+        assert_eq!(sb1.blur_passes, 1, "first B frame computes xray blur");
+        assert_eq!(
+            sa2.blur_passes, 0,
+            "second A frame must reuse A's cached xray blur"
+        );
+        assert_eq!(
+            sb2.blur_passes, 0,
+            "second B frame must reuse B's cached xray blur"
+        );
+        assert_eq!(offscreen.backend().output_pool_count(), 2);
+        assert_eq!(
+            offscreen.backend().output_pool_allocations(),
+            2,
+            "alternating heterogeneous outputs must never re-allocate FBO pools"
+        );
+        let (hits, misses) = offscreen.backend().xray_cache_stats();
+        assert_eq!((hits, misses), (2, 2));
+
+        // Evict idle pools after 1 idle frame when rendering A again -> B's pool is cleanly evicted.
+        offscreen.backend_mut().schedule_output_eviction(0);
+        let _ = offscreen
+            .render_rgba(&graph_a, &textures)
+            .expect("A3 evict");
+        assert_eq!(
+            offscreen.backend().output_pool_count(),
+            1,
+            "unplugged/idle output pool B must be evicted cleanly"
+        );
+    }
+
+    #[test]
+    fn offscreen_batched_cosmic_text_hidpi_single_draw_call() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(480, 120)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 480.0, 120.0);
+        let textures = HashMap::new();
+        let mut scene = SceneGraph::new();
+
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.02, 0.03, 0.05, 1.0),
+            },
+            output,
+        );
+        let text_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::TextLabel {
+                text: "Poise HiDPI Typography 12345".to_string(),
+                color: LinearRgba::new(0.95, 0.98, 1.0, 1.0),
+                font_size: 24.0,
+            },
+            Rect::new(20.0, 24.0, 440.0, 72.0),
+        );
+        scene.get_mut(text_node).unwrap().z_index = 10;
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (stats, img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render text");
+        assert_eq!(
+            stats.text_draw_calls, 1,
+            "entire multi-word string must render in ONE batched draw call"
+        );
+
+        let mut bright_px = 0usize;
+        let mut mid_aa_px = 0usize;
+        for y in 24..96 {
+            for x in 20..440 {
+                let p = img.pixel(x, y);
+                if p[0] > 180 {
+                    bright_px += 1;
+                } else if p[0] > 50 && p[0] <= 180 {
+                    mid_aa_px += 1;
+                }
+            }
+        }
+        assert!(
+            bright_px > 250,
+            "vector glyphs must produce substantial crisp foreground strokes (got {bright_px})"
+        );
+        assert!(
+            mid_aa_px > 80,
+            "vector glyphs must produce smooth anti-aliased edge pixels (got {mid_aa_px})"
+        );
+    }
+
+    #[test]
+    fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 240)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 320.0, 240.0);
+        let mut textures = HashMap::new();
+        let mut scene = SceneGraph::new();
+
+        // Dark background so any corner bleed stands out immediately.
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.01, 0.01, 0.02, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -10;
+
+        // Parent rounded window with a bright-red child subsurface extending right to the corner.
+        let parent_surf = scene.surfaces.create_surface();
+        let sub_surf = scene.surfaces.create_surface();
+        let parent_rgba = [20u8, 40, 120, 255].repeat(200 * 160);
+        let sub_rgba = [255u8, 20, 20, 255].repeat(200 * 160);
+        textures.insert(
+            60,
+            offscreen
+                .import_texture(&parent_rgba, 200, 160, true)
+                .expect("import parent"),
+        );
+        textures.insert(
+            61,
+            offscreen
+                .import_texture(&sub_rgba, 200, 160, true)
+                .expect("import sub"),
+        );
+        scene.surfaces.commit_buffer(
+            parent_surf,
+            Some(BufferHandle {
+                id: 60,
+                generation: 1,
+                width: 200,
+                height: 160,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.commit_buffer(
+            sub_surf,
+            Some(BufferHandle {
+                id: 61,
+                generation: 1,
+                width: 200,
+                height: 160,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.attach_subsurface(parent_surf, sub_surf);
+
+        let win_rect = Rect::new(60.0, 40.0, 200.0, 160.0);
+        let parent_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: parent_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            win_rect,
+        );
+        scene.get_mut(parent_node).unwrap().clip = Some(Squircle::new(28.0, 3.2));
+        scene.get_mut(parent_node).unwrap().z_index = 10;
+
+        let sub_node = scene.add_node(
+            parent_node,
+            SceneNodeKind::SurfaceInstance {
+                surface: sub_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 200.0, 160.0),
+        );
+        scene.get_mut(sub_node).unwrap().z_index = 11;
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (stats, img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render offscreen group");
+        assert_eq!(
+            stats.offscreen_group_passes, 1,
+            "parent + subsurface with rounded clip must render via PassKind::OffscreenGroup"
+        );
+        // Very top-left corner pixel (61, 41) lies OUTSIDE the radius-28 squircle -> must stay dark!
+        let corner = img.pixel(61, 41);
+        assert!(
+            corner[0] < 45,
+            "OffscreenGroup must clip overflowing red subsurface at rounded corner, got {corner:?}"
+        );
+        // Interior center (160, 120) must show the red subsurface cleanly!
+        let center = img.pixel(160, 120);
+        assert!(
+            center[0] > 220 && center[2] < 60,
+            "OffscreenGroup interior must show child subsurface, got {center:?}"
+        );
+
+        // Now verify real Lanczos-2 MipmapDownscale on a high-frequency 2x2 checkerboard clone!
+        let mut checker = vec![0u8; 256 * 256 * 4];
+        for y in 0..256 {
+            for x in 0..256 {
+                let on = ((x / 2) + (y / 2)) % 2 == 0;
+                let v = if on { 255u8 } else { 0u8 };
+                let o = (y * 256 + x) * 4;
+                checker[o] = v;
+                checker[o + 1] = v;
+                checker[o + 2] = v;
+                checker[o + 3] = 255;
+            }
+        }
+        textures.insert(
+            62,
+            offscreen
+                .import_texture(&checker, 256, 256, true)
+                .expect("import checker"),
+        );
+        let mut clone_scene = SceneGraph::new();
+        let src_surf = clone_scene.surfaces.create_surface();
+        clone_scene.surfaces.commit_buffer(
+            src_surf,
+            Some(BufferHandle {
+                id: 62,
+                generation: 1,
+                width: 256,
+                height: 256,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        clone_scene.add_node(
+            clone_scene.root,
+            SceneNodeKind::CloneNode {
+                source: src_surf,
+                window: None,
+                prefer_mipmapped: true,
+            },
+            Rect::new(40.0, 40.0, 64.0, 64.0),
+        );
+        let clone_graph = RenderGraph::compile(&clone_scene, output, vec![output]);
+        let (clone_stats, clone_img) = offscreen
+            .render_rgba(&clone_graph, &textures)
+            .expect("render lanczos clone");
+        assert_eq!(clone_stats.mipmap_passes, 1);
+        assert!(
+            offscreen.backend().mipmap_cache_count() >= 1,
+            "Lanczos-2 mipmap pyramid must be cached on the GLES pipeline"
+        );
+        // Linear average of 50% black (0.0) and 50% white (1.0) is 0.5 linear (~188 sRGB),
+        // NOT harsh 0/255 aliasing!
+        let sample = clone_img.pixel(72, 72);
+        assert!(
+            sample[0] > 140 && sample[0] < 225,
+            "Lanczos-2 downscaled checkerboard must converge to smooth mid-gray (~188), got {sample:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_color_management_hdr_pq_and_ign_black_preservation() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(160, 120)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let mut textures = HashMap::new();
+        let mut scene = SceneGraph::new();
+
+        // Exact pure black background must remain [0, 0, 0] even with IGN dithering active.
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+            },
+            output,
+        );
+
+        // BT.2020 PQ HDR10 surface (code 0.58 ~ 200 nits = 1.0 ref white, code 0.75 ~ 1000 nits).
+        let pq_rgba = [192u8, 192, 192, 255].repeat(60 * 60);
+        textures.insert(
+            70,
+            offscreen
+                .import_texture(&pq_rgba, 60, 60, true)
+                .expect("import pq"),
+        );
+        let hdr_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            hdr_surf,
+            Some(BufferHandle {
+                id: 70,
+                generation: 1,
+                width: 60,
+                height: 60,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.set_color_description(
+            hdr_surf,
+            Some(poise_math::ColorDescription::hdr10_bt2020_pq(1000.0, 203.0)),
+            poise_math::RenderingIntent::Perceptual,
+        );
+        let hdr_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: hdr_surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(50.0, 30.0, 60.0, 60.0),
+        );
+        scene.get_mut(hdr_node).unwrap().z_index = 10;
+
+        // Render HDR10 surface onto SDR sRGB output (BT.2408 tone-mapping + sRGB OETF).
+        let sdr_graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, sdr_img) = offscreen
+            .render_rgba(&sdr_graph, &textures)
+            .expect("render HDR->SDR");
+        assert_eq!(
+            sdr_img.pixel(10, 10),
+            [0, 0, 0, 255],
+            "IGN dithering must preserve exact [0, 0, 0] black"
+        );
+        let sdr_px = sdr_img.pixel(80, 60);
+        assert!(
+            sdr_px[0] > 235,
+            "bright 1000-nit PQ patch tone-mapped to SDR should approach reference white, got {sdr_px:?}"
+        );
+
+        // Render same HDR10 surface onto an HDR10 BT.2020 PQ output (PQ OETF round-trip!).
+        let hdr_graph = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            crate::KmsCapabilities {
+                direct_scanout_enabled: false,
+                output_color: poise_math::ColorDescription::hdr10_bt2020_pq(1000.0, 203.0),
+                ..crate::KmsCapabilities::default()
+            },
+            None,
+        );
+        let (_, pq_img) = offscreen
+            .render_rgba(&hdr_graph, &textures)
+            .expect("render HDR->PQ");
+        let pq_px = pq_img.pixel(80, 60);
+        assert!(
+            (pq_px[0] as i32 - 192).abs() <= 4,
+            "PQ->linear->PQ identity round-trip must preserve code ~192, got {pq_px:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_mat4_rotated_quad_and_custom_pass_hook() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(240, 240)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 240.0, 240.0);
+        let textures = HashMap::new();
+
+        // Rotate a horizontal bar (120x24) by 90 degrees around its center (120, 120) using Mat4!
+        let mut scene = SceneGraph::new();
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+            },
+            output,
+        );
+        let bar = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.9, 0.0, 1.0),
+            },
+            Rect::new(0.0, 0.0, 120.0, 24.0),
+        );
+        let t_to_origin = poise_math::Mat4::translation(-60.0, -12.0, 0.0);
+        let rot90 = poise_math::Mat4::rotation_z(std::f32::consts::FRAC_PI_2);
+        let t_to_center = poise_math::Mat4::translation(120.0, 120.0, 0.0);
+        scene.get_mut(bar).unwrap().transform = t_to_center * rot90 * t_to_origin;
+        scene.get_mut(bar).unwrap().z_index = 10;
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, rot_img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render rotated quad");
+        // After 90 deg rotation around (120,120), the bar spans x=[108..132], y=[60..180]!
+        let on_rotated = rot_img.pixel(120, 75);
+        let off_unrotated = rot_img.pixel(75, 120);
+        assert!(
+            on_rotated[1] > 200 && on_rotated[0] < 30,
+            "rotated 90deg bar must cover vertical arm (120, 75), got {on_rotated:?}"
+        );
+        assert!(
+            off_unrotated[1] < 20,
+            "horizontal arm (75, 120) must be black after 90deg rotation, got {off_unrotated:?}"
+        );
+
+        // Register a CustomPass fragment shader that swaps green -> red using a custom Vec4 uniform.
+        offscreen.backend_mut().register_custom_fragment_shader(
+            "swap_gr",
+            r#"#version 300 es
+precision highp float;
+in vec2 v_screen_uv;
+uniform sampler2D u_scene_tex;
+uniform vec4 u_tint;
+out vec4 frag_color;
+void main() {
+    vec4 c = texture(u_scene_tex, v_screen_uv);
+    frag_color = vec4(c.g * u_tint.r, c.r * u_tint.g, c.b * u_tint.b, 1.0);
+}
+"#,
+        );
+        assert!(offscreen.backend().has_custom_shader("swap_gr"));
+
+        let mut custom_graph = RenderGraph::compile(&scene, output, vec![output]);
+        custom_graph.push_custom_pass(crate::graph::CustomPassSpec {
+            effect_id: "swap_gr".to_string(),
+            region: Some(output),
+            reads_scene: true,
+            uniforms: vec![(
+                "u_tint".to_string(),
+                crate::graph::CustomUniformValue::Vec4([1.0, 0.0, 0.0, 1.0]),
+            )],
+        });
+        let (custom_stats, custom_img) = offscreen
+            .render_rgba(&custom_graph, &textures)
+            .expect("render custom pass");
+        assert_eq!(custom_stats.custom_passes, 1);
+        let swapped = custom_img.pixel(120, 75);
+        assert!(
+            swapped[0] > 200 && swapped[1] < 30,
+            "CustomPass shader must transform green bar into red bar, got {swapped:?}"
         );
     }
 }

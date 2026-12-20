@@ -12,14 +12,14 @@
 //! - GLES3 explicit-sync release retention: client `RendererBuffer`s stay pinned until the GLES
 //!   render finish fence signals, preventing premature `linux-drm-syncobj-v1` release signals.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::Instant;
 
 use poise_math::{LinearRgba, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use poise_render::{
-    CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
-    ScanoutDemotionReason,
+    CursorDescriptor, CursorPlanePlan, KmsCapabilities, OverlayPlanePlan, PrimaryPlanePlan,
+    RenderGraph, ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
 use poise_wm::{OutputId, OutputTransform};
@@ -29,13 +29,19 @@ use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, S
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::exporter::{ExportBuffer, ExportFramebuffer};
 use smithay::backend::drm::gbm::{GbmFramebuffer, framebuffer_from_bo};
-use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneClaim, PlaneConfig, PlaneState};
+use smithay::backend::drm::{
+    DrmDeviceFd, DrmSurface, PlaneClaim, PlaneConfig, PlaneDamageClips, PlaneState,
+};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::backend::renderer::{Bind, ImportMem};
 use smithay::input::pointer::CursorImageStatus;
-use smithay::reexports::drm::control::{Mode, connector, crtc, plane};
+use smithay::reexports::drm::control::atomic::AtomicModeReq;
+use smithay::reexports::drm::control::{
+    AtomicCommitFlags, Device as ControlDevice, Mode, connector, crtc, plane, property,
+};
 use smithay::reexports::drm::node::DrmNode;
+use smithay::reexports::drm::{Device as DrmCapDevice, DriverCapability};
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transform};
 use smithay::wayland::shm::with_buffer_contents;
@@ -70,11 +76,28 @@ enum PresentedBacking {
     Composited(Slot<GbmBuffer>),
 }
 
+struct PresentedOverlay {
+    _fb: GbmFramebuffer,
+    _buffer: RendererBuffer,
+}
+
+struct PreparedOverlay {
+    plane_handle: plane::Handle,
+    fb: GbmFramebuffer,
+    src: Rectangle<f64, BufferCoords>,
+    dst: Rectangle<i32, Physical>,
+    alpha: f32,
+    acquire_fence: Option<std::os::fd::OwnedFd>,
+    buffer: RendererBuffer,
+}
+
 struct PresentedFrame {
     fb: GbmFramebuffer,
     primary_src: Rectangle<f64, BufferCoords>,
     primary_dst: Rectangle<i32, Physical>,
     _backing: PresentedBacking,
+    _overlays: Vec<PresentedOverlay>,
+    _damage_clips: Option<PlaneDamageClips>,
 }
 
 struct CursorPlaneBuffer {
@@ -99,6 +122,14 @@ pub struct KmsOutputPresenter {
     pub exporter: GbmFramebufferExporter<DrmDeviceFd>,
     pub gbm: GbmDevice<DrmDeviceFd>,
     pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
+    /// Claimed dedicated KMS hardware overlay planes available for direct offload on this CRTC.
+    pub overlay_planes: Vec<(plane::Handle, PlaneClaim)>,
+    /// Whether the primary plane exposes `DRM_MODE_FB_DAMAGE_CLIPS`.
+    pub has_fb_damage_clips: bool,
+    /// Whether the DRM driver advertises asynchronous tearing page flips (`DRM_MODE_PAGE_FLIP_ASYNC`).
+    pub async_flip_supported: bool,
+    primary_fb_id_prop: Option<property::Handle>,
+    primary_in_fence_prop: Option<property::Handle>,
     pub cursor_size: (u32, u32),
     pub cursor_theme: CursorThemeCache,
     cursor_fb: Option<CursorPlaneBuffer>,
@@ -118,6 +149,8 @@ pub struct KmsOutputPresenter {
     pub powered: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
+    pub last_overlay_count: usize,
+    pub last_async_flip: bool,
     /// Swapchain format/modifiers negotiated between the primary plane and GLES.
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
@@ -182,6 +215,38 @@ impl KmsOutputPresenter {
             None
         };
 
+        let overlay_planes = if !surface.is_legacy() {
+            surface
+                .planes()
+                .overlay
+                .iter()
+                .filter_map(|p| surface.claim_plane(p.handle).map(|claim| (p.handle, claim)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let (primary_fb_id_prop, primary_in_fence_prop, has_fb_damage_clips) =
+            if !surface.is_legacy() {
+                probe_primary_plane_props(surface.device_fd(), surface.plane())
+            } else {
+                (None, None, false)
+            };
+
+        let async_flip_supported = if !surface.is_legacy() {
+            surface
+                .device_fd()
+                .get_driver_capability(DriverCapability::AtomicASyncPageFlip)
+                .unwrap_or(0)
+                != 0
+        } else {
+            surface
+                .device_fd()
+                .get_driver_capability(DriverCapability::ASyncPageFlip)
+                .unwrap_or(0)
+                != 0
+        };
+
         Self {
             surface,
             crtc,
@@ -196,6 +261,11 @@ impl KmsOutputPresenter {
             exporter,
             gbm,
             cursor_plane,
+            overlay_planes,
+            has_fb_damage_clips,
+            async_flip_supported,
+            primary_fb_id_prop,
+            primary_in_fence_prop,
             cursor_size: (cursor_size.0.max(32), cursor_size.1.max(32)),
             cursor_theme: CursorThemeCache::from_env(),
             cursor_fb: None,
@@ -211,6 +281,8 @@ impl KmsOutputPresenter {
             powered: true,
             last_direct_scanout: false,
             last_hardware_cursor: false,
+            last_overlay_count: 0,
+            last_async_flip: false,
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
             transform: OutputTransform::Normal,
@@ -366,7 +438,14 @@ impl KmsOutputPresenter {
             "direct_scanout_enabled": self.direct_scanout_enabled,
             "hardware_cursor_enabled": self.hardware_cursor_enabled,
             "cursor_plane": self.cursor_plane.as_ref().map(|(p, _)| u32::from(*p)),
+            "overlay_planes": self
+                .overlay_planes
+                .iter()
+                .map(|(p, _)| u32::from(*p))
+                .collect::<Vec<_>>(),
             "primary_plane": u32::from(self.surface.plane()),
+            "has_fb_damage_clips": self.has_fb_damage_clips,
+            "async_flip_supported": self.async_flip_supported,
             "swapchain_fourcc": format!("{:?}", self.swapchain_format.0),
             "swapchain_modifiers": self
                 .swapchain_format
@@ -379,6 +458,8 @@ impl KmsOutputPresenter {
             "cursor_dirty": self.cursor_dirty,
             "last_direct_scanout": self.last_direct_scanout,
             "last_hardware_cursor": self.last_hardware_cursor,
+            "last_overlay_count": self.last_overlay_count,
+            "last_async_flip": self.last_async_flip,
             "hdr_supported": self.hdr.caps.supports_hdr10(),
             "hdr_enabled": self.hdr.hdr_enabled,
             "stats": self.stats,
@@ -429,6 +510,7 @@ impl KmsOutputPresenter {
         if self.active_frame.is_none()
             || !self.hardware_cursor_enabled
             || self.cursor_plane.is_none()
+            || self.last_overlay_count > 0
             || self.transform != OutputTransform::Normal
             || self.surface.commit_pending()
         {
@@ -475,6 +557,8 @@ impl KmsOutputPresenter {
             active.primary_src,
             active.primary_dst,
             None,
+            None,
+            &[],
             cursor_geom,
         ) {
             return None;
@@ -552,19 +636,31 @@ impl KmsOutputPresenter {
             scale: self.scale,
             session_locked: state.is_session_locked(),
             output_color: state.output_color_description_for(self.output_id),
+            overlay_planes_available: if untransformed {
+                self.overlay_planes.len()
+            } else {
+                0
+            },
+            async_flip_supported: self.async_flip_supported && untransformed,
+            tearing_requested: false,
         };
         let cursor = Some(self.resolve_cursor_descriptor(state));
         let mut damage = self.pending_damage.clipped(output_rect);
         if damage.is_empty() && self.needs_redraw {
             damage.push(output_rect);
         }
-        let graph = RenderGraph::compile_for_output(
+        let mut graph = RenderGraph::compile_for_output(
             &state.scene,
             output_rect,
             damage.clone(),
             caps.clone(),
             cursor,
         );
+        // Query `wp_tearing_control_v1` committed hint for a fullscreen Direct Scanout surface.
+        if let PrimaryPlanePlan::DirectScanout { surface, .. } = &graph.kms_plan.primary {
+            let wants_tearing = state.surface_allows_tearing(*surface);
+            graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing;
+        }
 
         // Prepare hardware cursor plane buffer if cursor is active on this output.
         let mut hw_cursor_active = false;
@@ -613,18 +709,44 @@ impl KmsOutputPresenter {
                         )
                             .into(),
                     );
-
-                    if self.try_submit_planes(
-                        &scanout_fb,
+                    let damage_clips = self.build_damage_clips(
+                        &graph.expanded_damage,
+                        output_rect,
                         primary_src,
                         primary_dst,
-                        acquire_fence.as_ref().map(|f| f.as_fd()),
-                        cursor_geom,
-                    ) {
+                    );
+
+                    // Try async tearing page-flip (`DRM_MODE_PAGE_FLIP_ASYNC`) when requested by
+                    // `wp_tearing_control_v1` and supported by the driver; fall back to vsync.
+                    let mut used_async_flip = false;
+                    let submitted = if graph.kms_plan.async_flip
+                        && cursor_geom.is_none()
+                        && !self.last_hardware_cursor
+                        && self.last_overlay_count == 0
+                        && self.try_submit_async_flip(
+                            &scanout_fb,
+                            acquire_fence.as_ref().map(|f| f.as_fd()),
+                        ) {
+                        used_async_flip = true;
+                        true
+                    } else {
+                        self.try_submit_planes(
+                            &scanout_fb,
+                            primary_src,
+                            primary_dst,
+                            acquire_fence.as_ref().map(|f| f.as_fd()),
+                            damage_clips.as_ref(),
+                            &[],
+                            cursor_geom,
+                        )
+                    };
+
+                    if submitted {
                         trace!(
                             output = %self.name,
                             buffer_id = buffer.id,
                             hw_cursor = hw_cursor_active,
+                            async_flip = used_async_flip,
                             "atomic KMS direct scanout submitted"
                         );
                         self.pending_frame = Some(PresentedFrame {
@@ -632,6 +754,8 @@ impl KmsOutputPresenter {
                             primary_src,
                             primary_dst,
                             _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
+                            _overlays: Vec::new(),
+                            _damage_clips: damage_clips,
                         });
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
@@ -641,6 +765,8 @@ impl KmsOutputPresenter {
                         self.pending_damage.clear();
                         self.last_direct_scanout = true;
                         self.last_hardware_cursor = hw_cursor_active;
+                        self.last_overlay_count = 0;
+                        self.last_async_flip = used_async_flip;
                         return Ok(PresentOutcome::DirectScanout {
                             hardware_cursor: hw_cursor_active,
                         });
@@ -661,24 +787,49 @@ impl KmsOutputPresenter {
             }
         }
 
-        // ── Composited Path: GLES3 Swapchain + Optional Hardware Cursor ──
+        // ── Composited Path: GLES3 Swapchain + Optional Hardware Overlays + Cursor ──
         let fallback_caps = KmsCapabilities {
             hardware_cursor_enabled: hw_cursor_active,
             ..caps.clone()
         };
-        let comp_graph = if graph.direct_scanout
+        let mut comp_graph = if graph.direct_scanout
             || (!hw_cursor_active && graph.kms_plan.uses_hardware_cursor())
         {
             RenderGraph::compile_composited_fallback(
                 &state.scene,
                 output_rect,
                 damage.clone(),
-                fallback_caps,
+                fallback_caps.clone(),
                 cursor,
                 ScanoutDemotionReason::AtomicTestRejected,
             )
         } else {
             graph
+        };
+
+        // Export any promoted KMS overlay plane candidates up front; if any fails export (e.g.
+        // SHM-only buffer), recompile without overlay offload before rendering the primary plane.
+        let mut prepared_overlays = if !comp_graph.kms_plan.overlays.is_empty() {
+            match self.prepare_overlay_planes(state, &comp_graph.kms_plan.overlays) {
+                Some(ov) => ov,
+                None => {
+                    let no_ov_caps = KmsCapabilities {
+                        overlay_planes_available: 0,
+                        ..fallback_caps.clone()
+                    };
+                    comp_graph = RenderGraph::compile_composited_fallback(
+                        &state.scene,
+                        output_rect,
+                        damage.clone(),
+                        no_ov_caps,
+                        cursor,
+                        ScanoutDemotionReason::AtomicTestRejected,
+                    );
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
         };
 
         let Some(slot) = self
@@ -689,6 +840,7 @@ impl KmsOutputPresenter {
             self.needs_redraw = true;
             return Ok(PresentOutcome::WaitingVBlank);
         };
+        let slot_age = slot.age();
 
         let mut dmabuf = slot
             .export()
@@ -701,6 +853,7 @@ impl KmsOutputPresenter {
             &mut dmabuf,
             &comp_graph,
             physical_size,
+            slot_age,
         )?;
 
         let fb = self
@@ -717,20 +870,153 @@ impl KmsOutputPresenter {
             (f64::from(physical_size.w), f64::from(physical_size.h)).into(),
         );
         let primary_dst = Rectangle::from_size(crtc_size);
+        let mut damage_clips = self.build_damage_clips(
+            &comp_graph.expanded_damage,
+            output_rect,
+            primary_src,
+            primary_dst,
+        );
 
-        let (final_fb, submitted_with_hw_cursor) = if cursor_geom.is_some()
+        // Try atomic commit with primary + overlays + hardware cursor.
+        let (final_fb, submitted_with_hw_cursor, final_overlays) = if !prepared_overlays.is_empty()
             && self.try_submit_planes(
                 &fb,
                 primary_src,
                 primary_dst,
                 render_fence.as_ref().map(|f| f.as_fd()),
+                damage_clips.as_ref(),
+                &prepared_overlays,
                 cursor_geom,
             ) {
-            (fb, true)
+            let pinned: Vec<PresentedOverlay> = prepared_overlays
+                .drain(..)
+                .map(|o| PresentedOverlay {
+                    _fb: o.fb,
+                    _buffer: o.buffer,
+                })
+                .collect();
+            (fb, cursor_geom.is_some(), pinned)
+        } else if !prepared_overlays.is_empty() {
+            // Overlay planes rejected by KMS atomic test: re-render with all surfaces composited
+            // into the primary plane (overlay_planes_available = 0), keeping cursor fallback safe.
+            debug!(
+                output = %self.name,
+                overlay_count = prepared_overlays.len(),
+                "KMS atomic test rejected overlay planes; falling back to GLES3 composition"
+            );
+            prepared_overlays.clear();
+            drop(fb);
+            drop(render_fence);
+            let no_ov_caps = KmsCapabilities {
+                overlay_planes_available: 0,
+                hardware_cursor_enabled: hw_cursor_active,
+                ..caps.clone()
+            };
+            let full_graph = RenderGraph::compile_composited_fallback(
+                &state.scene,
+                output_rect,
+                damage.clone(),
+                no_ov_caps,
+                cursor,
+                ScanoutDemotionReason::AtomicTestRejected,
+            );
+            let full_fence = self.render_graph_into_swapchain(
+                state,
+                renderer,
+                gles_backend,
+                &mut dmabuf,
+                &full_graph,
+                physical_size,
+                0,
+            )?;
+            let full_fb = self
+                .exporter
+                .add_framebuffer(
+                    self.surface.device_fd(),
+                    ExportBuffer::Allocator(&*slot),
+                    true,
+                )
+                .map_err(|e| format!("swapchain overlay-fallback fb export failed: {e}"))?
+                .ok_or_else(|| "swapchain overlay-fallback fb export returned None".to_string())?;
+            damage_clips = None;
+            if cursor_geom.is_some()
+                && self.try_submit_planes(
+                    &full_fb,
+                    primary_src,
+                    primary_dst,
+                    full_fence.as_ref().map(|f| f.as_fd()),
+                    None,
+                    &[],
+                    cursor_geom,
+                )
+            {
+                (full_fb, true, Vec::new())
+            } else if cursor_geom.is_some() {
+                drop(full_fb);
+                drop(full_fence);
+                let sw_caps = KmsCapabilities {
+                    overlay_planes_available: 0,
+                    hardware_cursor_enabled: false,
+                    ..caps
+                };
+                let sw_graph = RenderGraph::compile_composited_fallback(
+                    &state.scene,
+                    output_rect,
+                    damage,
+                    sw_caps,
+                    cursor,
+                    ScanoutDemotionReason::SoftwareCursorRequired,
+                );
+                let sw_fence = self.render_graph_into_swapchain(
+                    state,
+                    renderer,
+                    gles_backend,
+                    &mut dmabuf,
+                    &sw_graph,
+                    physical_size,
+                    0,
+                )?;
+                let sw_fb = self
+                    .exporter
+                    .add_framebuffer(
+                        self.surface.device_fd(),
+                        ExportBuffer::Allocator(&*slot),
+                        true,
+                    )
+                    .map_err(|e| format!("swapchain sw-cursor fb export failed: {e}"))?
+                    .ok_or_else(|| "swapchain sw-cursor fb export returned None".to_string())?;
+                self.submit_primary_no_cursor(
+                    &sw_fb,
+                    primary_src,
+                    primary_dst,
+                    sw_fence.as_ref().map(|f| f.as_fd()),
+                    None,
+                )?;
+                (sw_fb, false, Vec::new())
+            } else {
+                self.submit_primary_no_cursor(
+                    &full_fb,
+                    primary_src,
+                    primary_dst,
+                    full_fence.as_ref().map(|f| f.as_fd()),
+                    None,
+                )?;
+                (full_fb, false, Vec::new())
+            }
+        } else if cursor_geom.is_some()
+            && self.try_submit_planes(
+                &fb,
+                primary_src,
+                primary_dst,
+                render_fence.as_ref().map(|f| f.as_fd()),
+                damage_clips.as_ref(),
+                &[],
+                cursor_geom,
+            )
+        {
+            (fb, true, Vec::new())
         } else if cursor_geom.is_some() {
             // Cursor plane rejected by KMS atomic test: NEVER drop the cursor silently!
-            // Re-render into the same swapchain slot with software cursor enabled, then submit
-            // primary-only (explicitly disabling the cursor plane).
             debug!(
                 output = %self.name,
                 "cursor plane rejected by KMS; re-rendering frame with software cursor fallback"
@@ -738,6 +1024,7 @@ impl KmsOutputPresenter {
             drop(fb);
             drop(render_fence);
             let sw_caps = KmsCapabilities {
+                overlay_planes_available: 0,
                 hardware_cursor_enabled: false,
                 ..caps
             };
@@ -756,6 +1043,7 @@ impl KmsOutputPresenter {
                 &mut dmabuf,
                 &sw_graph,
                 physical_size,
+                0,
             )?;
             let sw_fb = self
                 .exporter
@@ -766,29 +1054,35 @@ impl KmsOutputPresenter {
                 )
                 .map_err(|e| format!("swapchain sw-cursor fb export failed: {e}"))?
                 .ok_or_else(|| "swapchain sw-cursor fb export returned None".to_string())?;
+            damage_clips = None;
             self.submit_primary_no_cursor(
                 &sw_fb,
                 primary_src,
                 primary_dst,
                 sw_fence.as_ref().map(|f| f.as_fd()),
+                None,
             )?;
-            (sw_fb, false)
+            (sw_fb, false, Vec::new())
         } else {
             self.submit_primary_no_cursor(
                 &fb,
                 primary_src,
                 primary_dst,
                 render_fence.as_ref().map(|f| f.as_fd()),
+                damage_clips.as_ref(),
             )?;
-            (fb, false)
+            (fb, false, Vec::new())
         };
 
+        let overlay_count = final_overlays.len();
         self.swapchain.submitted(&slot);
         self.pending_frame = Some(PresentedFrame {
             fb: final_fb,
             primary_src,
             primary_dst,
             _backing: PresentedBacking::Composited(slot),
+            _overlays: final_overlays,
+            _damage_clips: damage_clips,
         });
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
@@ -798,6 +1092,8 @@ impl KmsOutputPresenter {
         self.pending_damage.clear();
         self.last_direct_scanout = false;
         self.last_hardware_cursor = submitted_with_hw_cursor;
+        self.last_overlay_count = overlay_count;
+        self.last_async_flip = false;
         Ok(PresentOutcome::Composited {
             hardware_cursor: submitted_with_hw_cursor,
         })
@@ -805,6 +1101,7 @@ impl KmsOutputPresenter {
 
     /// Lazily import graph DMA-BUFs, render `graph` into `dmabuf` with software cursor texture
     /// when needed, and retain sampled `RendererBuffer`s until the GLES finish fence signals.
+    #[allow(clippy::too_many_arguments)]
     fn render_graph_into_swapchain(
         &mut self,
         state: &mut PoiseState,
@@ -813,6 +1110,7 @@ impl KmsOutputPresenter {
         dmabuf: &mut smithay::backend::allocator::dmabuf::Dmabuf,
         graph: &RenderGraph,
         physical_size: Size<i32, Physical>,
+        buffer_age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
         ensure_graph_dmabufs_imported(renderer, state, graph);
         let sampled_buffers = collect_graph_buffers(graph, state);
@@ -839,8 +1137,13 @@ impl KmsOutputPresenter {
         let wallpaper = state.wallpaper.clone();
         gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
 
+        let is_10bit_target = matches!(
+            self.swapchain_format.0,
+            Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+        );
+
         let (frame_stats, sync_point) = gles_backend
-            .render_output_frame(
+            .render_output_frame_with_options(
                 renderer,
                 &mut target,
                 graph,
@@ -850,6 +1153,8 @@ impl KmsOutputPresenter {
                 Transform::Normal,
                 clear_color,
                 sw_cursor_tex.as_ref(),
+                buffer_age,
+                is_10bit_target,
             )
             .map_err(|e| e.to_string())?;
         self.stats.missing_textures += frame_stats.missing_textures as u64;
@@ -867,14 +1172,173 @@ impl KmsOutputPresenter {
         Ok(render_fence)
     }
 
+    /// Build a `DRM_MODE_FB_DAMAGE_CLIPS` kernel blob for the primary plane when supported by the
+    /// driver and damage is a strict subset of the output.
+    fn build_damage_clips(
+        &self,
+        expanded_damage: &[Rect],
+        output_rect: Rect,
+        primary_src: Rectangle<f64, BufferCoords>,
+        primary_dst: Rectangle<i32, Physical>,
+    ) -> Option<PlaneDamageClips> {
+        if !self.has_fb_damage_clips
+            || self.surface.is_legacy()
+            || self.transform != OutputTransform::Normal
+            || expanded_damage.is_empty()
+        {
+            return None;
+        }
+        let scale = self.scale.clamp(0.25, 8.0);
+        let mut phys_rects = Vec::with_capacity(expanded_damage.len());
+        for d in expanded_damage {
+            let Some(clipped) = d.intersection(output_rect) else {
+                continue;
+            };
+            let x0 =
+                (((clipped.x - output_rect.x) * scale).floor() as i32).clamp(0, primary_dst.size.w);
+            let y0 =
+                (((clipped.y - output_rect.y) * scale).floor() as i32).clamp(0, primary_dst.size.h);
+            let x1 = (((clipped.right() - output_rect.x) * scale).ceil() as i32)
+                .clamp(0, primary_dst.size.w);
+            let y1 = (((clipped.bottom() - output_rect.y) * scale).ceil() as i32)
+                .clamp(0, primary_dst.size.h);
+            if x1 > x0 && y1 > y0 {
+                phys_rects.push(Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()));
+            }
+        }
+        if phys_rects.is_empty() {
+            return None;
+        }
+        let is_full = phys_rects.iter().any(|r| {
+            r.loc.x <= 0
+                && r.loc.y <= 0
+                && r.size.w >= primary_dst.size.w
+                && r.size.h >= primary_dst.size.h
+        });
+        if is_full {
+            return None;
+        }
+        PlaneDamageClips::from_damage(
+            self.surface.device_fd(),
+            primary_src,
+            primary_dst,
+            phys_rects,
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// Export DMA-BUF framebuffers for all promoted KMS overlay plane candidates.
+    /// Returns `None` if any candidate lacks a DMA-BUF or fails framebuffer export.
+    fn prepare_overlay_planes(
+        &mut self,
+        state: &PoiseState,
+        plans: &[OverlayPlanePlan],
+    ) -> Option<Vec<PreparedOverlay>> {
+        if plans.len() > self.overlay_planes.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(plans.len());
+        for (idx, plan) in plans.iter().enumerate() {
+            let rec = state.committed_buffers.get(&plan.buffer.id)?;
+            rec.dmabuf.as_ref()?;
+            let fb = self
+                .exporter
+                .add_framebuffer(
+                    self.surface.device_fd(),
+                    ExportBuffer::Wayland(&rec.renderer_buffer),
+                    plan.buffer.opaque,
+                )
+                .ok()??;
+            let acquire_fence = rec
+                .acquire_point
+                .as_ref()
+                .and_then(|pt| pt.export_sync_file().ok());
+            let (plane_handle, _) = self.overlay_planes[idx];
+            let src = Rectangle::<f64, BufferCoords>::new(
+                (f64::from(plan.src_rect.x), f64::from(plan.src_rect.y)).into(),
+                (f64::from(plan.src_rect.w), f64::from(plan.src_rect.h)).into(),
+            );
+            let dst = Rectangle::<i32, Physical>::new(
+                (
+                    plan.dst_rect.x.round() as i32,
+                    plan.dst_rect.y.round() as i32,
+                )
+                    .into(),
+                (
+                    plan.dst_rect.w.round().max(1.0) as i32,
+                    plan.dst_rect.h.round().max(1.0) as i32,
+                )
+                    .into(),
+            );
+            out.push(PreparedOverlay {
+                plane_handle,
+                fb,
+                src,
+                dst,
+                alpha: plan.alpha,
+                acquire_fence,
+                buffer: rec.renderer_buffer.clone(),
+            });
+        }
+        Some(out)
+    }
+
+    /// Submit a tearing asynchronous page flip (`DRM_MODE_PAGE_FLIP_ASYNC`) on the primary plane
+    /// via atomic commit after validating with `TEST_ONLY | PAGE_FLIP_ASYNC`.
+    fn try_submit_async_flip(
+        &self,
+        primary_fb: &GbmFramebuffer,
+        primary_fence: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> bool {
+        if self.surface.is_legacy() || !self.async_flip_supported || self.surface.commit_pending() {
+            return false;
+        }
+        let Some(fb_prop) = self.primary_fb_id_prop else {
+            return false;
+        };
+        let mut req = AtomicModeReq::new();
+        req.add_property(
+            self.surface.plane(),
+            fb_prop,
+            property::Value::Framebuffer(Some(*primary_fb.as_ref())),
+        );
+        if let Some(fence_prop) = self.primary_in_fence_prop {
+            let val = primary_fence.map_or(-1_i64, |f| i64::from(f.as_raw_fd()));
+            req.add_property(
+                self.surface.plane(),
+                fence_prop,
+                property::Value::SignedRange(val),
+            );
+        }
+        let fd = self.surface.device_fd();
+        if fd
+            .atomic_commit(
+                AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::PAGE_FLIP_ASYNC,
+                req.clone(),
+            )
+            .is_err()
+        {
+            return false;
+        }
+        fd.atomic_commit(
+            AtomicCommitFlags::PAGE_FLIP_EVENT
+                | AtomicCommitFlags::NONBLOCK
+                | AtomicCommitFlags::PAGE_FLIP_ASYNC,
+            req,
+        )
+        .is_ok()
+    }
+
     fn submit_primary_no_cursor(
         &self,
         primary_fb: &GbmFramebuffer,
         primary_src: Rectangle<f64, BufferCoords>,
         primary_dst: Rectangle<i32, Physical>,
         primary_fence: Option<std::os::fd::BorrowedFd<'_>>,
+        damage_clips: Option<&PlaneDamageClips>,
     ) -> Result<(), String> {
-        let mut planes = Vec::with_capacity(2);
+        let mut planes = Vec::with_capacity(2 + self.overlay_planes.len());
         planes.push(PlaneState {
             handle: self.surface.plane(),
             config: Some(PlaneConfig {
@@ -882,11 +1346,17 @@ impl KmsOutputPresenter {
                 dst: primary_dst,
                 transform: crate::outputs::to_smithay_transform(self.transform),
                 alpha: 1.0,
-                damage_clips: None,
+                damage_clips: damage_clips.map(PlaneDamageClips::blob),
                 fb: *primary_fb.as_ref(),
                 fence: primary_fence,
             }),
         });
+        for (ov_handle, _) in &self.overlay_planes {
+            planes.push(PlaneState {
+                handle: *ov_handle,
+                config: None,
+            });
+        }
         if let Some((cursor_handle, _)) = &self.cursor_plane {
             planes.push(PlaneState {
                 handle: *cursor_handle,
@@ -905,15 +1375,18 @@ impl KmsOutputPresenter {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_submit_planes(
         &self,
         primary_fb: &GbmFramebuffer,
         primary_src: Rectangle<f64, BufferCoords>,
         primary_dst: Rectangle<i32, Physical>,
         primary_fence: Option<std::os::fd::BorrowedFd<'_>>,
+        damage_clips: Option<&PlaneDamageClips>,
+        overlays: &[PreparedOverlay],
         cursor_geom: Option<(i32, i32)>,
     ) -> bool {
-        let mut planes = Vec::with_capacity(2);
+        let mut planes = Vec::with_capacity(2 + self.overlay_planes.len());
         planes.push(PlaneState {
             handle: self.surface.plane(),
             config: Some(PlaneConfig {
@@ -921,11 +1394,30 @@ impl KmsOutputPresenter {
                 dst: primary_dst,
                 transform: crate::outputs::to_smithay_transform(self.transform),
                 alpha: 1.0,
-                damage_clips: None,
+                damage_clips: damage_clips.map(PlaneDamageClips::blob),
                 fb: *primary_fb.as_ref(),
                 fence: primary_fence,
             }),
         });
+
+        for (ov_handle, _) in &self.overlay_planes {
+            let config = overlays
+                .iter()
+                .find(|o| o.plane_handle == *ov_handle)
+                .map(|o| PlaneConfig {
+                    src: o.src,
+                    dst: o.dst,
+                    transform: Transform::Normal,
+                    alpha: o.alpha,
+                    damage_clips: None,
+                    fb: *o.fb.as_ref(),
+                    fence: o.acquire_fence.as_ref().map(|f| f.as_fd()),
+                });
+            planes.push(PlaneState {
+                handle: *ov_handle,
+                config,
+            });
+        }
 
         if let Some((cursor_handle, _)) = &self.cursor_plane {
             let config = match (cursor_geom, &self.cursor_fb) {
@@ -1133,6 +1625,32 @@ impl KmsOutputPresenter {
         self.cursor_signature = Some(signature);
         Ok(())
     }
+}
+
+/// Look up `"FB_ID"`, `"IN_FENCE_FD"`, and `"FB_DAMAGE_CLIPS"` on `plane` once so per-frame
+/// submission incurs zero property-lookup ioctls.
+fn probe_primary_plane_props(
+    fd: &DrmDeviceFd,
+    handle: plane::Handle,
+) -> (Option<property::Handle>, Option<property::Handle>, bool) {
+    let Ok(props) = fd.get_properties(handle) else {
+        return (None, None, false);
+    };
+    let mut fb_id = None;
+    let mut in_fence = None;
+    let mut has_damage_clips = false;
+    for &prop in props.as_props_and_values().0 {
+        let Ok(info) = fd.get_property(prop) else {
+            continue;
+        };
+        match info.name().to_string_lossy().as_ref() {
+            "FB_ID" => fb_id = Some(prop),
+            "IN_FENCE_FD" => in_fence = Some(prop),
+            "FB_DAMAGE_CLIPS" => has_damage_clips = true,
+            _ => {}
+        }
+    }
+    (fb_id, in_fence, has_damage_clips)
 }
 
 /// Choose the highest-priority scanout format supported by both the KMS primary plane and renderer.

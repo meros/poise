@@ -56,6 +56,8 @@
         let
           xmlFilter = path: _type: builtins.match ".*\\.xml$" path != null;
           pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
+          ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
+          otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
           compFilter = path: _type: builtins.match ".*\\.comp$" path != null;
           spvFilter = path: _type: builtins.match ".*\\.spv$" path != null;
           distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
@@ -66,6 +68,8 @@
             path: type:
             (xmlFilter path type)
             || (pngFilter path type)
+            || (ttfFilter path type)
+            || (otfFilter path type)
             || (compFilter path type)
             || (spvFilter path type)
             || (distFilter path type)

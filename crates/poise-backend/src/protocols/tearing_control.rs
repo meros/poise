@@ -55,6 +55,18 @@ pub fn commit_surface_tearing(surface: &WlSurface) -> bool {
     })
 }
 
+/// Read the currently committed `wp_tearing_control_v1` hint for `surface` (`true` = `Async`).
+#[must_use]
+pub fn surface_allows_tearing(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        let Some(slot) = states.data_map.get::<TearingSlot>() else {
+            return false;
+        };
+        let guard = slot.0.lock().expect("tearing lock");
+        guard.committed_async
+    })
+}
+
 pub struct TearingControlState {
     _global: GlobalId,
 }

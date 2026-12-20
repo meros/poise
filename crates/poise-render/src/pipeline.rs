@@ -7,6 +7,7 @@
 //! - `Auto`: probes hardware Vulkan 1.3 when HDR is requested or Vulkan hardware is present,
 //!   otherwise uses GLES3 (with seamless fallback whenever Vulkan is absent).
 
+#[cfg(feature = "vulkan")]
 use tracing::{info, warn};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError, RendererPreference};
