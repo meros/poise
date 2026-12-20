@@ -16,7 +16,7 @@ use std::ffi::CString;
 use std::ptr;
 
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
-use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
 use poise_wm::{
     FillKey, GlassSurfaceKind, LayerEffects, MAX_BLUR_PASSES, Wallpaper, WindowBlur, parse_hex_rgb,
 };
@@ -33,10 +33,12 @@ use crate::font::{ATLAS_H, ATLAS_W, GLYPH_CELL_H, build_atlas_rgba8, layout_text
 use crate::graph::{CursorPlanePlan, DrawOp, PassKind, RenderGraph};
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
-    BACKDROP_BLUR_FRAG_SHADER, ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER,
-    KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER,
-    SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER,
-    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
+    BACKDROP_BLUR_FRAG_SHADER, CROSSFADE_2D_2D_FRAG_SHADER, CROSSFADE_2D_EXT_FRAG_SHADER,
+    CROSSFADE_EXT_2D_FRAG_SHADER, CROSSFADE_EXT_EXT_FRAG_SHADER, ENCODE_SRGB_FRAG_SHADER,
+    FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
+    LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER,
+    SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER, TEXT_GLYPH_FRAG_SHADER,
+    TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
 };
 
 const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
@@ -251,12 +253,46 @@ struct TextProgram {
     u_opacity: GLint,
 }
 
+struct CrossfadeProgram {
+    id: GLuint,
+    u_rect: GLint,
+    u_output_size: GLint,
+    u_tex_old: GLint,
+    u_old_src_uv: GLint,
+    u_old_y_inverted: GLint,
+    u_old_opaque: GLint,
+    u_old_size_px: GLint,
+    u_tex_new: GLint,
+    u_new_src_uv: GLint,
+    u_new_y_inverted: GLint,
+    u_new_opaque: GLint,
+    u_new_size_px: GLint,
+    u_blend: GLint,
+    u_scale_both: GLint,
+    u_edge_fill_color: GLint,
+    u_edge_fill_alpha: GLint,
+    u_srgb_blend: GLint,
+    u_rect_size: GLint,
+    u_corner_radius: GLint,
+    u_squircle_exp: GLint,
+    u_opacity: GLint,
+}
+
+struct EdgeSampleFbos {
+    linear: FboTarget,
+    srgb: FboTarget,
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
     solid_prog: SolidProgram,
     tex_2d_prog: SurfaceTexProgram,
     tex_ext_prog: Option<SurfaceTexProgram>,
+    crossfade_2d_2d_prog: CrossfadeProgram,
+    crossfade_ext_ext_prog: Option<CrossfadeProgram>,
+    crossfade_2d_ext_prog: Option<CrossfadeProgram>,
+    crossfade_ext_2d_prog: Option<CrossfadeProgram>,
     kawase_down_prog: KawaseProgram,
     kawase_up_prog: KawaseProgram,
     backdrop_blur_prog: BackdropBlurProgram,
@@ -276,6 +312,10 @@ struct GlesPipeline {
     glass_fbos: Option<GlassFbos>,
     /// Allocated with the first frame that has an `XrayBlur`.
     xray: Option<XrayBlurCache>,
+    /// Tiny 32x32 scratch FBOs for one-shot DMA-BUF edge-color sampling on grow animations.
+    edge_sample_fbos: Option<EdgeSampleFbos>,
+    /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
+    edge_color_cache: HashMap<u64, LinearRgba>,
 }
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with `F16` FBOs,
@@ -645,6 +685,14 @@ impl GlesRenderBackend {
                                     DrawOp::Surface { buffer, .. } => {
                                         textures.contains_key(&buffer.id)
                                     }
+                                    DrawOp::CrossfadeSurface {
+                                        old_buffer,
+                                        new_buffer,
+                                        ..
+                                    } => {
+                                        textures.contains_key(&old_buffer.id)
+                                            && textures.contains_key(&new_buffer.id)
+                                    }
                                     _ => true,
                                 });
                                 let key = XrayKey {
@@ -673,6 +721,26 @@ impl GlesRenderBackend {
                                 && !textures.contains_key(&buffer.id)
                             {
                                 stats.missing_textures += 1;
+                            }
+                            if let DrawOp::CrossfadeSurface {
+                                old_buffer,
+                                old_src_rect,
+                                edge_fill_color: None,
+                                edge_fill_alpha,
+                                ..
+                            } = op
+                                && *edge_fill_alpha > 0.001
+                                && let Some(tex_old) = textures.get(&old_buffer.id)
+                            {
+                                pipe.ensure_edge_color_cached(
+                                    gl,
+                                    old_buffer.id,
+                                    tex_old,
+                                    *old_src_rect,
+                                    tex_old.opaque || old_buffer.opaque,
+                                    out_w,
+                                    out_h,
+                                );
                             }
                             pipe.execute_op(
                                 gl,
@@ -807,6 +875,13 @@ impl GlesPipeline {
                 None
             }
         };
+        let crossfade_2d_2d_id = link_program(gl, QUAD_VERT_SHADER, CROSSFADE_2D_2D_FRAG_SHADER)?;
+        let crossfade_ext_ext_id = tex_ext_id
+            .and_then(|_| link_program(gl, QUAD_VERT_SHADER, CROSSFADE_EXT_EXT_FRAG_SHADER).ok());
+        let crossfade_2d_ext_id = tex_ext_id
+            .and_then(|_| link_program(gl, QUAD_VERT_SHADER, CROSSFADE_2D_EXT_FRAG_SHADER).ok());
+        let crossfade_ext_2d_id = tex_ext_id
+            .and_then(|_| link_program(gl, QUAD_VERT_SHADER, CROSSFADE_EXT_2D_FRAG_SHADER).ok());
         let kawase_down_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER)?;
         let kawase_up_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
         let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
@@ -893,6 +968,10 @@ impl GlesPipeline {
             },
             tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
             tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
+            crossfade_2d_2d_prog: build_crossfade_program(gl, crossfade_2d_2d_id),
+            crossfade_ext_ext_prog: crossfade_ext_ext_id.map(|id| build_crossfade_program(gl, id)),
+            crossfade_2d_ext_prog: crossfade_2d_ext_id.map(|id| build_crossfade_program(gl, id)),
+            crossfade_ext_2d_prog: crossfade_ext_2d_id.map(|id| build_crossfade_program(gl, id)),
             kawase_down_prog: KawaseProgram {
                 id: kawase_down_id,
                 u_tex: uniform_loc(gl, kawase_down_id, "u_tex"),
@@ -995,6 +1074,8 @@ impl GlesPipeline {
             kawase_up_fbos: Vec::new(),
             glass_fbos: None,
             xray: None,
+            edge_sample_fbos: None,
+            edge_color_cache: HashMap::new(),
         })
     }
 
@@ -1064,6 +1145,10 @@ impl GlesPipeline {
         }
         if let Some(x) = self.xray.take() {
             x.fbo.destroy(gl);
+        }
+        if let Some(e) = self.edge_sample_fbos.take() {
+            e.linear.destroy(gl);
+            e.srgb.destroy(gl);
         }
         for f in self.kawase_down_fbos.drain(..) {
             f.destroy(gl);
@@ -1174,6 +1259,102 @@ impl GlesPipeline {
                     out_w,
                     out_h,
                 );
+            }
+            DrawOp::CrossfadeSurface {
+                old_buffer,
+                old_src_rect,
+                old_logical_size,
+                new_buffer,
+                new_src_rect,
+                new_logical_size,
+                world_bounds,
+                blend,
+                scale_both,
+                edge_fill_color,
+                edge_fill_alpha,
+                opacity,
+                clip,
+                srgb_blend,
+                ..
+            } => {
+                if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
+                    return;
+                }
+                let phys_rect = to_phys(*world_bounds);
+                let phys_clip = scale_clip(*clip);
+                let tex_old = textures.get(&old_buffer.id);
+                let tex_new = textures.get(&new_buffer.id);
+                let resolved_edge_color = edge_fill_color
+                    .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
+                    .unwrap_or(LinearRgba::new(0.012, 0.016, 0.025, 1.0));
+                match (tex_old, tex_new) {
+                    (Some(old_t), Some(new_t)) => {
+                        self.draw_crossfade_surface(
+                            gl,
+                            phys_rect,
+                            old_t,
+                            old_t.opaque || old_buffer.opaque,
+                            *old_src_rect,
+                            (old_logical_size.0 * scale, old_logical_size.1 * scale),
+                            new_t,
+                            new_t.opaque || new_buffer.opaque,
+                            *new_src_rect,
+                            (new_logical_size.0 * scale, new_logical_size.1 * scale),
+                            *blend,
+                            *scale_both,
+                            resolved_edge_color,
+                            *edge_fill_alpha,
+                            *opacity,
+                            phys_clip,
+                            *srgb_blend,
+                            out_w,
+                            out_h,
+                        );
+                    }
+                    (Some(t), None) => {
+                        self.draw_surface(
+                            gl,
+                            phys_rect,
+                            t,
+                            t.opaque || old_buffer.opaque,
+                            *old_src_rect,
+                            *opacity,
+                            phys_clip,
+                            None,
+                            *srgb_blend,
+                            out_w,
+                            out_h,
+                        );
+                    }
+                    (None, Some(t)) => {
+                        self.draw_surface(
+                            gl,
+                            phys_rect,
+                            t,
+                            t.opaque || new_buffer.opaque,
+                            *new_src_rect,
+                            *opacity,
+                            phys_clip,
+                            None,
+                            *srgb_blend,
+                            out_w,
+                            out_h,
+                        );
+                    }
+                    (None, None) => {
+                        self.draw_solid_squircle(
+                            gl,
+                            phys_rect,
+                            LinearRgba::new(0.012, 0.016, 0.025, 1.0),
+                            *opacity,
+                            phys_clip,
+                            0.0,
+                            0.0,
+                            out_w,
+                            out_h,
+                        );
+                    }
+                }
             }
             DrawOp::Surface {
                 buffer,
@@ -1391,6 +1572,223 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_fill_key_ramp, ramp);
             gl.BindVertexArray(self.vao);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_edge_color_cached(
+        &mut self,
+        gl: &ffi::Gles2,
+        buffer_id: u64,
+        imported: &ImportedTexture,
+        src_rect: Option<Rect>,
+        opaque: bool,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        if self.edge_color_cache.contains_key(&buffer_id) {
+            return;
+        }
+        const SAMPLE_SZ: i32 = 32;
+        if self.edge_sample_fbos.is_none() {
+            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, true) else {
+                return;
+            };
+            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, false) else {
+                linear.destroy(gl);
+                return;
+            };
+            self.edge_sample_fbos = Some(EdgeSampleFbos { linear, srgb });
+        }
+        let Some(fbos) = &self.edge_sample_fbos else {
+            return;
+        };
+        let scene_fbo_id = self.scene_fbo.as_ref().map_or(0, |f| f.fbo);
+
+        // 1. Render downsampled copy of `imported` into 32x32 linear F16 FBO.
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbos.linear.fbo);
+            gl.Viewport(0, 0, SAMPLE_SZ, SAMPLE_SZ);
+            gl.Disable(ffi::BLEND);
+            gl.ClearColor(0.0, 0.0, 0.0, 0.0);
+            gl.Clear(ffi::COLOR_BUFFER_BIT);
+        }
+        self.draw_surface(
+            gl,
+            Rect::new(0.0, 0.0, SAMPLE_SZ as f32, SAMPLE_SZ as f32),
+            imported,
+            opaque,
+            src_rect,
+            1.0,
+            None,
+            None,
+            false,
+            SAMPLE_SZ,
+            SAMPLE_SZ,
+        );
+
+        // 2. Encode linear F16 -> sRGB RGBA8 so dark themes keep full 8-bit precision.
+        unsafe {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbos.srgb.fbo);
+            gl.Viewport(0, 0, SAMPLE_SZ, SAMPLE_SZ);
+            gl.UseProgram(self.encode_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, fbos.linear.tex);
+            gl.Uniform1i(self.encode_prog.u_tex, 0);
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+
+        // 3. Read back 32x32 RGBA8 (4 KB) and run the exact SwayFX PR #54 dominant edge vote.
+        let mut rgba = vec![0u8; (SAMPLE_SZ * SAMPLE_SZ * 4) as usize];
+        unsafe {
+            gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
+            gl.ReadPixels(
+                0,
+                0,
+                SAMPLE_SZ,
+                SAMPLE_SZ,
+                ffi::RGBA,
+                ffi::UNSIGNED_BYTE,
+                rgba.as_mut_ptr().cast(),
+            );
+            // Restore main scene FBO state.
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo_id);
+            gl.Viewport(0, 0, out_w, out_h);
+            gl.Enable(ffi::BLEND);
+            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+        }
+        // Flip bottom-up GL readback to top-down so "bottom edge" matches the window's bottom.
+        let row_bytes = (SAMPLE_SZ as usize) * 4;
+        for y in 0..(SAMPLE_SZ as usize / 2) {
+            let top = y * row_bytes;
+            let bot = (SAMPLE_SZ as usize - 1 - y) * row_bytes;
+            for i in 0..row_bytes {
+                rgba.swap(top + i, bot + i);
+            }
+        }
+        if let Some(color) = sample_dominant_edge_color(&rgba, SAMPLE_SZ as u32, SAMPLE_SZ as u32) {
+            if self.edge_color_cache.len() >= 64 {
+                self.edge_color_cache.clear();
+            }
+            self.edge_color_cache.insert(buffer_id, color);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_crossfade_surface(
+        &self,
+        gl: &ffi::Gles2,
+        rect: Rect,
+        old_tex: &ImportedTexture,
+        old_opaque: bool,
+        old_src_rect: Option<Rect>,
+        old_size_px: (f32, f32),
+        new_tex: &ImportedTexture,
+        new_opaque: bool,
+        new_src_rect: Option<Rect>,
+        new_size_px: (f32, f32),
+        blend: f32,
+        scale_both: bool,
+        edge_fill_color: LinearRgba,
+        edge_fill_alpha: f32,
+        opacity: f32,
+        clip: Option<Squircle>,
+        srgb_blend: bool,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let prog = match (old_tex.is_external, new_tex.is_external) {
+            (false, false) => &self.crossfade_2d_2d_prog,
+            (true, true) => match &self.crossfade_ext_ext_prog {
+                Some(p) => p,
+                None => return,
+            },
+            (false, true) => match &self.crossfade_2d_ext_prog {
+                Some(p) => p,
+                None => return,
+            },
+            (true, false) => match &self.crossfade_ext_2d_prog {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        let old_target = if old_tex.is_external {
+            ffi::TEXTURE_EXTERNAL_OES
+        } else {
+            ffi::TEXTURE_2D
+        };
+        let new_target = if new_tex.is_external {
+            ffi::TEXTURE_EXTERNAL_OES
+        } else {
+            ffi::TEXTURE_2D
+        };
+        let [ou0, ov0, odu, odv] = old_tex.source_uv(old_src_rect);
+        let [nu0, nv0, ndu, ndv] = new_tex.source_uv(new_src_rect);
+        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+
+        unsafe {
+            gl.UseProgram(prog.id);
+            gl.Uniform4f(prog.u_rect, rect.x, rect.y, rect.w, rect.h);
+            gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
+
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(old_target, old_tex.texture.tex_id());
+            gl.TexParameteri(old_target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(old_target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(old_target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
+            gl.TexParameteri(old_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
+            gl.Uniform1i(prog.u_tex_old, 0);
+            gl.Uniform4f(prog.u_old_src_uv, ou0, ov0, odu, odv);
+            gl.Uniform1i(
+                prog.u_old_y_inverted,
+                i32::from(old_tex.texture.is_y_inverted()),
+            );
+            gl.Uniform1i(prog.u_old_opaque, i32::from(old_opaque));
+            gl.Uniform2f(
+                prog.u_old_size_px,
+                old_size_px.0.max(1.0),
+                old_size_px.1.max(1.0),
+            );
+
+            gl.ActiveTexture(ffi::TEXTURE1);
+            gl.BindTexture(new_target, new_tex.texture.tex_id());
+            gl.TexParameteri(new_target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(new_target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
+            gl.TexParameteri(new_target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
+            gl.TexParameteri(new_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
+            gl.Uniform1i(prog.u_tex_new, 1);
+            gl.Uniform4f(prog.u_new_src_uv, nu0, nv0, ndu, ndv);
+            gl.Uniform1i(
+                prog.u_new_y_inverted,
+                i32::from(new_tex.texture.is_y_inverted()),
+            );
+            gl.Uniform1i(prog.u_new_opaque, i32::from(new_opaque));
+            gl.Uniform2f(
+                prog.u_new_size_px,
+                new_size_px.0.max(1.0),
+                new_size_px.1.max(1.0),
+            );
+
+            gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
+            gl.Uniform1i(prog.u_scale_both, i32::from(scale_both));
+            gl.Uniform4f(
+                prog.u_edge_fill_color,
+                edge_fill_color.r,
+                edge_fill_color.g,
+                edge_fill_color.b,
+                edge_fill_color.a,
+            );
+            gl.Uniform1f(prog.u_edge_fill_alpha, edge_fill_alpha.clamp(0.0, 1.0));
+            gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
+            gl.Uniform2f(prog.u_rect_size, rect.w, rect.h);
+            gl.Uniform1f(prog.u_corner_radius, radius);
+            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform1f(prog.u_opacity, opacity);
+
+            gl.BindVertexArray(self.vao);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            gl.ActiveTexture(ffi::TEXTURE0);
         }
     }
 
@@ -1903,6 +2301,33 @@ fn create_fbo(
     Err(RenderError::Backend(format!(
         "failed to create complete FBO ({width}x{height})"
     )))
+}
+
+fn build_crossfade_program(gl: &ffi::Gles2, id: GLuint) -> CrossfadeProgram {
+    CrossfadeProgram {
+        id,
+        u_rect: uniform_loc(gl, id, "u_rect"),
+        u_output_size: uniform_loc(gl, id, "u_output_size"),
+        u_tex_old: uniform_loc(gl, id, "u_tex_old"),
+        u_old_src_uv: uniform_loc(gl, id, "u_old_src_uv"),
+        u_old_y_inverted: uniform_loc(gl, id, "u_old_y_inverted"),
+        u_old_opaque: uniform_loc(gl, id, "u_old_opaque"),
+        u_old_size_px: uniform_loc(gl, id, "u_old_size_px"),
+        u_tex_new: uniform_loc(gl, id, "u_tex_new"),
+        u_new_src_uv: uniform_loc(gl, id, "u_new_src_uv"),
+        u_new_y_inverted: uniform_loc(gl, id, "u_new_y_inverted"),
+        u_new_opaque: uniform_loc(gl, id, "u_new_opaque"),
+        u_new_size_px: uniform_loc(gl, id, "u_new_size_px"),
+        u_blend: uniform_loc(gl, id, "u_blend"),
+        u_scale_both: uniform_loc(gl, id, "u_scale_both"),
+        u_edge_fill_color: uniform_loc(gl, id, "u_edge_fill_color"),
+        u_edge_fill_alpha: uniform_loc(gl, id, "u_edge_fill_alpha"),
+        u_srgb_blend: uniform_loc(gl, id, "u_srgb_blend"),
+        u_rect_size: uniform_loc(gl, id, "u_rect_size"),
+        u_corner_radius: uniform_loc(gl, id, "u_corner_radius"),
+        u_squircle_exp: uniform_loc(gl, id, "u_squircle_exp"),
+        u_opacity: uniform_loc(gl, id, "u_opacity"),
+    }
 }
 
 fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceTexProgram {

@@ -172,16 +172,21 @@ impl WmState {
         if !room(id, px) || others.iter().any(|n| !room(*n, -share.ceil())) {
             return false;
         }
-        for n in others {
+        let mut affected_windows = Vec::new();
+        for &n in &others {
+            affected_windows.extend(self.windows_under(n));
             if let Some(c) = self.containers.get_mut(&n) {
                 *fraction_mut(c, horizontal) -= share / total;
             }
         }
+        affected_windows.extend(self.windows_under(id));
         if let Some(c) = self.containers.get_mut(&id) {
             *fraction_mut(c, horizontal) += px / total;
             let ws = c.workspace;
             self.mark_dirty(ws);
         }
+        self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+        self.last_resized_windows = affected_windows.into_iter().collect();
         true
     }
 
@@ -208,6 +213,8 @@ impl WmState {
             id,
             Rect::new(rect.x + dx, rect.y + dy, rect.w + dw, rect.h + dh),
         );
+        self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+        self.last_resized_windows = self.windows_under(id).into_iter().collect();
         Ok(())
     }
 

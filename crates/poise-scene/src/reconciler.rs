@@ -7,11 +7,11 @@ use poise_wm::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{SceneGraph, SceneNodeId, SceneNodeKind};
+use crate::graph::{CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
 use crate::overlay::{
     CalloutAccent, CalloutKind, OverlayState, SpatialCallout, clamp_local_rect, project_local_rect,
 };
-use crate::surface::SurfaceId;
+use crate::surface::{BufferHandle, ResizeSnapshot, SurfaceId};
 
 /// Default decay window for a visual provenance pulse triggered by AI observation/actions.
 pub const DEFAULT_PROVENANCE_PULSE_MS: u64 = 1_200;
@@ -238,6 +238,12 @@ pub struct ReconcilerConfig {
     pub shadow: WindowShadow,
     pub background_color: LinearRgba,
     pub animate_layout: bool,
+    /// Base duration in milliseconds for open/close and resize crossfade transitions
+    /// (matches SwayFX `animation_duration_ms`, default `250.0`).
+    pub animation_duration_ms: f32,
+    /// Starting/ending scale factor for tiled & floating window open/close animations
+    /// (tabbed/stacked windows always fade without scaling; default `0.92`).
+    pub open_scale: f32,
     pub provenance_duration_ms: u64,
 }
 
@@ -254,6 +260,8 @@ impl Default for ReconcilerConfig {
             shadow: WindowShadow::default(),
             background_color: LinearRgba::new(0.025, 0.03, 0.045, 1.0),
             animate_layout: true,
+            animation_duration_ms: 250.0,
+            open_scale: 0.92,
             provenance_duration_ms: DEFAULT_PROVENANCE_PULSE_MS,
         }
     }
@@ -410,6 +418,187 @@ impl WorkspaceTransformAnim {
     }
 }
 
+/// Direction class of a window resize transition (SwayFX PR #48 / PR #54).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeKind {
+    /// Both axes shrink or stay constant (at least one shrinks).
+    Shrink,
+    /// Both axes grow or stay constant (at least one grows).
+    Grow,
+    /// One axis grows while the other shrinks (e.g. `layout toggle split`).
+    Mixed,
+}
+
+impl ResizeKind {
+    #[must_use]
+    pub fn classify(from: Rect, to: Rect) -> Option<Self> {
+        let dw = to.w - from.w;
+        let dh = to.h - from.h;
+        if dw.abs() <= 0.5 && dh.abs() <= 0.5 {
+            return None;
+        }
+        if dw <= 0.5 && dh <= 0.5 {
+            Some(Self::Shrink)
+        } else if dw >= -0.5 && dh >= -0.5 {
+            Some(Self::Grow)
+        } else {
+            Some(Self::Mixed)
+        }
+    }
+
+    /// Asymmetric crossfade blend curve matching SwayFX PR #48 (`p^2` on shrink,
+    /// `1 - (1 - e)^2` on grow, linear on mixed-sign scaled crossfade).
+    #[must_use]
+    pub fn blend(self, progress: f32) -> f32 {
+        let p = progress.clamp(0.0, 1.0);
+        match self {
+            Self::Shrink => p * p,
+            Self::Grow => {
+                let inv = 1.0 - p;
+                1.0 - inv * inv
+            }
+            Self::Mixed => p,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpenAnim {
+    started_ms: u64,
+    duration_ms: f32,
+    /// `true` inside `Tabbed` / `Stacked` containers: fade in at full width flush with the tab
+    /// bar without scaling (SwayFX PR #48).
+    fade_only: bool,
+    scale_start: f32,
+}
+
+impl OpenAnim {
+    fn eval(self, now_ms: u64) -> (f32, f32, bool) {
+        let t = ((now_ms.saturating_sub(self.started_ms) as f32) / self.duration_ms.max(1.0))
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let scale = if self.fade_only {
+            1.0
+        } else {
+            self.scale_start + (1.0 - self.scale_start) * eased
+        };
+        (scale, eased, t >= 1.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResizeCrossfadeAnim {
+    kind: ResizeKind,
+    from_rect: Rect,
+    to_rect: Rect,
+    started_ms: u64,
+    duration_ms: f32,
+    snapshot: ResizeSnapshot,
+    /// `true` when driven by incremental keyboard `resize grow|shrink` (`Alt+Super+Arrows`),
+    /// running all affected siblings in lockstep on a snappy ~0.35× spring.
+    snappy_spring: bool,
+}
+
+impl ResizeCrossfadeAnim {
+    fn progress(&self, current_rect: Rect, now_ms: u64) -> f32 {
+        let total = ((self.to_rect.w - self.from_rect.w).abs())
+            .max((self.to_rect.h - self.from_rect.h).abs());
+        let time_p = ((now_ms.saturating_sub(self.started_ms) as f32) / self.duration_ms.max(1.0))
+            .clamp(0.0, 1.0);
+        if total > 1.0 {
+            let rem = ((self.to_rect.w - current_rect.w).abs())
+                .max((self.to_rect.h - current_rect.h).abs());
+            let geom_p = (1.0 - rem / total).clamp(0.0, 1.0);
+            // If `reconcile` runs before springs step on frame 0, avoid jumping ahead;
+            // otherwise follow geometric spring travel smoothly.
+            geom_p.max(time_p * 0.25).min(1.0)
+        } else {
+            time_p
+        }
+    }
+
+    /// Edge-color overhang fill opacity for grow animations (SwayFX PR #54):
+    /// - Only active on pure `Grow` (not `Shrink` or `Mixed`).
+    /// - Drops immediately once the client has committed 2 new frames since resize started.
+    /// - If the client doesn't redraw, fades out smoothly over the last 30% of the animation.
+    fn edge_fill_alpha(&self, progress: f32, current_commit_count: u64) -> f32 {
+        if self.kind != ResizeKind::Grow {
+            return 0.0;
+        }
+        let post_commits = current_commit_count.saturating_sub(self.snapshot.commit_count);
+        if post_commits >= 2 {
+            return 0.0;
+        }
+        let p = progress.clamp(0.0, 1.0);
+        if p < 0.7 {
+            1.0
+        } else {
+            ((1.0 - p) / 0.3).clamp(0.0, 1.0)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ClosingWindowAnim {
+    source_window: Option<WindowId>,
+    buffer: BufferHandle,
+    nodes: Vec<SceneNodeId>,
+    base_rects: Vec<(SceneNodeId, Rect)>,
+    surface_node: SceneNodeId,
+    center_rect: Rect,
+    started_ms: u64,
+    duration_ms: f32,
+    /// `true` when closing/hiding inside a `Tabbed` / `Stacked` container (fade only, no scale).
+    fade_only: bool,
+    scale_start: f32,
+    scale_end: f32,
+    alpha_start: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WindowVisualState {
+    last_target_rect: Rect,
+    last_content_rect: Rect,
+    last_visible: bool,
+    last_in_tabbed: bool,
+    last_floating: bool,
+    last_base_z: i32,
+    last_inner_clip: Option<Squircle>,
+    had_buffer: bool,
+    /// Waiting for the client's first buffer so open animation starts on frame 1 at target size.
+    open_pending: bool,
+    last_open_scale: f32,
+    last_open_alpha: f32,
+}
+
+#[must_use]
+fn scale_rect_about(rect: Rect, center_of: Rect, scale: f32) -> Rect {
+    if (scale - 1.0).abs() <= 1e-4 {
+        return rect;
+    }
+    let cx = center_of.x + center_of.w * 0.5;
+    let cy = center_of.y + center_of.h * 0.5;
+    Rect::new(
+        cx + (rect.x - cx) * scale,
+        cy + (rect.y - cy) * scale,
+        (rect.w * scale).max(1.0),
+        (rect.h * scale).max(1.0),
+    )
+}
+
+fn is_in_tabbed_or_stacked(wm: &WmState, node_id: NodeId) -> bool {
+    wm.containers
+        .get(&node_id)
+        .and_then(|c| c.parent)
+        .and_then(|p| wm.containers.get(&p))
+        .is_some_and(|p| {
+            matches!(
+                p.layout_mode(),
+                Some(LayoutMode::Tabbed | LayoutMode::Stacked)
+            )
+        })
+}
+
 /// Diffs `poise-wm` logical state into `poise-scene` spring-animated presentation nodes,
 /// living Oklch agent presence halos, frosted Liquid Glass status pills, visual provenance pulses,
 /// spotlight focus dimming scrims, spatial callouts, and guided walkthrough HUD overlays.
@@ -419,6 +608,12 @@ pub struct SceneReconciler {
     background_node: Option<SceneNodeId>,
     window_nodes: BTreeMap<WindowId, WindowNodes>,
     window_surfaces: BTreeMap<WindowId, SurfaceId>,
+    window_visuals: BTreeMap<WindowId, WindowVisualState>,
+    open_anims: BTreeMap<WindowId, OpenAnim>,
+    resize_crossfades: BTreeMap<WindowId, ResizeCrossfadeAnim>,
+    closing_windows: Vec<ClosingWindowAnim>,
+    interactive_resize_window: Option<WindowId>,
+    last_resize_command_seq: u64,
     provenance_pulses: BTreeMap<WindowId, ProvenancePulse>,
     workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransformAnim>,
     last_reconcile_ms: Option<u64>,
@@ -444,6 +639,12 @@ impl SceneReconciler {
             background_node: None,
             window_nodes: BTreeMap::new(),
             window_surfaces: BTreeMap::new(),
+            window_visuals: BTreeMap::new(),
+            open_anims: BTreeMap::new(),
+            resize_crossfades: BTreeMap::new(),
+            closing_windows: Vec::new(),
+            interactive_resize_window: None,
+            last_resize_command_seq: 0,
             provenance_pulses: BTreeMap::new(),
             workspace_transforms: BTreeMap::new(),
             last_reconcile_ms: None,
@@ -460,6 +661,45 @@ impl SceneReconciler {
             last_tab_style: None,
             last_tab_glass: None,
         }
+    }
+
+    /// Mark the window currently being resized by a direct pointer drag (`Mod4+RightClick`) so
+    /// it tracks 1:1 with zero animation lag (SwayFX PR #48).
+    pub fn set_interactive_resize(&mut self, window: Option<WindowId>) {
+        self.interactive_resize_window = window;
+        if let Some(win) = window {
+            self.resize_crossfades.remove(&win);
+            self.open_anims.remove(&win);
+        }
+    }
+
+    /// Buffer IDs still referenced by active resize crossfade snapshots or closing/hiding ghosts
+    /// so backend texture GC keeps their GPU textures alive until transitions settle.
+    #[must_use]
+    pub fn retained_buffer_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::with_capacity(self.resize_crossfades.len() + self.closing_windows.len());
+        for anim in self.resize_crossfades.values() {
+            ids.push(anim.snapshot.buffer.id);
+        }
+        for anim in &self.closing_windows {
+            ids.push(anim.buffer.id);
+        }
+        ids
+    }
+
+    #[must_use]
+    pub fn has_active_resize_crossfade(&self, window: WindowId) -> bool {
+        self.resize_crossfades.contains_key(&window)
+    }
+
+    #[must_use]
+    pub fn has_active_open_anim(&self, window: WindowId) -> bool {
+        self.open_anims.contains_key(&window)
+    }
+
+    #[must_use]
+    pub fn closing_animation_count(&self) -> usize {
+        self.closing_windows.len()
     }
 
     /// Set the currently pointer-hovered `(container_id, child_id)` tab slot for subtle highlight.
@@ -822,9 +1062,16 @@ impl SceneReconciler {
     }
 
     /// Returns `true` if any visible window has an animated agent halo, decaying provenance pulse,
-    /// animated pointer beacon, timed callout pending expiration, or active workspace transform.
+    /// animated pointer beacon, timed callout pending expiration, open/close/resize animation, or
+    /// active workspace transform.
     #[must_use]
     pub fn has_active_visual_effects(&self, wm: &WmState, now_ms: u64) -> bool {
+        if !self.open_anims.is_empty()
+            || !self.closing_windows.is_empty()
+            || !self.resize_crossfades.is_empty()
+        {
+            return true;
+        }
         if self
             .workspace_transforms
             .values()
@@ -910,7 +1157,10 @@ impl SceneReconciler {
 
         let live_windows: BTreeSet<WindowId> = wm.window_to_node.keys().copied().collect();
 
-        // Remove stale window nodes and pulses.
+        // Advance and prune active closing/hiding window ghost animations.
+        self.step_closing_windows(scene, now_ms);
+
+        // Remove stale window nodes and pulses, spawning a closing animation when appropriate.
         let stale: Vec<WindowId> = self
             .window_nodes
             .keys()
@@ -918,12 +1168,41 @@ impl SceneReconciler {
             .filter(|w| !live_windows.contains(w))
             .collect();
         for win in stale {
-            if let Some(nodes) = self.window_nodes.remove(&win) {
-                nodes.remove_all(scene);
-            }
-            self.window_surfaces.remove(&win);
+            let prev_vis = self.window_visuals.remove(&win);
+            let prev_open = self.open_anims.remove(&win);
+            self.resize_crossfades.remove(&win);
+            let sid = self.window_surfaces.remove(&win);
             self.provenance_pulses.remove(&win);
+            if let Some(nodes) = self.window_nodes.remove(&win) {
+                let spawned_close = self.config.animate_layout
+                    && self.config.animation_duration_ms > 0.0
+                    && prev_vis.is_some_and(|v| v.last_visible && v.had_buffer)
+                    && sid.is_some_and(|s| {
+                        self.try_spawn_closing_from_nodes(
+                            scene,
+                            nodes,
+                            s,
+                            prev_vis.expect("checked"),
+                            prev_open,
+                            now_ms,
+                        )
+                    });
+                if !spawned_close {
+                    nodes.remove_all(scene);
+                }
+            }
         }
+
+        let keyboard_resize_fired = wm.resize_command_seq != self.last_resize_command_seq;
+        if keyboard_resize_fired {
+            self.last_resize_command_seq = wm.resize_command_seq;
+        }
+        let snappy_resize_spring = SpringConfig::critically_damped(
+            (self.config.spring.stiffness * 3.2).max(self.config.spring.stiffness),
+        );
+        let open_duration_ms = self.config.animation_duration_ms.max(1.0);
+        let close_duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
+        let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
         let focused_color = self.config.focused_border.to_linear_rgba();
         let unfocused_color = self.config.unfocused_border.to_linear_rgba();
@@ -941,10 +1220,15 @@ impl SceneReconciler {
             } else {
                 wm.is_window_visible(win)
             };
+            let ws_shown = wm.is_workspace_shown(container.workspace);
+            let in_tabbed = is_in_tabbed_or_stacked(wm, node_id);
+            let is_floating = wm.is_floating(node_id);
             let ws_scale = ws_tx.map_or(1.0, |tx| tx.scale);
             let ws_alpha = ws_tx.map_or(1.0, |tx| tx.alpha);
             let only_output = ws_tx.map(|tx| tx.output_rect);
-            let animate_node = self.config.animate_layout && ws_tx.is_none();
+            let is_interactive_resize = self.interactive_resize_window == Some(win);
+            let animate_node =
+                self.config.animate_layout && ws_tx.is_none() && !is_interactive_resize;
             let raw_target_rect = container.rect;
             let target_rect =
                 ws_tx.map_or(raw_target_rect, |tx| tx.transform_rect(raw_target_rect));
@@ -953,6 +1237,11 @@ impl SceneReconciler {
                 .entry(win)
                 .or_insert_with(|| scene.surfaces.create_surface());
 
+            let has_buffer = scene
+                .surfaces
+                .get(surface_id)
+                .and_then(|s| s.effective_buffer(false))
+                .is_some();
             let use_frozen = wm.configures.should_hold_snapshot(win, now_ms);
             let is_focused = wm
                 .focused_node
@@ -1016,7 +1305,7 @@ impl SceneReconciler {
                 surface: surface_id,
                 blur,
                 // Tiled windows have nothing but the desktop behind them.
-                xray: blur.xray || !wm.is_floating(node_id),
+                xray: blur.xray || !is_floating,
             };
             let mut shadow = self.config.shadow;
             if let Some(override_shadows) = meta.shadows {
@@ -1033,7 +1322,7 @@ impl SceneReconciler {
             // As in SwayFX: no gaps, no shadows between the tiles.
             let has_shadow = shadow.enabled
                 && shadow_color.a > 0.0
-                && (wm.is_floating(node_id) || wm.inner_gap > 0.0 || wm.outer_gap > 0.0);
+                && (is_floating || wm.inner_gap > 0.0 || wm.outer_gap > 0.0);
             // Tabs and their window cast one shadow.
             let raw_shadow_base = container
                 .parent
@@ -1054,6 +1343,9 @@ impl SceneReconciler {
                 shadow_rect.w,
                 shadow_rect.h,
             );
+
+            let is_new_window = !self.window_nodes.contains_key(&win);
+            let prev_vis = self.window_visuals.get(&win).copied();
 
             let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
                 // Of one height, nodes are painted in this order.
@@ -1084,6 +1376,229 @@ impl SceneReconciler {
                 }
             });
 
+            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
+            if visible {
+                self.cancel_hiding_ghost(scene, win);
+            }
+
+            // 1. Open / Show / Hide transition state machine (SwayFX PR #48):
+            //    - New windows wait until their first buffer commits (correct size from frame 1).
+            //    - Tabbed/stacked windows fade in/out at full size without scaling.
+            //    - Tiled/floating windows scale + fade smoothly.
+            let rect_size_changed = prev_vis.is_some_and(|pv| {
+                (pv.last_content_rect.w - content_rect.w).abs() > 0.5
+                    || (pv.last_content_rect.h - content_rect.h).abs() > 0.5
+            });
+            let mut next_open_pending = prev_vis.is_some_and(|pv| pv.open_pending);
+
+            if is_new_window {
+                if animate_node && self.config.animation_duration_ms > 0.0 && !is_fullscreen {
+                    if visible && has_buffer {
+                        self.open_anims.insert(
+                            win,
+                            OpenAnim {
+                                started_ms: now_ms,
+                                duration_ms: open_duration_ms,
+                                fade_only: in_tabbed,
+                                scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+                            },
+                        );
+                        next_open_pending = false;
+                    } else {
+                        next_open_pending = true;
+                    }
+                }
+            } else if next_open_pending {
+                if !animate_node || is_fullscreen || rect_size_changed {
+                    // Already resized before first observed buffer or animations disabled.
+                    next_open_pending = false;
+                } else if visible && has_buffer {
+                    self.open_anims.insert(
+                        win,
+                        OpenAnim {
+                            started_ms: now_ms,
+                            duration_ms: open_duration_ms,
+                            fade_only: in_tabbed,
+                            scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+                        },
+                    );
+                    next_open_pending = false;
+                }
+            } else if let Some(pv) = prev_vis {
+                // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
+                if !pv.last_visible && visible && animate_node && has_buffer && !is_fullscreen {
+                    if in_tabbed || is_floating {
+                        self.open_anims.insert(
+                            win,
+                            OpenAnim {
+                                started_ms: now_ms,
+                                duration_ms: open_duration_ms,
+                                fade_only: in_tabbed,
+                                scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+                            },
+                        );
+                    }
+                } else if pv.last_visible
+                    && !visible
+                    && ws_shown
+                    && animate_node
+                    && pv.had_buffer
+                    && !is_fullscreen
+                    && (pv.last_in_tabbed || pv.last_floating)
+                {
+                    let prev_open = self.open_anims.remove(&win);
+                    self.try_spawn_hiding_ghost(
+                        scene,
+                        win,
+                        surface_id,
+                        pv,
+                        prev_open,
+                        now_ms,
+                        close_duration_ms,
+                    );
+                }
+            }
+
+            if !animate_node || !visible || is_fullscreen {
+                self.open_anims.remove(&win);
+                if self.resize_crossfades.remove(&win).is_some() {
+                    scene.surfaces.clear_resize_snapshot(surface_id);
+                }
+            }
+
+            // Evaluate active Open/Show animation (if any).
+            let mut open_just_finished = false;
+            let (open_scale, open_alpha) = if let Some(anim) = self.open_anims.get(&win).copied() {
+                let (s, a, done) = anim.eval(now_ms);
+                scene.damage.add_rect(target_rect);
+                if done || rect_size_changed {
+                    self.open_anims.remove(&win);
+                    open_just_finished = done && !rect_size_changed;
+                    (1.0, 1.0)
+                } else {
+                    (s, a)
+                }
+            } else {
+                (1.0, 1.0)
+            };
+            let open_scaling = (open_scale - 1.0).abs() > 1e-4;
+
+            // 2. 1:1 Crisp Crossfade on Resize + Edge-Color Overhang Fill on Grow
+            //    (SwayFX PR #48 + PR #54).
+            let current_anim_rect = scene
+                .get(entry.surface_node)
+                .map_or(content_rect, |n| n.local_rect);
+            let is_keyboard_resize_win =
+                keyboard_resize_fired && wm.last_resized_windows.contains(&win);
+
+            if animate_node && visible && !is_fullscreen && rect_size_changed && has_buffer {
+                if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
+                    // Adopt the pre-resize snapshot (reuse existing valid snapshot on rapid
+                    // mid-flight interruptions if the client hasn't committed a fresh frame yet).
+                    let existing_snap = self.resize_crossfades.get(&win).map(|rc| rc.snapshot);
+                    let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
+                    let snapshot = match existing_snap {
+                        Some(snap) if cur_commits == snap.commit_count => Some(snap),
+                        _ => scene.surfaces.capture_resize_snapshot(surface_id),
+                    };
+                    if let Some(snapshot) = snapshot {
+                        let duration_ms = if is_keyboard_resize_win {
+                            (self.config.animation_duration_ms * 0.35).max(50.0)
+                        } else {
+                            self.config.animation_duration_ms.max(80.0)
+                        };
+                        self.resize_crossfades.insert(
+                            win,
+                            ResizeCrossfadeAnim {
+                                kind,
+                                from_rect: current_anim_rect,
+                                to_rect: content_rect,
+                                started_ms: now_ms,
+                                duration_ms,
+                                snapshot,
+                                snappy_spring: is_keyboard_resize_win,
+                            },
+                        );
+                    }
+                }
+            }
+
+            // Pick spring speed: snappy 0.35× spring in lockstep for keyboard `resize grow|shrink`.
+            let active_spring = if is_keyboard_resize_win
+                || self
+                    .resize_crossfades
+                    .get(&win)
+                    .is_some_and(|rc| rc.snappy_spring)
+            {
+                snappy_resize_spring
+            } else {
+                self.config.spring
+            };
+
+            let effective_alpha = (ws_alpha * open_alpha).clamp(0.0, 1.0);
+            let effective_scale = ws_scale * open_scale;
+
+            let drawn_target_rect = if open_scaling {
+                scale_rect_about(target_rect, target_rect, open_scale)
+            } else {
+                target_rect
+            };
+            let drawn_content_rect = if open_scaling {
+                scale_rect_about(content_rect, target_rect, open_scale)
+            } else {
+                content_rect
+            };
+            let drawn_shadow_rect = if open_scaling {
+                scale_rect_about(shadow_rect, target_rect, open_scale)
+            } else {
+                shadow_rect
+            };
+
+            // Determine whether this window renders via single-pass `CrossfadeSurface` or standard
+            // `SurfaceInstance` this frame.
+            let mut surface_kind = SceneNodeKind::SurfaceInstance {
+                surface: surface_id,
+                window: Some(win),
+                use_frozen_snapshot: use_frozen,
+            };
+            if let Some(rc) = self.resize_crossfades.get(&win).copied() {
+                let anim_settled = scene
+                    .get(entry.surface_node)
+                    .and_then(|n| n.anim_rect.as_ref())
+                    .is_none_or(|s| s.is_settled());
+                let cur_rect = scene
+                    .get(entry.surface_node)
+                    .map_or(content_rect, |n| n.local_rect);
+                let progress = rc.progress(cur_rect, now_ms);
+                let timed_out =
+                    (now_ms.saturating_sub(rc.started_ms) as f32) >= rc.duration_ms * 2.5;
+                let reached_target = cur_rect.approx_eq(rc.to_rect, 0.5) && anim_settled;
+                if (reached_target && !rect_size_changed) || timed_out {
+                    self.resize_crossfades.remove(&win);
+                    scene.surfaces.clear_resize_snapshot(surface_id);
+                    scene.damage.add_rect(rc.to_rect);
+                } else {
+                    let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
+                    let blend = rc.kind.blend(progress);
+                    let edge_fill_alpha = rc.edge_fill_alpha(progress, cur_commits);
+                    surface_kind = SceneNodeKind::CrossfadeSurface {
+                        surface: surface_id,
+                        window: Some(win),
+                        params: Box::new(CrossfadeParams {
+                            old_buffer: rc.snapshot.buffer,
+                            old_src_rect: rc.snapshot.src_rect,
+                            old_logical_size: rc.snapshot.logical_size,
+                            blend,
+                            scale_both: rc.kind == ResizeKind::Mixed,
+                            edge_fill_color: rc.snapshot.edge_color,
+                            edge_fill_alpha,
+                        }),
+                    };
+                    scene.damage.add_rect(cur_rect);
+                    scene.damage.add_rect(rc.to_rect);
+                }
+            }
+
             let want_blur_visible = visible && !is_fullscreen && blur.is_active();
             let mut blur_changed = false;
             if let Some(bn) = scene.get_mut(entry.blur_node) {
@@ -1092,7 +1607,7 @@ impl SceneReconciler {
                 }
                 bn.visible = want_blur_visible;
                 bn.z_index = base_z;
-                bn.opacity = ws_alpha;
+                bn.opacity = effective_alpha;
                 bn.only_output = only_output;
                 bn.clip = inner_clip;
                 bn.kind = blur_kind;
@@ -1108,7 +1623,7 @@ impl SceneReconciler {
                 }
                 sn.visible = want_shadow_visible;
                 sn.z_index = base_z;
-                sn.opacity = ws_alpha;
+                sn.opacity = effective_alpha;
                 sn.only_output = only_output;
                 sn.clip = outer_clip;
                 sn.kind = shadow_kind;
@@ -1119,7 +1634,7 @@ impl SceneReconciler {
             if let Some(bn) = scene.get_mut(entry.border_node) {
                 bn.visible = visible && border_w > 0.0;
                 bn.z_index = base_z;
-                bn.opacity = ws_alpha;
+                bn.opacity = effective_alpha;
                 bn.only_output = only_output;
                 bn.clip = outer_clip;
                 bn.kind = border_kind;
@@ -1127,26 +1642,40 @@ impl SceneReconciler {
             if let Some(sn) = scene.get_mut(entry.surface_node) {
                 sn.visible = visible;
                 sn.z_index = base_z + 1;
-                sn.opacity = ws_alpha;
+                sn.opacity = effective_alpha;
                 sn.only_output = only_output;
-                sn.surface_scale = ws_scale;
+                sn.surface_scale = effective_scale;
                 sn.clip = inner_clip;
-                sn.kind = SceneNodeKind::SurfaceInstance {
-                    surface: surface_id,
-                    window: Some(win),
-                    use_frozen_snapshot: use_frozen,
-                };
+                sn.kind = surface_kind;
             }
 
             // Animate or snap primary border + surface nodes.
+            let animate_rect = animate_node && !open_scaling && !open_just_finished;
             for (id, rect) in [
-                (entry.blur_node, content_rect),
-                (entry.shadow_node, shadow_rect),
-                (entry.border_node, target_rect),
-                (entry.surface_node, content_rect),
+                (entry.blur_node, drawn_content_rect),
+                (entry.shadow_node, drawn_shadow_rect),
+                (entry.border_node, drawn_target_rect),
+                (entry.surface_node, drawn_content_rect),
             ] {
-                set_node_rect(scene, id, rect, animate_node, self.config.spring);
+                set_node_rect(scene, id, rect, animate_rect, active_spring);
             }
+
+            self.window_visuals.insert(
+                win,
+                WindowVisualState {
+                    last_target_rect: target_rect,
+                    last_content_rect: content_rect,
+                    last_visible: visible,
+                    last_in_tabbed: in_tabbed,
+                    last_floating: is_floating,
+                    last_base_z: base_z,
+                    last_inner_clip: inner_clip,
+                    had_buffer: has_buffer,
+                    open_pending: next_open_pending,
+                    last_open_scale: open_scale,
+                    last_open_alpha: open_alpha,
+                },
+            );
 
             // Reconcile Living Oklch Agent Presence Halo & Liquid Glass Corner Badge Pill.
             if let Some(status) = agent_status
@@ -1405,6 +1934,215 @@ impl SceneReconciler {
 
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
         self.reconcile_overlays(wm, scene, output_rect, now_ms);
+    }
+
+    fn cancel_hiding_ghost(&mut self, scene: &mut SceneGraph, win: WindowId) {
+        let mut idx = 0;
+        while idx < self.closing_windows.len() {
+            if self.closing_windows[idx].source_window == Some(win) {
+                let anim = self.closing_windows.swap_remove(idx);
+                for id in anim.nodes {
+                    scene.remove_node(id);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
+    fn step_closing_windows(&mut self, scene: &mut SceneGraph, now_ms: u64) {
+        let mut idx = 0;
+        while idx < self.closing_windows.len() {
+            let anim = &self.closing_windows[idx];
+            let t = ((now_ms.saturating_sub(anim.started_ms) as f32) / anim.duration_ms.max(1.0))
+                .clamp(0.0, 1.0);
+            if t >= 1.0 {
+                let done = self.closing_windows.swap_remove(idx);
+                scene.damage.add_rect(done.center_rect);
+                for id in done.nodes {
+                    scene.remove_node(id);
+                }
+                continue;
+            }
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let alpha = (anim.alpha_start * (1.0 - eased)).clamp(0.0, 1.0);
+            let scale = if anim.fade_only {
+                1.0
+            } else {
+                anim.scale_start + (anim.scale_end - anim.scale_start) * eased
+            };
+            for &(id, base_rect) in &anim.base_rects {
+                if let Some(node) = scene.get_mut(id) {
+                    node.anim_rect = None;
+                    node.local_rect = scale_rect_about(base_rect, anim.center_rect, scale);
+                    node.opacity = alpha;
+                    if id == anim.surface_node {
+                        node.surface_scale = scale;
+                    }
+                }
+            }
+            scene.damage.add_rect(anim.center_rect);
+            idx += 1;
+        }
+    }
+
+    fn try_spawn_closing_from_nodes(
+        &mut self,
+        scene: &mut SceneGraph,
+        nodes: WindowNodes,
+        surface_id: SurfaceId,
+        prev_vis: WindowVisualState,
+        prev_open: Option<OpenAnim>,
+        now_ms: u64,
+    ) -> bool {
+        let Some(buffer) = scene
+            .surfaces
+            .get(surface_id)
+            .and_then(|s| s.effective_buffer(true))
+        else {
+            return false;
+        };
+        // Freeze the last valid buffer on the surface so the closing ghost never renders blank.
+        scene.surfaces.freeze_current_frame(surface_id);
+        scene.surfaces.clear_resize_snapshot(surface_id);
+
+        // Remove auxiliary AI overlay nodes immediately; keep primary frame + surface for fade.
+        for aux in [
+            nodes.halo_node,
+            nodes.rim_node,
+            nodes.badge_glass_node,
+            nodes.badge_rim_node,
+            nodes.badge_dot_node,
+            nodes.badge_bar_node,
+            nodes.provenance_node,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            scene.remove_node(aux);
+        }
+
+        let fade_only = prev_vis.last_in_tabbed;
+        let (scale_start, alpha_start) =
+            prev_open.map_or((prev_vis.last_open_scale, prev_vis.last_open_alpha), |oa| {
+                let (s, a, _) = oa.eval(now_ms);
+                (s, a)
+            });
+        let scale_start = if fade_only { 1.0 } else { scale_start };
+        let scale_end = if fade_only {
+            1.0
+        } else {
+            self.config.open_scale.clamp(0.5, 1.0)
+        };
+        let duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
+
+        let primary = [
+            nodes.blur_node,
+            nodes.shadow_node,
+            nodes.border_node,
+            nodes.surface_node,
+        ];
+        let mut base_rects = Vec::with_capacity(primary.len());
+        for &id in &primary {
+            if let Some(node) = scene.get_mut(id) {
+                node.anim_rect = None;
+                node.z_index = node.z_index.saturating_sub(2);
+                node.opacity = alpha_start;
+                if id == nodes.surface_node {
+                    node.kind = SceneNodeKind::SurfaceInstance {
+                        surface: surface_id,
+                        window: None,
+                        use_frozen_snapshot: true,
+                    };
+                    node.surface_scale = scale_start;
+                }
+                base_rects.push((id, node.local_rect));
+            }
+        }
+        let center_rect = prev_vis.last_target_rect;
+        scene.damage.add_rect(center_rect);
+        self.closing_windows.push(ClosingWindowAnim {
+            source_window: None,
+            buffer,
+            nodes: primary.to_vec(),
+            base_rects,
+            surface_node: nodes.surface_node,
+            center_rect,
+            started_ms: now_ms,
+            duration_ms,
+            fade_only,
+            scale_start,
+            scale_end,
+            alpha_start,
+        });
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_spawn_hiding_ghost(
+        &mut self,
+        scene: &mut SceneGraph,
+        win: WindowId,
+        surface_id: SurfaceId,
+        prev_vis: WindowVisualState,
+        prev_open: Option<OpenAnim>,
+        now_ms: u64,
+        duration_ms: f32,
+    ) {
+        let Some(buffer) = scene
+            .surfaces
+            .get(surface_id)
+            .and_then(|s| s.effective_buffer(true))
+        else {
+            return;
+        };
+        self.cancel_hiding_ghost(scene, win);
+        scene.surfaces.freeze_current_frame(surface_id);
+
+        let fade_only = prev_vis.last_in_tabbed;
+        let (scale_start, alpha_start) =
+            prev_open.map_or((prev_vis.last_open_scale, prev_vis.last_open_alpha), |oa| {
+                let (s, a, _) = oa.eval(now_ms);
+                (s, a)
+            });
+        let scale_start = if fade_only { 1.0 } else { scale_start };
+        let scale_end = if fade_only {
+            1.0
+        } else {
+            self.config.open_scale.clamp(0.5, 1.0)
+        };
+
+        let ghost_surface = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surface_id,
+                window: None,
+                use_frozen_snapshot: true,
+            },
+            prev_vis.last_content_rect,
+        );
+        if let Some(sn) = scene.get_mut(ghost_surface) {
+            sn.z_index = prev_vis.last_base_z.saturating_sub(2);
+            sn.opacity = alpha_start;
+            sn.clip = prev_vis.last_inner_clip;
+            sn.surface_scale = scale_start;
+        }
+        let center_rect = prev_vis.last_target_rect;
+        scene.damage.add_rect(center_rect);
+        self.closing_windows.push(ClosingWindowAnim {
+            source_window: Some(win),
+            buffer,
+            nodes: vec![ghost_surface],
+            base_rects: vec![(ghost_surface, prev_vis.last_content_rect)],
+            surface_node: ghost_surface,
+            center_rect,
+            started_ms: now_ms,
+            duration_ms,
+            fade_only,
+            scale_start,
+            scale_end,
+            alpha_start,
+        });
     }
 
     fn clear_tab_bar_nodes(&mut self, scene: &mut SceneGraph) {
@@ -3252,6 +3990,303 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. })),
             "disabling tab-strip glass should remove LiquidGlassRect"
+        );
+    }
+
+    #[test]
+    fn tiled_open_waits_for_buffer_and_scales_while_tabbed_fades_only() {
+        let mut wm = WmState::new();
+        let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        wm.add_output("DP-1", out_rect, 1.0);
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            border_width: 0.0,
+            animate_layout: true,
+            animation_duration_ms: 200.0,
+            open_scale: 0.90,
+            ..ReconcilerConfig::default()
+        });
+
+        // 1. Tiled window opens without a buffer yet: open anim waits for first buffer (correct
+        //    size from frame 1).
+        let (w1, _) = wm.open_window("term", "alacritty");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        assert!(
+            !reconciler.has_active_open_anim(w1),
+            "must not waste open animation before first buffer commits"
+        );
+        let sid1 = reconciler.surface_for_window(w1).unwrap();
+        let buf1 = BufferHandle {
+            id: 101,
+            width: 1280,
+            height: 720,
+            opaque: true,
+            generation: 1,
+        };
+        scene.surfaces.commit_buffer(sid1, Some(buf1), vec![]);
+
+        // First frame with buffer starts tiled scale+fade open animation at t=10ms.
+        reconciler.reconcile(&wm, &mut scene, 10);
+        assert!(reconciler.has_active_open_anim(w1));
+        reconciler.reconcile(&wm, &mut scene, 60);
+        let n1 = scene.get(reconciler.node_for_window(w1).unwrap()).unwrap();
+        assert!(
+            n1.surface_scale > 0.90 && n1.surface_scale < 0.995,
+            "tiled open should scale up smoothly, got {}",
+            n1.surface_scale
+        );
+        assert!(n1.opacity > 0.1 && n1.opacity < 0.99);
+
+        // Settle open animation.
+        reconciler.reconcile(&wm, &mut scene, 260);
+        assert!(!reconciler.has_active_open_anim(w1));
+
+        // 2. Switch container to Tabbed layout and open a new tab: must FADE ONLY (no scale!).
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 300);
+        for _ in 0..120 {
+            scene.tick(1.0 / 60.0);
+        }
+        reconciler.reconcile(&wm, &mut scene, 700);
+
+        let (w2, _) = wm.open_window("tab2", "foot");
+        reconciler.reconcile(&wm, &mut scene, 710);
+        let sid2 = reconciler.surface_for_window(w2).unwrap();
+        let tab_rect = wm.window_rect(w2).unwrap();
+        let buf2 = BufferHandle {
+            id: 102,
+            width: tab_rect.w as u32,
+            height: tab_rect.h as u32,
+            opaque: true,
+            generation: 1,
+        };
+        scene.surfaces.commit_buffer(sid2, Some(buf2), vec![]);
+        reconciler.reconcile(&wm, &mut scene, 720);
+        assert!(reconciler.has_active_open_anim(w2));
+        // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab bar!
+        reconciler.reconcile(&wm, &mut scene, 770);
+        let n2 = scene.get(reconciler.node_for_window(w2).unwrap()).unwrap();
+        assert!(
+            (n2.surface_scale - 1.0).abs() < 1e-4,
+            "new tab must NOT scale in, got surface_scale={}",
+            n2.surface_scale
+        );
+        assert!(
+            n2.local_rect.approx_eq(tab_rect, 0.5),
+            "new tab must stay full size flush with tab bar: {:?} vs {:?}",
+            n2.local_rect,
+            tab_rect
+        );
+        assert!(n2.opacity > 0.1 && n2.opacity < 0.99);
+
+        // Settle tab 2, then close tab 2: closing ghost must also fade-only (scale == 1.0)!
+        reconciler.reconcile(&wm, &mut scene, 1000);
+        assert!(!reconciler.has_active_open_anim(w2));
+        wm.close_window(w2);
+        reconciler.reconcile(&wm, &mut scene, 1010);
+        assert_eq!(reconciler.closing_animation_count(), 1);
+        assert!(reconciler.retained_buffer_ids().contains(&buf2.id));
+        reconciler.reconcile(&wm, &mut scene, 1060);
+        let ghost = &reconciler.closing_windows[0];
+        assert!(ghost.fade_only, "closing tab must be fade-only");
+        let ghost_node = scene.get(ghost.surface_node).unwrap();
+        assert!((ghost_node.surface_scale - 1.0).abs() < 1e-4);
+        assert!(ghost_node.opacity < 0.95 && ghost_node.opacity > 0.05);
+
+        // Once duration elapses, closing ghost is cleaned up and buffer ID released.
+        reconciler.reconcile(&wm, &mut scene, 1300);
+        assert_eq!(reconciler.closing_animation_count(), 0);
+        assert!(!reconciler.retained_buffer_ids().contains(&buf2.id));
+    }
+
+    #[test]
+    fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
+        let mut wm = WmState::new();
+        let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        wm.add_output("DP-1", out_rect, 1.0);
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            border_width: 0.0,
+            animate_layout: true,
+            animation_duration_ms: 250.0,
+            ..ReconcilerConfig::default()
+        });
+
+        let (w1, _) = wm.open_window("spotify", "Spotify");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        let sid1 = reconciler.surface_for_window(w1).unwrap();
+        let buf_full = BufferHandle {
+            id: 201,
+            width: 1280,
+            height: 720,
+            opaque: true,
+            generation: 1,
+        };
+        scene.surfaces.commit_buffer(sid1, Some(buf_full), vec![]);
+        let edge_dark = LinearRgba::new(0.01, 0.012, 0.016, 1.0);
+        scene.surfaces.set_edge_color(sid1, Some(edge_dark));
+        // Settle open animation.
+        reconciler.reconcile(&wm, &mut scene, 10);
+        reconciler.reconcile(&wm, &mut scene, 400);
+        assert!(!reconciler.has_active_open_anim(w1));
+
+        // 1. Pure Shrink (1 -> 2 split): adopts pre-resize snapshot, 1:1 crisp crossfade (`scale_both == false`),
+        //    and `edge_fill_alpha == 0.0` (shrink does not use grow fill).
+        let (w2, _) = wm.open_window("term", "alacritty");
+        reconciler.reconcile(&wm, &mut scene, 416);
+        assert!(reconciler.has_active_resize_crossfade(w1));
+        assert!(reconciler.retained_buffer_ids().contains(&buf_full.id));
+        let n1_id = reconciler.node_for_window(w1).unwrap();
+        match &scene.get(n1_id).unwrap().kind {
+            SceneNodeKind::CrossfadeSurface { params, .. } => {
+                assert_eq!(params.old_buffer, buf_full);
+                assert!(
+                    !params.scale_both,
+                    "pure shrink must use 1:1 crisp crossfade"
+                );
+                assert_eq!(
+                    params.edge_fill_alpha, 0.0,
+                    "shrink must not paint grow fill"
+                );
+            }
+            other => panic!("expected CrossfadeSurface on shrink, got {other:?}"),
+        }
+
+        // Advance shrink to settle -> reverts to SurfaceInstance and releases old snapshot.
+        let buf_half = BufferHandle {
+            id: 202,
+            width: 640,
+            height: 720,
+            opaque: true,
+            generation: 2,
+        };
+        scene.surfaces.commit_buffer(sid1, Some(buf_half), vec![]);
+        for step in 1..=60 {
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, 416 + step * 16);
+        }
+        assert!(!reconciler.has_active_resize_crossfade(w1));
+        assert!(matches!(
+            scene.get(n1_id).unwrap().kind,
+            SceneNodeKind::SurfaceInstance { .. }
+        ));
+
+        // 2. Pure Grow (close w2 -> w1 grows 640 -> 1280): activates grow crossfade WITH edge fill
+        //    (`edge_fill_alpha == 1.0`), then drops edge fill once 2 new frames commit!
+        wm.close_window(w2);
+        reconciler.reconcile(&wm, &mut scene, 1500);
+        assert!(reconciler.has_active_resize_crossfade(w1));
+        match &scene.get(n1_id).unwrap().kind {
+            SceneNodeKind::CrossfadeSurface { params, .. } => {
+                assert_eq!(params.old_buffer, buf_half);
+                assert!(!params.scale_both, "pure grow must use 1:1 crisp crossfade");
+                assert_eq!(params.edge_fill_color, Some(edge_dark));
+                assert!((params.edge_fill_alpha - 1.0).abs() < 1e-4);
+            }
+            other => panic!("expected CrossfadeSurface on grow, got {other:?}"),
+        }
+
+        // Commit 1st post-resize frame: edge fill STILL covers unpainted strip.
+        scene.tick(1.0 / 60.0);
+        scene.surfaces.commit_buffer(
+            sid1,
+            Some(BufferHandle {
+                id: 203,
+                width: 1280,
+                height: 720,
+                opaque: true,
+                generation: 3,
+            }),
+            vec![],
+        );
+        reconciler.reconcile(&wm, &mut scene, 1516);
+        if let SceneNodeKind::CrossfadeSurface { params, .. } = &scene.get(n1_id).unwrap().kind {
+            assert!(
+                params.edge_fill_alpha > 0.5,
+                "edge fill must stay active after only 1 commit"
+            );
+        }
+
+        // Commit 2nd post-resize frame: edge fill drops immediately to 0.0!
+        scene.tick(1.0 / 60.0);
+        scene.surfaces.commit_buffer(
+            sid1,
+            Some(BufferHandle {
+                id: 204,
+                width: 1280,
+                height: 720,
+                opaque: true,
+                generation: 4,
+            }),
+            vec![],
+        );
+        reconciler.reconcile(&wm, &mut scene, 1532);
+        if let SceneNodeKind::CrossfadeSurface { params, .. } = &scene.get(n1_id).unwrap().kind {
+            assert_eq!(
+                params.edge_fill_alpha, 0.0,
+                "edge fill must drop after 2nd post-resize commit"
+            );
+        }
+
+        // Settle grow.
+        for step in 1..=60 {
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, 1532 + step * 16);
+        }
+
+        // 3. Mixed-sign resize (`layout toggle split`: 640x720 -> 1280x360): must set `scale_both = true`!
+        let (_w3, _) = wm.open_window("side", "foot");
+        for step in 0..=60 {
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, 2600 + step * 16);
+        }
+        let (_, res) = wm.run_commands("layout toggle split");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 3600);
+        match &scene.get(n1_id).unwrap().kind {
+            SceneNodeKind::CrossfadeSurface { params, .. } => {
+                assert!(
+                    params.scale_both,
+                    "mixed-sign resize must use scaled crossfade"
+                );
+                assert_eq!(params.edge_fill_alpha, 0.0);
+            }
+            other => panic!("expected CrossfadeSurface on mixed-sign resize, got {other:?}"),
+        }
+
+        // 4. Direct interactive drag resize bypasses animation & crossfade with zero lag.
+        reconciler.set_interactive_resize(Some(w1));
+        assert!(!reconciler.has_active_resize_crossfade(w1));
+        reconciler.reconcile(&wm, &mut scene, 3616);
+        assert!(
+            scene
+                .get(n1_id)
+                .unwrap()
+                .local_rect
+                .approx_eq(wm.window_rect(w1).unwrap(), 0.5),
+            "interactive drag resize must snap 1:1 with zero animation lag"
+        );
+        reconciler.set_interactive_resize(None);
+
+        // 5. Incremental keyboard `resize grow` engages snappy spring on all affected siblings.
+        let (_, res) = wm.run_commands("layout toggle split");
+        assert!(res.iter().all(Result::is_ok));
+        for step in 0..=60 {
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, 3700 + step * 16);
+        }
+        let (_, res) = wm.run_commands("resize grow width 40px");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 4800);
+        assert!(
+            reconciler
+                .resize_crossfades
+                .get(&w1)
+                .is_some_and(|rc| rc.snappy_spring),
+            "incremental keyboard resize must activate snappy spring"
         );
     }
 }

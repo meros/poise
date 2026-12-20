@@ -387,6 +387,180 @@ void main() {
 "#
 );
 
+/// Single-pass overlap-only resize crossfade shader (SwayFX PR #48 + PR #54).
+///
+/// Draws `u_tex_old` (pre-resize snapshot) and `u_tex_new` (live surface) in one pass:
+/// - In pure shrink/grow (`u_scale_both == 0`), both sample at exact 1:1 physical pixels clipped
+///   to the animated outer squircle (`u_rect_size`), eliminating text stretching, translucent
+///   double-darkening, and interior rounded-corner notches.
+/// - In the old-only shrink overhang, draws `old` at full fidelity (zero wallpaper bleed).
+/// - In the new-only grow overhang, blends `u_edge_fill_color` over `new` (or stands in for an
+///   unpainted strip) by `u_edge_fill_alpha`.
+/// - In mixed-sign resizes (`u_scale_both != 0`), scales both textures to the animated box and
+///   crossfades linearly so no corner is ever left uncovered.
+macro_rules! crossfade_frag_shader {
+    ($ext:literal, $old_sampler:literal, $new_sampler:literal) => {
+        concat!(
+            "#version 300 es\n",
+            $ext,
+            r#"precision highp float;
+
+in vec2 v_uv;
+in vec2 v_local_px;
+in vec2 v_screen_uv;
+
+uniform "#,
+            $old_sampler,
+            r#" u_tex_old;
+uniform vec4 u_old_src_uv;
+uniform int u_old_y_inverted;
+uniform int u_old_opaque;
+uniform vec2 u_old_size_px;
+
+uniform "#,
+            $new_sampler,
+            r#" u_tex_new;
+uniform vec4 u_new_src_uv;
+uniform int u_new_y_inverted;
+uniform int u_new_opaque;
+uniform vec2 u_new_size_px;
+
+uniform float u_blend;
+uniform int u_scale_both;
+uniform vec4 u_edge_fill_color; // Linear RGBA (unpremultiplied)
+uniform float u_edge_fill_alpha;
+
+uniform int u_srgb_blend;
+uniform vec2 u_rect_size;
+uniform float u_corner_radius;
+uniform float u_squircle_exp;
+uniform float u_opacity;
+
+out vec4 frag_color;
+
+vec3 srgb_to_linear(vec3 c) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    vec3 lo = clamped / 12.92;
+    vec3 hi = pow(max((clamped + 0.055) / 1.055, vec3(1e-6)), vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), clamped));
+}
+
+float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    vec2 half_sz = size * 0.5;
+    vec2 d = abs(p - half_sz);
+    float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
+    if (r <= 0.001) {
+        vec2 q = d - half_sz;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    }
+    vec2 q = d - (half_sz - vec2(r));
+    float exp_n = max(n, 2.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float px = pow(max(q.x, 1e-6), exp_n);
+        float py = pow(max(q.y, 1e-6), exp_n);
+        return pow(px + py, 1.0 / exp_n) - r;
+    }
+    return max(q.x, q.y) - r;
+}
+
+// Decode premultiplied sRGB texture sample into `(premul_linear_rgb, coverage)`.
+vec4 decode_sample(vec4 s, int is_opaque) {
+    float a = (is_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
+    vec3 straight_srgb = (a > 0.001) ? clamp(s.rgb / a, 0.0, 1.0) : vec3(0.0);
+    if (u_srgb_blend != 0) {
+        vec3 premul = srgb_to_linear(straight_srgb * a);
+        float cover = 1.0 - srgb_to_linear(vec3(1.0 - a)).r;
+        return vec4(premul, cover);
+    }
+    return vec4(srgb_to_linear(straight_srgb) * a, a);
+}
+
+vec4 sample_old_at(vec2 norm_uv) {
+    vec2 uv = u_old_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u_old_src_uv.zw;
+    if (u_old_y_inverted != 0) {
+        uv.y = 1.0 - uv.y;
+    }
+    return decode_sample(texture(u_tex_old, uv), u_old_opaque);
+}
+
+vec4 sample_new_at(vec2 norm_uv) {
+    vec2 uv = u_new_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u_new_src_uv.zw;
+    if (u_new_y_inverted != 0) {
+        uv.y = 1.0 - uv.y;
+    }
+    return decode_sample(texture(u_tex_new, uv), u_new_opaque);
+}
+
+void main() {
+    float mask = 1.0;
+    if (u_corner_radius > 0.001) {
+        float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
+        mask = smoothstep(0.65, -0.65, dist);
+        if (mask <= 0.0005) {
+            discard;
+        }
+    }
+
+    vec4 out_c;
+    if (u_scale_both != 0) {
+        vec4 old_c = sample_old_at(v_uv);
+        vec4 new_c = sample_new_at(v_uv);
+        out_c = mix(old_c, new_c, clamp(u_blend, 0.0, 1.0));
+    } else {
+        vec2 old_sz = max(u_old_size_px, vec2(1.0));
+        vec2 new_sz = max(u_new_size_px, vec2(1.0));
+        bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
+        bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
+        float b = clamp(u_blend, 0.0, 1.0);
+
+        if (in_old && in_new) {
+            vec4 old_c = sample_old_at(v_local_px / old_sz);
+            vec4 new_c = sample_new_at(v_local_px / new_sz);
+            out_c = mix(old_c, new_c, b);
+        } else if (in_old) {
+            // Shrink overhang: crisp 1:1 pre-resize pixels, zero wallpaper bleed.
+            out_c = sample_old_at(v_local_px / old_sz);
+        } else {
+            // Newly exposed grow strip (outside old_sz).
+            float fill_a = clamp(u_edge_fill_alpha, 0.0, 1.0);
+            float fa = clamp(u_edge_fill_color.a, 0.0, 1.0);
+            vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
+            if (in_new) {
+                vec4 new_c = sample_new_at(v_local_px / new_sz);
+                out_c = (fill_a > 0.001) ? mix(new_c, fill_c, fill_a) : new_c;
+            } else if (fill_a > 0.001) {
+                out_c = fill_c * fill_a;
+            } else {
+                discard;
+            }
+        }
+    }
+
+    float k = u_opacity * mask;
+    frag_color = out_c * k;
+}
+"#
+        )
+    };
+}
+
+pub const CROSSFADE_2D_2D_FRAG_SHADER: &str = crossfade_frag_shader!("", "sampler2D", "sampler2D");
+pub const CROSSFADE_EXT_EXT_FRAG_SHADER: &str = crossfade_frag_shader!(
+    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+    "samplerExternalOES",
+    "samplerExternalOES"
+);
+pub const CROSSFADE_2D_EXT_FRAG_SHADER: &str = crossfade_frag_shader!(
+    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+    "sampler2D",
+    "samplerExternalOES"
+);
+pub const CROSSFADE_EXT_2D_FRAG_SHADER: &str = crossfade_frag_shader!(
+    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+    "samplerExternalOES",
+    "sampler2D"
+);
+
 /// Dual-Kawase downsample shader (5-tap kernel in linear `F16` space).
 pub const KAWASE_DOWN_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;

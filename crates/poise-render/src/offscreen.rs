@@ -757,4 +757,328 @@ mod tests {
         assert!(png.windows(4).any(|w| w == b"IDAT"));
         assert!(png.windows(4).any(|w| w == b"IEND"));
     }
+
+    #[test]
+    fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_darken() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let mut scene = SceneGraph::new();
+        let mut textures = HashMap::new();
+
+        // Bright wallpaper-like backdrop so double-darkening or wallpaper bleed is unmistakably visible.
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.8, 0.8, 0.8, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -10;
+
+        // Old frame (320x200): translucent 0.85-alpha blue-grey (Alacritty-like), right half bright green
+        // so we can verify exact 1:1 pixels in the shrinking overhang [160..240].
+        let mut old_rgba = vec![0u8; 320 * 200 * 4];
+        for y in 0..200 {
+            for x in 0..320 {
+                let i = (y * 320 + x) * 4;
+                if x < 160 {
+                    // Premultiplied ~0.85 alpha dark blue
+                    old_rgba[i..i + 4].copy_from_slice(&[20, 40, 120, 217]);
+                } else {
+                    // Premultiplied opaque emerald green in right half
+                    old_rgba[i..i + 4].copy_from_slice(&[30, 210, 80, 255]);
+                }
+            }
+        }
+        // New frame (160x200): identical translucent 0.85-alpha dark blue so blending old & new at
+        // blend=0.5 MUST produce the EXACT same pixel as either frame alone (zero double-darkening!).
+        let mut new_rgba = vec![0u8; 160 * 200 * 4];
+        for px in new_rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[20, 40, 120, 217]);
+        }
+
+        textures.insert(
+            10,
+            offscreen
+                .import_texture(&old_rgba, 320, 200, false)
+                .expect("import old"),
+        );
+        textures.insert(
+            11,
+            offscreen
+                .import_texture(&new_rgba, 160, 200, false)
+                .expect("import new"),
+        );
+
+        let surf = scene.surfaces.create_surface();
+        let old_buf = BufferHandle {
+            id: 10,
+            width: 320,
+            height: 200,
+            opaque: false,
+            generation: 1,
+        };
+        let new_buf = BufferHandle {
+            id: 11,
+            width: 160,
+            height: 200,
+            opaque: false,
+            generation: 2,
+        };
+        scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
+
+        // Baseline: single SurfaceInstance with new_buf alone on the same bright backdrop.
+        let base_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 160.0, 200.0),
+        );
+        let (_, baseline_img) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render baseline");
+        let expected_overlap = baseline_img.pixel(80, 100);
+        scene.remove_node(base_node);
+
+        // Mid-shrink CrossfadeSurface at 240x200, blend = 0.5.
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::CrossfadeSurface {
+                surface: surf,
+                window: None,
+                params: Box::new(poise_scene::CrossfadeParams {
+                    old_buffer: old_buf,
+                    old_src_rect: None,
+                    old_logical_size: (320.0, 200.0),
+                    blend: 0.5,
+                    scale_both: false,
+                    edge_fill_color: None,
+                    edge_fill_alpha: 0.0,
+                }),
+            },
+            Rect::new(0.0, 0.0, 240.0, 200.0),
+        );
+        let (_, img) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render shrink crossfade");
+
+        // 1. Overlap region (x=80): MUST match baseline within 2 levels (zero double-darkening!).
+        let overlap_px = img.pixel(80, 100);
+        for c in 0..3 {
+            assert!(
+                (i16::from(overlap_px[c]) - i16::from(expected_overlap[c])).abs() <= 2,
+                "translucent overlap double-darkened: got {overlap_px:?}, expected {expected_overlap:?}"
+            );
+        }
+
+        // 2. Shrinking overhang (x=200, outside new 160px width): MUST show crisp 1:1 green from old!
+        let overhang_px = img.pixel(200, 100);
+        assert!(
+            overhang_px[1] > 190 && overhang_px[0] < 50 && overhang_px[2] < 100,
+            "shrink overhang must draw crisp 1:1 old green pixels, got {overhang_px:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge_color() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let mut scene = SceneGraph::new();
+        let mut textures = HashMap::new();
+
+        // Old frame (160x200): Spotify-like dark slate #181c24.
+        let mut old_rgba = vec![0u8; 160 * 200 * 4];
+        for px in old_rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0x18, 0x1c, 0x24, 0xff]);
+        }
+        // New frame (320x200): left half dark slate, right half bright white unpainted strip!
+        let mut new_rgba = vec![0u8; 320 * 200 * 4];
+        for y in 0..200 {
+            for x in 0..320 {
+                let i = (y * 320 + x) * 4;
+                if x < 160 {
+                    new_rgba[i..i + 4].copy_from_slice(&[0x18, 0x1c, 0x24, 0xff]);
+                } else {
+                    new_rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+        }
+
+        textures.insert(
+            20,
+            offscreen
+                .import_texture(&old_rgba, 160, 200, true)
+                .expect("import old"),
+        );
+        textures.insert(
+            21,
+            offscreen
+                .import_texture(&new_rgba, 320, 200, true)
+                .expect("import new"),
+        );
+
+        let surf = scene.surfaces.create_surface();
+        let old_buf = BufferHandle {
+            id: 20,
+            width: 160,
+            height: 200,
+            opaque: true,
+            generation: 1,
+        };
+        let new_buf = BufferHandle {
+            id: 21,
+            width: 320,
+            height: 200,
+            opaque: true,
+            generation: 2,
+        };
+        scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
+
+        // Grow mid-flight with `edge_fill_color: None` (forces GPU 32x32 edge sampling path!)
+        // and `edge_fill_alpha: 1.0`.
+        let node = scene.add_node(
+            scene.root,
+            SceneNodeKind::CrossfadeSurface {
+                surface: surf,
+                window: None,
+                params: Box::new(poise_scene::CrossfadeParams {
+                    old_buffer: old_buf,
+                    old_src_rect: None,
+                    old_logical_size: (160.0, 200.0),
+                    blend: 0.75,
+                    scale_both: false,
+                    edge_fill_color: None,
+                    edge_fill_alpha: 1.0,
+                }),
+            },
+            Rect::new(0.0, 0.0, 260.0, 200.0),
+        );
+        let (_, img_filled) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render grow filled");
+
+        // Newly exposed strip at x=220 MUST be dark slate (~24, 28, 36), NOT white!
+        let strip_px = img_filled.pixel(220, 100);
+        assert!(
+            strip_px[0] < 45 && strip_px[1] < 48 && strip_px[2] < 55,
+            "grow overhang must be covered by GPU-sampled dark edge color, got {strip_px:?}"
+        );
+
+        // Once 2nd frame commits (`edge_fill_alpha = 0.0`), the live new content shows through.
+        if let Some(n) = scene.get_mut(node)
+            && let SceneNodeKind::CrossfadeSurface { ref mut params, .. } = n.kind
+        {
+            params.edge_fill_alpha = 0.0;
+        }
+        let (_, img_live) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render grow live");
+        let live_px = img_live.pixel(220, 100);
+        assert!(
+            live_px[0] > 240 && live_px[1] > 240 && live_px[2] > 240,
+            "live new surface must show once edge fill drops, got {live_px:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_crossfade_mixed_sign_scales_both_covering_all_corners() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 240)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 320.0, 240.0);
+        let mut scene = SceneGraph::new();
+        let mut textures = HashMap::new();
+
+        // Bright magenta background so any uncovered corner stands out immediately.
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(1.0, 0.0, 1.0, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -10;
+
+        // Wide-short old (300x100) blue -> narrow-tall new (120x220) green in 210x160 box.
+        let old_rgba = [20u8, 80, 220, 255].repeat(300 * 100);
+        let new_rgba = [20u8, 220, 80, 255].repeat(120 * 220);
+        textures.insert(
+            30,
+            offscreen
+                .import_texture(&old_rgba, 300, 100, true)
+                .expect("import old"),
+        );
+        textures.insert(
+            31,
+            offscreen
+                .import_texture(&new_rgba, 120, 220, true)
+                .expect("import new"),
+        );
+
+        let surf = scene.surfaces.create_surface();
+        let old_buf = BufferHandle {
+            id: 30,
+            width: 300,
+            height: 100,
+            opaque: true,
+            generation: 1,
+        };
+        let new_buf = BufferHandle {
+            id: 31,
+            width: 120,
+            height: 220,
+            opaque: true,
+            generation: 2,
+        };
+        scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
+
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::CrossfadeSurface {
+                surface: surf,
+                window: None,
+                params: Box::new(poise_scene::CrossfadeParams {
+                    old_buffer: old_buf,
+                    old_src_rect: None,
+                    old_logical_size: (300.0, 100.0),
+                    blend: 0.5,
+                    scale_both: true,
+                    edge_fill_color: None,
+                    edge_fill_alpha: 0.0,
+                }),
+            },
+            Rect::new(20.0, 20.0, 210.0, 160.0),
+        );
+
+        let (_, img) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render mixed crossfade");
+
+        // Bottom-right corner inside the animated box (225, 175) would be uncovered under 1:1
+        // clipping, but MUST be cleanly blended blue+green (not magenta!) under scale_both=true.
+        let br = img.pixel(225, 175);
+        assert!(
+            br[0] < 60 && br[1] > 120 && br[2] > 120,
+            "mixed-sign resize must cover bottom-right corner without background bleed, got {br:?}"
+        );
+    }
 }

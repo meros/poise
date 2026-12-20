@@ -105,7 +105,8 @@ impl PoiseState {
         };
         let node = self.scene.get(node_id)?;
         let offset = match node.kind {
-            SceneNodeKind::SurfaceInstance { surface, .. } => self
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. } => self
                 .scene
                 .surfaces
                 .get(surface)

@@ -193,6 +193,7 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
             }
             "animation_duration_ms" => {
                 if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                    cfg.appearance.animation_duration_ms = ms.max(0.0);
                     cfg.appearance.animate_layout = ms > 0.0;
                 }
             }

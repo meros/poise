@@ -174,6 +174,12 @@ pub struct AppearanceConfig {
     pub hide_lone_tab: bool,
     pub spring_stiffness: f32,
     pub animate_layout: bool,
+    /// Base animation duration in milliseconds for window open/close and crossfade transitions
+    /// (matches SwayFX `animation_duration_ms`, default `250.0`).
+    pub animation_duration_ms: f32,
+    /// Starting/ending scale factor for tiled and floating window open/close animations
+    /// (tabbed/stacked windows always fade without scaling; default `0.92`).
+    pub open_scale: f32,
     pub focused_border: Oklch,
     pub unfocused_border: Oklch,
     pub blur: WindowBlur,
@@ -190,6 +196,8 @@ impl Default for AppearanceConfig {
             hide_lone_tab: false,
             spring_stiffness: 420.0,
             animate_layout: true,
+            animation_duration_ms: 250.0,
+            open_scale: 0.92,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
             blur: WindowBlur::default(),
@@ -498,6 +506,20 @@ impl PoiseConfig {
         if self.appearance.spring_stiffness < 10.0 {
             return Err(ConfigError::Validation(
                 "spring_stiffness must be >= 10".to_string(),
+            ));
+        }
+        if !self.appearance.animation_duration_ms.is_finite()
+            || self.appearance.animation_duration_ms < 0.0
+        {
+            return Err(ConfigError::Validation(
+                "animation_duration_ms must be >= 0".to_string(),
+            ));
+        }
+        if !self.appearance.open_scale.is_finite()
+            || !(0.5..=1.0).contains(&self.appearance.open_scale)
+        {
+            return Err(ConfigError::Validation(
+                "open_scale must be between 0.5 and 1.0".to_string(),
             ));
         }
         for out in &self.outputs {

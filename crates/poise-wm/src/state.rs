@@ -275,6 +275,11 @@ pub struct WmState {
     pub output_last_active: BTreeMap<String, WorkspaceId>,
     /// Connected but disabled outputs (listed by `get_outputs` with `active: false`).
     pub disabled_outputs: Vec<crate::output::DisabledOutput>,
+    /// Monotonic counter bumped whenever an incremental `resize grow|shrink` command runs.
+    /// Used by `SceneReconciler` to animate all affected siblings in lockstep on a snappy curve.
+    pub resize_command_seq: u64,
+    /// Leaf windows resized by the latest incremental `resize grow|shrink` command.
+    pub last_resized_windows: BTreeSet<WindowId>,
     clock_ms: u64,
 }
 
@@ -328,6 +333,8 @@ impl WmState {
             workspace_home: BTreeMap::new(),
             output_last_active: BTreeMap::new(),
             disabled_outputs: Vec::new(),
+            resize_command_seq: 0,
+            last_resized_windows: BTreeSet::new(),
             clock_ms: 0,
         }
     }

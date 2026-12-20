@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::{Point, Rect};
+use poise_math::{LinearRgba, Point, Rect, Srgba};
 use serde::{Deserialize, Serialize};
 
 /// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
@@ -172,6 +172,93 @@ impl InputRegion {
     }
 }
 
+/// Pre-resize snapshot captured when a window begins a resize crossfade animation
+/// (SwayFX PR #48 / PR #54).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ResizeSnapshot {
+    pub buffer: BufferHandle,
+    /// Full content crop of `buffer` in buffer pixels (`window_geometry` / `wp_viewporter`).
+    pub src_rect: Option<Rect>,
+    /// Logical `(width, height)` of the captured content at native 1:1 pixels.
+    pub logical_size: (f32, f32),
+    /// Dominant linear-light color sampled from a thin strip inside the right & bottom edges of
+    /// the pre-resize frame, used to fill newly exposed unpainted overhang during grow animations.
+    pub edge_color: Option<LinearRgba>,
+    /// Surface commit count when this snapshot was captured (tracks post-resize frame commits).
+    pub commit_count: u64,
+}
+
+/// Sample the dominant color from a thin strip just inside the right and bottom edges of an RGBA8
+/// buffer (matching SwayFX PR #54's `swayfx-resize-fill.patch` edge-color vote so text/icons at
+/// the border are outvoted).
+#[must_use]
+pub fn sample_dominant_edge_color(rgba: &[u8], width: u32, height: u32) -> Option<LinearRgba> {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 4 || h < 4 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return None;
+    }
+
+    // Inset by 2px so borders/AA fringes don't pollute the vote, and sample a 6px strip along
+    // the right and bottom edges.
+    let inset = 2usize.min(w / 4).min(h / 4);
+    let strip = 6usize;
+
+    // 5-bit RGB quantization buckets (32*32*32 = 32768 buckets; use a small BTreeMap over
+    // sampled pixels — deterministic and tiny in memory).
+    let mut buckets: BTreeMap<u16, (u32, u64, u64, u64, u64)> = BTreeMap::new();
+    let mut sample_px = |x: usize, y: usize| {
+        let idx = (y * w + x) * 4;
+        let r = rgba[idx];
+        let g = rgba[idx + 1];
+        let b = rgba[idx + 2];
+        let a = rgba[idx + 3];
+        if a < 16 {
+            return;
+        }
+        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += u64::from(r);
+        entry.2 += u64::from(g);
+        entry.3 += u64::from(b);
+        entry.4 += u64::from(a);
+    };
+
+    let y_step = (h / 48).max(1);
+    let x_step = (w / 48).max(1);
+
+    // Right edge strip.
+    let rx_end = w.saturating_sub(inset);
+    let rx_start = rx_end.saturating_sub(strip).max(inset);
+    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
+        for x in rx_start..rx_end {
+            sample_px(x, y);
+        }
+    }
+
+    // Bottom edge strip.
+    let by_end = h.saturating_sub(inset);
+    let by_start = by_end.saturating_sub(strip).max(inset);
+    for y in by_start..by_end {
+        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
+            sample_px(x, y);
+        }
+    }
+
+    let &(count, sum_r, sum_g, sum_b, sum_a) =
+        buckets.values().max_by_key(|&&(count, ..)| count)?;
+    if count == 0 {
+        return None;
+    }
+    let c = u64::from(count);
+    let r = (sum_r / c).min(255) as u8;
+    let g = (sum_g / c).min(255) as u8;
+    let b = (sum_b / c).min(255) as u8;
+    let a = (sum_a / c).min(255) as u8;
+    Some(Srgba::from_u8(r, g, b, a).to_linear())
+}
+
 /// Central entry representing a Wayland surface's live buffer plus frozen last-good-frame,
 /// `wp_alpha_modifier_v1` multiplier, `wlrfx_background_effect_shape_v1` shapes,
 /// `wp_viewporter` crop/destination, and `wl_surface.set_input_region`.
@@ -181,6 +268,12 @@ pub struct SurfaceSource {
     pub live_buffer: Option<BufferHandle>,
     /// Retained last valid frame so resizing, minimized, or off-workspace clones never render blank.
     pub frozen_snapshot: Option<BufferHandle>,
+    /// Pre-resize snapshot retained across an active resize crossfade animation.
+    pub resize_snapshot: Option<ResizeSnapshot>,
+    /// Dominant edge color of the latest committed frame (when sampled from CPU pixels).
+    pub edge_color: Option<LinearRgba>,
+    /// Monotonic counter incremented on every non-empty buffer commit.
+    pub commit_count: u64,
     pub subsurfaces: Vec<SurfaceId>,
     pub pending_damage: Vec<Rect>,
     /// Surface-wide alpha multiplier from `wp_alpha_modifier_v1` in `[0.0, 1.0]`.
@@ -211,6 +304,9 @@ impl SurfaceSource {
             id,
             live_buffer: None,
             frozen_snapshot: None,
+            resize_snapshot: None,
+            edge_color: None,
+            commit_count: 0,
             subsurfaces: Vec::new(),
             pending_damage: Vec::new(),
             alpha_multiplier: 1.0,
@@ -473,6 +569,7 @@ impl SurfaceStore {
                 entry.frozen_snapshot = Some(buf);
             }
             entry.live_buffer = Some(buf);
+            entry.commit_count = entry.commit_count.saturating_add(1);
         } else if entry.live_buffer.is_some() {
             // Surface temporarily unmapped: keep last-good-frame in frozen_snapshot.
             entry.frozen_snapshot = entry.live_buffer;
@@ -496,6 +593,39 @@ impl SurfaceStore {
             && entry.live_buffer.is_some()
         {
             entry.frozen_snapshot = entry.live_buffer;
+        }
+    }
+
+    /// Record the dominant edge color of the latest committed frame (for grow overhang fill).
+    pub fn set_edge_color(&mut self, id: SurfaceId, color: Option<LinearRgba>) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        entry.edge_color = color;
+    }
+
+    /// Capture the surface's current live (or frozen) buffer as its pre-resize crossfade snapshot.
+    pub fn capture_resize_snapshot(&mut self, id: SurfaceId) -> Option<ResizeSnapshot> {
+        let entry = self.sources.get_mut(&id)?;
+        let buf = entry.live_buffer.or(entry.frozen_snapshot)?;
+        let content = entry.content_bounds(buf);
+        let src_rect = entry.sample_rect(buf);
+        let snap = ResizeSnapshot {
+            buffer: buf,
+            src_rect,
+            logical_size: (content.w.max(1.0), content.h.max(1.0)),
+            edge_color: entry.edge_color,
+            commit_count: entry.commit_count,
+        };
+        entry.resize_snapshot = Some(snap);
+        Some(snap)
+    }
+
+    /// Release any pre-resize crossfade snapshot held for `id`.
+    pub fn clear_resize_snapshot(&mut self, id: SurfaceId) {
+        if let Some(entry) = self.sources.get_mut(&id) {
+            entry.resize_snapshot = None;
         }
     }
 
@@ -591,6 +721,7 @@ impl SurfaceStore {
         if let Some(entry) = self.sources.get_mut(&id) {
             entry.live_buffer = None;
             entry.frozen_snapshot = None;
+            entry.resize_snapshot = None;
         }
     }
 
@@ -824,5 +955,27 @@ mod tests {
         src.opaque_region.pop();
         src.alpha_multiplier = 0.9;
         assert!(src.is_translucent());
+    }
+
+    #[test]
+    fn dominant_edge_color_outvotes_text_and_icons_near_border() {
+        let (w, h) = (120u32, 80u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        // Fill with Spotify-like dark background #14181e.
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0x14, 0x18, 0x1e, 0xff]);
+        }
+        // Scatter bright white "scrollbar / icon" pixels along a small portion of the right & bottom edges.
+        for y in 10..20 {
+            for x in (w - 6)..(w - 2) {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[250, 250, 250, 255]);
+            }
+        }
+        let sampled = sample_dominant_edge_color(&rgba, w, h).expect("sampled color");
+        let srgb = sampled.to_srgba();
+        assert!((srgb.r * 255.0 - 20.0).abs() < 4.0, "r={}", srgb.r * 255.0);
+        assert!((srgb.g * 255.0 - 24.0).abs() < 4.0, "g={}", srgb.g * 255.0);
+        assert!((srgb.b * 255.0 - 30.0).abs() < 4.0, "b={}", srgb.b * 255.0);
     }
 }

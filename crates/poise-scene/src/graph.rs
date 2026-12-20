@@ -15,6 +15,19 @@ use crate::surface::{
 #[serde(transparent)]
 pub struct SceneNodeId(pub u64);
 
+/// Parameters for a single-pass overlap-only resize crossfade (`SceneNodeKind::CrossfadeSurface`),
+/// boxed to keep `SceneNodeKind` and `SceneOverride` compact on the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CrossfadeParams {
+    pub old_buffer: BufferHandle,
+    pub old_src_rect: Option<Rect>,
+    pub old_logical_size: (f32, f32),
+    pub blend: f32,
+    pub scale_both: bool,
+    pub edge_fill_color: Option<LinearRgba>,
+    pub edge_fill_alpha: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SceneNodeKind {
     Root,
@@ -27,6 +40,18 @@ pub enum SceneNodeKind {
         surface: SurfaceId,
         window: Option<WindowId>,
         use_frozen_snapshot: bool,
+    },
+    /// Single-pass overlap-only resize crossfade between a retained pre-resize snapshot and the
+    /// live surface (SwayFX PR #48 + PR #54):
+    /// - Pure shrink/grow (`scale_both == false`): both frames render at 1:1 logical pixels
+    ///   clipped to `local_rect`; the overlap blends linearly without double-darkening, while
+    ///   `edge_fill_color` covers any newly exposed unpainted grow strip.
+    /// - Mixed-sign resize (`scale_both == true`, e.g. `layout toggle split`): both frames scale
+    ///   to `local_rect` and crossfade linearly so no corner is left uncovered.
+    CrossfadeSurface {
+        surface: SurfaceId,
+        window: Option<WindowId>,
+        params: Box<CrossfadeParams>,
     },
     /// `wlr-layer-shell` surface (bar, panel, OSD, lock, greeter) carrying namespace glass effects.
     LayerSurface {
@@ -173,6 +198,7 @@ impl ResolvedNode {
     pub fn window_id(&self) -> Option<WindowId> {
         match self.kind {
             SceneNodeKind::SurfaceInstance { window, .. }
+            | SceneNodeKind::CrossfadeSurface { window, .. }
             | SceneNodeKind::CloneNode { window, .. } => window,
             _ => None,
         }
@@ -182,6 +208,7 @@ impl ResolvedNode {
     pub fn surface_id(&self) -> Option<SurfaceId> {
         match self.kind {
             SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. }
             | SceneNodeKind::LayerSurface { surface, .. }
             | SceneNodeKind::CloneNode {
                 source: surface, ..
@@ -222,7 +249,8 @@ impl SceneGraph {
     pub fn surface_origin(&self, id: SceneNodeId) -> Option<Point> {
         let node = self.nodes.get(&id)?;
         let offset = match node.kind {
-            SceneNodeKind::SurfaceInstance { surface, .. } => self
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. } => self
                 .surfaces
                 .get(surface)
                 .map_or(Point::ZERO, crate::surface::SurfaceSource::content_offset),
@@ -374,6 +402,15 @@ impl SceneGraph {
             self.damage.mark_full();
         }
         self.overrides = overrides;
+    }
+
+    /// Returns `true` if any node in the graph currently has an unsettled spring animation.
+    #[must_use]
+    pub fn has_active_animations(&self) -> bool {
+        self.nodes.values().any(|n| {
+            n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
+                || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
+        })
     }
 
     /// Advance all spring animations by `dt_secs`. Returns `true` if any animation is still running.
@@ -615,6 +652,44 @@ impl SceneGraph {
                     glass,
                 }
             }
+            SceneNodeKind::CrossfadeSurface {
+                surface, params, ..
+            } => {
+                let src = self.surfaces.get(*surface);
+                let buffer = src
+                    .and_then(|s| s.effective_buffer(false))
+                    .or(Some(params.old_buffer));
+                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
+                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let (src_rect, draw_rect) = match (src, buffer) {
+                    (Some(s), Some(b)) => {
+                        let content = s.content_bounds(b);
+                        (
+                            s.sample_rect(b),
+                            Rect::new(
+                                local_rect.x,
+                                local_rect.y,
+                                content.w.max(1.0) * scale,
+                                content.h.max(1.0) * scale,
+                            ),
+                        )
+                    }
+                    _ => (None, local_rect),
+                };
+                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
+                let glass = src.and_then(|s| {
+                    self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
+                });
+                ResolvedMedia {
+                    buffer,
+                    src_rect,
+                    draw_rect,
+                    input_region,
+                    needs_offscreen: rounded && multi_sub,
+                    surf_alpha,
+                    glass,
+                }
+            }
             SceneNodeKind::LayerSurface { surface, namespace } => {
                 let src = self.surfaces.get(*surface);
                 let buffer = src.and_then(|s| s.effective_buffer(false));
@@ -722,6 +797,7 @@ impl SceneGraph {
         let ns = match kind {
             SceneNodeKind::LayerSurface { namespace, .. } => namespace.as_str(),
             SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. }
             | SceneNodeKind::CloneNode {
                 source: surface, ..
             } => self.surfaces.get(*surface)?.layer_namespace.as_deref()?,

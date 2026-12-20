@@ -10,7 +10,8 @@ pub mod surface;
 
 pub use damage::DamageTracker;
 pub use graph::{
-    ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride,
+    CrossfadeParams, ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId,
+    SceneNodeKind, SceneOverride,
 };
 pub use overlay::{
     CalloutAccent, CalloutKind, DEFAULT_SPOTLIGHT_DIM_OPACITY, MAX_SPOTLIGHT_DIM_OPACITY,
@@ -19,10 +20,10 @@ pub use overlay::{
 };
 pub use reconciler::{
     ActiveWorkspaceTransform, AgentStatus, DEFAULT_PROVENANCE_PULSE_MS, ProvenanceKind,
-    ProvenancePulse, ReconcilerConfig, SceneReconciler,
+    ProvenancePulse, ReconcilerConfig, ResizeKind, SceneReconciler,
 };
 pub use surface::{
     BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
-    MAX_EFFECT_SHAPES, SurfaceEffectShapeState, SurfaceId, SurfaceSource, SurfaceStore,
-    decode_wl_fixed_shapes, encode_wl_fixed_shapes,
+    MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
+    SurfaceStore, decode_wl_fixed_shapes, encode_wl_fixed_shapes, sample_dominant_edge_color,
 };

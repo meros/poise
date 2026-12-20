@@ -24,6 +24,7 @@ use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
     AgentStatus, BufferHandle, InputRegion, InputRegionOp, ProvenanceKind, ReconcilerConfig,
     SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
+    sample_dominant_edge_color,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId, WmCommand,
@@ -560,6 +561,8 @@ impl PoiseState {
             blur: config.appearance.blur,
             shadow: config.appearance.shadow,
             animate_layout,
+            animation_duration_ms: config.appearance.animation_duration_ms,
+            open_scale: config.appearance.open_scale,
             ..ReconcilerConfig::default()
         });
         reconciler.reconcile(&wm, &mut scene, 0);
@@ -922,7 +925,8 @@ impl PoiseState {
         }
     }
 
-    /// Prune stale GPU textures no longer referenced by any live or frozen surface buffer.
+    /// Prune stale GPU textures and buffers no longer referenced by any live buffer, frozen
+    /// snapshot, active resize crossfade snapshot, or closing/hiding ghost animation.
     pub fn prune_unused_textures(&mut self) {
         let mut live_ids = HashSet::new();
         for &sid in self.surface_to_id.values() {
@@ -933,8 +937,15 @@ impl PoiseState {
                 if let Some(b) = src.frozen_snapshot {
                     live_ids.insert(b.id);
                 }
+                if let Some(snap) = src.resize_snapshot {
+                    live_ids.insert(snap.buffer.id);
+                }
             }
         }
+        for id in self.reconciler.retained_buffer_ids() {
+            live_ids.insert(id);
+        }
+        self.committed_buffers.retain(|id, _| live_ids.contains(id));
         self.gles_textures.retain(|id, _| live_ids.contains(id));
         self.cpu_buffer_snapshots
             .retain(|id, _| live_ids.contains(id));
@@ -1485,7 +1496,11 @@ impl PoiseState {
                 self.scene.surfaces.sync_snapshot_to_live(sid);
             }
         }
+        let retained_before = self.reconciler.retained_buffer_ids().len();
         self.reconciler.reconcile(&self.wm, &mut self.scene, now);
+        if self.reconciler.retained_buffer_ids().len() < retained_before {
+            self.prune_unused_textures();
+        }
         self.sync_subsurface_rects();
         self.sync_wlr_foreign_toplevels();
         self.sync_popup_rects();
@@ -1550,12 +1565,16 @@ impl PoiseState {
                 let tx = match p.kind {
                     SceneNodeKind::SurfaceInstance {
                         window: Some(win), ..
+                    }
+                    | SceneNodeKind::CrossfadeSurface {
+                        window: Some(win), ..
                     } => self.reconciler.active_window_transform(&self.wm, win),
                     _ => None,
                 };
                 let scale = tx.map_or(1.0, |t| t.scale);
                 let content_offset = match p.kind {
-                    SceneNodeKind::SurfaceInstance { surface, .. } => self
+                    SceneNodeKind::SurfaceInstance { surface, .. }
+                    | SceneNodeKind::CrossfadeSurface { surface, .. } => self
                         .scene
                         .surfaces
                         .get(surface)
@@ -1943,6 +1962,10 @@ impl PoiseState {
                 self.reconciler.config.blur = next.appearance.blur;
                 self.reconciler.config.shadow = next.appearance.shadow;
                 self.reconciler.config.spring = next.appearance.spring_config();
+                self.reconciler.config.animate_layout = next.appearance.animate_layout;
+                self.reconciler.config.animation_duration_ms =
+                    next.appearance.animation_duration_ms;
+                self.reconciler.config.open_scale = next.appearance.open_scale;
                 self.set_wallpaper(next.wallpaper.wallpaper());
                 self.keymap = crate::keys::resolve_keymap(&next);
                 self.config_raw = next.to_toml_string();
@@ -3291,11 +3314,10 @@ impl PoiseState {
                 Some(handle),
                 vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
             );
+            // DMA-BUF frames have no CPU pixel copy; GPU edge sampling runs lazily on grow.
+            self.scene.surfaces.set_edge_color(surface_id, None);
 
-            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
-                self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
-            }
+            self.surface_latest_buffer.insert(surface_id, buffer_id);
 
             let dmabuf_cloned = dmabuf.clone();
             self.committed_buffers.insert(
@@ -3316,6 +3338,7 @@ impl PoiseState {
                 buffer_id,
                 dmabuf: dmabuf_cloned,
             });
+            self.prune_unused_textures();
             self.scene.damage.mark_full();
             return;
         }
@@ -3341,10 +3364,11 @@ impl PoiseState {
                 Some(handle),
                 vec![Rect::new(0.0, 0.0, 1.0, 1.0)],
             );
-            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
-                self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
-            }
+            self.scene.surfaces.set_edge_color(
+                surface_id,
+                Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear()),
+            );
+            self.surface_latest_buffer.insert(surface_id, buffer_id);
             let rgba_bytes = vec![r, g, b, a];
             if let Ok(frame) = RgbaFrame::from_rgba(1, 1, rgba_bytes.clone()) {
                 self.cpu_buffer_snapshots.insert(buffer_id, frame);
@@ -3413,10 +3437,11 @@ impl PoiseState {
                 Some(handle),
                 vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
             );
-            if let Some(prev_id) = self.surface_latest_buffer.insert(surface_id, buffer_id) {
-                self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
-            }
+            self.scene.surfaces.set_edge_color(
+                surface_id,
+                sample_dominant_edge_color(&rgba_bytes, width, height),
+            );
+            self.surface_latest_buffer.insert(surface_id, buffer_id);
             if let Ok(frame) = RgbaFrame::from_rgba(width, height, rgba_bytes.clone()) {
                 self.cpu_buffer_snapshots.insert(buffer_id, frame);
             }
@@ -3714,6 +3739,7 @@ impl PoiseState {
 
         if !pressed && self.floating_drag.is_some() {
             self.floating_drag = None;
+            self.reconciler.set_interactive_resize(None);
             return;
         }
         if pressed {
@@ -3750,12 +3776,16 @@ impl PoiseState {
             && let Some(start_rect) = self.wm.floating_rect(win)
             && !self.wm.is_window_fullscreen(win)
         {
+            let is_resize = button_code == 0x111;
             self.floating_drag = Some(FloatingDrag {
                 window: win,
-                resize: button_code == 0x111,
+                resize: is_resize,
                 start_pointer: self.pointer_pos,
                 start_rect,
             });
+            if is_resize {
+                self.reconciler.set_interactive_resize(Some(win));
+            }
             return;
         }
 
@@ -4129,7 +4159,9 @@ impl BufferHandler for PoiseState {
             .collect();
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
-            self.gles_textures.remove(&id);
+            if !self.reconciler.retained_buffer_ids().contains(&id) {
+                self.gles_textures.remove(&id);
+            }
         }
     }
 }

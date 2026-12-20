@@ -179,6 +179,27 @@ pub enum DrawOp {
         is_clone: bool,
         mipmapped: bool,
     },
+    /// Single-pass overlap-only resize crossfade (SwayFX PR #48 + PR #54) blending `old_buffer`
+    /// and `new_buffer` at native 1:1 pixels (or scaled for mixed-sign resizes), with optional
+    /// dominant edge-color fill covering the newly exposed unpainted grow strip.
+    CrossfadeSurface {
+        node_id: SceneNodeId,
+        surface: SurfaceId,
+        old_buffer: BufferHandle,
+        old_src_rect: Option<Rect>,
+        old_logical_size: (f32, f32),
+        new_buffer: BufferHandle,
+        new_src_rect: Option<Rect>,
+        new_logical_size: (f32, f32),
+        world_bounds: Rect,
+        blend: f32,
+        scale_both: bool,
+        edge_fill_color: Option<LinearRgba>,
+        edge_fill_alpha: f32,
+        opacity: f32,
+        clip: Option<Squircle>,
+        srgb_blend: bool,
+    },
     LiquidGlassOverlay {
         node_id: SceneNodeId,
         origin: Rect,
@@ -391,6 +412,7 @@ impl RenderGraph {
                     | SceneNodeKind::WindowShadow { .. }
                     | SceneNodeKind::HaloOutline { .. }
                     | SceneNodeKind::SurfaceInstance { .. }
+                    | SceneNodeKind::CrossfadeSurface { .. }
             );
             if of_window && let Some(blur) = xray_blur.take() {
                 let pass_id = PassId(passes.len());
@@ -553,6 +575,48 @@ impl RenderGraph {
                         blur_radius: *blur_radius,
                         offset: *offset,
                         opacity: node.opacity,
+                    });
+                }
+                SceneNodeKind::CrossfadeSurface {
+                    surface, params, ..
+                } => {
+                    let new_buffer = node.buffer.unwrap_or(params.old_buffer);
+                    unique_sources.insert(*surface, ());
+                    if node.needs_offscreen_clip
+                        && let Some(clip) = node.clip
+                    {
+                        let pass_id = PassId(passes.len());
+                        passes.push(RenderPass {
+                            id: pass_id,
+                            depends_on: Vec::new(),
+                            kind: PassKind::OffscreenGroup {
+                                node_id: node.id,
+                                surface: *surface,
+                                clip,
+                            },
+                        });
+                        main_deps.push(pass_id);
+                    }
+                    ops.push(DrawOp::CrossfadeSurface {
+                        node_id: node.id,
+                        surface: *surface,
+                        old_buffer: params.old_buffer,
+                        old_src_rect: params.old_src_rect,
+                        old_logical_size: params.old_logical_size,
+                        new_buffer,
+                        new_src_rect: node.src_rect,
+                        new_logical_size: (
+                            node.surface_bounds.w.max(1.0),
+                            node.surface_bounds.h.max(1.0),
+                        ),
+                        world_bounds: node.world_bounds,
+                        blend: params.blend,
+                        scale_both: params.scale_both,
+                        edge_fill_color: params.edge_fill_color,
+                        edge_fill_alpha: params.edge_fill_alpha,
+                        opacity: node.opacity,
+                        clip: node.clip,
+                        srgb_blend: true,
                     });
                 }
                 SceneNodeKind::SurfaceInstance { surface, .. }

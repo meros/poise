@@ -76,6 +76,9 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
             }
             SceneNodeKind::SurfaceInstance {
                 surface, window, ..
+            }
+            | SceneNodeKind::CrossfadeSurface {
+                surface, window, ..
             } => {
                 if let Some(hit) =
                     test_surface_node(scene, node, world_point, surface, window, false, false)
