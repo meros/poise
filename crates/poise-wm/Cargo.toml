@@ -18,6 +18,4 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# `tests/desktop.rs` compares `Desktop` with what the reconciler draws. Goes with step 3b.
-poise-scene = { workspace = true }
 proptest = { workspace = true }

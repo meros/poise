@@ -2,17 +2,16 @@
 //! then the reconciler draws them and `DesktopCache` describes them. Both must agree on outer and
 //! content rects, borders, title slots, what is visible, the order it is drawn in, and focus.
 //!
-//! The reconciler moves to `poise-look-fx` in step 2; this test goes with it in step 3b.
+//! In step 3b the reconciler draws from `Desktop`, and this test becomes its guard.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides,
 };
+use poise_look_fx::{AgentStatus, ReconcilerConfig, SceneReconciler};
 use poise_math::{Rect, Size};
-use poise_scene::{
-    AgentStatus, ReconcilerConfig, SceneGraph, SceneNodeKind, SceneReconciler, SpotlightConfig,
-};
+use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;

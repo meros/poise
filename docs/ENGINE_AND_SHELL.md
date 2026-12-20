@@ -241,7 +241,7 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 
 ## Step 3a: what landed, and what 3b must know
 
-3a added `poise-shell` (the `Plan` types), `poise-desktop`, `poise_wm::desktop::DesktopCache` and the motion of `poise-scene`. Nothing uses them yet. The property test `crates/poise-wm/tests/desktop.rs` runs random command sequences, draws them with the reconciler and compares: outer and content rects, border widths, title slots, visibility, drawing order of windows and slots, focus, the configure size and states, and the cached against a fresh desktop. It moves with the reconciler in step 2.
+3a added `poise-shell` (the `Plan` types), `poise-desktop`, `poise_wm::desktop::DesktopCache` and the motion of `poise-scene`. Nothing uses them yet. The property test `crates/poise-look-fx/tests/desktop.rs` runs random command sequences, draws them with the reconciler and compares: outer and content rects, border widths, title slots, visibility, drawing order of windows and slots, focus, the configure size and states, and the cached against a fresh desktop.
 
 **Caching.** `layout_rev` stands still when focus moves between tiles, a title changes or a floating window is dragged, and the fields of `WmState` are public. `DesktopCache` therefore keeps a copy of what the desktop is made from and compares it. While idle that allocates nothing; a change clones only the parts that changed.
 

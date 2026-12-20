@@ -1516,10 +1516,13 @@ dependencies = [
 name = "poise-look-fx"
 version = "0.1.0"
 dependencies = [
+ "poise-desktop",
  "poise-math",
  "poise-scene",
+ "poise-shell",
  "poise-types",
  "poise-wm",
+ "proptest",
  "serde",
 ]
 
@@ -1582,7 +1585,6 @@ version = "0.1.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
- "poise-scene",
  "poise-shell",
  "poise-types",
  "proptest",
