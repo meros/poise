@@ -122,15 +122,15 @@ impl WmState {
         target: Target,
         pick: impl FnOnce(LayoutMode, Option<LayoutMode>) -> Option<LayoutMode>,
     ) -> CommandResult {
-        if target
-            .container
-            .is_some_and(|id| self.is_floating_toplevel(id))
-        {
+        let floating = target.container.filter(|id| self.is_floating_toplevel(*id));
+        if floating.is_some_and(|id| self.is_window(id)) {
             return Err(CommandError::failed(
                 "Unable to change layout of floating windows",
             ));
         }
-        let mut branch = target.container.and_then(|id| self.parent_container(id));
+        // A floating container has no parent, so like a workspace it changes its own layout.
+        let mut branch =
+            floating.or_else(|| target.container.and_then(|id| self.parent_container(id)));
         // Like i3, one of two nested containers around an only child goes away.
         let mut redundant = None;
         if let Some(inner) = branch

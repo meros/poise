@@ -1826,6 +1826,7 @@ impl PoiseState {
         if self.reconciler.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
+        self.sync_layer_visibility();
         self.sync_subsurface_rects();
         self.sync_wlr_foreign_toplevels();
         self.sync_popup_rects();
@@ -1869,6 +1870,43 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+    }
+
+    /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
+    /// covered, because it would show through translucent windows and the gaps of a fullscreen
+    /// group. What asks for the keyboard (a launcher) stays, and so does everything while a
+    /// workspace switcher shows the workspace smaller.
+    fn is_layer_under_fullscreen(&self, layer: &TrackedLayerSurface) -> bool {
+        if !matches!(layer.layer, LayerPlane::Bottom | LayerPlane::Top)
+            || (layer.layer == LayerPlane::Top
+                && layer.keyboard_interactivity == LayerKeyboardInteractivity::Exclusive)
+        {
+            return false;
+        }
+        let Some(output) = layer.output_id.or(self.primary_output_id) else {
+            return false;
+        };
+        self.wm.is_output_covered(output)
+            && self.wm.outputs.get(&output).is_some_and(|o| {
+                self.reconciler
+                    .active_workspace_transform(&self.wm, o.active_workspace)
+                    .is_none()
+            })
+    }
+
+    fn sync_layer_visibility(&mut self) {
+        let wanted: Vec<(SceneNodeId, bool)> = self
+            .layer_surfaces
+            .values()
+            .map(|l| (l.scene_node, !self.is_layer_under_fullscreen(l)))
+            .collect();
+        for (id, visible) in wanted {
+            if self.scene.get(id).is_some_and(|n| n.visible != visible)
+                && let Some(node) = self.scene.get_mut(id)
+            {
+                node.visible = visible;
+            }
+        }
     }
 
     fn sync_subsurface_rects(&mut self) {
@@ -2352,6 +2390,7 @@ impl PoiseState {
             .and_then(|k| self.layer_surfaces.get(k))
             .filter(|l| {
                 l.mapped
+                    && !self.is_layer_under_fullscreen(l)
                     && matches!(
                         l.keyboard_interactivity,
                         LayerKeyboardInteractivity::OnDemand
@@ -2889,6 +2928,7 @@ impl PoiseState {
                             "h": l.rect.h,
                         },
                         "mapped": l.mapped,
+                        "visible": self.scene.get(l.scene_node).is_some_and(|n| n.visible),
                         "keyboard_interactivity": format!("{:?}", l.keyboard_interactivity),
                     })
                 })

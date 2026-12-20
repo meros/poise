@@ -19,7 +19,9 @@ impl WmState {
         px: f32,
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
-        let id = target.container_or("Cannot move workspaces in a direction")?;
+        let Some(id) = target.container else {
+            return self.move_workspace_direction(target, dir, events);
+        };
         if self.is_floating_toplevel(id) {
             if self.fullscreen_mode(id).is_fullscreen() {
                 return Err(CommandError::failed(
@@ -47,6 +49,25 @@ impl WmState {
             if let Some(parent) = old_parent {
                 self.reap_empty(parent);
             }
+            self.after_move(id, events);
+        }
+        Ok(())
+    }
+
+    /// Everything tiled on a workspace fills it, so it can only go to the next output.
+    fn move_workspace_direction(
+        &mut self,
+        target: Target,
+        dir: Direction,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        self.check_movable(target)?;
+        self.workspaces
+            .get(&target.workspace)
+            .and_then(|w| self.output_in_direction(w.output?, dir))
+            .ok_or_else(|| CommandError::failed("There is no output in that direction"))?;
+        let id = self.container_or_group(target)?;
+        if self.move_to_next_output(id, dir) {
             self.after_move(id, events);
         }
         Ok(())

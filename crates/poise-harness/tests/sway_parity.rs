@@ -346,6 +346,22 @@ fn same_but_for_order(a: &str, b: &str) -> bool {
     words(a) == words(b)
 }
 
+/// Commands that sway refuses or ignores on a workspace or a floating split.
+fn works_higher_up(step: &str) -> bool {
+    ["fullscreen", "sticky", "mark", "swap", "layout"]
+        .iter()
+        .any(|c| step.starts_with(c))
+        || matches!(step, "move left" | "move right" | "move up" | "move down")
+}
+
+/// The focus is on a workspace or a split, not on a window.
+fn split_focused(picture: &str) -> bool {
+    picture
+        .split_once('*')
+        .and_then(|(before, _)| before.split_whitespace().last())
+        .is_some_and(|node| node.contains(']'))
+}
+
 fn describe(node: &Value, exact: bool, out: &mut Picture) {
     let empty = Vec::new();
     let children = node["nodes"].as_array().unwrap_or(&empty);
@@ -440,7 +456,8 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
     let mut opened = 0;
     let mut history = String::new();
     let mut focused: Option<String> = None;
-    let mut before = String::new();
+    let start = serde_json::to_value(serialize_tree(&poise.wm)).expect("tree");
+    let mut before = picture(&start).text;
     for step in steps {
         history += &format!("  {step}\n");
         let (mut sway_ok, mut poise_ok) = (Vec::new(), Vec::new());
@@ -490,6 +507,10 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         }
         // Deliberate difference: a window that opens inside what is fullscreen gets the focus.
         if ours.text != theirs.text && *step == "open" && before.contains('!') {
+            return Ok(());
+        }
+        // Deliberate difference: these also work on a workspace, and `layout` on a floating split.
+        if ours.text != theirs.text && works_higher_up(step) && split_focused(&before) {
             return Ok(());
         }
         // Deliberate difference: a command that fails in Poise leaves the tree as it was.

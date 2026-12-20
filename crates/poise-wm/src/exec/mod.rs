@@ -60,6 +60,15 @@ impl WmState {
         })
     }
 
+    /// The container of `target`. For a workspace that is everything tiled on it, as one
+    /// container, so that commands work at every level of the tree.
+    fn container_or_group(&mut self, target: Target) -> Result<NodeId, CommandError> {
+        target
+            .container
+            .or_else(|| self.tiled_group(target.workspace))
+            .ok_or_else(|| CommandError::failed("The workspace is empty"))
+    }
+
     /// Run a tree command on `selected`, or on what is focused. `WmState::run_command` has
     /// handled all other commands before this.
     pub(crate) fn run_tree_command(
@@ -139,19 +148,27 @@ impl WmState {
                 self.edit_window(target, |meta| meta.border_none = none)
             }
             WmCommand::SetTitleFormat(format) => {
-                self.edit_window(target, |meta| meta.title_format = Some(format))
+                self.edit_window(target, |meta| meta.title_format = Some(format.clone()))
             }
             WmCommand::SetWindowBlur(on) => {
                 let default_on = self.default_blur_enabled;
-                self.edit_window(target, |meta| {
-                    meta.blur = Some(on.unwrap_or_else(|| !meta.blur.unwrap_or(default_on)));
-                })
+                let on = on.unwrap_or_else(|| {
+                    !self
+                        .first_window(target)
+                        .and_then(|meta| meta.blur)
+                        .unwrap_or(default_on)
+                });
+                self.edit_window(target, |meta| meta.blur = Some(on))
             }
             WmCommand::SetWindowShadows(on) => {
                 let default_on = self.default_shadows_enabled;
-                self.edit_window(target, |meta| {
-                    meta.shadows = Some(on.unwrap_or_else(|| !meta.shadows.unwrap_or(default_on)));
-                })
+                let on = on.unwrap_or_else(|| {
+                    !self
+                        .first_window(target)
+                        .and_then(|meta| meta.shadows)
+                        .unwrap_or(default_on)
+                });
+                self.edit_window(target, |meta| meta.shadows = Some(on))
             }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),

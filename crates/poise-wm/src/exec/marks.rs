@@ -7,23 +7,37 @@ use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{Container, WindowMeta};
 
 impl WmState {
+    /// Every container at and below the target.
+    fn target_nodes(&self, target: Target) -> Vec<NodeId> {
+        match target.container {
+            Some(id) => self.subtree(id),
+            None => self.workspace_nodes(target.workspace),
+        }
+    }
+
+    /// The first window of the target, which decides what a toggle does to all of them.
+    pub(super) fn first_window(&self, target: Target) -> Option<&WindowMeta> {
+        self.target_nodes(target)
+            .into_iter()
+            .find_map(|id| self.containers.get(&id)?.as_leaf())
+    }
+
+    /// Change a setting of every window of the target.
     pub(super) fn edit_window(
         &mut self,
         target: Target,
-        edit: impl FnOnce(&mut WindowMeta),
+        edit: impl Fn(&mut WindowMeta),
     ) -> CommandResult {
-        let id = target
-            .container
-            .ok_or_else(|| CommandError::invalid("Only views can have borders and titles"))?;
-        // Sway accepts this for branches, where it has no visible effect.
-        if let Some(meta) = self
-            .containers
-            .get_mut(&id)
-            .and_then(Container::as_leaf_mut)
-        {
-            edit(meta);
-            self.mark_dirty(target.workspace);
+        for id in self.target_nodes(target) {
+            if let Some(meta) = self
+                .containers
+                .get_mut(&id)
+                .and_then(Container::as_leaf_mut)
+            {
+                edit(meta);
+            }
         }
+        self.mark_dirty(target.workspace);
         Ok(())
     }
 
@@ -35,9 +49,7 @@ impl WmState {
         toggle: bool,
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
-        let id = target
-            .container
-            .ok_or_else(|| CommandError::invalid("Only containers can have marks"))?;
+        let id = self.container_or_group(target)?;
         let had = self.containers[&id].marks.iter().any(|m| m == mark);
         if !add && let Some(c) = self.containers.get_mut(&id) {
             c.marks.clear();
@@ -90,7 +102,14 @@ impl WmState {
         };
         let other = other
             .ok_or_else(|| CommandError::Failed(format!("Failed to find {kind} '{value}'")))?;
-        let id = target.container_or("Can only swap with containers and views")?;
+        if target.container.is_none()
+            && self
+                .root_of(target.workspace)
+                .is_some_and(|root| self.has_ancestor(other, root))
+        {
+            return Err(CommandError::failed("Cannot swap ancestor and descendant"));
+        }
+        let id = self.container_or_group(target)?;
         if id == other {
             return Err(CommandError::failed("Cannot swap a container with itself"));
         }
@@ -130,11 +149,7 @@ impl WmState {
 
     /// Ask every window of the target to close.
     pub(super) fn kill(&mut self, target: Target, events: &mut Vec<WmEvent>) {
-        let nodes = match target.container {
-            Some(id) => self.subtree(id),
-            None => self.workspace_nodes(target.workspace),
-        };
-        for id in nodes {
+        for id in self.target_nodes(target) {
             if let Some(meta) = self.containers.get(&id).and_then(Container::as_leaf) {
                 events.push(WmEvent::WindowCloseRequested {
                     window: meta.window,

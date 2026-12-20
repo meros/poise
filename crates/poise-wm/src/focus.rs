@@ -79,8 +79,11 @@ impl WmState {
             return None;
         }
         // What a fullscreen container covers cannot have focus.
-        let from = self.fullscreen_on(ws).or_else(|| self.root_of(ws))?;
-        Some(self.focus_inactive(from))
+        match self.fullscreen_on(ws) {
+            // The fullscreen container itself may have had it.
+            Some(id) => self.most_recent(self.subtree(id)),
+            None => self.root_of(ws).map(|root| self.focus_inactive(root)),
+        }
     }
 
     /// Put `id` on top of the focus stack and do nothing else.
