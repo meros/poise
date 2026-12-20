@@ -214,6 +214,11 @@ Run it from `dev/run-tty.sh` on VT3. Note the time and what you did whenever som
    Both outputs should be back and the frame counters still moving.
 8. **Lock:** lock the session with the usual locker (e.g. `swaypplet lock`), unlock, and check
    that Ctrl+Alt+Shift+Escape is ignored while locked.
-9. **Quit:** Super+Shift+E (or `poisectl exit`). The console should come back clean on VT3.
-10. **Emergency:** run once more and press Ctrl+Alt+Shift+Escape. The console should come back clean.
-11. **Collect:** `dev/collect-logs.sh` prints the tarball path to hand back.
+9. **Screen power:** `poisectl output eDP-1 power off`: the panel goes black with no backlight and
+   DP-3 stays lit; `poisectl output eDP-1 power on` brings it back with the same mode, colours and
+   windows. Then lock, wait for the idle timeout to turn both off,
+   and press a key: only the lock screen may appear. Do it once across a suspend and once
+   with the DP-3 cable pulled while it is off.
+10. **Quit:** Super+Shift+E (or `poisectl exit`). The console should come back clean on VT3.
+11. **Emergency:** run once more and press Ctrl+Alt+Shift+Escape. The console should come back clean.
+12. **Collect:** `dev/collect-logs.sh` prints the tarball path to hand back.
