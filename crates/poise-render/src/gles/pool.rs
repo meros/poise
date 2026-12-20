@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ptr;
 
 use poise_math::{ColorDescription, LinearRgba, Rect};
-use poise_wm::{MAX_BLUR_PASSES, WindowBlur};
+use poise_types::{MAX_BLUR_PASSES, WindowBlur};
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
 use tracing::{debug, warn};

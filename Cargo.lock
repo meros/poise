@@ -1518,6 +1518,7 @@ dependencies = [
  "poise-input",
  "poise-math",
  "poise-scene",
+ "poise-types",
  "poise-wm",
  "serde",
  "smithay",
@@ -1530,7 +1531,16 @@ name = "poise-scene"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-types",
  "poise-wm",
+ "serde",
+]
+
+[[package]]
+name = "poise-types"
+version = "0.1.0"
+dependencies = [
+ "poise-math",
  "serde",
 ]
 
@@ -1539,6 +1549,7 @@ name = "poise-wm"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-types",
  "proptest",
  "regex",
  "serde",

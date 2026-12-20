@@ -23,7 +23,7 @@ use poise_math::{
     ColorPrimaries, LinearRgba, OutputColorTransform, Rect, SurfaceColorTransform,
     gamut_conversion_matrix,
 };
-use poise_wm::{GlassSurfaceKind, MAX_BLUR_PASSES, parse_hex_rgb};
+use poise_types::{GlassSurfaceKind, MAX_BLUR_PASSES, parse_hex_rgb};
 use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
@@ -1784,7 +1784,7 @@ impl VulkanRenderBackend {
         corner_radius: f32,
         squircle_exp: f32,
         opacity: f32,
-        fill_key: Option<poise_wm::FillKey>,
+        fill_key: Option<poise_types::FillKey>,
         y_inverted: bool,
         opaque: bool,
         srgb_blend: bool,
@@ -2471,7 +2471,7 @@ impl VulkanRenderBackend {
         &mut self,
         origin: Rect,
         shapes: &[poise_scene::EffectShape],
-        material: &poise_wm::LayerEffects,
+        material: &poise_types::LayerEffects,
         effective_alpha: f32,
         has_frost: bool,
         frost_reach: f32,

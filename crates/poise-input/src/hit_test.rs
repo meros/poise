@@ -82,8 +82,8 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
                 }
                 return Some(SceneHit::Tab(TabHit {
                     node_id: node.id,
-                    container_id: container,
-                    child_id: child,
+                    container_id: NodeId(container),
+                    child_id: NodeId(child),
                     window_id: window,
                     is_leaf,
                     active,
@@ -377,8 +377,8 @@ mod tests {
         let tab_node = scene.add_node(
             scene.root,
             SceneNodeKind::TabSlot {
-                container: NodeId(1),
-                child: NodeId(2),
+                container: 1,
+                child: 2,
                 window: Some(WindowId(10)),
                 is_leaf: true,
                 active: false,

@@ -149,12 +149,13 @@ Keep heavy dependencies (`smithay`, `drm`, `wayland-server`, `xkbcommon`) strict
 ```text
 crates/
 ├── poise-math/        # Pure geometry, Mat4, SDF primitives, springs, color (Oklab/Oklch) — 0 heavy deps
-├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends only on poise-math
-├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, reconciler, damage — depends on poise-math, poise-wm
+├── poise-types/       # Shared vocabulary: window and output ids, output settings, materials, layer-shell types — depends only on poise-math
+├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends on poise-math, poise-types
+├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, reconciler, damage — depends on poise-math, poise-types, poise-wm (the reconciler only)
 ├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene
 ├── poise-ipc/         # i3/Sway IPC wire protocol + modern typed RPC types — depends on poise-wm
 ├── poise-config/      # KDL/TOML config schema, validation, hot-reload diffing — depends on poise-math, poise-wm
-├── poise-render/      # Plane 4: Render Graph DAG, RenderBackend trait, GLES3/noop backends, shaders
+├── poise-render/      # Plane 4: Render Graph DAG, RenderBackend trait, GLES3/noop backends, shaders — depends on poise-math, poise-types, poise-scene
 ├── poise-backend/     # Smithay integration: DRM/KMS, winit/nested, headless, libinput, Wayland protocol adapters
 ├── poise-compositor/  # Thin binary wiring everything together (`poise`)
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)

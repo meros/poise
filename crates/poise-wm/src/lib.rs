@@ -6,22 +6,20 @@ pub mod command;
 pub mod criteria;
 pub mod exec;
 mod focus;
-pub mod glass;
 pub mod history;
 pub mod id;
-pub mod layer;
 pub mod layout;
-pub mod output;
 pub mod placement;
 pub mod state;
 pub mod tabs;
 pub mod transaction;
 pub mod tree;
 mod tree_ops;
-pub mod wallpaper;
-pub mod window_effects;
 pub mod workspace_ops;
 pub mod workspace_transform;
+
+// These types live in `poise-types`; the old paths keep working.
+pub use poise_types::{glass, layer, output, wallpaper, window_effects};
 
 pub use command::{
     Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,

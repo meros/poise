@@ -7,7 +7,7 @@ use poise_math::{
     ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Spring, SpringConfig,
     SpringRect, Squircle, Srgba,
 };
-use poise_wm::{FillKey, LayerEffects, NodeId, WindowBlur, WindowId};
+use poise_types::{FillKey, LayerEffects, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::{DamageTracker, NodeDamageState};
@@ -95,15 +95,16 @@ pub enum SceneNodeKind {
     /// Self-contained frosted Liquid Glass card/pill rendered via Dual-Kawase blur +
     /// `liquid_glass` refraction/bezel/specular shaders without requiring a Wayland layer surface.
     LiquidGlassRect {
-        material: Box<poise_wm::LayerEffects>,
+        material: Box<LayerEffects>,
         radii: [f32; 4],
         feather: f32,
     },
     /// Interactive tab/stack header slot carrying its logical container/child target so Plane 3
     /// (`poise-input`) hit-tests tabs in paint order alongside windows, floating layers, and overlays.
+    /// `container` and `child` are opaque to the scene: whoever built the node knows what they name.
     TabSlot {
-        container: NodeId,
-        child: NodeId,
+        container: u64,
+        child: u64,
         window: Option<WindowId>,
         is_leaf: bool,
         active: bool,

@@ -6,7 +6,7 @@ use poise_math::{
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_wm::{FillKey, LayerEffects, WindowBlur};
+use poise_types::{FillKey, LayerEffects, WindowBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
