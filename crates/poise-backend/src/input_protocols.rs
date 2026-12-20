@@ -1053,15 +1053,6 @@ impl InputMethodHandler for PoiseState {
             self.scene.remove_node(prev.scene_node);
         }
 
-        if let Some(out) = self
-            .wm
-            .focused_output
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            out.smithay_output.enter(&wl_surface);
-        }
-
         let sid = self.ensure_surface_id(&wl_surface);
         let scene_node = self.scene.add_node(
             self.scene.root,
@@ -1085,7 +1076,7 @@ impl InputMethodHandler for PoiseState {
                 scene_node,
             },
         );
-        self.update_surface_scale(&wl_surface);
+        self.update_surface_output(&wl_surface);
         self.sync_ime_popup_rects();
     }
 
