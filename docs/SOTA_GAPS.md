@@ -10,7 +10,7 @@ what happens when the screen turns off, when you come back to it, when a second 
 scale, and when you touch the laptop's own touchscreen.
 
 1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Find the 13-second freeze on return. It is the likeliest way to lose a session.
+2. Find the 13-second freeze on return. **Being investigated.** It is the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
 5. Say so when the config asks for something Poise ignores.
@@ -32,7 +32,7 @@ are in `crates/poise-backend/src/`.
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
 | 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Being fixed:** `fix/output-power-off` (`t_810a64ffcec574ad`) |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | #2 (same files) |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | **Being investigated:** `t_92eff3989969e256`. A fix waits for #2 (same files) |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect, and the check says "config OK" | Reproduced | S to warn, M to support | Warning: nothing. Support: #5 |
@@ -77,7 +77,9 @@ before step 6 moves the input and config code.
 - **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
   test. sway, niri and Hyprland ship numbered releases with notes.
 
-## Claims that are larger than the code
+## Claims that were larger than the code
+
+The documents were corrected together with this review. This is what they said before.
 
 | Claim | What exists |
 |---|---|
