@@ -413,6 +413,8 @@ pub struct PoiseState {
     pub loop_handle: LoopHandle<'static, Self>,
     pub screencopy: ScreencopyState,
     pub seat: Seat<Self>,
+    /// Caps/Num/Scroll Lock lights (`keyboard_leds.rs`).
+    pub keyboard_leds: crate::keyboard_leds::KeyboardLeds,
 
     // Multi-output registry
     pub outputs: HashMap<OutputId, ManagedOutput>,
@@ -600,6 +602,10 @@ impl PoiseState {
             let _ = seat.add_keyboard(Default::default(), 200, 35);
         }
         seat.add_pointer();
+        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
+            seat.get_keyboard().as_ref(),
+            config.input.xkb_numlock,
+        );
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
@@ -691,6 +697,7 @@ impl PoiseState {
             loop_handle,
             screencopy,
             seat,
+            keyboard_leds,
             outputs: HashMap::new(),
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
@@ -5197,6 +5204,14 @@ impl SeatHandler for PoiseState {
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             self.update_surface_output(surface);
         }
+    }
+
+    fn led_state_changed(
+        &mut self,
+        _seat: &Seat<Self>,
+        led_state: smithay::input::keyboard::LedState,
+    ) {
+        self.on_led_state_changed(led_state);
     }
 }
 

@@ -44,13 +44,7 @@ pub(crate) fn apply(
             input.xkb_options = val.map(ToOwned::to_owned);
             (Reach::Keyboards, Ok(()))
         }
-        "xkb_numlock" => {
-            let value = set_switch(&mut input.xkb_numlock, val);
-            if input.xkb_numlock {
-                return Err(not_supported("Num Lock starts off"));
-            }
-            (Reach::Keyboards, value)
-        }
+        "xkb_numlock" => (Reach::Keyboards, set_switch(&mut input.xkb_numlock, val)),
         "repeat_delay" => (
             Reach::Keyboards,
             set_number(&mut input.repeat_delay, val, 50, i32::MAX),

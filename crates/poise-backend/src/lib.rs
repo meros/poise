@@ -67,6 +67,7 @@ pub mod drm;
 pub mod headless;
 pub mod input_protocols;
 pub mod ipc;
+pub mod keyboard_leds;
 pub mod keys;
 pub mod nested;
 pub mod outputs;

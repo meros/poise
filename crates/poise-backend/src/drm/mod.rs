@@ -169,6 +169,8 @@ struct DrmRuntime {
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<libinput_rs::Device>,
     applied_input_generation: u64,
+    /// `state.keyboard_leds` generation last set on the libinput keyboards.
+    applied_led_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
@@ -295,6 +297,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
         applied_input_generation: 0,
+        applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
     }));
@@ -1379,6 +1382,10 @@ impl DrmRuntime {
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
                 configure_libinput_device(&mut device, &state.config.input);
+                crate::keyboard_leds::update_device_leds(
+                    std::slice::from_mut(&mut device),
+                    state.keyboard_leds.state(),
+                );
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
@@ -1529,6 +1536,14 @@ impl DrmRuntime {
             info!(
                 devices = self.input_devices.len(),
                 "libinput devices re-configured"
+            );
+        }
+        // Caps/Num/Scroll Lock lights on every keyboard, as sway does.
+        if state.keyboard_leds.generation() != self.applied_led_generation {
+            self.applied_led_generation = state.keyboard_leds.generation();
+            crate::keyboard_leds::update_device_leds(
+                &mut self.input_devices,
+                state.keyboard_leds.state(),
             );
         }
         if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
