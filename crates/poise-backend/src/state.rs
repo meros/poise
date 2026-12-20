@@ -2220,6 +2220,7 @@ impl PoiseState {
                     self.wm.focus_wrapping = next.focus_wrapping;
                 }
                 if diff.appearance_changed {
+                    crate::update_font_description(next.appearance.font.clone());
                     self.wm.border_width = next.appearance.border_width;
                     self.wm.floating_border_width = next.appearance.floating_border_width;
                     self.wm.smart_borders = next.appearance.smart_borders;

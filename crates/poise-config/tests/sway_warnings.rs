@@ -176,7 +176,7 @@ fn dropped_seat_settings_warn() {
 #[test]
 fn other_dropped_directives_warn() {
     for src in [
-        "font pango:monospace 8",
+        "font pango:",
         "no_focus [app_id=\"a\"]",
         "client.urgent #cc241d #cc241d #ebdbb2",
         "bar {\nposition top\n}",
@@ -186,6 +186,8 @@ fn other_dropped_directives_warn() {
     ] {
         only(src);
     }
+    // Poise applies sway's font.
+    assert_silent("font pango:monospace 8\nfont pango:Sans Medium 10");
     // sway ignores these two as well.
     assert_silent("client.background #ffffff\nclient.placeholder #000000 #000000 #ffffff");
 }
