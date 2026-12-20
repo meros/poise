@@ -11,7 +11,7 @@
 //!   logind the session release does this too; with `seatd` on a bare TTY nobody else does.
 
 use std::io::Write;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -21,6 +21,8 @@ static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_SIGNAL: AtomicI32 = AtomicI32::new(0);
 /// Pre-opened fd of the controlling VT (`-1` when Poise was not started on a VT).
 static VT_FD: AtomicI32 = AtomicI32::new(-1);
+/// Async-signal-safe `eventfd` written on shutdown signal so sleeping `epoll_wait` loops wake.
+static SHUTDOWN_WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 
 // <linux/kd.h> and <linux/vt.h>
 const KDSETMODE: libc::c_ulong = 0x4B3A;
@@ -53,14 +55,59 @@ pub fn shutdown_signal() -> i32 {
     SHUTDOWN_SIGNAL.load(Ordering::Relaxed)
 }
 
+/// Return a duplicated `OwnedFd` for the process-wide shutdown `eventfd` so a `calloop`
+/// `EventLoop` wakes immediately on `SIGTERM`/`SIGINT`/`SIGHUP` or [`request_shutdown`].
+#[must_use]
+pub fn shutdown_wake_fd() -> Option<OwnedFd> {
+    let mut fd = SHUTDOWN_WAKE_FD.load(Ordering::Acquire);
+    if fd < 0 {
+        // SAFETY: `eventfd` with EFD_NONBLOCK | EFD_CLOEXEC has no memory preconditions.
+        let created = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if created < 0 {
+            return None;
+        }
+        match SHUTDOWN_WAKE_FD.compare_exchange(-1, created, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => fd = created,
+            Err(existing) => {
+                // SAFETY: `created` is a freshly opened fd not stored anywhere.
+                unsafe { libc::close(created) };
+                fd = existing;
+            }
+        }
+    }
+    if shutdown_requested() {
+        wake_shutdown_fd();
+    }
+    // SAFETY: `fd` is a valid open eventfd kept alive for process lifetime.
+    let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return None;
+    }
+    // SAFETY: `dup` is a freshly duplicated owned file descriptor.
+    Some(unsafe { OwnedFd::from_raw_fd(dup) })
+}
+
+fn wake_shutdown_fd() {
+    let fd = SHUTDOWN_WAKE_FD.load(Ordering::Acquire);
+    if fd >= 0 {
+        let val: u64 = 1;
+        // SAFETY: `write(2)` is async-signal-safe and `val` is a valid 8-byte stack buffer.
+        unsafe {
+            let _ = libc::write(fd, (&raw const val).cast(), std::mem::size_of::<u64>());
+        }
+    }
+}
+
 /// Request a clean shutdown from anywhere (watchdogs, emergency chord).
 pub fn request_shutdown() {
     SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+    wake_shutdown_fd();
 }
 
 extern "C" fn on_shutdown_signal(sig: libc::c_int) {
     SHUTDOWN_SIGNAL.store(sig, Ordering::Relaxed);
     SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+    wake_shutdown_fd();
 }
 
 extern "C" fn on_fatal_signal(sig: libc::c_int) {

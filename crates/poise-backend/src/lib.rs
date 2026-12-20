@@ -13,11 +13,13 @@ pub mod nested;
 pub mod outputs;
 pub mod popups;
 pub mod protocols;
+pub mod runtime;
 pub mod safety;
 pub mod session_env;
 pub mod state;
 pub mod toplevel_policy;
 pub mod virtual_input;
+pub mod xcursor;
 pub mod xwayland;
 
 pub use ai_ipc::{AiIpcServer, default_ai_socket_for_ipc};

@@ -17,6 +17,8 @@ pub struct OutputStats {
     pub frames_presented: u64,
     pub direct_scanout_frames: u64,
     pub composited_frames: u64,
+    /// Cursor-plane-only atomic flips (no primary plane GLES3 re-composite).
+    pub cursor_only_flips: u64,
     /// Page-flip completion events received.
     pub vblanks: u64,
     /// Flips that completed later than 1.5 refresh periods after submission.
@@ -60,6 +62,13 @@ impl OutputStats {
         } else {
             self.composited_frames += 1;
         }
+        self.flip_submitted_at = Some(now);
+    }
+
+    /// A cursor-plane-only atomic update was queued on KMS at `now` (primary FB unchanged).
+    pub fn record_cursor_only_submit(&mut self, now: Instant) {
+        self.frames_presented += 1;
+        self.cursor_only_flips += 1;
         self.flip_submitted_at = Some(now);
     }
 
@@ -250,5 +259,19 @@ mod tests {
         }
         c.reset();
         assert!(!c.feed(KEY_ESC, true));
+    }
+
+    #[test]
+    fn cursor_only_submit_tracks_cursor_flips_without_counting_composited_frames() {
+        let mut s = OutputStats::default();
+        let t0 = Instant::now();
+        s.record_submit(t0, false);
+        assert!(!s.record_vblank(t0 + Duration::from_millis(16), 60_000));
+        s.record_cursor_only_submit(t0 + Duration::from_millis(17));
+        assert!(!s.record_vblank(t0 + Duration::from_millis(32), 60_000));
+        assert_eq!(s.frames_presented, 2);
+        assert_eq!(s.composited_frames, 1);
+        assert_eq!(s.cursor_only_flips, 1);
+        assert_eq!(s.vblanks, 2);
     }
 }

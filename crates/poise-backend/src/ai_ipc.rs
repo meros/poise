@@ -2,9 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
@@ -66,11 +70,19 @@ pub struct PendingVisualWait {
     pub deadline: Instant,
 }
 
+/// Upper bound on queued outbound bytes per AI IPC client before disconnecting a stalled peer.
+const MAX_AI_OUTBOUND_BYTES: usize = 32 * 1024 * 1024;
+const AI_COMPACT_THRESHOLD: usize = 64 * 1024;
+
 /// Persistent connected `POISE_AI_SOCK` peer with its own session identity, capability mask,
-/// subscriptions, pending wait triggers, and line read buffer.
+/// subscriptions, pending wait triggers, non-blocking read buffer, and non-blocking outbound queue.
 pub struct AiIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    out_offset: usize,
+    eof_read: bool,
+    loop_token: Option<(RegistrationToken, bool)>,
     pub session: SessionIdentity,
     pub subscriptions: BTreeSet<EventTopic>,
     pub pending_waits: Vec<PendingWait>,
@@ -83,6 +95,10 @@ impl AiIpcClient {
         Self {
             stream,
             buf: Vec::new(),
+            out_buf: Vec::new(),
+            out_offset: 0,
+            eof_read: false,
+            loop_token: None,
             session,
             subscriptions: BTreeSet::new(),
             pending_waits: Vec::new(),
@@ -90,31 +106,75 @@ impl AiIpcClient {
         }
     }
 
-    /// Write one JSON-RPC response line blocking briefly so large PNG captures never truncate.
+    #[must_use]
+    pub fn pending_write_bytes(&self) -> usize {
+        self.out_buf.len().saturating_sub(self.out_offset)
+    }
+
+    #[must_use]
+    pub fn has_pending_writes(&self) -> bool {
+        self.out_offset < self.out_buf.len()
+    }
+
+    /// Flush queued outbound bytes without blocking. Returns `Ok(true)` when empty, `Ok(false)`
+    /// when the socket buffer is full (`WouldBlock`), or `Err` on fatal I/O.
+    pub fn flush_writes(&mut self) -> std::io::Result<bool> {
+        while self.out_offset < self.out_buf.len() {
+            match self.stream.write(&self.out_buf[self.out_offset..]) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "ai ipc peer closed during write",
+                    ));
+                }
+                Ok(n) => self.out_offset += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if self.out_offset >= AI_COMPACT_THRESHOLD {
+                        self.out_buf.drain(..self.out_offset);
+                        self.out_offset = 0;
+                    }
+                    return Ok(false);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.out_buf.clear();
+        self.out_offset = 0;
+        Ok(true)
+    }
+
+    /// Enqueue one JSON-RPC response line and flush non-blockingly (never blocks Wayland/KMS).
     pub fn write_line(&mut self, line: &str) -> std::io::Result<()> {
-        let _ = self.stream.set_nonblocking(false);
-        let _ = self
-            .stream
-            .set_write_timeout(Some(Duration::from_millis(500)));
-        let res = (|| {
-            self.stream.write_all(line.as_bytes())?;
-            self.stream.write_all(b"\n")?;
-            self.stream.flush()
-        })();
-        let _ = self.stream.set_nonblocking(true);
-        res
+        let needed = line.len().saturating_add(1);
+        if self.pending_write_bytes().saturating_add(needed) > MAX_AI_OUTBOUND_BYTES {
+            return Err(std::io::Error::new(
+                ErrorKind::WriteZero,
+                "ai ipc client outbound queue overflow",
+            ));
+        }
+        self.out_buf.extend_from_slice(line.as_bytes());
+        self.out_buf.push(b'\n');
+        self.flush_writes().map(|_| ())
     }
 
     fn pump_read(&mut self) -> bool {
+        if self.eof_read {
+            return false;
+        }
         let mut chunk = [0u8; 4096];
         loop {
             match self.stream.read(&mut chunk) {
-                Ok(0) => return false,
+                Ok(0) => {
+                    self.eof_read = true;
+                    return false;
+                }
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(err) => {
                     debug!("ai ipc read error: {err}");
+                    self.eof_read = true;
                     return false;
                 }
             }
@@ -127,13 +187,46 @@ impl AiIpcClient {
         let trimmed = String::from_utf8_lossy(&line_bytes).trim().to_string();
         Some(trimmed)
     }
+
+    fn detach_loop(&mut self, handle: Option<&LoopHandle<'static, PoiseState>>) {
+        if let (Some(h), Some((tok, _))) = (handle, self.loop_token.take()) {
+            h.remove(tok);
+        }
+    }
+
+    fn sync_loop_interest(&mut self, handle: &LoopHandle<'static, PoiseState>) {
+        let want_write = self.has_pending_writes();
+        if let Some((_, cur_write)) = self.loop_token
+            && cur_write == want_write
+        {
+            return;
+        }
+        if let Some((old_tok, _)) = self.loop_token.take() {
+            handle.remove(old_tok);
+        }
+        let Ok(fd) = self.stream.as_fd().try_clone_to_owned() else {
+            return;
+        };
+        let interest = if want_write {
+            Interest::BOTH
+        } else {
+            Interest::READ
+        };
+        if let Ok(tok) = handle.insert_source(Generic::new(fd, interest, Mode::Level), |_, _, _| {
+            Ok(PostAction::Continue)
+        }) {
+            self.loop_token = Some((tok, want_write));
+        }
+    }
 }
 
-/// Non-blocking `POISE_AI_SOCK` Unix socket server polled from every Poise backend event loop.
+/// Event-driven non-blocking `POISE_AI_SOCK` Unix socket server integrated with the main `calloop` loop.
 pub struct AiIpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<AiIpcClient>,
+    loop_handle: Option<LoopHandle<'static, PoiseState>>,
+    listener_token: Option<RegistrationToken>,
 }
 
 impl AiIpcServer {
@@ -151,7 +244,65 @@ impl AiIpcServer {
             socket_path,
             listener,
             clients: Vec::new(),
+            loop_handle: None,
+            listener_token: None,
         })
+    }
+
+    /// Register the AI IPC listener and active client sockets on the shared `calloop::EventLoop`.
+    pub fn attach_loop(&mut self, handle: LoopHandle<'static, PoiseState>) {
+        if let (Some(old_h), Some(tok)) = (self.loop_handle.as_ref(), self.listener_token.take()) {
+            old_h.remove(tok);
+        }
+        if let Ok(fd) = self.listener.as_fd().try_clone_to_owned()
+            && let Ok(tok) = handle
+                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
+                    Ok(PostAction::Continue)
+                })
+        {
+            self.listener_token = Some(tok);
+        }
+        for client in &mut self.clients {
+            client.sync_loop_interest(&handle);
+        }
+        self.loop_handle = Some(handle);
+    }
+
+    /// Earliest armed `wait_for_event` / `wait_for_visual_change` deadline across all AI clients.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.clients
+            .iter()
+            .flat_map(|c| {
+                c.pending_waits
+                    .iter()
+                    .map(|w| w.deadline)
+                    .chain(c.pending_visual_waits.iter().map(|w| w.deadline))
+            })
+            .min()
+    }
+
+    /// Flush queued outbound bytes for all connected AI clients, unregistering errored peers.
+    pub fn flush_pending_writes(&mut self, state: &mut PoiseState) {
+        let handle = self.loop_handle.clone();
+        self.clients.retain_mut(|client| {
+            let failed = client.has_pending_writes() && client.flush_writes().is_err();
+            let done_after_eof = client.eof_read && !client.has_pending_writes();
+            if failed || done_after_eof {
+                client.detach_loop(handle.as_ref());
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
+                return false;
+            }
+            if let Some(h) = handle.as_ref() {
+                client.sync_loop_interest(h);
+            }
+            true
+        });
     }
 
     #[must_use]
@@ -160,11 +311,16 @@ impl AiIpcServer {
     }
 
     pub fn drain_requests(&mut self, state: &mut PoiseState) -> Vec<(AiIpcClient, Vec<String>)> {
+        let handle = self.loop_handle.clone();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     let session = state.session_registry.register_session(state.now_ms());
-                    self.clients.push(AiIpcClient::new(stream, session));
+                    let mut client = AiIpcClient::new(stream, session);
+                    if let Some(h) = handle.as_ref() {
+                        client.sync_loop_interest(h);
+                    }
+                    self.clients.push(client);
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(err) => {
@@ -177,6 +333,16 @@ impl AiIpcServer {
         let mut ready = Vec::new();
         let mut idle = Vec::new();
         for mut client in std::mem::take(&mut self.clients) {
+            if client.has_pending_writes() && client.flush_writes().is_err() {
+                client.detach_loop(handle.as_ref());
+                state
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
+                continue;
+            }
             let alive = client.pump_read();
             let mut lines = Vec::new();
             while let Some(line) = client.pop_line() {
@@ -186,9 +352,13 @@ impl AiIpcServer {
             }
             if !lines.is_empty() {
                 ready.push((client, lines));
-            } else if alive {
+            } else if alive || client.has_pending_writes() {
+                if let Some(h) = handle.as_ref() {
+                    client.sync_loop_interest(h);
+                }
                 idle.push(client);
             } else {
+                client.detach_loop(handle.as_ref());
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
@@ -201,8 +371,15 @@ impl AiIpcServer {
         ready
     }
 
-    pub fn return_client(&mut self, client: AiIpcClient) {
+    pub fn return_client(&mut self, mut client: AiIpcClient) {
+        if let Some(h) = self.loop_handle.as_ref() {
+            client.sync_loop_interest(h);
+        }
         self.clients.push(client);
+    }
+
+    pub fn drop_client(&self, mut client: AiIpcClient) {
+        client.detach_loop(self.loop_handle.as_ref());
     }
 
     /// Push live `AiEvent`s to all subscribed clients and unblock matching wait triggers.
@@ -293,8 +470,12 @@ impl AiIpcServer {
             }
 
             if keep_alive {
+                if let Some(h) = self.loop_handle.as_ref() {
+                    client.sync_loop_interest(h);
+                }
                 alive_clients.push(client);
             } else {
+                client.detach_loop(self.loop_handle.as_ref());
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
@@ -425,8 +606,12 @@ impl AiIpcServer {
             }
 
             if keep_alive {
+                if let Some(h) = self.loop_handle.as_ref() {
+                    client.sync_loop_interest(h);
+                }
                 alive_clients.push(client);
             } else {
+                client.detach_loop(self.loop_handle.as_ref());
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
@@ -509,8 +694,12 @@ impl AiIpcServer {
                 client.pending_visual_waits = remaining;
             }
             if keep_alive {
+                if let Some(h) = self.loop_handle.as_ref() {
+                    client.sync_loop_interest(h);
+                }
                 alive_clients.push(client);
             } else {
+                client.detach_loop(self.loop_handle.as_ref());
                 state
                     .session_registry
                     .unregister_session(client.session.session_id);
@@ -525,6 +714,13 @@ impl AiIpcServer {
 
 impl Drop for AiIpcServer {
     fn drop(&mut self) {
+        let handle = self.loop_handle.take();
+        if let (Some(h), Some(tok)) = (handle.as_ref(), self.listener_token.take()) {
+            h.remove(tok);
+        }
+        for client in &mut self.clients {
+            client.detach_loop(handle.as_ref());
+        }
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }
@@ -1801,6 +1997,7 @@ fn write_rpc_response(client: &mut AiIpcClient, resp: &JsonRpcResponse) -> bool 
 /// Drain and dispatch all ready JSON-RPC 2.0 requests on `POISE_AI_SOCK`, broadcast live
 /// `AiEvent` notifications to subscribers, and resolve/expire server-side wait triggers.
 pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
+    ai_server.flush_pending_writes(state);
     // 1. Flush events and visual-commit dirty windows generated prior to this poll (Wayland
     //    client commits, Sway IPC) to existing subscribers and armed waiters before processing
     //    new subscriptions or waits.
@@ -1895,12 +2092,10 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
         if keep_alive {
             ai_server.return_client(client);
         } else {
-            state
-                .session_registry
-                .unregister_session(client.session.session_id);
-            state
-                .session_last_frames
-                .retain(|&(sid, _), _| sid != client.session.session_id);
+            let sid = client.session.session_id;
+            ai_server.drop_client(client);
+            state.session_registry.unregister_session(sid);
+            state.session_last_frames.retain(|&(s, _), _| s != sid);
         }
     }
 
@@ -1916,4 +2111,56 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
 
     // 4. Expire any server-side wait triggers that passed their timeout deadline.
     ai_server.expire_waits(state);
+}
+
+#[cfg(test)]
+mod non_blocking_tests {
+    use super::*;
+
+    #[test]
+    fn non_blocking_ai_write_line_queues_under_backpressure_and_drains() {
+        let (server_stream, mut peer_stream) = UnixStream::pair().expect("unix stream pair");
+        let mut reg = AgentSessionRegistry::new();
+        let session = reg.register_session(0);
+        let mut client = AiIpcClient::new(server_stream, session);
+
+        let line = "A".repeat(64 * 1024);
+        let mut count = 0usize;
+        let started = Instant::now();
+        while !client.has_pending_writes() && count < 128 {
+            client
+                .write_line(&line)
+                .expect("write_line must not block on WouldBlock");
+            count += 1;
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "write_line stalled: {:?}",
+            started.elapsed()
+        );
+        assert!(client.has_pending_writes());
+
+        let expected = count * (line.len() + 1);
+        peer_stream.set_nonblocking(true).unwrap();
+        let mut got = 0usize;
+        let mut buf = [0u8; 32 * 1024];
+        for _ in 0..2048 {
+            loop {
+                match peer_stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("peer read failed: {err}"),
+                }
+            }
+            if client.has_pending_writes() {
+                client.flush_writes().expect("flush queued ai ipc bytes");
+            }
+            if got == expected && !client.has_pending_writes() {
+                break;
+            }
+        }
+        assert!(!client.has_pending_writes());
+        assert_eq!(got, expected);
+    }
 }

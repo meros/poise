@@ -389,6 +389,19 @@ impl PoiseState {
         (forward, action)
     }
 
+    /// Time until the next held-key repeat fires, or `None` when no key binding is repeating.
+    #[must_use]
+    pub fn next_key_repeat_deadline(&self) -> Option<std::time::Duration> {
+        let repeat = self.keys.repeat.as_ref()?;
+        if self.is_session_locked() && !repeat.locked {
+            return None;
+        }
+        let now = self.now_ms();
+        Some(std::time::Duration::from_millis(
+            repeat.due_ms.saturating_sub(now),
+        ))
+    }
+
     /// Run a held binding again when it is time. Called on every turn of the event loop.
     pub fn tick_key_repeat(&mut self) {
         let now = self.now_ms();

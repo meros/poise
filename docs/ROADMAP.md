@@ -184,7 +184,16 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ---
 
-## Active Cycle: `v0.7` — Performance, True Sway Drop-In Parity & Architectural Hygiene
+## Active Cycle: `v0.7` — 10× Runtime Performance, True Sway Drop-In Parity & Architectural Hygiene
+
+### `v0.7` M1a — Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle (`feat/v0.7-m1a-runtime-perf-sync`)
+- **Status:** Shipped
+- **Scope:**
+  - **Unified Zero-Poll `calloop` Runtime (`poise-backend/src/runtime.rs`, `safety.rs`, `keys.rs`, `ipc.rs`, `ai_ipc.rs`):** Deduplicated all 4 backend event loops (`drm`, `nested`, `offscreen_gles`, `headless`) onto a single `calloop::EventLoop<'static, PoiseState>` (deleting `idle_loop`, the 4–5 ms polling timeout, and the perpetual 8 ms `tick_frame` timer). Registered `Display::backend().poll_fd()`, Wayland listeners, `SWAYSOCK` IPC, `POISE_AI_SOCK` IPC, `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers, XWayland lazy sockets, `WinitEventLoop`, and an async-signal-safe shutdown `eventfd` directly on the single loop, arming timers only while animations, key repeats, AI wait deadlines, or in-flight KMS flip watchdogs are active. Converted `IpcClient` and `AiIpcClient` writes to permanently non-blocking per-client outbound queues with dynamic `Interest::READ`/`Interest::BOTH` registration.
+  - **Real VBlank Timestamps, Per-Output Callbacks & Per-Output Damage (`drm/mod.rs`, `drm/scanout.rs`, `desktop_compat.rs`, `state.rs`):** Preserved `DrmEventMetadata` monotonic timestamps and sequences, scoped `wl_surface.frame` and `wp_presentation_feedback` strictly to surfaces visible on the CRTC that flipped (stamping `Kind::Vsync | Kind::HwCompletion | Kind::HwClock`, plus `Kind::ZeroCopy` on Direct Scanout), and gave each `KmsOutputPresenter` its own `DamageTracker` so multi-output `WaitingVBlank` never loses damage.
+  - **Hardware Cursor Fast-Path, Xcursor Theme Loader & Guaranteed Software Fallback (`poise-backend/src/xcursor.rs`, `drm/scanout.rs`, `drm/mod.rs`, `drm/health.rs`):** Replaced `mark_all_outputs_dirty()` on pointer motion with per-output `cursor_dirty` tracking and cursor-plane-only atomic flips (`PresentOutcome::CursorOnly`, zero GLES3 re-composite). Added pure-Rust Xcursor theme discovery/parsing (`XCURSOR_THEME`, `XCURSOR_SIZE`, `XCURSOR_PATH`, `XDG_DATA_DIRS`, `index.theme` `Inherits=`, per-shape fallback), uploaded real cursor textures to the GLES3 software-cursor path, and re-rendered with software cursor enabled if KMS rejects the cursor plane (fixing silent cursor disappearance).
+  - **Explicit Sync Release Fences & Surface/Buffer Lifecycle Fixes (`state.rs`, `nested.rs`, `drm/scanout.rs`, `protocols/screencopy.rs`):** Retained sampled `RendererBuffer`s on GLES3 composited frames until the GLES finish `SyncPoint` fence signals via a one-shot calloop watcher (eliminating the `linux-drm-syncobj-v1` release race), called `forget_surface` in `CompositorHandler::destroyed` and cleaned up detached subsurfaces (eliminating permanent VRAM/RAM/DMA-BUF fd leaks), made DMA-BUF GLES import lazy (skipped completely on Direct Scanout), replaced the 66 MB/commit 4K `wl_shm` double-copy hot path with zero-copy commit staging + `damage_buffer` partial `update_memory` + on-demand lazy `capture_window_rgba`, and converted DMA-BUF screencopy completion to async fence watchers.
+  - **Verification:** Added targeted unit tests (`ipc`, `ai_ipc`, `xcursor`, `drm/health`, `runtime`) and Tier 3 integration tests (`crates/poise-harness/tests/runtime_lifecycle.rs`), passing `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, and `nix flake check`.
 
 ### `v0.7` M1b — True Sway Drop-In Parity & WM Hot-Path Optimization (`feat/v0.7-m1b-sway-parity-wm-perf`)
 - **Status:** Shipped
@@ -252,6 +261,7 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | `v0.5` M4 Multi-Agent Handoff Protocol, Role Presets, MCP Auto-Auth & AI-Native Guide | `main` (`1815c69`) | Shipped |
 | `v0.6` M1 Daily-Driver Dogfood Consolidation | `main` (`21664ea`) | Shipped |
 | `v0.6` M2 Vulkan / HDR Linear Compositor Backend | `feat/v0.6-m2-vulkan-hdr` | Shipped |
+| `v0.7` M1a Zero-Poll Event Loop, Cursor Fast-Path, Explicit Sync & Surface Lifecycle | `feat/v0.7-m1a-runtime-perf-sync` | Shipped |
 | `v0.7` M1b Sway Drop-In Parity & WM Hot-Path Optimization | `feat/v0.7-m1b-sway-parity-wm-perf` | Shipped |
 | SwayFX-parity scaling, show/hide & resize crossfade animations | `main` (`a47246e`) | Shipped |
 | First on-hardware shakedown fixes | `main` (`f595725`) | Shipped; hardware confirmation pending |

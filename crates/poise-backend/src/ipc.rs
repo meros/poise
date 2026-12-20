@@ -1,23 +1,37 @@
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use poise_ipc::{EventType, IpcError, IpcMessage, IpcRouter};
 use poise_wm::{WmEvent, WmState};
 use tracing::{debug, warn};
 
+use crate::state::PoiseState;
+
 const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
 const IPC_HEADER_LEN: usize = 14;
+/// Upper bound on queued outbound bytes per IPC client before disconnecting a stalled peer.
+const MAX_OUTBOUND_BYTES: usize = 16 * 1024 * 1024;
+/// Compact the outbound buffer once the consumed prefix exceeds this threshold.
+const COMPACT_THRESHOLD: usize = 64 * 1024;
 
-/// Persistent connected IPC client with non-blocking read buffer so clients like
-/// `swayipc` can reuse one Unix socket across arbitrary sequential requests.
+/// Persistent connected IPC client with non-blocking read and outbound write queues so clients like
+/// `swayipc` can reuse one Unix socket across arbitrary sequential requests without ever stalling
+/// Wayland input or KMS page flips.
 ///
 /// Like Sway, a client that subscribed to events keeps sending ordinary requests on the same
 /// socket (i3ipc libraries and `swaymsg -t subscribe -m` rely on it).
 pub struct IpcClient {
     pub stream: UnixStream,
     buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    out_offset: usize,
     events: Vec<EventType>,
+    eof_read: bool,
+    loop_token: Option<(RegistrationToken, bool)>,
 }
 
 impl IpcClient {
@@ -26,7 +40,11 @@ impl IpcClient {
         Self {
             stream,
             buf: Vec::new(),
+            out_buf: Vec::new(),
+            out_offset: 0,
             events: Vec::new(),
+            eof_read: false,
+            loop_token: None,
         }
     }
 
@@ -44,28 +62,88 @@ impl IpcClient {
         self.events.contains(&event)
     }
 
-    /// Write a reply blocking briefly so large `GET_TREE` responses never truncate on `WouldBlock`.
+    /// Number of bytes still queued waiting for socket writability.
+    #[must_use]
+    pub fn pending_write_bytes(&self) -> usize {
+        self.out_buf.len().saturating_sub(self.out_offset)
+    }
+
+    /// `true` while bytes remain in the non-blocking outbound queue.
+    #[must_use]
+    pub fn has_pending_writes(&self) -> bool {
+        self.out_offset < self.out_buf.len()
+    }
+
+    /// Enqueue `bytes` into the per-client outbound buffer and flush as much as possible without
+    /// blocking. Returns an error only if the peer closed/errored or exceeded the backlog cap.
+    pub fn enqueue_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if self.pending_write_bytes().saturating_add(bytes.len()) > MAX_OUTBOUND_BYTES {
+            return Err(std::io::Error::new(
+                ErrorKind::WriteZero,
+                "ipc client outbound queue overflow",
+            ));
+        }
+        self.out_buf.extend_from_slice(bytes);
+        self.flush_writes().map(|_| ())
+    }
+
+    /// Drain queued outbound bytes non-blockingly. Returns `Ok(true)` when fully flushed,
+    /// `Ok(false)` when the kernel socket buffer is full (`WouldBlock`), or `Err` on fatal I/O.
+    pub fn flush_writes(&mut self) -> std::io::Result<bool> {
+        while self.out_offset < self.out_buf.len() {
+            match self.stream.write(&self.out_buf[self.out_offset..]) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::WriteZero,
+                        "ipc peer closed during write",
+                    ));
+                }
+                Ok(n) => {
+                    self.out_offset += n;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if self.out_offset >= COMPACT_THRESHOLD {
+                        self.out_buf.drain(..self.out_offset);
+                        self.out_offset = 0;
+                    }
+                    return Ok(false);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.out_buf.clear();
+        self.out_offset = 0;
+        Ok(true)
+    }
+
+    /// Queue a framed IPC reply and flush non-blockingly (never blocks the compositor loop).
     pub fn write_reply(&mut self, msg: &IpcMessage) -> Result<(), IpcError> {
-        let _ = self.stream.set_nonblocking(false);
-        let _ = self
-            .stream
-            .set_write_timeout(Some(std::time::Duration::from_millis(250)));
-        let res = msg.write_to(&mut self.stream);
-        let _ = self.stream.set_nonblocking(true);
-        res
+        let encoded = msg.encode();
+        self.enqueue_bytes(&encoded).map_err(IpcError::Io)
     }
 
     /// Try to read available bytes without blocking. Returns `false` if the peer closed/errored.
     fn pump_read(&mut self) -> bool {
+        if self.eof_read {
+            return false;
+        }
         let mut chunk = [0u8; 4096];
         loop {
             match self.stream.read(&mut chunk) {
-                Ok(0) => return false,
+                Ok(0) => {
+                    self.eof_read = true;
+                    return false;
+                }
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(err) => {
                     debug!("ipc read error: {err}");
+                    self.eof_read = true;
                     return false;
                 }
             }
@@ -90,13 +168,46 @@ impl IpcClient {
         self.buf.drain(..total);
         Ok(Some(IpcMessage { msg_type, payload }))
     }
+
+    fn detach_loop(&mut self, handle: Option<&LoopHandle<'static, PoiseState>>) {
+        if let (Some(h), Some((tok, _))) = (handle, self.loop_token.take()) {
+            h.remove(tok);
+        }
+    }
+
+    fn sync_loop_interest(&mut self, handle: &LoopHandle<'static, PoiseState>) {
+        let want_write = self.has_pending_writes();
+        if let Some((_, cur_write)) = self.loop_token
+            && cur_write == want_write
+        {
+            return;
+        }
+        if let Some((old_tok, _)) = self.loop_token.take() {
+            handle.remove(old_tok);
+        }
+        let Ok(fd) = self.stream.as_fd().try_clone_to_owned() else {
+            return;
+        };
+        let interest = if want_write {
+            Interest::BOTH
+        } else {
+            Interest::READ
+        };
+        if let Ok(tok) = handle.insert_source(Generic::new(fd, interest, Mode::Level), |_, _, _| {
+            Ok(PostAction::Continue)
+        }) {
+            self.loop_token = Some((tok, want_write));
+        }
+    }
 }
 
-/// Non-blocking `SWAYSOCK` Unix socket server polled from the compositor's event loop.
+/// Event-driven non-blocking `SWAYSOCK` Unix socket server integrated with the main `calloop` loop.
 pub struct IpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<IpcClient>,
+    loop_handle: Option<LoopHandle<'static, PoiseState>>,
+    listener_token: Option<RegistrationToken>,
 }
 
 impl IpcServer {
@@ -114,7 +225,59 @@ impl IpcServer {
             socket_path,
             listener,
             clients: Vec::new(),
+            loop_handle: None,
+            listener_token: None,
         })
+    }
+
+    /// Register the listener (and all future client sockets) on the shared `calloop::EventLoop`
+    /// so the compositor sleeps with zero polling when idle and wakes immediately on IPC traffic.
+    pub fn attach_loop(&mut self, handle: LoopHandle<'static, PoiseState>) {
+        if let (Some(old_h), Some(tok)) = (self.loop_handle.as_ref(), self.listener_token.take()) {
+            old_h.remove(tok);
+        }
+        if let Ok(fd) = self.listener.as_fd().try_clone_to_owned()
+            && let Ok(tok) = handle
+                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
+                    Ok(PostAction::Continue)
+                })
+        {
+            self.listener_token = Some(tok);
+        }
+        for client in &mut self.clients {
+            client.sync_loop_interest(&handle);
+        }
+        self.loop_handle = Some(handle);
+    }
+
+    /// Synchronize client calloop `Interest` (`READ` vs `BOTH`) with outbound write queues.
+    pub fn sync_loop_sources(&mut self) {
+        let Some(handle) = self.loop_handle.clone() else {
+            return;
+        };
+        for client in &mut self.clients {
+            client.sync_loop_interest(&handle);
+        }
+    }
+
+    /// Flush queued outbound bytes for all connected clients, dropping peers whose sockets errored.
+    pub fn flush_pending_writes(&mut self) {
+        let handle = self.loop_handle.clone();
+        self.clients.retain_mut(|client| {
+            if client.has_pending_writes() && client.flush_writes().is_err() {
+                debug!("dropping ipc client after non-blocking write failure");
+                client.detach_loop(handle.as_ref());
+                return false;
+            }
+            if client.eof_read && !client.has_pending_writes() {
+                client.detach_loop(handle.as_ref());
+                return false;
+            }
+            if let Some(h) = handle.as_ref() {
+                client.sync_loop_interest(h);
+            }
+            true
+        });
     }
 
     #[must_use]
@@ -124,9 +287,16 @@ impl IpcServer {
 
     /// Accept new IPC clients and drain all ready framed messages from persistent clients.
     pub fn drain_requests(&mut self) -> Vec<(IpcClient, Vec<IpcMessage>)> {
+        let handle = self.loop_handle.clone();
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => self.clients.push(IpcClient::new(stream)),
+                Ok((stream, _)) => {
+                    let mut client = IpcClient::new(stream);
+                    if let Some(h) = handle.as_ref() {
+                        client.sync_loop_interest(h);
+                    }
+                    self.clients.push(client);
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(err) => {
                     warn!("ipc accept error: {err}");
@@ -138,6 +308,10 @@ impl IpcServer {
         let mut ready = Vec::new();
         let mut idle = Vec::new();
         for mut client in std::mem::take(&mut self.clients) {
+            if client.has_pending_writes() && client.flush_writes().is_err() {
+                client.detach_loop(handle.as_ref());
+                continue;
+            }
             let alive = client.pump_read();
             let mut msgs = Vec::new();
             let mut protocol_ok = true;
@@ -153,12 +327,18 @@ impl IpcServer {
                 }
             }
             if !protocol_ok {
+                client.detach_loop(handle.as_ref());
                 continue;
             }
             if !msgs.is_empty() {
                 ready.push((client, msgs));
-            } else if alive {
+            } else if alive || client.has_pending_writes() {
+                if let Some(h) = handle.as_ref() {
+                    client.sync_loop_interest(h);
+                }
                 idle.push(client);
+            } else {
+                client.detach_loop(handle.as_ref());
             }
         }
         self.clients = idle;
@@ -166,8 +346,20 @@ impl IpcServer {
     }
 
     /// Return a persistent client connection back to the idle pool after replying.
-    pub fn return_client(&mut self, client: IpcClient) {
+    pub fn return_client(&mut self, mut client: IpcClient) {
+        if client.eof_read && !client.has_pending_writes() {
+            client.detach_loop(self.loop_handle.as_ref());
+            return;
+        }
+        if let Some(h) = self.loop_handle.as_ref() {
+            client.sync_loop_interest(h);
+        }
         self.clients.push(client);
+    }
+
+    /// Explicitly detach a client's loop registration when dropping it outside `drain_requests`.
+    pub fn drop_client(&self, mut client: IpcClient) {
+        client.detach_loop(self.loop_handle.as_ref());
     }
 
     /// Number of connected clients subscribed to `event` (diagnostics and tests).
@@ -179,8 +371,8 @@ impl IpcServer {
             .count()
     }
 
-    /// Broadcast `WmEvent`s to every client subscribed to their event type, dropping clients
-    /// whose socket is closed or full (a stuck subscriber must never stall the compositor).
+    /// Broadcast `WmEvent`s to every client subscribed to their event type using each client's
+    /// non-blocking outbound queue, dropping only peers whose socket errored or overflowed.
     pub fn broadcast(&mut self, events: &[WmEvent], wm: &WmState) {
         if events.is_empty() || !self.clients.iter().any(|c| !c.events.is_empty()) {
             return;
@@ -196,12 +388,17 @@ impl IpcServer {
         if encoded.is_empty() {
             return;
         }
+        let handle = self.loop_handle.clone();
         self.clients.retain_mut(|client| {
             for (ty, bytes) in encoded {
-                if client.is_subscribed(*ty) && client.stream.write_all(bytes).is_err() {
+                if client.is_subscribed(*ty) && client.enqueue_bytes(bytes).is_err() {
                     debug!("dropping ipc subscriber that cannot keep up");
+                    client.detach_loop(handle.as_ref());
                     return false;
                 }
+            }
+            if let Some(h) = handle.as_ref() {
+                client.sync_loop_interest(h);
             }
             true
         });
@@ -212,6 +409,75 @@ impl Drop for IpcServer {
     fn drop(&mut self) {
         let shutdown = IpcRouter::shutdown_event().encode();
         self.send_encoded(&[(EventType::Shutdown, shutdown)]);
+        let handle = self.loop_handle.take();
+        if let (Some(h), Some(tok)) = (handle.as_ref(), self.listener_token.take()) {
+            h.remove(tok);
+        }
+        for client in &mut self.clients {
+            client.detach_loop(handle.as_ref());
+        }
         let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use poise_ipc::MessageType;
+
+    use super::*;
+
+    #[test]
+    fn non_blocking_write_reply_queues_on_backpressure_and_drains_cleanly() {
+        let (server_stream, mut peer_stream) = UnixStream::pair().expect("unix stream pair");
+        let mut client = IpcClient::new(server_stream);
+
+        // Send large replies without reading on `peer_stream` until the kernel socket buffer fills
+        // up and `WouldBlock` queues bytes in `out_buf`. Must never block!
+        let payload = vec![b'x'; 64 * 1024];
+        let msg = IpcMessage::new(MessageType::GetTree, payload);
+        let encoded_len = msg.encode().len();
+        let mut sent_count = 0usize;
+        let started = Instant::now();
+        while !client.has_pending_writes() && sent_count < 128 {
+            client
+                .write_reply(&msg)
+                .expect("write_reply must succeed non-blockingly");
+            sent_count += 1;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "write_reply blocked instead of queueing non-blockingly: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            client.has_pending_writes(),
+            "expected outbound queue to buffer bytes once socket buffer filled"
+        );
+
+        // Drain on the peer side while flushing the outbound queue.
+        let expected_total = sent_count * encoded_len;
+        peer_stream.set_nonblocking(true).unwrap();
+        let mut received = 0usize;
+        let mut scratch = [0u8; 32 * 1024];
+        for _ in 0..2048 {
+            loop {
+                match peer_stream.read(&mut scratch) {
+                    Ok(0) => break,
+                    Ok(n) => received += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("peer read failed: {err}"),
+                }
+            }
+            if client.has_pending_writes() {
+                client.flush_writes().expect("flush queued bytes");
+            }
+            if received == expected_total && !client.has_pending_writes() {
+                break;
+            }
+        }
+        assert!(!client.has_pending_writes());
+        assert_eq!(received, expected_total);
     }
 }

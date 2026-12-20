@@ -1,0 +1,635 @@
+//! Unified zero-poll `calloop` compositor runtime shared across DRM/KMS, nested winit,
+//! offscreen GLES3, and headless backends.
+//!
+//! All event sources — Wayland client listener, `Display::backend().poll_fd()`, `SWAYSOCK` IPC,
+//! `POISE_AI_SOCK` IPC, `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers,
+//! `wp_security_context_v1` listeners, XWayland lazy sockets, shutdown signal `eventfd`, and
+//! backend-specific sources (DRM/udev/libinput/libseat/winit) — live on a single
+//! `calloop::EventLoop<'static, PoiseState>`.
+//!
+//! When idle (no active animations, no held key repeat, no pending IPC/AI wait deadlines, and no
+//! in-flight KMS flip watchdog), the event loop blocks indefinitely in `epoll_wait` with zero
+//! timer wakeups.
+
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use calloop::generic::Generic;
+use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use smithay::reexports::wayland_server::{Display, ListeningSocket};
+use tracing::error;
+
+use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
+use crate::headless::poll_ipc_full;
+use crate::ipc::IpcServer;
+use crate::safety;
+use crate::state::{PoiseClientState, PoiseState};
+
+/// How the Wayland listening socket should be bound.
+pub enum WaylandSocketSpec {
+    /// Auto-select `<prefix>-<n>` in `range` via Smithay's `ListeningSocket::bind_auto`.
+    Auto {
+        prefix: &'static str,
+        range: std::ops::Range<usize>,
+    },
+    /// Bind a named socket inside `$XDG_RUNTIME_DIR` via `ListeningSocket::bind`.
+    Named(String),
+    /// Bind an explicit filesystem path (used by isolated test harnesses).
+    ExplicitPath(PathBuf),
+}
+
+/// Backend-specific hooks invoked by [`SharedRuntime::run`].
+pub trait BackendLoopHooks {
+    /// Drain pending Sway IPC requests, optionally supplying an offscreen GLES3 renderer or a
+    /// lazy backend debug snapshot closure for `poisectl debug dump`.
+    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+        poll_ipc_full(ipc_server, state, None, None);
+    }
+
+    /// Runs once before the main loop enters `epoll_wait` (e.g. initial output render).
+    fn on_start(&mut self, _state: &mut PoiseState) {}
+
+    /// Runs after each `calloop` wakeup, Wayland dispatch, and IPC/AI dispatch.
+    fn post_dispatch(&mut self, state: &mut PoiseState);
+
+    /// Earliest backend wakeup deadline (e.g. active animation tick, flip watchdog, frame pacing),
+    /// or `None` when the backend can sleep indefinitely until the next fd event.
+    fn next_wakeup(&self, _state: &PoiseState) -> Option<Duration> {
+        None
+    }
+
+    /// External stop condition (e.g. in-process headless harness `AtomicBool`).
+    fn should_stop(&self) -> bool {
+        false
+    }
+}
+
+/// Single-`EventLoop` runtime owning Wayland display, listening socket, Sway IPC, and AI IPC.
+pub struct SharedRuntime {
+    pub event_loop: EventLoop<'static, PoiseState>,
+    pub loop_handle: LoopHandle<'static, PoiseState>,
+    pub display: Display<PoiseState>,
+    pub ipc_server: IpcServer,
+    pub ai_server: AiIpcServer,
+    pub wayland_label: String,
+    pub ai_socket_path: PathBuf,
+    cleanup_wayland_path: Option<PathBuf>,
+    display_poll_token: Option<RegistrationToken>,
+    shutdown_token: Option<RegistrationToken>,
+    wayland_listener_token: Option<RegistrationToken>,
+}
+
+impl SharedRuntime {
+    /// Create the single `EventLoop`, Wayland `Display`, Wayland listener, `IpcServer`, and
+    /// `AiIpcServer`, registering every fd directly on the shared `calloop::EventLoop`.
+    pub fn new(
+        wayland_spec: WaylandSocketSpec,
+        ipc_socket: &Path,
+        ai_socket: Option<&Path>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut display: Display<PoiseState> = Display::new()?;
+        let mut ipc_server = IpcServer::bind(ipc_socket)?;
+        let ai_socket_path = ai_socket
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| default_ai_socket_for_ipc(ipc_socket));
+        let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
+
+        let event_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
+        let loop_handle = event_loop.handle();
+
+        // 1. Register Wayland client listener.
+        let (wayland_label, cleanup_wayland_path, wayland_listener_token) = match wayland_spec {
+            WaylandSocketSpec::ExplicitPath(explicit_path) => {
+                if explicit_path.exists() {
+                    let _ = std::fs::remove_file(&explicit_path);
+                }
+                if let Some(parent) = explicit_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let listener = UnixListener::bind(&explicit_path)?;
+                listener.set_nonblocking(true)?;
+                let tok = loop_handle.insert_source(
+                    Generic::new(listener, Interest::READ, Mode::Level),
+                    |_, listener, state| {
+                        while let Ok((stream, _)) = listener.accept() {
+                            if let Err(err) = state
+                                .display_handle
+                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            {
+                                error!("failed to insert Wayland client: {err}");
+                            }
+                        }
+                        Ok(PostAction::Continue)
+                    },
+                )?;
+                (
+                    explicit_path.display().to_string(),
+                    Some(explicit_path),
+                    Some(tok),
+                )
+            }
+            WaylandSocketSpec::Named(name) => {
+                let socket = ListeningSocket::bind(&name)?;
+                let label = socket
+                    .socket_name()
+                    .and_then(|s| s.to_str().map(ToOwned::to_owned))
+                    .unwrap_or(name);
+                let tok = loop_handle.insert_source(
+                    Generic::new(socket, Interest::READ, Mode::Level),
+                    |_, socket, state| {
+                        while let Ok(Some(stream)) = socket.accept() {
+                            if let Err(err) = state
+                                .display_handle
+                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            {
+                                error!("failed to insert Wayland client: {err}");
+                            }
+                        }
+                        Ok(PostAction::Continue)
+                    },
+                )?;
+                (label, None, Some(tok))
+            }
+            WaylandSocketSpec::Auto { prefix, range } => {
+                let socket = ListeningSocket::bind_auto(prefix, range)?;
+                let label = socket
+                    .socket_name()
+                    .and_then(|s| s.to_str().map(ToOwned::to_owned))
+                    .unwrap_or_else(|| format!("{prefix}-0"));
+                let tok = loop_handle.insert_source(
+                    Generic::new(socket, Interest::READ, Mode::Level),
+                    |_, socket, state| {
+                        while let Ok(Some(stream)) = socket.accept() {
+                            if let Err(err) = state
+                                .display_handle
+                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            {
+                                error!("failed to insert Wayland client: {err}");
+                            }
+                        }
+                        Ok(PostAction::Continue)
+                    },
+                )?;
+                (label, None, Some(tok))
+            }
+        };
+
+        // 2. Register Wayland Display backend epoll fd so client requests wake immediately.
+        let display_poll_fd = display.backend().poll_fd().try_clone_to_owned()?;
+        let display_poll_token = Some(loop_handle.insert_source(
+            Generic::new(display_poll_fd, Interest::READ, Mode::Level),
+            |_, _, _| Ok(PostAction::Continue),
+        )?);
+
+        // 3. Register async-signal-safe shutdown wake fd so SIGTERM/SIGINT/SIGHUP wake epoll_wait.
+        let shutdown_token = safety::shutdown_wake_fd().and_then(|fd| {
+            loop_handle
+                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
+                    Ok(PostAction::Continue)
+                })
+                .ok()
+        });
+
+        // 4. Register Sway IPC and AI IPC servers (and dynamic client read/write fds).
+        ipc_server.attach_loop(loop_handle.clone());
+        ai_server.attach_loop(loop_handle.clone());
+
+        Ok(Self {
+            event_loop,
+            loop_handle,
+            display,
+            ipc_server,
+            ai_server,
+            wayland_label,
+            ai_socket_path,
+            cleanup_wayland_path,
+            display_poll_token,
+            shutdown_token,
+            wayland_listener_token,
+        })
+    }
+
+    /// Compute the earliest wakeup duration across key repeat, AI wait deadlines, and backend hooks.
+    /// Returns `None` when completely idle so `calloop` sleeps with zero polling.
+    pub fn compute_next_wakeup(
+        &self,
+        state: &PoiseState,
+        backend_wakeup: Option<Duration>,
+    ) -> Option<Duration> {
+        let mut earliest = backend_wakeup;
+        let consider = |acc: &mut Option<Duration>, candidate: Option<Duration>| {
+            if let Some(d) = candidate {
+                *acc = Some(match *acc {
+                    Some(cur) => cur.min(d),
+                    None => d,
+                });
+            }
+        };
+        consider(&mut earliest, state.next_key_repeat_deadline());
+        consider(
+            &mut earliest,
+            self.ai_server
+                .next_deadline()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+        );
+        earliest
+    }
+
+    /// Run the unified zero-poll event loop until `state.running` becomes false, a shutdown signal
+    /// arrives, or `hooks.should_stop()` returns true.
+    pub fn run<H: BackendLoopHooks>(
+        mut self,
+        state: &mut PoiseState,
+        hooks: &mut H,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        hooks.on_start(state);
+        let _ = self.display.flush_clients();
+
+        while state.running && !safety::shutdown_requested() && !hooks.should_stop() {
+            let timeout = self.compute_next_wakeup(state, hooks.next_wakeup(state));
+            self.event_loop.dispatch(timeout, state)?;
+
+            if !state.running || safety::shutdown_requested() || hooks.should_stop() {
+                break;
+            }
+
+            let _ = self.display.dispatch_clients(state);
+            state.color_management_state.flush_pending_infos();
+            state.tick_key_repeat();
+
+            // Drain Sway IPC (non-blocking) via backend hook so debug snapshots stay lazy.
+            self.ipc_server.flush_pending_writes();
+            hooks.poll_ipc(&mut self.ipc_server, state);
+
+            // Drain AI IPC (non-blocking) and flush any armed wait/event notifications.
+            poll_ai_ipc(&mut self.ai_server, state);
+
+            // Broadcast queued Sway IPC events non-blockingly.
+            if !state.queued_ipc_events.is_empty() {
+                let queued = std::mem::take(&mut state.queued_ipc_events);
+                self.ipc_server.broadcast(&queued, &state.wm);
+            }
+
+            // Let the backend upload textures, reconcile outputs, and present frames/cursors.
+            hooks.post_dispatch(state);
+
+            // Flush any events generated during `post_dispatch` (e.g. output reconcile / captures).
+            if !state.queued_ipc_events.is_empty() {
+                let queued = std::mem::take(&mut state.queued_ipc_events);
+                self.ipc_server.broadcast(&queued, &state.wm);
+            }
+            if !state.queued_ai_events.is_empty() || !state.visually_dirty_windows.is_empty() {
+                poll_ai_ipc(&mut self.ai_server, state);
+            }
+            self.ipc_server.sync_loop_sources();
+            let _ = self.display.flush_clients();
+        }
+
+        // Remove calloop registrations cleanly before `display` and listeners drop.
+        if let Some(tok) = self.display_poll_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        if let Some(tok) = self.shutdown_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        if let Some(tok) = self.wayland_listener_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        if let Some(path) = self.cleanup_wayland_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use poise_config::PoiseConfig;
+    use poise_math::Point;
+    use poise_scene::BufferHandle;
+    use poise_wm::WmCommand;
+    use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
+    use smithay::backend::renderer::utils::Buffer as RendererBuffer;
+    use smithay::reexports::wayland_server::Resource;
+    use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+    use smithay::wayland::single_pixel_buffer::SinglePixelBufferUserData;
+
+    use super::*;
+
+    /// Test `Fence` backed by a Linux `eventfd` so we can simulate an in-flight GPU finish fence
+    /// without requiring GPU hardware.
+    #[derive(Debug)]
+    struct EventfdFenceInner {
+        fd: OwnedFd,
+        signaled: AtomicBool,
+    }
+
+    #[derive(Debug, Clone)]
+    struct EventfdFence(Arc<EventfdFenceInner>);
+
+    impl EventfdFence {
+        fn new() -> Self {
+            // SAFETY: `eventfd` with EFD_NONBLOCK | EFD_CLOEXEC has no memory preconditions.
+            let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            assert!(raw >= 0, "eventfd failed");
+            // SAFETY: `raw` is a valid freshly created fd.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            Self(Arc::new(EventfdFenceInner {
+                fd,
+                signaled: AtomicBool::new(false),
+            }))
+        }
+
+        fn signal(&self) {
+            self.0.signaled.store(true, Ordering::Release);
+            let val: u64 = 1;
+            // SAFETY: `write` on a valid eventfd with an 8-byte stack integer.
+            let n = unsafe {
+                libc::write(
+                    self.0.fd.as_raw_fd(),
+                    (&raw const val).cast(),
+                    std::mem::size_of::<u64>(),
+                )
+            };
+            assert_eq!(n, 8);
+        }
+    }
+
+    impl Fence for EventfdFence {
+        fn is_signaled(&self) -> bool {
+            self.0.signaled.load(Ordering::Acquire)
+        }
+
+        fn wait(&self) -> Result<(), Interrupted> {
+            Ok(())
+        }
+
+        fn is_exportable(&self) -> bool {
+            true
+        }
+
+        fn export(&self) -> Option<OwnedFd> {
+            // SAFETY: `fcntl(F_DUPFD_CLOEXEC)` on our open eventfd.
+            let dup = unsafe { libc::fcntl(self.0.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+            (dup >= 0).then(|| unsafe { OwnedFd::from_raw_fd(dup) })
+        }
+    }
+
+    fn make_test_runtime_and_state() -> (tempfile::TempDir, SharedRuntime, PoiseState) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wl_sock = tmp.path().join("wayland-test.sock");
+        let ipc_sock = tmp.path().join("sway.sock");
+        let ai_sock = tmp.path().join("ai.sock");
+        let runtime = SharedRuntime::new(
+            WaylandSocketSpec::ExplicitPath(wl_sock),
+            &ipc_sock,
+            Some(&ai_sock),
+        )
+        .expect("create shared runtime");
+        let state = PoiseState::new(
+            runtime.display.handle(),
+            runtime.loop_handle.clone(),
+            PoiseConfig::default(),
+            None,
+            runtime.wayland_label.clone(),
+            ipc_sock,
+            "OUT-1",
+            1280,
+            720,
+            false,
+        );
+        (tmp, runtime, state)
+    }
+
+    #[test]
+    fn idle_runtime_sleeps_with_zero_polling_timeout() {
+        let (_tmp, runtime, state) = make_test_runtime_and_state();
+        assert_eq!(
+            runtime.compute_next_wakeup(&state, None),
+            None,
+            "idle compositor must pass timeout=None to epoll_wait (zero polling)"
+        );
+        assert_eq!(
+            runtime.compute_next_wakeup(&state, Some(Duration::from_millis(8))),
+            Some(Duration::from_millis(8)),
+            "active backend deadline must be honored"
+        );
+    }
+
+    #[test]
+    fn cursor_motion_does_not_dirty_scene_damage() {
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        state.sync_scene(0.0);
+        state.scene.damage.clear();
+        assert!(!state.scene.damage.is_dirty());
+
+        state.forward_pointer_motion(Point::new(320.0, 240.0), 10);
+        state.forward_pointer_motion(Point::new(640.0, 360.0), 20);
+        assert!(
+            !state.scene.damage.is_dirty(),
+            "cursor-only pointer motion must not inject full-desktop scene damage"
+        );
+    }
+
+    #[test]
+    fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let out_a = state.primary_output_id.expect("primary output");
+        let out_b = state.add_managed_output(
+            "OUT-2",
+            1280,
+            720,
+            60_000,
+            (0, 0),
+            "Test",
+            "B",
+            (1280, 0),
+            1.0,
+        );
+        let ws_a = state.wm.outputs[&out_a].active_workspace;
+        let ws_b = state.wm.outputs[&out_b].active_workspace;
+        let ws_a_name = state.wm.workspaces[&ws_a].name.clone();
+        let ws_b_name = state.wm.workspaces[&ws_b].name.clone();
+
+        let sid_a = state.scene.surfaces.create_surface();
+        let sid_b = state.scene.surfaces.create_surface();
+        let sid_hidden = state.scene.surfaces.create_surface();
+
+        let (win_a, _) = state
+            .wm
+            .open_window_on_workspace(ws_a, "A", "a")
+            .expect("win_a");
+        let (win_b, _) = state
+            .wm
+            .open_window_on_workspace(ws_b, "B", "b")
+            .expect("win_b");
+        let _ = state.wm.apply(WmCommand::FocusWorkspace("hidden".into()));
+        let ws_hidden = state.wm.active_workspace_id().expect("ws_hidden");
+        let (win_hidden, _) = state
+            .wm
+            .open_window_on_workspace(ws_hidden, "Hidden", "h")
+            .expect("win_hidden");
+        let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
+        let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
+
+        state.reconciler.bind_surface(win_a, sid_a);
+        state.reconciler.bind_surface(win_b, sid_b);
+        state.reconciler.bind_surface(win_hidden, sid_hidden);
+        for (idx, sid) in [sid_a, sid_b, sid_hidden].into_iter().enumerate() {
+            state.scene.surfaces.commit_buffer(
+                sid,
+                Some(BufferHandle {
+                    id: (idx + 1) as u64,
+                    width: 640,
+                    height: 360,
+                    opaque: true,
+                    generation: 1,
+                }),
+                Vec::new(),
+            );
+        }
+        state.sync_scene(0.0);
+
+        let vis_a = state.visible_surfaces_on_output(out_a);
+        let vis_b = state.visible_surfaces_on_output(out_b);
+
+        assert!(vis_a.contains(&sid_a), "OUT-1 must see window A");
+        assert!(!vis_a.contains(&sid_b), "OUT-1 must NOT see window B");
+        assert!(
+            !vis_a.contains(&sid_hidden),
+            "OUT-1 must NOT see hidden workspace window"
+        );
+
+        assert!(vis_b.contains(&sid_b), "OUT-2 must see window B");
+        assert!(!vis_b.contains(&sid_a), "OUT-2 must NOT see window A");
+        assert!(
+            !vis_b.contains(&sid_hidden),
+            "OUT-2 must NOT see hidden workspace window"
+        );
+    }
+
+    #[test]
+    fn explicit_sync_retains_buffer_until_fence_fd_signals() {
+        let (_tmp, mut runtime, mut state) = make_test_runtime_and_state();
+        let (server_sock, _client_sock) = UnixStream::pair().expect("socket pair");
+        let client = runtime
+            .display
+            .handle()
+            .insert_client(server_sock, Arc::new(PoiseClientState::default()))
+            .expect("insert client");
+
+        let fence = EventfdFence::new();
+        let sync_point = SyncPoint::from(fence.clone());
+
+        let wl_buf = client
+            .create_resource::<WlBuffer, _, PoiseState>(
+                &runtime.display.handle(),
+                1,
+                SinglePixelBufferUserData {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: u32::MAX,
+                },
+            )
+            .expect("create wl_buffer");
+        let renderer_buf = RendererBuffer::with_implicit(wl_buf);
+
+        assert_eq!(state.in_flight_gl_releases.load(Ordering::Relaxed), 0);
+        let retained = state.retain_buffers_until_fence(vec![renderer_buf], &sync_point);
+        assert!(
+            retained,
+            "exportable unsignaled fence must retain asynchronously"
+        );
+        assert_eq!(state.in_flight_gl_releases.load(Ordering::Relaxed), 1);
+
+        // Dispatch before signaling: buffer MUST remain retained!
+        runtime
+            .event_loop
+            .dispatch(Some(Duration::from_millis(5)), &mut state)
+            .expect("dispatch before signal");
+        assert_eq!(
+            state.in_flight_gl_releases.load(Ordering::Relaxed),
+            1,
+            "buffer must not be released while GPU finish fence is unsignaled"
+        );
+
+        // Signal fence: calloop wakes immediately and drops the retained `RendererBuffer`.
+        fence.signal();
+        runtime
+            .event_loop
+            .dispatch(Some(Duration::from_millis(50)), &mut state)
+            .expect("dispatch after signal");
+        assert_eq!(
+            state.in_flight_gl_releases.load(Ordering::Relaxed),
+            0,
+            "buffer must be released immediately once GPU finish fence signals"
+        );
+    }
+
+    #[test]
+    fn forget_surface_purges_surface_maps_and_pending_uploads() {
+        let (_tmp, runtime, mut state) = make_test_runtime_and_state();
+        let (server_sock, _client_sock) = UnixStream::pair().expect("socket pair");
+        let client = runtime
+            .display
+            .handle()
+            .insert_client(server_sock, Arc::new(PoiseClientState::default()))
+            .expect("insert client");
+
+        let dummy_res = client
+            .create_resource::<WlBuffer, _, PoiseState>(
+                &runtime.display.handle(),
+                1,
+                SinglePixelBufferUserData {
+                    r: u32::MAX,
+                    g: 0,
+                    b: 0,
+                    a: u32::MAX,
+                },
+            )
+            .expect("create resource id");
+        let key = dummy_res.id();
+        let sid = state.scene.surfaces.create_surface();
+        state.surface_to_id.insert(key.clone(), sid);
+        let buf_id = 999u64;
+        state.scene.surfaces.commit_buffer(
+            sid,
+            Some(BufferHandle {
+                id: buf_id,
+                width: 32,
+                height: 32,
+                opaque: false,
+                generation: 1,
+            }),
+            Vec::new(),
+        );
+        state.surface_latest_buffer.insert(sid, buf_id);
+        state
+            .pending_shm_uploads
+            .push(crate::state::PendingShmUpload::SinglePixel {
+                surface_id: sid,
+                buffer_id: buf_id,
+                opaque: true,
+                rgba: [255, 0, 0, 255],
+            });
+        assert!(state.surface_to_id.contains_key(&key));
+        assert!(state.scene.surfaces.get(sid).is_some());
+        assert_eq!(state.pending_shm_uploads.len(), 1);
+
+        state.forget_surface(&key);
+
+        assert!(!state.surface_to_id.contains_key(&key));
+        assert!(!state.surface_id_to_wl.contains_key(&sid));
+        assert!(!state.surface_latest_buffer.contains_key(&sid));
+        assert!(state.scene.surfaces.get(sid).is_none());
+        assert!(state.pending_shm_uploads.is_empty());
+    }
+}

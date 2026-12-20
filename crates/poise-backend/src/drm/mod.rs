@@ -1,10 +1,12 @@
 //! Bare-metal Linux DRM/KMS + `udev` + `libinput` + `libseat` compositor backend.
 //!
 //! Features:
+//! - Single zero-poll `calloop` event loop shared via [`crate::runtime::SharedRuntime`]
 //! - Multi-output hotplug (`UdevBackend` + DRM connector/CRTC dynamic allocation)
 //! - Mode selection & `wp-fractional-scale-v1` HiDPI fractional scaling
 //! - Session lifecycle & VT switching (`LibSeatSession` pause/activate + `Ctrl+Alt+F1..F12`)
-//! - Zero-copy atomic KMS Direct Scanout + dedicated Hardware Cursor planes via `poise-render`
+//! - Zero-copy atomic KMS Direct Scanout + cursor-plane-only fast path via `poise-render`
+//! - Real kernel VBlank timestamps, per-output frame callbacks & per-output damage queues
 //! - `zwp-linux-dmabuf-v1` (with `TrancheFlags::Scanout` feedback), `linux-drm-syncobj-v1`,
 //!   and `ext-session-lock-v1`.
 
@@ -14,21 +16,23 @@ pub mod health;
 pub mod output;
 pub mod scanout;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use calloop::generic::Generic;
-use calloop::timer::{TimeoutAction, Timer};
-use calloop::{EventLoop, Interest, LoopHandle, Mode as CalloopMode, PostAction, RegistrationToken};
+use calloop::{LoopHandle, RegistrationToken};
 use poise_config::{AccelProfile, PoiseConfig};
-use poise_math::{ColorDescription, Point};
+use poise_math::{ColorDescription, Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use serde_json::json;
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType};
+use smithay::backend::drm::{
+    DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
+};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
@@ -43,31 +47,37 @@ use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
-use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
+use smithay::reexports::drm::control::{
+    Device as ControlDevice, Mode, ResourceHandles, connector, crtc,
+};
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
-use smithay::reexports::wayland_server::{Display, ListeningSocket};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
-use serde_json::json;
 use tracing::{debug, error, info, warn};
 
-use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::drm::hdr::ConnectorHdrState;
-use crate::drm::health::EmergencyChord;
+use crate::drm::health::{EmergencyChord, FLIP_TIMEOUT};
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
 use crate::ipc::IpcServer;
-use crate::nested::flush_pending_buffer_uploads;
+use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
-use crate::protocols::screencopy::{CaptureTextures, service_captures};
+use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
+use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
-use crate::state::{PoiseClientState, PoiseState};
+use crate::state::PoiseState;
 use poise_wm::{OutputModeInfo, OutputTransform};
+
+/// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
+const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
+/// Conservative cursor bounding-box margin in logical pixels for multi-output cursor hit-testing.
+const CURSOR_HIT_MARGIN: f32 = 128.0;
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -137,15 +147,12 @@ struct ConnectorMeta {
     modes: Vec<Mode>,
 }
 
-struct DrmBackendState {
-    poise: PoiseState,
+struct DrmRuntime {
     session: LibSeatSession,
     libinput: Libinput,
-    ipc_server: IpcServer,
-    ai_server: AiIpcServer,
     gpus: HashMap<libc::dev_t, GpuDevice>,
     primary_gpu_id: Option<libc::dev_t>,
-    loop_handle: LoopHandle<'static, DrmBackendState>,
+    loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
     last_tick: Instant,
     /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
@@ -165,6 +172,39 @@ struct DrmBackendState {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+}
+
+struct DrmHooks {
+    rt: Rc<RefCell<DrmRuntime>>,
+}
+
+impl BackendLoopHooks for DrmHooks {
+    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+        let rt_ref = self.rt.borrow();
+        let snapshot = || {
+            let extra = json!({
+                "session_active": rt_ref.session_active,
+                "session_pauses": rt_ref.session_pauses,
+                "drm_errors": rt_ref.drm_errors,
+                "ignored_secondary_gpus": rt_ref.ignored_secondary_gpus.len(),
+                "vt_fd": safety::vt_fd(),
+            });
+            drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
+        };
+        poll_ipc_full(ipc_server, state, None, Some(&snapshot));
+    }
+
+    fn on_start(&mut self, state: &mut PoiseState) {
+        self.rt.borrow_mut().post_dispatch(state);
+    }
+
+    fn post_dispatch(&mut self, state: &mut PoiseState) {
+        self.rt.borrow_mut().post_dispatch(state);
+    }
+
+    fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
+        self.rt.borrow().next_wakeup(state)
+    }
 }
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
@@ -187,14 +227,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|()| format!("failed to assign libinput seat '{seat_name}'"))?;
         libinput
     } else {
-        // A path context with no devices: the event source exists but never fires.
         info!("libinput disabled (--no-libinput): no input devices are opened");
         Libinput::new_from_path(interface)
     };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
-
-    let mut display: Display<PoiseState> = Display::new()?;
-    let dh = display.handle();
 
     if cfg.renderer != RendererPreference::Gles {
         match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
@@ -213,37 +249,28 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let listening_socket = match &cfg.wayland_socket {
-        Some(name) => ListeningSocket::bind(name)?,
-        None => ListeningSocket::bind_auto("wayland", 1..32)?,
+    let wayland_spec = match &cfg.wayland_socket {
+        Some(name) => WaylandSocketSpec::Named(name.clone()),
+        None => WaylandSocketSpec::Auto {
+            prefix: "wayland",
+            range: 1..32,
+        },
     };
-    let wayland_name = listening_socket
-        .socket_name()
-        .and_then(|s| s.to_str().map(ToOwned::to_owned))
-        .unwrap_or_else(|| "wayland-1".to_string());
+    let runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let loop_handle = runtime.loop_handle.clone();
 
-    let ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
-    let ai_socket_path = cfg
-        .ai_socket
-        .clone()
-        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
-    let ai_server = AiIpcServer::bind(&ai_socket_path)?;
-    let mut idle_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
     let mut poise = PoiseState::new_bare_metal(
-        dh.clone(),
-        idle_loop.handle(),
+        runtime.display.handle(),
+        loop_handle.clone(),
         cfg.config.clone(),
         cfg.config_path.clone(),
-        wayland_name.clone(),
+        runtime.wayland_label.clone(),
         cfg.ipc_socket.clone(),
         cfg.config.appearance.animate_layout,
     );
-    poise.ai_socket_path = ai_socket_path.clone();
-    // `seat - cursor move|set` goes through the same redraw path as libinput motion.
+    poise.ai_socket_path = runtime.ai_socket_path.clone();
+    // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
-
-    let mut event_loop: EventLoop<'static, DrmBackendState> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
 
     let initial_devices: Vec<(libc::dev_t, PathBuf)> = udev_backend
         .device_list()
@@ -251,12 +278,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let preferred_primary = udev::primary_gpu(&seat_name).ok().flatten();
 
-    let mut backend = DrmBackendState {
-        poise,
+    let drm_rt = Rc::new(RefCell::new(DrmRuntime {
         session,
         libinput,
-        ipc_server,
-        ai_server,
         gpus: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
@@ -272,140 +296,104 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_input_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
-    };
+    }));
 
-    // 1. Register Wayland client listener.
-    loop_handle.insert_source(
-        Generic::new(listening_socket, Interest::READ, CalloopMode::Level),
-        |_, socket, data| {
-            while let Ok(Some(stream)) = socket.accept() {
-                if let Err(err) = data
-                    .poise
-                    .display_handle
-                    .insert_client(stream, Arc::new(PoiseClientState::default()))
-                {
-                    error!("failed to insert Wayland client: {err}");
+    // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
+    let session_weak = Rc::downgrade(&drm_rt);
+    let session_token = loop_handle.insert_source(session_notifier, move |event, _, state| {
+        if let Some(rt) = session_weak.upgrade() {
+            match event {
+                SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
+                SessionEvent::ActivateSession => rt.borrow_mut().on_activate_session(state),
+            }
+        }
+    })?;
+
+    // 2. Register libinput bare-metal input source on the single main loop.
+    let input_weak = Rc::downgrade(&drm_rt);
+    let input_token = loop_handle.insert_source(libinput_backend, move |event, _, state| {
+        if let Some(rt) = input_weak.upgrade() {
+            rt.borrow_mut().handle_libinput_event(state, event);
+        }
+    })?;
+
+    // 3. Register udev hotplug monitor for GPUs & connectors on the single main loop.
+    let udev_weak = Rc::downgrade(&drm_rt);
+    let udev_token = loop_handle.insert_source(udev_backend, move |event, _, state| {
+        if let Some(rt) = udev_weak.upgrade() {
+            match event {
+                UdevEvent::Added { device_id, path } => {
+                    DrmRuntime::add_gpu_device(&rt, state, device_id, &path, false);
+                }
+                UdevEvent::Changed { device_id } => {
+                    rt.borrow_mut().scan_gpu_connectors(state, device_id);
+                }
+                UdevEvent::Removed { device_id } => {
+                    rt.borrow_mut().remove_gpu_device(state, device_id);
                 }
             }
-            Ok(PostAction::Continue)
-        },
-    )?;
-
-    // 2. Register libseat session pause/activate notifier (VT switching).
-    loop_handle.insert_source(session_notifier, |event, _, data| match event {
-        SessionEvent::PauseSession => data.on_pause_session(),
-        SessionEvent::ActivateSession => data.on_activate_session(),
-    })?;
-
-    // 3. Register libinput bare-metal input source.
-    loop_handle.insert_source(libinput_backend, |event, _, data| {
-        data.handle_libinput_event(event);
-    })?;
-
-    // 4. Register udev hotplug monitor for GPUs & connectors.
-    loop_handle.insert_source(udev_backend, |event, _, data| match event {
-        UdevEvent::Added { device_id, path } => {
-            data.add_gpu_device(device_id, &path, false);
-        }
-        UdevEvent::Changed { device_id } => {
-            data.scan_gpu_connectors(device_id);
-        }
-        UdevEvent::Removed { device_id } => {
-            data.remove_gpu_device(device_id);
         }
     })?;
-
-    // 5. Register 120 Hz pacing timer for spring animations, IPC polling, and dirty repaints.
-    loop_handle.insert_source(
-        Timer::from_duration(Duration::from_millis(8)),
-        |_, _, data| {
-            data.tick_frame();
-            TimeoutAction::ToDuration(Duration::from_millis(8))
-        },
-    )?;
 
     // Discover & initialize initial GPUs (preferring primary boot GPU first).
     for (dev_id, path) in &initial_devices {
         let is_primary = preferred_primary.as_ref().is_some_and(|p| p == path);
         if is_primary {
-            backend.add_gpu_device(*dev_id, path, true);
+            DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, true);
         }
     }
     for (dev_id, path) in &initial_devices {
-        if !backend.gpus.contains_key(dev_id) {
-            let make_primary = backend.primary_gpu_id.is_none();
-            backend.add_gpu_device(*dev_id, path, make_primary);
+        let already_open = drm_rt.borrow().gpus.contains_key(dev_id);
+        if !already_open {
+            let make_primary = drm_rt.borrow().primary_gpu_id.is_none();
+            DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, make_primary);
         }
     }
 
-    if backend.gpus.is_empty() {
-        if !backend.device_allowlist.is_empty() {
-            return Err(format!(
-                "none of the DRM devices {:?} could be opened on udev seat '{seat_name}'",
-                backend.device_allowlist
-            )
-            .into());
+    {
+        let rt_ref = drm_rt.borrow();
+        if rt_ref.gpus.is_empty() {
+            if !rt_ref.device_allowlist.is_empty() {
+                return Err(format!(
+                    "none of the DRM devices {:?} could be opened on udev seat '{seat_name}'",
+                    rt_ref.device_allowlist
+                )
+                .into());
+            }
+            warn!("no DRM/KMS GPU devices opened on seat '{seat_name}'; waiting for udev hotplug");
         }
-        warn!("no DRM/KMS GPU devices opened on seat '{seat_name}'; waiting for udev hotplug");
+        info!(
+            wayland_display = %runtime.wayland_label,
+            swaysock = %cfg.ipc_socket.display(),
+            poise_ai_sock = %runtime.ai_socket_path.display(),
+            gpu_count = rt_ref.gpus.len(),
+            output_count = poise.outputs.len(),
+            "poise bare-metal DRM/KMS compositor ready"
+        );
     }
-
-    info!(
-        wayland_display = %wayland_name,
-        swaysock = %cfg.ipc_socket.display(),
-        poise_ai_sock = %ai_socket_path.display(),
-        gpu_count = backend.gpus.len(),
-        output_count = backend.poise.outputs.len(),
-        "poise bare-metal DRM/KMS compositor ready"
-    );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={wayland_name} SWAYSOCK={} POISE_AI_SOCK={}",
+        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={} POISE_AI_SOCK={}",
+        runtime.wayland_label,
         cfg.ipc_socket.display(),
-        ai_socket_path.display()
+        runtime.ai_socket_path.display()
     );
 
-    backend.poise.start_xwayland(&idle_loop.handle());
-    backend.poise.start_systemd_session();
+    // XWayland lazy sockets live directly on the single main `calloop` EventLoop.
+    poise.start_xwayland(&loop_handle);
+    poise.start_systemd_session();
     if cfg.run_startup {
-        backend.poise.run_startup_commands();
+        poise.run_startup_commands();
     } else {
         info!("skipping config exec/exec_always (--no-startup)");
     }
     if let Some(cmd) = &cfg.exec_on_start {
-        backend.poise.spawn_command(cmd);
+        poise.spawn_command(cmd);
     }
 
-    while backend.poise.running && !safety::shutdown_requested() {
-        event_loop.dispatch(Some(Duration::from_millis(4)), &mut backend)?;
-        let _ = idle_loop.dispatch(Some(Duration::ZERO), &mut backend.poise);
-        let _ = display.dispatch_clients(&mut backend.poise);
-        backend.poise.color_management_state.flush_pending_infos();
-        backend.poise.tick_key_repeat();
-        {
-            let gpus = &backend.gpus;
-            let primary = backend.primary_gpu_id;
-            let extra = json!({
-                "session_active": backend.session_active,
-                "session_pauses": backend.session_pauses,
-                "drm_errors": backend.drm_errors,
-                "ignored_secondary_gpus": backend.ignored_secondary_gpus.len(),
-                "vt_fd": safety::vt_fd(),
-            });
-            let snapshot = move || drm_debug_snapshot(gpus, primary, &extra);
-            poll_ipc_full(
-                &mut backend.ipc_server,
-                &mut backend.poise,
-                None,
-                Some(&snapshot),
-            );
-        }
-        poll_ai_ipc(&mut backend.ai_server, &mut backend.poise);
-
-        if !backend.poise.queued_ipc_events.is_empty() {
-            let queued = std::mem::take(&mut backend.poise.queued_ipc_events);
-            backend.ipc_server.broadcast(&queued, &backend.poise.wm);
-        }
-        let _ = display.flush_clients();
-    }
+    let mut hooks = DrmHooks {
+        rt: Rc::clone(&drm_rt),
+    };
+    let run_result = runtime.run(&mut poise, &mut hooks);
 
     if safety::shutdown_requested() {
         info!(
@@ -415,12 +403,23 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         info!("compositor exiting; releasing DRM master and libseat session");
     }
-    backend.poise.stop_systemd_session();
-    // Explicit teardown order: KMS surfaces/GPUs first (while we still hold the session), then
-    // the libseat session, which hands the VT back to logind/seatd.
-    backend.gpus.clear();
-    drop(backend);
-    Ok(())
+    poise.stop_systemd_session();
+    // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
+    // still hold the libseat session), then drop the session to hand the VT back to logind/seatd.
+    loop_handle.remove(session_token);
+    loop_handle.remove(input_token);
+    loop_handle.remove(udev_token);
+    {
+        let mut rt = drm_rt.borrow_mut();
+        let tokens: Vec<RegistrationToken> = rt.gpus.values().map(|g| g.notifier_token).collect();
+        for tok in tokens {
+            loop_handle.remove(tok);
+        }
+        rt.gpus.clear();
+    }
+    drop(hooks);
+    drop(drm_rt);
+    run_result
 }
 
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
@@ -495,9 +494,16 @@ fn drm_debug_snapshot(
     json!({ "kind": "drm", "state": extra, "gpus": gpus_json })
 }
 
-impl DrmBackendState {
-    fn add_gpu_device(&mut self, dev_id: libc::dev_t, path: &Path, is_primary: bool) {
-        if !device_allowed(&self.device_allowlist, path) {
+impl DrmRuntime {
+    fn add_gpu_device(
+        self_rc: &Rc<RefCell<Self>>,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        path: &Path,
+        is_primary: bool,
+    ) {
+        let mut rt = self_rc.borrow_mut();
+        if !device_allowed(&rt.device_allowlist, path) {
             info!(path = %path.display(), "skipping DRM device not in --drm-device list");
             return;
         }
@@ -509,7 +515,7 @@ impl DrmBackendState {
             }
         };
 
-        let fd = match self.session.open(
+        let fd = match rt.session.open(
             path,
             OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
         ) {
@@ -564,11 +570,15 @@ impl DrmBackendState {
         let renderer_formats: Vec<DrmFormat> = renderer.dmabuf_formats().into_iter().collect();
         let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
+        let rt_weak = Rc::downgrade(self_rc);
         let notifier_token =
-            match self
+            match rt
                 .loop_handle
-                .insert_source(notifier, move |event, _, data| {
-                    data.handle_drm_event(dev_id, event);
+                .insert_source(notifier, move |event, metadata, state| {
+                    if let Some(rt) = rt_weak.upgrade() {
+                        rt.borrow_mut()
+                            .handle_drm_event(state, dev_id, event, *metadata);
+                    }
                 }) {
                 Ok(tok) => tok,
                 Err(err) => {
@@ -599,17 +609,22 @@ impl DrmBackendState {
             connectors: HashMap::new(),
             notifier_token,
         };
-        self.gpus.insert(dev_id, gpu);
+        rt.gpus.insert(dev_id, gpu);
 
-        if is_primary || self.primary_gpu_id.is_none() {
-            self.primary_gpu_id = Some(dev_id);
-            self.configure_primary_gpu_protocols(dev_id, drm_fd);
+        if is_primary || rt.primary_gpu_id.is_none() {
+            rt.primary_gpu_id = Some(dev_id);
+            rt.configure_primary_gpu_protocols(state, dev_id, drm_fd);
         }
 
-        self.scan_gpu_connectors(dev_id);
+        rt.scan_gpu_connectors(state, dev_id);
     }
 
-    fn configure_primary_gpu_protocols(&mut self, dev_id: libc::dev_t, drm_fd: DrmDeviceFd) {
+    fn configure_primary_gpu_protocols(
+        &mut self,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        drm_fd: DrmDeviceFd,
+    ) {
         let Some(gpu) = self.gpus.get(&dev_id) else {
             return;
         };
@@ -640,44 +655,41 @@ impl DrmBackendState {
         }
         match builder.build() {
             Ok(feedback) => {
-                self.poise.init_dmabuf_with_feedback(&feedback);
-                self.poise
+                state.init_dmabuf_with_feedback(&feedback);
+                state
                     .screencopy
                     .set_dmabuf_device(main_node.dev_id(), &gpu.renderer);
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
-                self.poise.init_dmabuf_v3(gpu.renderer_formats.clone());
+                state.init_dmabuf_v3(gpu.renderer_formats.clone());
             }
         }
 
         // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU DRM fd.
-        let _ = self.poise.init_drm_syncobj(drm_fd);
+        let _ = state.init_drm_syncobj(drm_fd);
     }
 
-    fn remove_gpu_device(&mut self, dev_id: libc::dev_t) {
+    fn remove_gpu_device(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
         let Some(gpu) = self.gpus.remove(&dev_id) else {
             return;
         };
         self.loop_handle.remove(gpu.notifier_token);
         drop(gpu.outputs);
         for meta in gpu.connectors.into_values() {
-            self.poise.unregister_head(&meta.name);
+            state.unregister_head(&meta.name);
         }
         if self.primary_gpu_id == Some(dev_id) {
             self.primary_gpu_id = self.gpus.keys().next().copied();
         }
-        self.poise.request_output_reconcile();
-        self.process_output_requests();
+        state.request_output_reconcile();
+        self.process_output_requests(state);
         info!(?dev_id, "removed DRM GPU device");
     }
 
     /// Scan all connectors on `dev_id` for hotplug additions and removals, register them as
     /// heads, and reconcile which ones are lit (config, runtime overrides, lid state).
-    fn scan_gpu_connectors(&mut self, dev_id: libc::dev_t) {
-        // Textures are uploaded into the primary GPU's renderer only, so a secondary GPU cannot
-        // composite client content yet. Driving its connectors would render with foreign GL
-        // textures; skip them loudly instead (hybrid laptops: plug displays into the iGPU).
+    fn scan_gpu_connectors(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
         if self.primary_gpu_id.is_some_and(|p| p != dev_id) {
             if self.ignored_secondary_gpus.insert(dev_id) {
                 warn!(
@@ -753,28 +765,28 @@ impl DrmBackendState {
         }
 
         for name in gone {
-            self.poise.unregister_head(&name);
+            state.unregister_head(&name);
         }
         for head in new_heads {
-            self.poise.register_head(head);
+            state.register_head(head);
         }
-        self.poise.request_output_reconcile();
-        self.process_output_requests();
+        state.request_output_reconcile();
+        self.process_output_requests(state);
     }
 
     /// Drain queued output requests (config, IPC, `wlr-output-management`) and gamma ramps.
-    fn process_output_requests(&mut self) {
-        while let Some(job) = self.poise.next_output_job() {
+    fn process_output_requests(&mut self, state: &mut PoiseState) {
+        while let Some(job) = state.next_output_job() {
             let result = match &job.plan {
                 Ok(plan) => {
                     let plan = plan.clone();
-                    self.apply_output_plan(&plan, job.test_only())
+                    self.apply_output_plan(state, &plan, job.test_only())
                 }
                 Err(_) => Ok(()),
             };
-            self.poise.finish_output_job(job, result);
+            state.finish_output_job(job, result);
         }
-        self.apply_pending_gamma();
+        self.apply_pending_gamma(state);
     }
 
     fn locate_connector(&self, name: &str) -> Option<(libc::dev_t, connector::Handle)> {
@@ -804,8 +816,12 @@ impl DrmBackendState {
     }
 
     /// Validate and (unless `test_only`) apply a resolved output plan to the hardware.
-    fn apply_output_plan(&mut self, plan: &[HeadPlan], test_only: bool) -> Result<(), String> {
-        // 1. Validate: every enabled head has a connector, a matching mode, and a CRTC.
+    fn apply_output_plan(
+        &mut self,
+        state: &mut PoiseState,
+        plan: &[HeadPlan],
+        test_only: bool,
+    ) -> Result<(), String> {
         let mut needs_crtc: HashMap<libc::dev_t, usize> = HashMap::new();
         let mut modes = HashMap::new();
         for p in plan.iter().filter(|p| p.enabled) {
@@ -818,14 +834,7 @@ impl DrmBackendState {
             modes.insert(p.name.clone(), (dev, conn, mode));
             let gpu = &self.gpus[&dev];
             match gpu.connector_to_crtc.get(&conn) {
-                Some(crtc) => {
-                    if test_only
-                        && let Some(presenter) = self.gpus[&dev].outputs.get(crtc)
-                        && p.transform != presenter.transform
-                    {
-                        // Validated below with a real atomic test commit.
-                    }
-                }
+                Some(_) => {}
                 None => *needs_crtc.entry(dev).or_default() += 1,
             }
         }
@@ -842,7 +851,6 @@ impl DrmBackendState {
                 return Err(format!("not enough CRTCs ({count} needed, {free} free)"));
             }
         }
-        // Transforms on already-lit outputs: ask KMS before committing to anything.
         for p in plan.iter().filter(|p| p.enabled) {
             let (dev, conn, _) = modes[&p.name];
             if let Some(gpu) = self.gpus.get_mut(&dev)
@@ -859,7 +867,6 @@ impl DrmBackendState {
             return Ok(());
         }
 
-        // 2. Hardware-disable outputs going dark (frees CRTCs); WM state follows in step 5.
         let mut to_disable = Vec::new();
         for p in plan.iter().filter(|p| !p.enabled) {
             if let Some((dev, conn)) = self.locate_connector(&p.name)
@@ -873,7 +880,6 @@ impl DrmBackendState {
             }
         }
 
-        // 3. Reconfigure lit outputs; 4. light up new ones.
         let mut errors = Vec::new();
         for p in plan.iter().filter(|p| p.enabled) {
             let (dev, conn, mode) = modes[&p.name];
@@ -883,24 +889,23 @@ impl DrmBackendState {
                 .and_then(|g| g.connector_to_crtc.get(&conn).copied());
             match lit {
                 Some(crtc) => {
-                    if let Err(e) = self.reconfigure_drm_output(dev, crtc, mode, p) {
+                    if let Err(e) = self.reconfigure_drm_output(state, dev, crtc, mode, p) {
                         errors.push(format!("{}: {e}", p.name));
                     }
                 }
                 None => {
-                    if let Err(e) = self.enable_drm_output(dev, conn, mode, p) {
+                    if let Err(e) = self.enable_drm_output(state, dev, conn, mode, p) {
                         errors.push(format!("{}: {e}", p.name));
                     }
                 }
             }
         }
 
-        // 5. Now that the remaining outputs are up, migrate workspaces off the disabled ones.
         for name in to_disable {
-            self.poise.disable_head(&name);
+            state.disable_head(&name);
         }
-        self.poise.scene.damage.mark_full();
-        self.mark_all_outputs_dirty();
+        state.scene.damage.mark_full();
+        self.mark_all_outputs_full_redraw();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -910,6 +915,7 @@ impl DrmBackendState {
 
     fn reconfigure_drm_output(
         &mut self,
+        state: &mut PoiseState,
         dev: libc::dev_t,
         crtc: crtc::Handle,
         mode: Mode,
@@ -928,13 +934,15 @@ impl DrmBackendState {
                 .use_vrr(p.adaptive_sync)
                 .map_err(|e| format!("adaptive sync: {e}"))?;
         }
+        presenter.pending_damage.mark_full();
         presenter.needs_redraw = true;
-        self.poise.reconfigure_head(p);
+        state.reconfigure_head(p);
         Ok(())
     }
 
     fn enable_drm_output(
         &mut self,
+        state: &mut PoiseState,
         dev: libc::dev_t,
         conn: connector::Handle,
         mode: Mode,
@@ -949,8 +957,6 @@ impl DrmBackendState {
             .drm
             .get_connector(conn, false)
             .map_err(|e| format!("connector: {e}"))?;
-        // Connectors that come up together (eDP + external at startup) must not both take the first
-        // free CRTC: each output enters `gpu.outputs` below before the next one is enabled.
         let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
         let crtc_handle = info
             .encoders()
@@ -980,11 +986,11 @@ impl DrmBackendState {
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
         let renderer_formats = gpu.renderer_formats.clone();
-        let cfg = self.poise.output_mgmt.heads.get(&p.name).and_then(|h| {
-            self.poise
-                .config
-                .output_config_for(&h.name, &h.identifier())
-        });
+        let cfg = state
+            .output_mgmt
+            .heads
+            .get(&p.name)
+            .and_then(|h| state.config.output_config_for(&h.name, &h.identifier()));
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
         let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
@@ -992,7 +998,6 @@ impl DrmBackendState {
         let mut hdr_state = ConnectorHdrState::probe(&gpu.drm, conn);
         let prefer_10bit = hdr_requested && hdr_state.caps.supports_hdr10();
 
-        // Placeholder id until the head is enabled below (the presenter needs one up front).
         let mut presenter = KmsOutputPresenter::new(
             surface,
             crtc_handle,
@@ -1020,17 +1025,13 @@ impl DrmBackendState {
         };
         let hdr_active = hdr_state.apply(&gpu.drm, conn, &p.name, &target_color);
         presenter.hdr = hdr_state;
-        if let Some(h) = self.poise.output_mgmt.heads.get_mut(&p.name) {
+        if let Some(h) = state.output_mgmt.heads.get_mut(&p.name) {
             h.caps.gamma_size = gamma_size;
         }
-        let output_id = self
-            .poise
-            .enable_head(p)
-            .ok_or("head vanished while enabling")?;
+        let output_id = state.enable_head(p).ok_or("head vanished while enabling")?;
         presenter.output_id = output_id;
         if hdr_active {
-            self.poise
-                .set_output_color_description(output_id, target_color);
+            state.set_output_color_description(output_id, target_color);
         }
         info!(
             output = %p.name,
@@ -1051,8 +1052,8 @@ impl DrmBackendState {
     }
 
     /// Write queued `wlr-gamma-control` ramps to the CRTCs (KMS `GAMMA_LUT` via the gamma ioctl).
-    fn apply_pending_gamma(&mut self) {
-        for change in std::mem::take(&mut self.poise.output_mgmt.pending_gamma) {
+    fn apply_pending_gamma(&mut self, state: &mut PoiseState) {
+        for change in std::mem::take(&mut state.output_mgmt.pending_gamma) {
             match change.table {
                 Some(t) => {
                     self.gamma_tables.insert(change.output, t);
@@ -1063,8 +1064,7 @@ impl DrmBackendState {
             }
             if let Err(err) = self.write_gamma(change.output) {
                 warn!(output = change.output.0, "gamma update failed: {err}");
-                if let Some(control) = self.poise.output_mgmt.gamma_controls.remove(&change.output)
-                {
+                if let Some(control) = state.output_mgmt.gamma_controls.remove(&change.output) {
                     control.failed();
                 }
             }
@@ -1106,11 +1106,11 @@ impl DrmBackendState {
         gpu.drm.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
     }
 
-    fn on_pause_session(&mut self) {
+    fn on_pause_session(&mut self, state: &mut PoiseState) {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
-        self.poise.release_held_keys();
+        state.release_held_keys();
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
         self.libinput.suspend();
@@ -1119,7 +1119,7 @@ impl DrmBackendState {
         }
     }
 
-    fn on_activate_session(&mut self) {
+    fn on_activate_session(&mut self, state: &mut PoiseState) {
         let paused_for_ms = self
             .paused_at
             .take()
@@ -1144,7 +1144,7 @@ impl DrmBackendState {
                     presenter.reset_after_vt_switch();
                 }
             }
-            self.scan_gpu_connectors(*dev_id);
+            self.scan_gpu_connectors(state, *dev_id);
         }
         let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
@@ -1155,33 +1155,84 @@ impl DrmBackendState {
                 );
             }
         }
-        self.poise.scene.damage.mark_full();
-        self.render_all_outputs();
+        state.scene.damage.mark_full();
+        self.distribute_scene_damage(state);
+        self.render_dirty_outputs(state);
     }
 
-    fn handle_drm_event(&mut self, dev_id: libc::dev_t, event: DrmEvent) {
+    fn handle_drm_event(
+        &mut self,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        event: DrmEvent,
+        metadata: Option<DrmEventMetadata>,
+    ) {
         match event {
             DrmEvent::VBlank(crtc_handle) => {
-                let mut should_render = false;
-                if let Some(gpu) = self.gpus.get_mut(&dev_id)
-                    && let Some(presenter) = gpu.outputs.get_mut(&crtc_handle)
-                {
-                    presenter.on_vblank();
-                    should_render = presenter.needs_redraw;
+                let info = self
+                    .gpus
+                    .get_mut(&dev_id)
+                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
+                    .map(|presenter| {
+                        let was_direct = presenter.on_vblank();
+                        (presenter.output_id, was_direct, presenter.needs_work())
+                    });
+                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
+                    return;
+                };
+
+                if state.is_session_locked() {
+                    state.confirm_session_lock_presented();
                 }
-                if self.poise.is_session_locked() {
-                    self.poise.confirm_session_lock_presented();
+
+                // Real kernel VBlank timestamp + accurate per-output presentation flags.
+                let (timestamp, hw_seq, has_hw_clock) = match metadata {
+                    Some(meta) => match meta.time {
+                        DrmEventTime::Monotonic(ts) => (ts, Some(u64::from(meta.sequence)), true),
+                        DrmEventTime::Realtime(_) => (
+                            crate::desktop_compat::monotonic_now(),
+                            Some(u64::from(meta.sequence)),
+                            false,
+                        ),
+                    },
+                    None => (crate::desktop_compat::monotonic_now(), None, false),
+                };
+                let mut flags = wp_presentation_feedback::Kind::Vsync
+                    | wp_presentation_feedback::Kind::HwCompletion;
+                if has_hw_clock {
+                    flags |= wp_presentation_feedback::Kind::HwClock;
                 }
-                self.poise.send_frame_callbacks();
-                self.poise.send_presentation_feedback();
+                if was_direct_scanout {
+                    flags |= wp_presentation_feedback::Kind::ZeroCopy;
+                }
+                let frame_time_ms = if has_hw_clock {
+                    timestamp.as_millis() as u32
+                } else {
+                    state.now_ms() as u32
+                };
+
+                state.send_frame_callbacks_for_output(output_id, frame_time_ms);
+                state.send_presentation_feedback_for_output(output_id, timestamp, hw_seq, flags);
+
+                // Drive active animations directly from VBlank so springs run smoothly at exact
+                // monitor refresh rate with zero perpetual timer wakeups.
+                if self.session_active && state.scene.has_active_animations() {
+                    let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+                    self.last_tick = Instant::now();
+                    state.sync_scene(dt);
+                    self.distribute_scene_damage(state);
+                    should_render = self
+                        .gpus
+                        .get(&dev_id)
+                        .and_then(|g| g.outputs.get(&crtc_handle))
+                        .is_some_and(KmsOutputPresenter::needs_work);
+                }
+
                 if should_render && self.session_active {
-                    self.render_single_output(dev_id, crtc_handle);
+                    self.render_single_output(state, dev_id, crtc_handle);
                 }
             }
             DrmEvent::Error(err) => {
-                // Usually a GPU reset or a device that went away under us. Never block on it:
-                // log, and let the flip watchdog in `tick_frame` recover outputs whose flip
-                // completion was lost.
                 self.drm_errors += 1;
                 error!(
                     ?dev_id,
@@ -1190,6 +1241,7 @@ impl DrmBackendState {
                 );
                 if let Some(gpu) = self.gpus.get_mut(&dev_id) {
                     for presenter in gpu.outputs.values_mut() {
+                        presenter.pending_damage.mark_full();
                         presenter.needs_redraw = true;
                     }
                 }
@@ -1197,7 +1249,11 @@ impl DrmBackendState {
         }
     }
 
-    fn handle_libinput_event(&mut self, event: SmithayInputEvent<LibinputInputBackend>) {
+    fn handle_libinput_event(
+        &mut self,
+        state: &mut PoiseState,
+        event: SmithayInputEvent<LibinputInputBackend>,
+    ) {
         if !self.session_active {
             return;
         }
@@ -1206,7 +1262,7 @@ impl DrmBackendState {
                 let evdev = event.key_code().raw().saturating_sub(8);
                 let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
                 if self.emergency.feed(evdev, pressed) {
-                    if self.poise.is_session_locked() {
+                    if state.is_session_locked() {
                         warn!(
                             "emergency exit chord ignored while the session is locked \
                              (switch VT and kill poise instead)"
@@ -1214,54 +1270,46 @@ impl DrmBackendState {
                     } else {
                         error!("emergency exit chord (Ctrl+Alt+Shift+Escape) pressed; exiting");
                         safety::request_shutdown();
-                        self.poise.running = false;
+                        state.running = false;
                         return;
                     }
                 }
-                self.poise
-                    .forward_key(event.key_code(), event.state(), event.time_msec());
-                if let Some(vt) = self.poise.pending_vt_switch.take()
+                state.forward_key(event.key_code(), event.state(), event.time_msec());
+                if let Some(vt) = state.pending_vt_switch.take()
                     && let Err(err) = self.session.change_vt(vt)
                 {
                     warn!(vt, "libseat change_vt failed: {err}");
                 }
             }
             SmithayInputEvent::PointerMotion { event } => {
-                let before = self.poise.pointer_pos;
-                self.poise.forward_relative_pointer_motion(
+                let before = state.pointer_pos;
+                state.forward_relative_pointer_motion(
                     event.delta_x(),
                     event.delta_y(),
                     event.delta_x_unaccel(),
                     event.delta_y_unaccel(),
                     event.time(),
                 );
-                // A locked pointer does not move: leave the cursor plane alone so games polling
-                // at 1 kHz do not force a redraw per mouse event.
-                if self.poise.pointer_pos != before {
-                    self.mark_all_outputs_dirty();
+                // Locked pointer does not move; when it DOES move, mark ONLY cursor_dirty on the
+                // affected output(s) — never full primary-plane redraw across all monitors.
+                if state.pointer_pos != before {
+                    self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
                 }
             }
             SmithayInputEvent::GestureSwipeBegin { event } => {
-                self.poise
-                    .gesture_swipe_begin(event.fingers(), event.time_msec());
+                state.gesture_swipe_begin(event.fingers(), event.time_msec());
             }
             SmithayInputEvent::GestureSwipeUpdate { event } => {
-                self.poise.gesture_swipe_update(
-                    event.delta_x(),
-                    event.delta_y(),
-                    event.time_msec(),
-                );
+                state.gesture_swipe_update(event.delta_x(), event.delta_y(), event.time_msec());
             }
             SmithayInputEvent::GestureSwipeEnd { event } => {
-                self.poise
-                    .gesture_swipe_end(event.cancelled(), event.time_msec());
+                state.gesture_swipe_end(event.cancelled(), event.time_msec());
             }
             SmithayInputEvent::GesturePinchBegin { event } => {
-                self.poise
-                    .gesture_pinch_begin(event.fingers(), event.time_msec());
+                state.gesture_pinch_begin(event.fingers(), event.time_msec());
             }
             SmithayInputEvent::GesturePinchUpdate { event } => {
-                self.poise.gesture_pinch_update(
+                state.gesture_pinch_update(
                     event.delta_x(),
                     event.delta_y(),
                     event.scale(),
@@ -1270,31 +1318,29 @@ impl DrmBackendState {
                 );
             }
             SmithayInputEvent::GesturePinchEnd { event } => {
-                self.poise
-                    .gesture_pinch_end(event.cancelled(), event.time_msec());
+                state.gesture_pinch_end(event.cancelled(), event.time_msec());
             }
             SmithayInputEvent::GestureHoldBegin { event } => {
-                self.poise
-                    .gesture_hold_begin(event.fingers(), event.time_msec());
+                state.gesture_hold_begin(event.fingers(), event.time_msec());
             }
             SmithayInputEvent::GestureHoldEnd { event } => {
-                self.poise
-                    .gesture_hold_end(event.cancelled(), event.time_msec());
+                state.gesture_hold_end(event.cancelled(), event.time_msec());
             }
             SmithayInputEvent::PointerMotionAbsolute { event } => {
-                let bounds = self
-                    .poise
+                let before = state.pointer_pos;
+                let bounds = state
                     .wm
                     .total_output_bounds()
-                    .unwrap_or_else(|| self.poise.output_rect());
+                    .unwrap_or_else(|| state.output_rect());
                 let x = bounds.x + event.x_transformed(bounds.w.round().max(1.0) as i32) as f32;
                 let y = bounds.y + event.y_transformed(bounds.h.round().max(1.0) as i32) as f32;
-                self.poise
-                    .forward_pointer_motion(Point::new(x, y), event.time_msec());
-                self.mark_all_outputs_dirty();
+                state.forward_pointer_motion(Point::new(x, y), event.time_msec());
+                if state.pointer_pos != before {
+                    self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
+                }
             }
             SmithayInputEvent::PointerButton { event } => {
-                self.poise.forward_pointer_button(
+                state.forward_pointer_button(
                     event.button_code(),
                     event.state() == ButtonState::Pressed,
                     event.time_msec(),
@@ -1303,7 +1349,7 @@ impl DrmBackendState {
             SmithayInputEvent::PointerAxis { event } => {
                 let source = event.source();
                 let factor = if source == AxisSource::Finger {
-                    self.poise.config.input.touchpad.scroll_factor
+                    state.config.input.touchpad.scroll_factor
                 } else {
                     1.0
                 };
@@ -1319,7 +1365,7 @@ impl DrmBackendState {
                         frame = frame.stop(axis);
                     }
                 }
-                self.poise.forward_pointer_axis(frame);
+                state.forward_pointer_axis(frame);
             }
             SmithayInputEvent::SwitchToggle { event } => {
                 if let Some(Switch::Lid) = SwitchToggleEvent::switch(&event) {
@@ -1328,12 +1374,12 @@ impl DrmBackendState {
                         SwitchState::Off => "lid:off",
                     };
                     info!(trigger, "lid switch toggled");
-                    self.poise.handle_switch_trigger(trigger);
+                    state.handle_switch_trigger(trigger);
                 }
             }
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
-                configure_libinput_device(&mut device, &self.poise.config.input);
+                configure_libinput_device(&mut device, &state.config.input);
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
@@ -1344,39 +1390,113 @@ impl DrmBackendState {
         }
     }
 
-    fn mark_all_outputs_dirty(&mut self) {
+    fn mark_all_outputs_full_redraw(&mut self) {
         for gpu in self.gpus.values_mut() {
             for presenter in gpu.outputs.values_mut() {
+                presenter.pending_damage.mark_full();
                 presenter.needs_redraw = true;
             }
         }
     }
 
-    fn upload_pending_textures(&mut self) {
+    /// Mark `cursor_dirty` ONLY on outputs whose bounds intersect the old or new cursor location
+    /// (or that still display a hardware cursor that must be hidden). Does NOT mark `needs_redraw`.
+    fn mark_cursor_dirty_for_motion(&mut self, state: &PoiseState, before: Point, after: Point) {
+        let before_box = cursor_hit_box(before);
+        let after_box = cursor_hit_box(after);
+        for gpu in self.gpus.values_mut() {
+            for presenter in gpu.outputs.values_mut() {
+                let Some(out_rect) = state.output_rect_for(presenter.output_id) else {
+                    continue;
+                };
+                if out_rect.intersects(before_box)
+                    || out_rect.intersects(after_box)
+                    || presenter.last_hardware_cursor
+                {
+                    presenter.cursor_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Mark `cursor_dirty` on outputs intersecting `pos` (or currently showing a cursor) when the
+    /// cursor image/shape changes.
+    fn mark_cursor_dirty_at(&mut self, state: &PoiseState, pos: Point) {
+        let hit = cursor_hit_box(pos);
+        for gpu in self.gpus.values_mut() {
+            for presenter in gpu.outputs.values_mut() {
+                let Some(out_rect) = state.output_rect_for(presenter.output_id) else {
+                    continue;
+                };
+                if out_rect.intersects(hit) || presenter.last_hardware_cursor {
+                    presenter.cursor_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Distribute accumulated global scene damage into each output's private `pending_damage`
+    /// tracker, then clear the global tracker.
+    ///
+    /// Because each output owns its own `pending_damage`, an output returning `WaitingVBlank`
+    /// never loses its pending damage when another output renders.
+    fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
+        record_damage(state);
+        if state.is_session_locked() {
+            self.mark_all_outputs_full_redraw();
+            state.scene.damage.clear();
+            return;
+        }
+        if !state.scene.damage.is_dirty() {
+            return;
+        }
+        for gpu in self.gpus.values_mut() {
+            for presenter in gpu.outputs.values_mut() {
+                let Some(out_rect) = state.output_rect_for(presenter.output_id) else {
+                    continue;
+                };
+                let clipped = state.scene.damage.clipped(out_rect);
+                if !clipped.is_empty() {
+                    for r in clipped {
+                        presenter.pending_damage.add_rect(r);
+                    }
+                    presenter.needs_redraw = true;
+                }
+            }
+        }
+        state.scene.damage.clear();
+    }
+
+    /// Upload pending `wl_shm` and `wp_single_pixel_buffer_v1` buffers into the primary GPU
+    /// renderer. Client DMA-BUFs are NOT eagerly imported here — they are imported lazily inside
+    /// `render_and_present` only when GLES3 actually composites them (skipping Direct Scanout).
+    fn upload_pending_shm_textures(&mut self, state: &mut PoiseState) {
         let Some(primary_id) = self.primary_gpu_id else {
             return;
         };
         let Some(gpu) = self.gpus.get_mut(&primary_id) else {
             return;
         };
-        flush_pending_buffer_uploads(&mut gpu.renderer, &mut self.poise);
+        flush_pending_shm_uploads_gles(&mut gpu.renderer, state);
     }
 
-    fn tick_frame(&mut self) {
+    fn post_dispatch(&mut self, state: &mut PoiseState) {
         if !self.session_active {
             return;
         }
         self.recover_lost_flips();
         self.log_health_periodically();
+
         // Apply pending DPMS output power toggles from `output * power off|on`.
-        if !self.poise.pending_output_power.is_empty() {
-            let changes = std::mem::take(&mut self.poise.pending_output_power);
+        if !state.pending_output_power.is_empty() {
+            let changes = std::mem::take(&mut state.pending_output_power);
             for (oid, power) in changes {
                 for gpu in self.gpus.values_mut() {
                     for presenter in gpu.outputs.values_mut() {
                         if presenter.output_id == oid {
                             presenter.powered = power;
                             if power {
+                                presenter.pending_damage.mark_full();
                                 presenter.needs_redraw = true;
                             }
                         }
@@ -1386,109 +1506,141 @@ impl DrmBackendState {
         }
 
         // Re-apply libinput settings (tap, natural scroll, accel...) after a config reload.
-        let generation = self.poise.input_protocols.input_config_generation;
+        let generation = state.input_protocols.input_config_generation;
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
             for device in &mut self.input_devices {
-                configure_libinput_device(device, &self.poise.config.input);
+                configure_libinput_device(device, &state.config.input);
             }
             info!(
                 devices = self.input_devices.len(),
                 "libinput devices re-configured"
             );
         }
-        if !self.poise.output_mgmt.pending.is_empty()
-            || !self.poise.output_mgmt.pending_gamma.is_empty()
-        {
-            self.process_output_requests();
+        if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
+            self.process_output_requests(state);
         }
 
-        // Scripted pointer motion (`seat - cursor move|set`), handled exactly like libinput motion:
-        // outputs are marked dirty directly, without scene damage or `cursor_dirty`.
-        for target in std::mem::take(&mut self.poise.pending_pointer_warps) {
-            let before = self.poise.pointer_pos;
-            let now = self.poise.now_ms() as u32;
-            self.poise.forward_pointer_motion_unconstrained(target, now);
-            if self.poise.pointer_pos != before {
-                self.mark_all_outputs_dirty();
+        // Scripted pointer motion (`seat - cursor move|set`), handled on the exact same cursor
+        // fast-path as libinput motion (marks `cursor_dirty`, not full primary-plane redraw).
+        for target in std::mem::take(&mut state.pending_pointer_warps) {
+            let before = state.pointer_pos;
+            let now = state.now_ms() as u32;
+            state.forward_pointer_motion_unconstrained(target, now);
+            if state.pointer_pos != before {
+                self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
             }
         }
 
-        let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+        if state.cursor_dirty {
+            state.cursor_dirty = false;
+            self.mark_cursor_dirty_at(state, state.pointer_pos);
+        }
+
+        let dt = if state.scene.has_active_animations() {
+            self.last_tick.elapsed().as_secs_f32().min(0.05)
+        } else {
+            0.0
+        };
         self.last_tick = Instant::now();
-        self.poise.sync_scene(dt);
-        self.upload_pending_textures();
+        state.sync_scene(dt);
+
+        self.upload_pending_shm_textures(state);
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
             service_captures(
-                &mut self.poise,
+                state,
                 &mut gpu.renderer,
                 &mut gpu.gles_backend,
                 CaptureTextures::State,
             );
         }
 
-        if self.poise.scene.damage.is_dirty()
-            || self.poise.cursor_dirty
-            || self.poise.is_session_locked()
-        {
-            self.poise.cursor_dirty = false;
-            self.mark_all_outputs_dirty();
-        }
-        // Input (pointer motion, button state) marks outputs dirty without scene damage. Nothing
-        // else renders an idle output: VBlank only arrives after a flip, so without this the
-        // screen froze after the first frame. `render_and_present` defers while a flip is pending.
-        if self.any_output_needs_redraw() {
-            self.render_all_outputs();
+        self.distribute_scene_damage(state);
+        if self.any_output_needs_work() {
+            self.render_dirty_outputs(state);
         }
     }
 
-    fn any_output_needs_redraw(&self) -> bool {
-        self.gpus.values().any(|gpu| {
-            gpu.outputs
-                .values()
-                .any(|presenter| presenter.needs_redraw && presenter.powered)
-        })
+    fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
+        if !self.session_active {
+            return None;
+        }
+        let any_vblank_pending = self.any_output_vblank_pending();
+        let mut wakeup: Option<Duration> = None;
+        // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
+        // waking the loop at monitor refresh rate.
+        if state.scene.has_active_animations() && !any_vblank_pending {
+            wakeup = Some(ANIMATION_TICK_INTERVAL);
+        }
+        // Arm the flip watchdog ONLY while a page-flip is in flight.
+        if any_vblank_pending {
+            wakeup = Some(match wakeup {
+                Some(cur) => cur.min(FLIP_TIMEOUT),
+                None => FLIP_TIMEOUT,
+            });
+        }
+        wakeup
     }
 
-    fn render_all_outputs(&mut self) {
+    fn any_output_vblank_pending(&self) -> bool {
+        self.gpus
+            .values()
+            .any(|gpu| gpu.outputs.values().any(|p| p.vblank_pending && p.powered))
+    }
+
+    fn any_output_needs_work(&self) -> bool {
+        self.gpus
+            .values()
+            .any(|gpu| gpu.outputs.values().any(KmsOutputPresenter::needs_work))
+    }
+
+    fn render_dirty_outputs(&mut self, state: &mut PoiseState) {
         let targets: Vec<(libc::dev_t, crtc::Handle)> = self
             .gpus
             .iter()
-            .flat_map(|(&dev_id, gpu)| gpu.outputs.keys().map(move |&crtc| (dev_id, crtc)))
+            .flat_map(|(&dev_id, gpu)| {
+                gpu.outputs
+                    .iter()
+                    .filter(|(_, p)| p.needs_work())
+                    .map(move |(&crtc, _)| (dev_id, crtc))
+            })
             .collect();
         for (dev_id, crtc) in targets {
-            self.render_single_output(dev_id, crtc);
+            self.render_single_output(state, dev_id, crtc);
         }
-        self.poise.scene.damage.clear();
     }
 
-    fn render_single_output(&mut self, dev_id: libc::dev_t, crtc: crtc::Handle) {
-        // A commit drops the surface's previous texture and queues the new buffer. VBlank renders
-        // between two ticks, so without this it drew the window as an empty placeholder.
-        self.upload_pending_textures();
+    fn render_single_output(
+        &mut self,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        crtc: crtc::Handle,
+    ) {
+        // Upload any freshly committed SHM buffers (DMA-BUFs are imported lazily inside
+        // `render_and_present` only when GLES compositing is actually needed).
+        self.upload_pending_shm_textures(state);
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
         let Some(presenter) = gpu.outputs.get_mut(&crtc) else {
             return;
         };
-        if !presenter.needs_redraw || !presenter.powered {
+        if !presenter.needs_work() {
             return;
         }
         let started = Instant::now();
-        let result =
-            presenter.render_and_present(&mut self.poise, &mut gpu.renderer, &mut gpu.gles_backend);
+        let result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
-                self.poise.telemetry.record_frame(frame_us, true);
+                state.telemetry.record_frame(frame_us, true);
             }
             Ok(scanout::PresentOutcome::Composited { .. }) => {
-                self.poise.telemetry.record_frame(frame_us, false);
+                state.telemetry.record_frame(frame_us, false);
             }
-            Ok(scanout::PresentOutcome::WaitingVBlank) => {}
+            Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
             Err(err) => {
                 if presenter.stats.record_present_error() {
                     warn!(
@@ -1518,7 +1670,7 @@ impl DrmBackendState {
         }
     }
 
-    /// Every 30 s, log a one-line health summary per output (info when anything went wrong).
+    /// Every 30 s (checked only when already awake), log a one-line health summary per output.
     fn log_health_periodically(&mut self) {
         if self.last_health_log.elapsed() < Duration::from_secs(30) {
             return;
@@ -1528,10 +1680,11 @@ impl DrmBackendState {
             for p in gpu.outputs.values() {
                 let s = &p.stats;
                 let line = format!(
-                    "frames={} direct={} vblanks={} missed={} timeouts={} errors={} \
+                    "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
                      avg_ms={:.2} max_ms={:.2}",
                     s.frames_presented,
                     s.direct_scanout_frames,
+                    s.cursor_only_flips,
                     s.vblanks,
                     s.missed_vblanks,
                     s.flip_timeouts,
@@ -1547,6 +1700,15 @@ impl DrmBackendState {
             }
         }
     }
+}
+
+fn cursor_hit_box(pos: Point) -> Rect {
+    Rect::new(
+        pos.x - CURSOR_HIT_MARGIN,
+        pos.y - CURSOR_HIT_MARGIN,
+        CURSOR_HIT_MARGIN * 2.0,
+        CURSOR_HIT_MARGIN * 2.0,
+    )
 }
 
 fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {

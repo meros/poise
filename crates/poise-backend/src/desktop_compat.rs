@@ -9,10 +9,11 @@
 //!
 //! Kept out of `state.rs` so the main compositor state only carries one extra field.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use poise_wm::{WindowId, WmCommand};
+use poise_wm::{OutputId, WindowId, WmCommand};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -75,7 +76,7 @@ pub struct DesktopCompatState {
     pub security_context: SecurityContextState,
     pub xdg_dialog: XdgDialogState,
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
-    presentation_seq: u64,
+    presentation_seq_by_output: HashMap<OutputId, u64>,
 }
 
 /// `true` for clients that did not connect through a `wp_security_context_v1` listener.
@@ -112,12 +113,12 @@ impl DesktopCompatState {
             security_context: SecurityContextState::new::<PoiseState, _>(dh, is_unsandboxed),
             xdg_dialog: XdgDialogState::new::<PoiseState>(dh),
             wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
-            presentation_seq: 0,
+            presentation_seq_by_output: HashMap::new(),
         }
     }
 }
 
-fn monotonic_now() -> Duration {
+pub(crate) fn monotonic_now() -> Duration {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -135,27 +136,40 @@ impl PoiseState {
         let _ = commit_surface_tearing(surface);
     }
 
-    /// Mark committed `wp_presentation_feedback`s on every tracked surface as presented.
-    ///
-    /// Called right after a frame was submitted, alongside `wl_surface.frame` callbacks.
-    pub fn send_presentation_feedback(&mut self) {
-        let Some(output) = self
-            .primary_output_id
-            .and_then(|id| self.outputs.get(&id))
+    /// Mark committed `wp_presentation_feedback`s on surfaces visible on `output_id` as presented,
+    /// stamped with the real VBlank/presentation timestamp, refresh period, sequence, and flags.
+    pub fn send_presentation_feedback_for_output(
+        &mut self,
+        output_id: OutputId,
+        timestamp: Duration,
+        hw_seq: Option<u64>,
+        flags: wp_presentation_feedback::Kind,
+    ) {
+        let Some((output, refresh_mhz)) = self
+            .outputs
+            .get(&output_id)
             .map(|o| (o.smithay_output.clone(), o.refresh_mhz))
         else {
             return;
         };
-        let (output, refresh_mhz) = output;
         let refresh = if refresh_mhz > 0 {
             Refresh::fixed(Duration::from_secs_f64(1_000.0 / f64::from(refresh_mhz)))
         } else {
             Refresh::Unknown
         };
-        let now = monotonic_now();
-        self.desktop_compat.presentation_seq += 1;
-        let seq = self.desktop_compat.presentation_seq;
-        for wl_surf in self.surface_id_to_wl.values() {
+        let counter = self
+            .desktop_compat
+            .presentation_seq_by_output
+            .entry(output_id)
+            .or_insert(0);
+        *counter = counter.saturating_add(1);
+        let seq = hw_seq.filter(|&s| s > 0).unwrap_or(*counter);
+
+        let visible = self.visible_surfaces_on_output(output_id);
+        for sid in visible {
+            let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
+                continue;
+            };
             if !wl_surf.is_alive() {
                 continue;
             }
@@ -169,14 +183,23 @@ impl PoiseState {
                 )
             });
             for fb in feedbacks {
-                fb.presented(
-                    &output,
-                    now,
-                    refresh,
-                    seq,
-                    wp_presentation_feedback::Kind::Vsync,
-                );
+                fb.presented(&output, timestamp, refresh, seq, flags);
             }
+        }
+    }
+
+    /// Mark committed `wp_presentation_feedback`s across all outputs as presented using the
+    /// monotonic clock (used by headless/nested/offscreen backends without kernel VBlank events).
+    pub fn send_presentation_feedback(&mut self) {
+        let now = monotonic_now();
+        let output_ids: Vec<OutputId> = self.outputs.keys().copied().collect();
+        for oid in output_ids {
+            self.send_presentation_feedback_for_output(
+                oid,
+                now,
+                None,
+                wp_presentation_feedback::Kind::Vsync,
+            );
         }
     }
 

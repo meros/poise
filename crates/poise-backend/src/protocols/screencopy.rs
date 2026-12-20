@@ -12,9 +12,13 @@
 //! While the session is locked (`ext-session-lock-v1`) every capture yields an opaque black
 //! frame: neither desktop content nor lock surfaces leave the compositor.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
+use calloop::generic::Generic;
+use calloop::{Interest, Mode as CalloopMode, PostAction};
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
@@ -22,6 +26,7 @@ use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_wm::{OutputId, WindowId};
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Bind, Offscreen};
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::server::{
@@ -461,6 +466,13 @@ fn compile_capture(
     }
 }
 
+enum RenderCaptureOutcome {
+    /// Pixel readback is complete (SHM) and `ready` can be sent immediately.
+    Ready,
+    /// GPU render into a client DMA-BUF is in flight; `ready` fires once `SyncPoint` signals.
+    PendingFence(SyncPoint),
+}
+
 fn render_into_buffer(
     renderer: &mut GlesRenderer,
     gles: &mut GlesRenderBackend,
@@ -469,7 +481,7 @@ fn render_into_buffer(
     geo: &CaptureGeometry,
     buffer: &WlBuffer,
     kind: &BufferKind,
-) -> Result<(), String> {
+) -> Result<RenderCaptureOutcome, String> {
     let physical_size = Size::<i32, Physical>::from((geo.size.0 as i32, geo.size.1 as i32));
     match kind {
         BufferKind::Shm => {
@@ -501,7 +513,8 @@ fn render_into_buffer(
                 )
                 .map_err(|e| format!("capture render failed: {e}"))?;
             drop(target);
-            write_shm(buffer, geo.size, &rgba)
+            write_shm(buffer, geo.size, &rgba)?;
+            Ok(RenderCaptureOutcome::Ready)
         }
         BufferKind::Dmabuf => {
             let mut dmabuf = get_dmabuf(buffer)
@@ -526,15 +539,14 @@ fn render_into_buffer(
                     None,
                 )
                 .map_err(|e| format!("dmabuf capture render failed: {e}"))?;
-            sync.wait()
-                .map_err(|_| "dmabuf capture fence wait interrupted".to_string())
+            Ok(RenderCaptureOutcome::PendingFence(sync))
         }
     }
 }
 
 // ── Servicing (called from backend render loops) ───────────────────────────
 
-fn record_damage(state: &mut PoiseState) {
+pub(crate) fn record_damage(state: &mut PoiseState) {
     let mut rects = Vec::new();
     if state.scene.damage.is_dirty() {
         for managed in state.outputs.values() {
@@ -679,13 +691,61 @@ pub fn service_captures(
         };
 
         let compiled = compile_capture(state, p.source, &geo, p.paint_cursor);
+        if matches!(textures, CaptureTextures::State) {
+            crate::nested::ensure_graph_dmabufs_imported(renderer, state, &compiled.graph);
+        }
+        let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         let tex_map = match &textures {
             CaptureTextures::State => &state.gles_textures,
             CaptureTextures::External(map) => *map,
         };
         match render_into_buffer(renderer, gles, tex_map, &compiled, &geo, &p.buffer, &kind) {
-            Ok(()) => send_ready(&p, &geo, &damage),
+            Ok(RenderCaptureOutcome::Ready) => {
+                drop(sampled_buffers);
+                send_ready(&p, &geo, &damage);
+            }
+            Ok(RenderCaptureOutcome::PendingFence(sync)) => {
+                if sync.is_reached() {
+                    drop(sampled_buffers);
+                    send_ready(&p, &geo, &damage);
+                } else if let Some(fence_fd) = sync.export() {
+                    let pending_item =
+                        Rc::new(RefCell::new(Some((p, geo, damage, sampled_buffers))));
+                    let item_cb = Rc::clone(&pending_item);
+                    let inserted = state.loop_handle.insert_source(
+                        Generic::new(fence_fd, Interest::READ, CalloopMode::OneShot),
+                        move |_, _, _state| {
+                            if let Some((cap, geo, dmg, bufs)) = item_cb.borrow_mut().take() {
+                                if cap.alive() {
+                                    send_ready(&cap, &geo, &dmg);
+                                }
+                                drop(bufs);
+                            }
+                            Ok(PostAction::Remove)
+                        },
+                    );
+                    if let Err(err) = inserted {
+                        warn!("failed to watch dmabuf capture fence ({err}); falling back to wait");
+                        let _ = sync.wait();
+                        if let Some((cap, geo, dmg, bufs)) = pending_item.borrow_mut().take() {
+                            if cap.alive() {
+                                send_ready(&cap, &geo, &dmg);
+                            }
+                            drop(bufs);
+                        }
+                    }
+                } else {
+                    if sync.wait().is_err() {
+                        warn!("dmabuf capture fence wait interrupted");
+                        fail_capture(&p, ext_frame::FailureReason::Unknown);
+                    } else {
+                        send_ready(&p, &geo, &damage);
+                    }
+                    drop(sampled_buffers);
+                }
+            }
             Err(err) => {
+                drop(sampled_buffers);
                 warn!("screen capture failed: {err}");
                 fail_capture(&p, ext_frame::FailureReason::Unknown);
             }

@@ -265,19 +265,6 @@ impl PoiseState {
         }
     }
 
-    /// Drop the per-surface bookkeeping of a destroyed role surface.
-    pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
-        if let Some(sid) = self.surface_to_id.remove(key) {
-            self.surface_id_to_wl.remove(&sid);
-            if let Some(buf_id) = self.surface_latest_buffer.remove(&sid) {
-                self.committed_buffers.remove(&buf_id);
-                self.gles_textures.remove(&buf_id);
-            }
-            self.scene.surfaces.remove(sid);
-        }
-        self.prune_unused_textures();
-    }
-
     /// Recompute every popup node's rect and visibility from its parent (parents first).
     pub(crate) fn sync_popup_rects(&mut self) {
         if self.popups.popups.is_empty() {

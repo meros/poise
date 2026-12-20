@@ -2,9 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use calloop::LoopHandle;
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
 use poise_ai::{
     AgentHandoffStore, AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
     CommandPaletteResult, EventTopic, IntentAction, RgbaBuffer, RuntimeDesktopInfo,
@@ -24,7 +27,6 @@ use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
     AgentStatus, BufferHandle, InputRegion, InputRegionOp, ProvenanceKind, ReconcilerConfig,
     SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
-    sample_dominant_edge_color,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId, WmCommand,
@@ -41,8 +43,9 @@ use smithay::backend::egl::EGLDevice;
 use smithay::backend::input::AxisSource;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::sync::{Fence, SyncPoint};
 use smithay::backend::renderer::utils::{
-    Buffer as RendererBuffer, RendererSurfaceStateUserData, on_commit_buffer_handler,
+    Buffer as RendererBuffer, CommitCounter, RendererSurfaceStateUserData, on_commit_buffer_handler,
 };
 use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
@@ -68,9 +71,11 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch,
     delegate_global_dispatch,
 };
-use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Size as SmithaySize};
+use smithay::utils::{
+    Buffer as BufferCoords, Logical, Point as SmithayPoint, Rectangle, SERIAL_COUNTER,
+    Size as SmithaySize,
+};
 use smithay::wayland::buffer::BufferHandler;
-use smithay::backend::renderer::sync::Fence;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes,
@@ -95,6 +100,7 @@ use smithay::wayland::fractional_scale::{
 use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState};
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
@@ -163,15 +169,46 @@ impl ClientData for PoiseClientState {
     }
 }
 
-/// CPU-staged SHM or single-pixel buffer pixels waiting for GLES texture upload.
+/// Pending CPU-backed (`wp_single_pixel_buffer_v1` or `wl_shm`) upload queued for GLES texture
+/// creation or partial-damage `update_memory`.
+///
+/// `Shm` entries hold a lightweight `RendererBuffer` reference instead of eagerly copying 33 MB
+/// per 4K commit into heap memory; pixels are uploaded straight from the SHM pool on the render
+/// turn, honoring `wl_surface.damage_buffer` sub-rects whenever the existing texture is reusable.
 #[derive(Debug, Clone)]
-pub struct PendingShmUpload {
-    pub surface_id: SurfaceId,
-    pub buffer_id: u64,
-    pub width: u32,
-    pub height: u32,
-    pub opaque: bool,
-    pub rgba_bytes: Vec<u8>,
+pub enum PendingShmUpload {
+    SinglePixel {
+        surface_id: SurfaceId,
+        buffer_id: u64,
+        opaque: bool,
+        rgba: [u8; 4],
+    },
+    Shm {
+        surface_id: SurfaceId,
+        buffer_id: u64,
+        reuse_existing: bool,
+        width: u32,
+        height: u32,
+        opaque: bool,
+        buffer: RendererBuffer,
+        damage_rects: Vec<Rectangle<i32, BufferCoords>>,
+    },
+}
+
+impl PendingShmUpload {
+    #[must_use]
+    pub fn surface_id(&self) -> SurfaceId {
+        match self {
+            Self::SinglePixel { surface_id, .. } | Self::Shm { surface_id, .. } => *surface_id,
+        }
+    }
+
+    #[must_use]
+    pub fn buffer_id(&self) -> u64 {
+        match self {
+            Self::SinglePixel { buffer_id, .. } | Self::Shm { buffer_id, .. } => *buffer_id,
+        }
+    }
 }
 
 /// Newly committed DMA-BUF queued for GLES texture import (when GPU compositing is required).
@@ -433,9 +470,13 @@ pub struct PoiseState {
     pub pending_dmabuf_imports: Vec<PendingDmabufImport>,
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
     pub surface_latest_buffer: HashMap<SurfaceId, u64>,
+    surface_damage_commits: HashMap<SurfaceId, CommitCounter>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
-    /// Retained CPU RGBA8 copies of live & frozen SHM/single-pixel buffers for zero-focus-stealing
-    /// per-window visual capture (`poise.capture_window`).
+    /// Number of GLES3 composited frame buffer-release batches currently waiting on GPU finish
+    /// fences before dropping `RendererBuffer` (signaling `linux-drm-syncobj-v1` release points).
+    pub in_flight_gl_releases: Arc<AtomicUsize>,
+    /// Lazily populated CPU RGBA8 snapshots (single-pixel buffers and frozen snapshots when
+    /// explicitly captured); live `wl_shm` buffers are decoded on demand without commit-time clones.
     pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
     pub queued_ipc_events: Vec<WmEvent>,
     /// Live AI-plane event stream queued for `POISE_AI_SOCK` subscribers and wait triggers.
@@ -712,7 +753,9 @@ impl PoiseState {
             pending_dmabuf_imports: Vec::new(),
             committed_buffers: HashMap::new(),
             surface_latest_buffer: HashMap::new(),
+            surface_damage_commits: HashMap::new(),
             gles_textures: HashMap::new(),
+            in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             queued_ipc_events: Vec::new(),
             queued_ai_events: Vec::new(),
@@ -971,11 +1014,98 @@ impl PoiseState {
         }
     }
 
-    /// Fire `wl_surface.frame` callbacks across all tracked surfaces so GTK4/Mesa/Electron clients
-    /// can pace their animation clocks cleanly.
-    pub fn send_frame_callbacks(&self) {
-        let time_ms = self.now_ms() as u32;
-        for wl_surf in self.surface_id_to_wl.values() {
+    /// Collect the set of `SurfaceId`s currently visible on `output_id` (windows on that output's
+    /// active workspace, layer surfaces, popups, subsurfaces, lock surfaces, active cursor surface,
+    /// and unassigned bare test surfaces on the primary output).
+    #[must_use]
+    pub fn visible_surfaces_on_output(&self, output_id: OutputId) -> HashSet<SurfaceId> {
+        let Some(output_rect) = self.output_rect_for(output_id) else {
+            return HashSet::new();
+        };
+        let mut visible = HashSet::new();
+        let paint_list = self.scene.collect_paint_order();
+        for node in &paint_list {
+            let matches_output = node
+                .only_output
+                .is_none_or(|o| o.approx_eq(output_rect, 1.0));
+            if !matches_output || !node.world_bounds.intersects(output_rect) {
+                continue;
+            }
+            let sid = match node.kind {
+                SceneNodeKind::SurfaceInstance { surface, .. }
+                | SceneNodeKind::CrossfadeSurface { surface, .. }
+                | SceneNodeKind::LayerSurface { surface, .. } => Some(surface),
+                SceneNodeKind::CloneNode { source, .. } => Some(source),
+                _ => None,
+            };
+            if let Some(sid) = sid {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
+        // Active client cursor surface is visible on any output intersecting the cursor.
+        if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
+            && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
+        {
+            let cursor_rect = Rect::new(
+                self.pointer_pos.x - 64.0,
+                self.pointer_pos.y - 64.0,
+                192.0,
+                192.0,
+            );
+            if cursor_rect.intersects(output_rect) {
+                visible.insert(csid);
+            }
+        }
+
+        // Unassigned bare `wl_surface`s (not bound to a window, layer, subsurface, popup, lock,
+        // or cursor role — e.g. explicit-sync protocol clients) receive callbacks on primary output.
+        if self.primary_output_id == Some(output_id) || self.outputs.len() <= 1 {
+            let lock_sids: HashSet<SurfaceId> = self
+                .session_lock
+                .surfaces()
+                .map(|m| m.values().map(|e| e.surface_id).collect())
+                .unwrap_or_default();
+            let cursor_key = match &self.cursor_status {
+                CursorImageStatus::Surface(s) => Some(s.id()),
+                _ => None,
+            };
+            for (obj_id, &sid) in &self.surface_to_id {
+                let assigned = self.surface_to_window.contains_key(obj_id)
+                    || self.layer_surfaces.contains_key(obj_id)
+                    || self.subsurfaces.contains_key(&sid)
+                    || self.popups.scene_node_for(obj_id).is_some()
+                    || self.ime_popup_scene_node_for(obj_id).is_some()
+                    || lock_sids.contains(&sid)
+                    || cursor_key.as_ref() == Some(obj_id);
+                if !assigned {
+                    visible.insert(sid);
+                }
+            }
+        }
+
+        visible
+    }
+
+    fn collect_surface_with_subsurfaces(&self, sid: SurfaceId, out: &mut HashSet<SurfaceId>) {
+        if !out.insert(sid) {
+            return;
+        }
+        if let Some(src) = self.scene.surfaces.get(sid) {
+            for &child in &src.subsurfaces {
+                self.collect_surface_with_subsurfaces(child, out);
+            }
+        }
+    }
+
+    /// Fire `wl_surface.frame` callbacks ONLY for surfaces visible on `output_id`, stamped with
+    /// `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
+    pub fn send_frame_callbacks_for_output(&self, output_id: OutputId, time_ms: u32) {
+        let visible = self.visible_surfaces_on_output(output_id);
+        for sid in visible {
+            let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
+                continue;
+            };
             if !wl_surf.is_alive() {
                 continue;
             }
@@ -985,6 +1115,117 @@ impl PoiseState {
                     cb.done(time_ms);
                 }
             });
+        }
+    }
+
+    /// Fire `wl_surface.frame` callbacks across outputs (used by headless/nested/offscreen loops).
+    pub fn send_frame_callbacks(&self) {
+        let time_ms = self.now_ms() as u32;
+        for &output_id in self.outputs.keys() {
+            self.send_frame_callbacks_for_output(output_id, time_ms);
+        }
+    }
+
+    /// Returns `true` if any alive surface currently has a pending `wl_surface.frame` callback or
+    /// `wp_presentation_feedback` waiting for a frame completion.
+    #[must_use]
+    pub fn has_pending_frame_callbacks(&self) -> bool {
+        self.surface_id_to_wl.values().any(|wl_surf| {
+            if !wl_surf.is_alive() {
+                return false;
+            }
+            with_states(wl_surf, |states| {
+                let has_frame = !states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .is_empty();
+                let has_pres = !states
+                    .cached_state
+                    .get::<PresentationFeedbackCachedState>()
+                    .current()
+                    .callbacks
+                    .is_empty();
+                has_frame || has_pres
+            })
+        })
+    }
+
+    /// Retain `buffers` (clones of `RendererBuffer`) until the GLES render finish `sync_point`
+    /// signals, preventing `linux-drm-syncobj-v1` release points and `wl_buffer.release` from
+    /// firing while the GPU is still sampling client DMA-BUFs.
+    ///
+    /// Returns `true` when an async calloop fence watcher took ownership of `buffers`. When
+    /// `false` is returned (fence already reached or export unsupported), the caller is
+    /// responsible for waiting on `sync_point` (if not reached) before dropping any buffers.
+    pub fn retain_buffers_until_fence(
+        &mut self,
+        buffers: Vec<RendererBuffer>,
+        sync_point: &SyncPoint,
+    ) -> bool {
+        if buffers.is_empty() || sync_point.is_reached() {
+            return false;
+        }
+        let Some(fence_fd) = sync_point.export() else {
+            return false;
+        };
+        let counter = Arc::clone(&self.in_flight_gl_releases);
+        counter.fetch_add(1, Ordering::Relaxed);
+        let mut held = Some(buffers);
+        let inserted = self.loop_handle.insert_source(
+            Generic::new(fence_fd, Interest::READ, CalloopMode::OneShot),
+            move |_, _, _state| {
+                drop(held.take());
+                counter.fetch_sub(1, Ordering::Relaxed);
+                Ok(PostAction::Remove)
+            },
+        );
+        if let Err(err) = inserted {
+            warn!("failed to register GLES release fence watcher ({err}); waiting synchronously");
+            self.in_flight_gl_releases.fetch_sub(1, Ordering::Relaxed);
+            let _ = sync_point.wait();
+            return false;
+        }
+        true
+    }
+
+    /// Clean up all compositor state, scene nodes, surface entries, pending uploads, and GPU/RAM
+    /// resources owned by a destroyed `wl_surface` (subsurfaces, cursors, popups, bare surfaces).
+    pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
+        self.pending_toplevels.remove(key);
+        self.toplevel_policy.forget_surface(key);
+
+        if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
+            && cursor_wl.id() == *key
+        {
+            self.cursor_status = CursorImageStatus::default_named();
+            self.cursor_dirty = true;
+        }
+
+        if let Some(sid) = self.surface_to_id.remove(key) {
+            self.surface_id_to_wl.remove(&sid);
+            self.surface_latest_buffer.remove(&sid);
+            self.surface_damage_commits.remove(&sid);
+            if let Some(sub) = self.subsurfaces.remove(&sid) {
+                self.scene.remove_node(sub.scene_node);
+            }
+            // Detach any child subsurfaces whose parent just disappeared.
+            let children: Vec<SurfaceId> = self
+                .subsurfaces
+                .iter()
+                .filter(|(_, s)| s.parent_surface == sid)
+                .map(|(&child_sid, _)| child_sid)
+                .collect();
+            for child_sid in children {
+                if let Some(removed) = self.subsurfaces.remove(&child_sid) {
+                    self.scene.remove_node(removed.scene_node);
+                }
+            }
+            self.pending_shm_uploads.retain(|u| u.surface_id() != sid);
+            self.pending_dmabuf_imports.retain(|u| u.surface_id != sid);
+            self.scene.surfaces.remove(sid);
+            self.prune_unused_textures();
         }
     }
 
@@ -1012,6 +1253,10 @@ impl PoiseState {
         self.gles_textures.retain(|id, _| live_ids.contains(id));
         self.cpu_buffer_snapshots
             .retain(|id, _| live_ids.contains(id));
+        self.pending_dmabuf_imports
+            .retain(|u| live_ids.contains(&u.buffer_id));
+        self.pending_shm_uploads
+            .retain(|u| live_ids.contains(&u.buffer_id()));
     }
 
     /// Resolve the `SurfaceId` backing a managed `WindowId`, even if the window is currently
@@ -1038,15 +1283,27 @@ impl PoiseState {
             .get(sid)
             .ok_or_else(|| format!("surface {} not registered in SurfaceStore", sid.0))?;
 
-        if let Some(live) = src.live_buffer
-            && let Some(frame) = self.cpu_buffer_snapshots.get(&live.id)
-        {
-            return Ok((frame.clone(), false));
+        if let Some(live) = src.live_buffer {
+            if let Some(frame) = self.cpu_buffer_snapshots.get(&live.id) {
+                return Ok((frame.clone(), false));
+            }
+            // Lazily decode live `wl_shm` buffers on demand so normal SHM commits avoid 33 MB
+            // per-frame CPU snapshot clones.
+            if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
+                && let Some(frame) = decode_surface_shm_rgba(wl_surf)
+            {
+                return Ok((frame, false));
+            }
         }
-        if let Some(frozen) = src.frozen_snapshot
-            && let Some(frame) = self.cpu_buffer_snapshots.get(&frozen.id)
-        {
-            return Ok((frame.clone(), true));
+        if let Some(frozen) = src.frozen_snapshot {
+            if let Some(frame) = self.cpu_buffer_snapshots.get(&frozen.id) {
+                return Ok((frame.clone(), true));
+            }
+            if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
+                && let Some(frame) = decode_surface_shm_rgba(wl_surf)
+            {
+                return Ok((frame, true));
+            }
         }
         Err(format!(
             "window {} has no readable CPU buffer snapshot (unmapped or GPU-only DMA-BUF)",
@@ -1373,6 +1630,16 @@ impl PoiseState {
     /// Build a `CursorDescriptor` for `poise-render`'s KMS hardware cursor plane planner.
     #[must_use]
     pub fn cursor_descriptor(&self, default_cursor_size: (u32, u32)) -> CursorDescriptor {
+        self.cursor_descriptor_with_named(default_cursor_size, Point::ZERO)
+    }
+
+    /// Build a `CursorDescriptor` using explicit dimensions and hotspot for `CursorImageStatus::Named`.
+    #[must_use]
+    pub fn cursor_descriptor_with_named(
+        &self,
+        named_cursor_size: (u32, u32),
+        named_hotspot: Point,
+    ) -> CursorDescriptor {
         match &self.cursor_status {
             CursorImageStatus::Hidden => CursorDescriptor {
                 position: self.pointer_pos,
@@ -1384,10 +1651,10 @@ impl PoiseState {
             },
             CursorImageStatus::Named(_) => CursorDescriptor {
                 position: self.pointer_pos,
-                hotspot: Point::ZERO,
+                hotspot: named_hotspot,
                 surface: None,
                 buffer: None,
-                size: default_cursor_size,
+                size: named_cursor_size,
                 visible: true,
             },
             CursorImageStatus::Surface(wl_surface) => {
@@ -1404,7 +1671,7 @@ impl PoiseState {
                 let buf = sid
                     .and_then(|id| self.scene.surfaces.get(id))
                     .and_then(|s| s.effective_buffer(false));
-                let size = buf.map_or(default_cursor_size, |b| (b.width, b.height));
+                let size = buf.map_or(named_cursor_size, |b| (b.width, b.height));
                 CursorDescriptor {
                     position: self.pointer_pos,
                     hotspot,
@@ -3570,19 +3837,32 @@ impl PoiseState {
         surface_id: SurfaceId,
         acquire_point: Option<DrmSyncPoint>,
     ) {
-        let renderer_buf_opt = with_states(surface, |states| {
-            states
+        let prev_commit = self.surface_damage_commits.get(&surface_id).copied();
+        let (renderer_buf_opt, new_commit, buffer_damage) = with_states(surface, |states| {
+            let guard = states
                 .data_map
                 .get::<RendererSurfaceStateUserData>()
-                .and_then(|d| d.lock().ok())
-                .and_then(|g| g.buffer().cloned())
+                .and_then(|d| d.lock().ok());
+            match guard {
+                Some(g) => {
+                    let buf = g.buffer().cloned();
+                    let cur = g.current_commit();
+                    let dmg: Vec<Rectangle<i32, BufferCoords>> =
+                        g.damage_since(prev_commit).into_iter().collect();
+                    (buf, Some(cur), dmg)
+                }
+                None => (None, None, Vec::new()),
+            }
         });
+        if let Some(cur) = new_commit {
+            self.surface_damage_commits.insert(surface_id, cur);
+        }
 
         let Some(renderer_buffer) = renderer_buf_opt else {
             return;
         };
 
-        // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & GLES import.
+        // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & lazy GLES import.
         if let Ok(dmabuf) = get_dmabuf(&renderer_buffer) {
             let size = dmabuf.size();
             let width = size.w.max(1) as u32;
@@ -3598,11 +3878,10 @@ impl PoiseState {
                 opaque,
                 generation: buffer_id,
             };
-            self.scene.surfaces.commit_buffer(
-                surface_id,
-                Some(handle),
-                vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
-            );
+            let surface_dmg = buffer_damage_to_scene_rects(&buffer_damage, width, height);
+            self.scene
+                .surfaces
+                .commit_buffer(surface_id, Some(handle), surface_dmg);
             // DMA-BUF frames have no CPU pixel copy; GPU edge sampling runs lazily on grow.
             self.scene.surfaces.set_edge_color(surface_id, None);
 
@@ -3622,13 +3901,17 @@ impl PoiseState {
                     opaque,
                 },
             );
+            // Keep `pending_dmabuf_imports` populated for non-DRM backends; DRM imports lazily
+            // from `committed_buffers` only when GLES actually composites the buffer.
+            self.pending_dmabuf_imports
+                .retain(|u| u.surface_id != surface_id);
             self.pending_dmabuf_imports.push(PendingDmabufImport {
                 surface_id,
                 buffer_id,
                 dmabuf: dmabuf_cloned,
             });
             self.prune_unused_textures();
-            self.scene.damage.mark_full();
+            self.mark_surface_damage(surface_id, width, height, &buffer_damage);
             return;
         }
 
@@ -3658,94 +3941,212 @@ impl PoiseState {
                 Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear()),
             );
             self.surface_latest_buffer.insert(surface_id, buffer_id);
-            let rgba_bytes = vec![r, g, b, a];
-            if let Ok(frame) = RgbaFrame::from_rgba(1, 1, rgba_bytes.clone()) {
+            let rgba = [r, g, b, a];
+            if let Ok(frame) = RgbaFrame::from_rgba(1, 1, rgba.to_vec()) {
                 self.cpu_buffer_snapshots.insert(buffer_id, frame);
             }
-            self.pending_shm_uploads.push(PendingShmUpload {
-                surface_id,
-                buffer_id,
-                width: 1,
-                height: 1,
-                opaque,
-                rgba_bytes,
-            });
+            self.pending_shm_uploads
+                .retain(|u| u.surface_id() != surface_id);
+            self.pending_shm_uploads
+                .push(PendingShmUpload::SinglePixel {
+                    surface_id,
+                    buffer_id,
+                    opaque,
+                    rgba,
+                });
             self.prune_unused_textures();
-            self.scene.damage.mark_full();
+            self.mark_surface_damage(surface_id, 1, 1, &[]);
             drop(renderer_buffer);
             return;
         }
 
-        // 3. Fallback: `wl_shm` CPU buffer staging for GLES upload.
-        let mut uploaded: Option<(u32, u32, bool, Vec<u8>)> = None;
+        // 3. `wl_shm`: zero-copy commit staging (no 33 MB pixel copy or 33 MB snapshot clone).
+        let mut shm_meta: Option<(u32, u32, bool, Option<LinearRgba>)> = None;
         let _ = with_buffer_contents(&renderer_buffer, |ptr, len, spec| {
             if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
                 let w = spec.width as u32;
                 let h = spec.height as u32;
                 let stride = spec.stride as usize;
-                let needed = stride.saturating_mul(h as usize);
-                if len >= needed {
-                    // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes
-                    // for the duration of this closure.
-                    let slice = unsafe { std::slice::from_raw_parts(ptr, needed) };
-                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                let offset = spec.offset.max(0) as usize;
+                let needed = offset.saturating_add(stride.saturating_mul(h as usize));
+                if len >= needed && stride >= (w as usize).saturating_mul(4) {
                     let opaque = matches!(
                         spec.format,
                         wayland_server::protocol::wl_shm::Format::Xrgb8888
+                            | wayland_server::protocol::wl_shm::Format::Xbgr8888
                     );
-                    for row in 0..(h as usize) {
-                        let src_row = &slice[row * stride..row * stride + (w as usize) * 4];
-                        let dst_row =
-                            &mut rgba[row * (w as usize) * 4..(row + 1) * (w as usize) * 4];
-                        for px in 0..(w as usize) {
-                            let i = px * 4;
-                            // WL_SHM ARGB8888/XRGB8888 in little-endian memory is [B, G, R, A].
-                            dst_row[i] = src_row[i + 2];
-                            dst_row[i + 1] = src_row[i + 1];
-                            dst_row[i + 2] = src_row[i];
-                            dst_row[i + 3] = if opaque { 255 } else { src_row[i + 3] };
-                        }
-                    }
-                    uploaded = Some((w, h, opaque, rgba));
+                    let swap_rb = matches!(
+                        spec.format,
+                        wayland_server::protocol::wl_shm::Format::Argb8888
+                            | wayland_server::protocol::wl_shm::Format::Xrgb8888
+                    );
+                    // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
+                    let slice = unsafe {
+                        std::slice::from_raw_parts(ptr.add(offset), stride * (h as usize))
+                    };
+                    let edge = sample_shm_edge_color(slice, stride, w, h, swap_rb, opaque);
+                    shm_meta = Some((w, h, opaque, edge));
                 }
             }
         });
 
-        if let Some((width, height, opaque, rgba_bytes)) = uploaded {
-            let buffer_id = self.next_buffer_id;
-            self.next_buffer_id += 1;
+        if let Some((width, height, opaque, edge_color)) = shm_meta {
+            // Check whether we can update the surface's existing GLES texture in place via
+            // partial-damage `update_memory` instead of allocating a fresh GPU texture.
+            let prev_id = self.surface_latest_buffer.get(&surface_id).copied();
+            let can_reuse = prev_id.is_some_and(|old_id| {
+                let same_dims = self
+                    .scene
+                    .surfaces
+                    .get(surface_id)
+                    .and_then(|s| s.live_buffer)
+                    .is_some_and(|b| {
+                        b.id == old_id
+                            && b.width == width
+                            && b.height == height
+                            && b.opaque == opaque
+                    });
+                let pinned_elsewhere =
+                    self.scene.surfaces.get(surface_id).is_some_and(|s| {
+                        s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
+                            || s.frozen_snapshot.is_some_and(|f| {
+                                f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
+                            })
+                    }) || self.reconciler.retained_buffer_ids().contains(&old_id);
+                same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
+            });
+
+            let (buffer_id, reuse_existing) = if can_reuse {
+                (prev_id.unwrap(), true)
+            } else {
+                let id = self.next_buffer_id;
+                self.next_buffer_id += 1;
+                (id, false)
+            };
+
             let handle = BufferHandle {
                 id: buffer_id,
                 width,
                 height,
                 opaque,
-                generation: buffer_id,
+                generation: self.next_buffer_id,
             };
-            self.scene.surfaces.commit_buffer(
-                surface_id,
-                Some(handle),
-                vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
-            );
-            self.scene.surfaces.set_edge_color(
-                surface_id,
-                sample_dominant_edge_color(&rgba_bytes, width, height),
-            );
+            let surface_dmg = buffer_damage_to_scene_rects(&buffer_damage, width, height);
+            self.scene
+                .surfaces
+                .commit_buffer(surface_id, Some(handle), surface_dmg);
+            self.scene.surfaces.set_edge_color(surface_id, edge_color);
             self.surface_latest_buffer.insert(surface_id, buffer_id);
-            if let Ok(frame) = RgbaFrame::from_rgba(width, height, rgba_bytes.clone()) {
-                self.cpu_buffer_snapshots.insert(buffer_id, frame);
-            }
-            self.pending_shm_uploads.push(PendingShmUpload {
+
+            // Coalesce or supersede any un-uploaded SHM entry for this surface so queued uploads
+            // stay O(1) even in headless mode without a GLES renderer.
+            let mut merged_damage = buffer_damage.clone();
+            let mut merged_reuse = reuse_existing;
+            self.pending_shm_uploads.retain(|existing| {
+                if existing.surface_id() != surface_id {
+                    return true;
+                }
+                if let PendingShmUpload::Shm {
+                    buffer_id: old_id,
+                    reuse_existing: old_reuse,
+                    damage_rects: old_dmg,
+                    ..
+                } = existing
+                    && *old_id == buffer_id
+                {
+                    if !*old_reuse || old_dmg.is_empty() {
+                        merged_reuse = false;
+                        merged_damage.clear();
+                    } else if !merged_damage.is_empty() {
+                        merged_damage.extend_from_slice(old_dmg);
+                    }
+                }
+                false
+            });
+
+            self.pending_shm_uploads.push(PendingShmUpload::Shm {
                 surface_id,
                 buffer_id,
+                reuse_existing: merged_reuse,
                 width,
                 height,
                 opaque,
-                rgba_bytes,
+                buffer: renderer_buffer,
+                damage_rects: merged_damage,
             });
             self.prune_unused_textures();
+            self.mark_surface_damage(surface_id, width, height, &buffer_damage);
+        }
+    }
+
+    /// Translate surface-local buffer damage rects into global scene damage, avoiding full-desktop
+    /// damage across unaffected outputs whenever the surface's scene geometry is known.
+    fn mark_surface_damage(
+        &mut self,
+        surface_id: SurfaceId,
+        buf_w: u32,
+        buf_h: u32,
+        buffer_damage: &[Rectangle<i32, BufferCoords>],
+    ) {
+        if self.is_session_locked() || self.mode_stack.active_mode_name() != "normal" {
             self.scene.damage.mark_full();
-            // Drop `renderer_buffer` after copying pixels so Smithay releases the SHM buffer cleanly.
-            drop(renderer_buffer);
+            return;
+        }
+        // Cursor surfaces are handled on the hardware cursor plane (or cursor fallback), never via
+        // full desktop damage.
+        if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
+            && self.surface_to_id.get(&cursor_wl.id()) == Some(&surface_id)
+        {
+            return;
+        }
+
+        let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
+            self.scene.damage.mark_full();
+            return;
+        };
+        let key = wl_surf.id();
+        let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
+            self.wm.window_rect(win)
+        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            Some(layer.rect)
+        } else if let Some(sub) = self.subsurfaces.get(&surface_id) {
+            self.scene.get(sub.scene_node).map(|n| n.local_rect)
+        } else if let Some(node_id) = self.popups.scene_node_for(&key) {
+            self.scene.get(node_id).map(|n| n.local_rect)
+        } else {
+            None
+        };
+
+        let Some(world_rect) = bounds.filter(|r| !r.is_empty()) else {
+            self.scene.damage.mark_full();
+            return;
+        };
+
+        if buffer_damage.is_empty() || buf_w == 0 || buf_h == 0 {
+            self.scene.damage.add_rect(world_rect);
+            return;
+        }
+
+        let sx = world_rect.w / (buf_w as f32);
+        let sy = world_rect.h / (buf_h as f32);
+        let mut added_any = false;
+        for d in buffer_damage {
+            if d.size.w <= 0 || d.size.h <= 0 {
+                continue;
+            }
+            let r = Rect::new(
+                world_rect.x + (d.loc.x.max(0) as f32) * sx,
+                world_rect.y + (d.loc.y.max(0) as f32) * sy,
+                (d.size.w as f32) * sx,
+                (d.size.h as f32) * sy,
+            );
+            if let Some(clipped) = r.intersection(world_rect) {
+                self.scene.damage.add_rect(clipped);
+                added_any = true;
+            }
+        }
+        if !added_any {
+            self.scene.damage.add_rect(world_rect);
         }
     }
 
@@ -3845,10 +4246,24 @@ impl PoiseState {
             })
             .map(|(&sid, _)| sid)
             .collect();
+        let mut detached_any = false;
         for sid in stale {
             if let Some(removed) = self.subsurfaces.remove(&sid) {
                 self.scene.remove_node(removed.scene_node);
+                self.scene.surfaces.clear_buffers(sid);
+                self.surface_latest_buffer.remove(&sid);
+                self.pending_shm_uploads.retain(|u| u.surface_id() != sid);
+                self.pending_dmabuf_imports.retain(|u| u.surface_id != sid);
+                detached_any = true;
+                if let Some(wl) = self.surface_id_to_wl.get(&sid).cloned()
+                    && !wl.is_alive()
+                {
+                    self.forget_surface(&wl.id());
+                }
             }
+        }
+        if detached_any {
+            self.prune_unused_textures();
         }
 
         self.scene
@@ -4241,6 +4656,189 @@ impl PoiseState {
     }
 }
 
+fn buffer_damage_to_scene_rects(
+    damage: &[Rectangle<i32, BufferCoords>],
+    width: u32,
+    height: u32,
+) -> Vec<Rect> {
+    if damage.is_empty() {
+        return vec![Rect::new(0.0, 0.0, width as f32, height as f32)];
+    }
+    let out: Vec<Rect> = damage
+        .iter()
+        .filter(|d| d.size.w > 0 && d.size.h > 0)
+        .map(|d| {
+            Rect::new(
+                d.loc.x as f32,
+                d.loc.y as f32,
+                d.size.w as f32,
+                d.size.h as f32,
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        vec![Rect::new(0.0, 0.0, width as f32, height as f32)]
+    } else {
+        out
+    }
+}
+
+/// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
+/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
+fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
+    let buffer = with_states(surface, |states| {
+        states
+            .data_map
+            .get::<RendererSurfaceStateUserData>()
+            .and_then(|d| d.lock().ok())
+            .and_then(|g| g.buffer().cloned())
+    })?;
+    if let Ok(spb) = get_single_pixel_buffer(&buffer) {
+        let rgba = vec![
+            (spb.r >> 24) as u8,
+            (spb.g >> 24) as u8,
+            (spb.b >> 24) as u8,
+            (spb.a >> 24) as u8,
+        ];
+        return RgbaFrame::from_rgba(1, 1, rgba).ok();
+    }
+    decode_shm_buffer_rgba(&buffer)
+}
+
+/// Decode a `wl_shm` `WlBuffer` into a top-down RGBA8 [`RgbaFrame`].
+pub(crate) fn decode_shm_buffer_rgba(buffer: &WlBuffer) -> Option<RgbaFrame> {
+    let mut out = None;
+    let _ = with_buffer_contents(buffer, |ptr, len, spec| {
+        if spec.width <= 0 || spec.height <= 0 || spec.stride <= 0 {
+            return;
+        }
+        let w = spec.width as u32;
+        let h = spec.height as u32;
+        let stride = spec.stride as usize;
+        let offset = spec.offset.max(0) as usize;
+        let needed = offset.saturating_add(stride.saturating_mul(h as usize));
+        if len < needed || stride < (w as usize).saturating_mul(4) {
+            return;
+        }
+        let opaque = matches!(
+            spec.format,
+            wayland_server::protocol::wl_shm::Format::Xrgb8888
+                | wayland_server::protocol::wl_shm::Format::Xbgr8888
+        );
+        let swap_rb = matches!(
+            spec.format,
+            wayland_server::protocol::wl_shm::Format::Argb8888
+                | wayland_server::protocol::wl_shm::Format::Xrgb8888
+        );
+        // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
+        let slice = unsafe { std::slice::from_raw_parts(ptr.add(offset), stride * (h as usize)) };
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for row in 0..(h as usize) {
+            let src_row = &slice[row * stride..row * stride + (w as usize) * 4];
+            let dst_row = &mut rgba[row * (w as usize) * 4..(row + 1) * (w as usize) * 4];
+            if swap_rb {
+                for px in 0..(w as usize) {
+                    let i = px * 4;
+                    dst_row[i] = src_row[i + 2];
+                    dst_row[i + 1] = src_row[i + 1];
+                    dst_row[i + 2] = src_row[i];
+                    dst_row[i + 3] = if opaque { 255 } else { src_row[i + 3] };
+                }
+            } else if opaque {
+                for px in 0..(w as usize) {
+                    let i = px * 4;
+                    dst_row[i] = src_row[i];
+                    dst_row[i + 1] = src_row[i + 1];
+                    dst_row[i + 2] = src_row[i + 2];
+                    dst_row[i + 3] = 255;
+                }
+            } else {
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        out = RgbaFrame::from_rgba(w, h, rgba).ok();
+    });
+    out
+}
+
+/// Zero-allocation dominant edge-color vote directly over a `wl_shm` pixel slice.
+fn sample_shm_edge_color(
+    slice: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    swap_rb: bool,
+    opaque: bool,
+) -> Option<LinearRgba> {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 4 || h < 4 || slice.len() < stride.saturating_mul(h) {
+        return None;
+    }
+    let inset = 2usize.min(w / 4).min(h / 4);
+    let strip = 6usize;
+    let mut buckets: BTreeMap<u16, (u32, u64, u64, u64, u64)> = BTreeMap::new();
+    let mut sample_px = |x: usize, y: usize| {
+        let idx = y * stride + x * 4;
+        let (r, g, b, a) = if swap_rb {
+            (
+                slice[idx + 2],
+                slice[idx + 1],
+                slice[idx],
+                if opaque { 255 } else { slice[idx + 3] },
+            )
+        } else {
+            (
+                slice[idx],
+                slice[idx + 1],
+                slice[idx + 2],
+                if opaque { 255 } else { slice[idx + 3] },
+            )
+        };
+        if a < 16 {
+            return;
+        }
+        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += u64::from(r);
+        entry.2 += u64::from(g);
+        entry.3 += u64::from(b);
+        entry.4 += u64::from(a);
+    };
+
+    let y_step = (h / 48).max(1);
+    let x_step = (w / 48).max(1);
+
+    let rx_end = w.saturating_sub(inset);
+    let rx_start = rx_end.saturating_sub(strip).max(inset);
+    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
+        for x in rx_start..rx_end {
+            sample_px(x, y);
+        }
+    }
+
+    let by_end = h.saturating_sub(inset);
+    let by_start = by_end.saturating_sub(strip).max(inset);
+    for y in by_start..by_end {
+        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
+            sample_px(x, y);
+        }
+    }
+
+    let &(count, sum_r, sum_g, sum_b, sum_a) =
+        buckets.values().max_by_key(|&&(count, ..)| count)?;
+    if count == 0 {
+        return None;
+    }
+    let c = u64::from(count);
+    let r = (sum_r / c).min(255) as u8;
+    let g = (sum_g / c).min(255) as u8;
+    let b = (sum_b / c).min(255) as u8;
+    let a = (sum_a / c).min(255) as u8;
+    Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear())
+}
+
 #[must_use]
 pub fn is_fourcc_opaque(fourcc: Fourcc) -> bool {
     matches!(
@@ -4305,6 +4903,7 @@ impl CompositorHandler for PoiseState {
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_lock_surface(surface);
         self.forget_ime_popup_surface(surface);
+        self.forget_surface(&surface.id());
     }
 
     fn commit(&mut self, surface: &WlSurface) {

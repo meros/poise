@@ -1,26 +1,24 @@
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use calloop::EventLoop;
-use calloop::generic::Generic;
-use calloop::{Interest, Mode, PostAction};
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use serde_json::json;
-use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::{debug, info, warn};
 
-use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
-use crate::state::{PoiseClientState, PoiseState};
+use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
+use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
+
+const HEADLESS_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+const STOP_FLAG_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Configuration for running Poise in headless mode (CI, Tier 3 harness, remote automation).
 #[derive(Debug, Clone)]
@@ -77,6 +75,108 @@ pub fn run_headless(cfg: HeadlessConfig) -> Result<(), Box<dyn std::error::Error
     run_headless_with_ready(cfg, |_, _| {})
 }
 
+struct HeadlessHooks {
+    offscreen_gles: Option<OffscreenGlesRenderer>,
+    renderer: RecordingBackend,
+    last_tick: Instant,
+    manual_clock: bool,
+    stop_flag: Option<Arc<AtomicBool>>,
+    force_tick: bool,
+}
+
+impl HeadlessHooks {
+    fn has_pending_work(&self, state: &PoiseState) -> bool {
+        self.force_tick
+            || state.scene.damage.is_dirty()
+            || (!self.manual_clock && state.scene.has_active_animations())
+            || state.screencopy.pending_count() > 0
+            || state.has_pending_frame_callbacks()
+            || state.is_session_locked()
+    }
+}
+
+impl BackendLoopHooks for HeadlessHooks {
+    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+        poll_ipc_with_state_and_gles(ipc_server, state, self.offscreen_gles.as_mut());
+    }
+
+    fn on_start(&mut self, state: &mut PoiseState) {
+        self.force_tick = true;
+        self.post_dispatch(state);
+    }
+
+    fn post_dispatch(&mut self, state: &mut PoiseState) {
+        state.process_virtual_output_requests();
+
+        if !self.has_pending_work(state) {
+            return;
+        }
+        let elapsed = self.last_tick.elapsed();
+        if !self.force_tick && elapsed < HEADLESS_FRAME_INTERVAL && !state.scene.damage.is_dirty() {
+            return;
+        }
+        self.force_tick = false;
+        let dt = elapsed.as_secs_f32();
+        self.last_tick = Instant::now();
+        let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
+        state.sync_scene(tick_dt);
+        match self.offscreen_gles.as_mut() {
+            Some(gles) => {
+                flush_pending_shm_uploads(gles, state);
+                let wallpaper = state.wallpaper.clone();
+                gles.backend
+                    .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
+                service_captures(
+                    state,
+                    &mut gles.renderer,
+                    &mut gles.backend,
+                    CaptureTextures::External(&gles.textures),
+                );
+            }
+            None => {
+                state.pending_shm_uploads.clear();
+                fail_all_captures(state);
+            }
+        }
+        let out_rect = state.output_rect();
+        let dmg = state.scene.damage.take_clipped(out_rect);
+        if !dmg.is_empty() || state.is_session_locked() {
+            let frame_start = Instant::now();
+            let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
+            let direct_scanout = self
+                .renderer
+                .execute(&graph)
+                .map(|stats| stats.direct_scanout)
+                .unwrap_or(graph.direct_scanout);
+            let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            state.telemetry.record_frame(frame_us, direct_scanout);
+            state.confirm_session_lock_presented();
+        }
+        state.send_frame_callbacks();
+        state.send_presentation_feedback();
+    }
+
+    fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
+        let work_wakeup = if self.has_pending_work(state) {
+            Some(HEADLESS_FRAME_INTERVAL.saturating_sub(self.last_tick.elapsed()))
+        } else {
+            None
+        };
+        match (work_wakeup, &self.stop_flag) {
+            (Some(w), Some(_)) => Some(w.min(STOP_FLAG_CHECK_INTERVAL)),
+            (Some(w), None) => Some(w),
+            (None, Some(_)) => Some(STOP_FLAG_CHECK_INTERVAL),
+            (None, None) => None,
+        }
+    }
+
+    fn should_stop(&self) -> bool {
+        self.stop_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+}
+
 /// Same as `run_headless`, invoking `on_ready(wayland_socket_label, ipc_socket_path)` once bound.
 pub fn run_headless_with_ready<F>(
     cfg: HeadlessConfig,
@@ -85,82 +185,39 @@ pub fn run_headless_with_ready<F>(
 where
     F: FnOnce(&str, &std::path::Path),
 {
-    let mut offscreen_gles = if cfg.enable_offscreen_gles {
+    let offscreen_gles = if cfg.enable_offscreen_gles {
         Some(OffscreenGlesRenderer::new_software()?)
     } else {
         None
     };
 
-    let mut display: Display<PoiseState> = Display::new()?;
-    let dh = display.handle();
-
-    let mut ipc_server = IpcServer::bind(&cfg.ipc_socket)?;
-    let ai_socket_path = cfg
-        .ai_socket
-        .clone()
-        .unwrap_or_else(|| default_ai_socket_for_ipc(&cfg.ipc_socket));
-    let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
-    let mut event_loop: EventLoop<PoiseState> = EventLoop::try_new()?;
-    let handle = event_loop.handle();
-
-    let wayland_label = if let Some(explicit_path) = &cfg.wayland_socket_path {
-        if explicit_path.exists() {
-            let _ = std::fs::remove_file(explicit_path);
-        }
-        if let Some(parent) = explicit_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let listener = UnixListener::bind(explicit_path)?;
-        listener.set_nonblocking(true)?;
-        handle.insert_source(
-            Generic::new(listener, Interest::READ, Mode::Level),
-            |_, listener, state| {
-                while let Ok((stream, _)) = listener.accept() {
-                    let _ = state
-                        .display_handle
-                        .insert_client(stream, Arc::new(PoiseClientState::default()));
-                }
-                Ok(PostAction::Continue)
-            },
-        )?;
-        explicit_path.display().to_string()
+    let wayland_spec = if let Some(explicit_path) = &cfg.wayland_socket_path {
+        WaylandSocketSpec::ExplicitPath(explicit_path.clone())
+    } else if let Some(name) = &cfg.wayland_socket {
+        WaylandSocketSpec::Named(name.clone())
     } else {
-        let listening_socket = match &cfg.wayland_socket {
-            Some(name) => ListeningSocket::bind(name)?,
-            None => ListeningSocket::bind_auto("wayland-poise", 0..32)?,
-        };
-        let label = listening_socket
-            .socket_name()
-            .and_then(|s| s.to_str().map(ToOwned::to_owned))
-            .unwrap_or_else(|| "wayland-poise-0".to_string());
-        handle.insert_source(
-            Generic::new(listening_socket, Interest::READ, Mode::Level),
-            |_, socket, state| {
-                while let Ok(Some(stream)) = socket.accept() {
-                    let _ = state
-                        .display_handle
-                        .insert_client(stream, Arc::new(PoiseClientState::default()));
-                }
-                Ok(PostAction::Continue)
-            },
-        )?;
-        label
+        WaylandSocketSpec::Auto {
+            prefix: "wayland-poise",
+            range: 0..32,
+        }
     };
 
+    let runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+
     let mut state = PoiseState::new(
-        dh.clone(),
-        handle.clone(),
+        runtime.display.handle(),
+        runtime.loop_handle.clone(),
         cfg.config.clone(),
         cfg.config_path.clone(),
-        wayland_label.clone(),
+        runtime.wayland_label.clone(),
         cfg.ipc_socket.clone(),
         &cfg.output_name,
         cfg.width,
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.start_xwayland(&handle);
-    state.ai_socket_path = ai_socket_path.clone();
+    state.start_xwayland(&runtime.loop_handle);
+    state.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,
@@ -170,88 +227,29 @@ where
     }
 
     info!(
-        wayland = %wayland_label,
+        wayland = %runtime.wayland_label,
         swaysock = %cfg.ipc_socket.display(),
-        poise_ai_sock = %ai_socket_path.display(),
+        poise_ai_sock = %runtime.ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
         offscreen_gles = offscreen_gles.is_some(),
         "poise headless compositor ready"
     );
-    on_ready(&wayland_label, &cfg.ipc_socket);
+    on_ready(&runtime.wayland_label, &cfg.ipc_socket);
 
     if let Some(cmd) = &cfg.exec_on_start {
         state.spawn_command(cmd);
     }
 
-    let mut renderer = RecordingBackend::new();
-    let mut last_tick = Instant::now();
-
-    while state.running && !crate::safety::shutdown_requested() {
-        if let Some(flag) = &cfg.stop_flag
-            && flag.load(Ordering::Relaxed)
-        {
-            break;
-        }
-
-        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
-        let _ = display.dispatch_clients(&mut state);
-        state.color_management_state.flush_pending_infos();
-        state.tick_key_repeat();
-
-        let dt = last_tick.elapsed().as_secs_f32();
-        if dt >= 1.0 / 60.0 {
-            last_tick = Instant::now();
-            let tick_dt = if cfg.manual_clock { 0.0 } else { dt };
-            state.sync_scene(tick_dt);
-            match offscreen_gles.as_mut() {
-                Some(gles) => {
-                    flush_pending_shm_uploads(gles, &mut state);
-                    let wallpaper = state.wallpaper.clone();
-                    gles.backend
-                        .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
-                    service_captures(
-                        &mut state,
-                        &mut gles.renderer,
-                        &mut gles.backend,
-                        CaptureTextures::External(&gles.textures),
-                    );
-                }
-                None => fail_all_captures(&mut state),
-            }
-            let out_rect = state.output_rect();
-            let dmg = state.scene.damage.take_clipped(out_rect);
-            if !dmg.is_empty() || state.is_session_locked() {
-                let frame_start = Instant::now();
-                let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
-                let direct_scanout = renderer
-                    .execute(&graph)
-                    .map(|stats| stats.direct_scanout)
-                    .unwrap_or(graph.direct_scanout);
-                let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                state.telemetry.record_frame(frame_us, direct_scanout);
-                state.confirm_session_lock_presented();
-            }
-            state.send_frame_callbacks();
-            state.send_presentation_feedback();
-        }
-
-        poll_ipc_with_state_and_gles(&mut ipc_server, &mut state, offscreen_gles.as_mut());
-        poll_ai_ipc(&mut ai_server, &mut state);
-        state.process_virtual_output_requests();
-
-        if !state.queued_ipc_events.is_empty() {
-            let queued = std::mem::take(&mut state.queued_ipc_events);
-            ipc_server.broadcast(&queued, &state.wm);
-        }
-        let _ = display.flush_clients();
-    }
-
-    if let Some(explicit_path) = &cfg.wayland_socket_path {
-        let _ = std::fs::remove_file(explicit_path);
-    }
-
-    Ok(())
+    let mut hooks = HeadlessHooks {
+        offscreen_gles,
+        renderer: RecordingBackend::new(),
+        last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
+        manual_clock: cfg.manual_clock,
+        stop_flag: cfg.stop_flag,
+        force_tick: true,
+    };
+    runtime.run(&mut state, &mut hooks)
 }
 
 fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state: &mut PoiseState) {
@@ -260,17 +258,29 @@ fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state: &mut Poise
     }
     let uploads = std::mem::take(&mut state.pending_shm_uploads);
     for up in uploads {
-        if let Err(err) = gles.import_rgba(up.buffer_id, up.width, up.height, &up.rgba_bytes) {
-            warn!("offscreen shm upload failed: {err}");
+        match up {
+            PendingShmUpload::SinglePixel {
+                buffer_id, rgba, ..
+            } => {
+                if let Err(err) = gles.import_rgba(buffer_id, 1, 1, &rgba) {
+                    warn!("offscreen single-pixel upload failed: {err}");
+                }
+            }
+            PendingShmUpload::Shm {
+                buffer_id, buffer, ..
+            } => {
+                if let Some(frame) = decode_shm_buffer_rgba(&buffer)
+                    && let Err(err) =
+                        gles.import_rgba(buffer_id, frame.width, frame.height, &frame.data)
+                {
+                    warn!("offscreen shm upload failed: {err}");
+                }
+            }
         }
     }
 }
 
 /// Drain and handle all pending IPC requests against `PoiseState` (standard Sway IPC + Poise extensions).
-pub(crate) fn poll_ipc_with_state(ipc_server: &mut IpcServer, state: &mut PoiseState) {
-    poll_ipc_full(ipc_server, state, None, None);
-}
-
 pub(crate) fn poll_ipc_with_state_and_gles(
     ipc_server: &mut IpcServer,
     state: &mut PoiseState,
@@ -465,6 +475,8 @@ pub(crate) fn poll_ipc_full(
 
         if keep_alive {
             ipc_server.return_client(client);
+        } else {
+            ipc_server.drop_client(client);
         }
     }
 }

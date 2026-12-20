@@ -5,17 +5,23 @@
 //! - Primary plane Direct Scanout: zero-copy `GbmFramebuffer` export of client DMA-BUFs +
 //!   `linux-drm-syncobj-v1` acquire fence + `DrmSurface::test_state` validation + atomic
 //!   `page_flip`/`commit`, with seamless GLES3 swapchain fallback on rejection.
-//! - Hardware Cursor Plane: dedicated DRM cursor plane (`PlaneClaim`) with built-in arrow
-//!   cursor or client cursor surface upload, coexisting cleanly with primary Direct Scanout.
+//! - Hardware Cursor Plane: dedicated DRM cursor plane (`PlaneClaim`) with cursor-plane-only
+//!   fast-path updates (zero GLES3 re-composite on pointer motion), real Xcursor theme loading,
+//!   and guaranteed software-cursor fallback when the cursor plane is unavailable or rejected.
+//! - Per-output `DamageTracker` so multi-output `WaitingVBlank` never loses damage.
+//! - GLES3 explicit-sync release retention: client `RendererBuffer`s stay pinned until the GLES
+//!   render finish fence signals, preventing premature `linux-drm-syncobj-v1` release signals.
 
 use std::os::fd::AsFd;
 use std::time::Instant;
 
-use poise_math::LinearRgba;
-use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend};
+use poise_math::{LinearRgba, Point, Rect};
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use poise_render::{
-    CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph, ScanoutDemotionReason,
+    CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
+    ScanoutDemotionReason,
 };
+use poise_scene::DamageTracker;
 use poise_wm::{OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
@@ -24,9 +30,9 @@ use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::exporter::{ExportBuffer, ExportFramebuffer};
 use smithay::backend::drm::gbm::{GbmFramebuffer, framebuffer_from_bo};
 use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneClaim, PlaneConfig, PlaneState};
-use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
+use smithay::backend::renderer::{Bind, ImportMem};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::drm::control::{Mode, connector, crtc, plane};
 use smithay::reexports::drm::node::DrmNode;
@@ -38,13 +44,17 @@ use tracing::{debug, trace, warn};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::mode_refresh_mhz;
+use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
+use crate::xcursor::{CursorThemeCache, named_cursor_signature};
 
 /// Result of presenting one frame on a KMS CRTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentOutcome {
     /// Previous page-flip is still waiting for VBlank; redraw queued.
     WaitingVBlank,
+    /// Only the hardware cursor plane was updated (primary plane untouched; zero GLES3 work).
+    CursorOnly,
     /// Client buffer was scanned out directly on the KMS primary plane (zero GPU composition).
     DirectScanout { hardware_cursor: bool },
     /// Frame was composited via GLES3 into the GBM swapchain and flipped atomically.
@@ -61,7 +71,9 @@ enum PresentedBacking {
 }
 
 struct PresentedFrame {
-    _fb: GbmFramebuffer,
+    fb: GbmFramebuffer,
+    primary_src: Rectangle<f64, BufferCoords>,
+    primary_dst: Rectangle<i32, Physical>,
     _backing: PresentedBacking,
 }
 
@@ -88,12 +100,21 @@ pub struct KmsOutputPresenter {
     pub gbm: GbmDevice<DrmDeviceFd>,
     pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
     pub cursor_size: (u32, u32),
+    pub cursor_theme: CursorThemeCache,
     cursor_fb: Option<CursorPlaneBuffer>,
     cursor_signature: Option<u64>,
+    sw_cursor_tex: Option<(u64, ImportedTexture)>,
     active_frame: Option<PresentedFrame>,
     pending_frame: Option<PresentedFrame>,
+    pending_was_direct_scanout: bool,
     pub vblank_pending: bool,
+    /// Primary plane / scene content needs a render or scanout update.
     pub needs_redraw: bool,
+    /// Cursor position, visibility, or image changed on this output (handled via cursor fast-path
+    /// when a hardware cursor plane is available).
+    pub cursor_dirty: bool,
+    /// Per-output accumulated scene damage (immune to multi-output damage clobber).
+    pub pending_damage: DamageTracker,
     pub powered: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
@@ -176,12 +197,17 @@ impl KmsOutputPresenter {
             gbm,
             cursor_plane,
             cursor_size: (cursor_size.0.max(32), cursor_size.1.max(32)),
+            cursor_theme: CursorThemeCache::from_env(),
             cursor_fb: None,
             cursor_signature: None,
+            sw_cursor_tex: None,
             active_frame: None,
             pending_frame: None,
+            pending_was_direct_scanout: false,
             vblank_pending: false,
             needs_redraw: true,
+            cursor_dirty: true,
+            pending_damage: DamageTracker::new(),
             powered: true,
             last_direct_scanout: false,
             last_hardware_cursor: false,
@@ -190,6 +216,12 @@ impl KmsOutputPresenter {
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
         }
+    }
+
+    /// Whether this output has pending primary-plane or cursor-plane work to present.
+    #[must_use]
+    pub fn needs_work(&self) -> bool {
+        self.powered && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
     }
 
     /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
@@ -208,6 +240,7 @@ impl KmsOutputPresenter {
         self.transform = transform;
         let (w, h) = self.framebuffer_size();
         self.swapchain.resize(w, h);
+        self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
 
@@ -271,17 +304,20 @@ impl KmsOutputPresenter {
             .map_err(|e| format!("drm use_mode failed: {e}"))?;
         let (w, h) = self.framebuffer_size();
         self.swapchain.resize(w, h);
+        self.pending_damage.mark_full();
         self.needs_redraw = true;
         Ok(())
     }
 
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
-    pub fn on_vblank(&mut self) {
+    /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
+    pub fn on_vblank(&mut self) -> bool {
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
             self.active_frame = Some(presented);
         }
+        let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
         if self
             .stats
@@ -293,6 +329,7 @@ impl KmsOutputPresenter {
                 "missed vblank"
             );
         }
+        was_direct
     }
 
     /// Recover from a page flip whose VBlank never arrived (GPU hang/reset, suspend race): drop
@@ -308,6 +345,7 @@ impl KmsOutputPresenter {
         }
         self.vblank_pending = false;
         self.pending_frame = None;
+        self.pending_damage.mark_full();
         self.needs_redraw = true;
         true
     }
@@ -338,6 +376,7 @@ impl KmsOutputPresenter {
                 .collect::<Vec<_>>(),
             "vblank_pending": self.vblank_pending,
             "needs_redraw": self.needs_redraw,
+            "cursor_dirty": self.cursor_dirty,
             "last_direct_scanout": self.last_direct_scanout,
             "last_hardware_cursor": self.last_hardware_cursor,
             "hdr_supported": self.hdr.caps.supports_hdr10(),
@@ -353,12 +392,110 @@ impl KmsOutputPresenter {
         }
         self.vblank_pending = false;
         self.pending_frame = None;
+        self.active_frame = None;
         self.stats.clear_pending_flip(false);
+        self.pending_damage.mark_full();
         self.needs_redraw = true;
+        self.cursor_dirty = true;
     }
 
-    /// Compile Plane 4's `RenderGraph` + `KmsScanoutPlan` and submit to KMS (atomic Direct Scanout
-    /// + hardware cursor plane when eligible, with seamless GLES3 swapchain fallback).
+    /// Resolve a `CursorDescriptor` using real Xcursor dimensions & hotspot for named cursors.
+    fn resolve_cursor_descriptor(&mut self, state: &PoiseState) -> CursorDescriptor {
+        match &state.cursor_status {
+            CursorImageStatus::Named(icon) => {
+                let target = self
+                    .cursor_theme
+                    .target_size_for_scale(self.scale, self.cursor_size);
+                let loaded = self.cursor_theme.load(*icon, target);
+                let inv_scale = 1.0 / self.scale.max(0.25);
+                let hotspot = Point::new(
+                    loaded.hotspot_x as f32 * inv_scale,
+                    loaded.hotspot_y as f32 * inv_scale,
+                );
+                state.cursor_descriptor_with_named((loaded.width, loaded.height), hotspot)
+            }
+            _ => state.cursor_descriptor(self.cursor_size),
+        }
+    }
+
+    /// Fast path for pointer motion / cursor shape updates when primary-plane scene content is
+    /// unchanged: reuses the active primary FB and updates ONLY the DRM cursor plane with zero
+    /// GLES3 composition.
+    fn try_cursor_only_update(
+        &mut self,
+        state: &PoiseState,
+        output_rect: Rect,
+    ) -> Option<PresentOutcome> {
+        if self.active_frame.is_none()
+            || !self.hardware_cursor_enabled
+            || self.cursor_plane.is_none()
+            || self.transform != OutputTransform::Normal
+            || self.surface.commit_pending()
+        {
+            return None;
+        }
+
+        let cursor_desc = self.resolve_cursor_descriptor(state);
+        let cursor_geom: Option<(i32, i32)> = if !cursor_desc.visible {
+            None
+        } else {
+            let scale = self.scale.clamp(0.25, 8.0);
+            let logical_x = cursor_desc.position.x - cursor_desc.hotspot.x;
+            let logical_y = cursor_desc.position.y - cursor_desc.hotspot.y;
+            let cw_logical = (cursor_desc.size.0.max(1) as f32) / scale;
+            let ch_logical = (cursor_desc.size.1.max(1) as f32) / scale;
+            let cursor_rect = Rect::new(logical_x, logical_y, cw_logical, ch_logical);
+            if !cursor_rect.intersects(output_rect) {
+                None
+            } else if cursor_desc.size.0 <= self.cursor_size.0
+                && cursor_desc.size.1 <= self.cursor_size.1
+            {
+                if self.ensure_cursor_framebuffer(state).is_err() || self.cursor_fb.is_none() {
+                    return None;
+                }
+                let dx = ((logical_x - output_rect.x) * scale).round() as i32;
+                let dy = ((logical_y - output_rect.y) * scale).round() as i32;
+                Some((dx, dy))
+            } else {
+                // Cursor exceeds hardware plane dimensions -> software cursor composite required.
+                return None;
+            }
+        };
+
+        // If cursor is hidden/off-output AND was already off on the hardware cursor plane,
+        // no KMS flip is needed at all!
+        if cursor_geom.is_none() && !self.last_hardware_cursor {
+            self.cursor_dirty = false;
+            return Some(PresentOutcome::WaitingVBlank);
+        }
+
+        let active = self.active_frame.as_ref()?;
+        if !self.try_submit_planes(
+            &active.fb,
+            active.primary_src,
+            active.primary_dst,
+            None,
+            cursor_geom,
+        ) {
+            return None;
+        }
+
+        self.vblank_pending = true;
+        self.pending_was_direct_scanout = self.last_direct_scanout;
+        self.stats.record_cursor_only_submit(Instant::now());
+        self.cursor_dirty = false;
+        self.last_hardware_cursor = cursor_geom.is_some();
+        trace!(
+            output = %self.name,
+            hw_cursor = self.last_hardware_cursor,
+            "cursor-only KMS plane flip submitted (zero GLES3 work)"
+        );
+        Some(PresentOutcome::CursorOnly)
+    }
+
+    /// Compile Plane 4's `RenderGraph` + `KmsScanoutPlan` and submit to KMS (cursor-only fast
+    /// path, atomic Direct Scanout, or GLES3 swapchain with explicit sync release retention and
+    /// guaranteed software-cursor fallback).
     pub fn render_and_present(
         &mut self,
         state: &mut PoiseState,
@@ -367,16 +504,35 @@ impl KmsOutputPresenter {
     ) -> Result<PresentOutcome, String> {
         if !self.powered {
             self.needs_redraw = false;
+            self.cursor_dirty = false;
+            self.pending_damage.clear();
             return Ok(PresentOutcome::WaitingVBlank);
         }
         if self.vblank_pending {
-            self.needs_redraw = true;
+            // Preserve `pending_damage`, `needs_redraw`, and `cursor_dirty` intact until VBlank.
             return Ok(PresentOutcome::WaitingVBlank);
         }
 
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);
         };
+
+        // ── Fast Path 0: Hardware Cursor-Plane-Only Update (zero GLES3 work) ──
+        if !self.needs_redraw && !self.pending_damage.is_dirty() && self.cursor_dirty {
+            if let Some(outcome) = self.try_cursor_only_update(state, output_rect) {
+                return Ok(outcome);
+            }
+            // Hardware cursor plane unavailable or rejected: fall through to software composite
+            // ONLY for this output.
+            self.needs_redraw = true;
+            self.pending_damage.mark_full();
+        }
+
+        if !self.needs_redraw && !self.pending_damage.is_dirty() {
+            self.cursor_dirty = false;
+            return Ok(PresentOutcome::WaitingVBlank);
+        }
+
         let (mode_w, mode_h) = self.mode.size();
         let crtc_size =
             Size::<i32, Physical>::from((i32::from(mode_w).max(1), i32::from(mode_h).max(1)));
@@ -397,8 +553,8 @@ impl KmsOutputPresenter {
             session_locked: state.is_session_locked(),
             output_color: state.output_color_description_for(self.output_id),
         };
-        let cursor = Some(state.cursor_descriptor(self.cursor_size));
-        let mut damage = state.scene.damage.clipped(output_rect);
+        let cursor = Some(self.resolve_cursor_descriptor(state));
+        let mut damage = self.pending_damage.clipped(output_rect);
         if damage.is_empty() && self.needs_redraw {
             damage.push(output_rect);
         }
@@ -424,7 +580,7 @@ impl KmsOutputPresenter {
             CursorPlanePlan::Hidden | CursorPlanePlan::SoftwareComposite { .. } => None,
         };
 
-        // ── Fast Path: Atomic KMS Direct Scanout ─────────────────────────
+        // ── Fast Path 1: Atomic KMS Direct Scanout (skips GLES DMA-BUF import!) ──
         if let PrimaryPlanePlan::DirectScanout {
             buffer,
             src_rect,
@@ -472,12 +628,17 @@ impl KmsOutputPresenter {
                             "atomic KMS direct scanout submitted"
                         );
                         self.pending_frame = Some(PresentedFrame {
-                            _fb: scanout_fb,
+                            fb: scanout_fb,
+                            primary_src,
+                            primary_dst,
                             _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
                         });
+                        self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
                         self.stats.record_submit(Instant::now(), true);
                         self.needs_redraw = false;
+                        self.cursor_dirty = false;
+                        self.pending_damage.clear();
                         self.last_direct_scanout = true;
                         self.last_hardware_cursor = hw_cursor_active;
                         return Ok(PresentOutcome::DirectScanout {
@@ -503,7 +664,7 @@ impl KmsOutputPresenter {
         // ── Composited Path: GLES3 Swapchain + Optional Hardware Cursor ──
         let fallback_caps = KmsCapabilities {
             hardware_cursor_enabled: hw_cursor_active,
-            ..caps
+            ..caps.clone()
         };
         let comp_graph = if graph.direct_scanout
             || (!hw_cursor_active && graph.kms_plan.uses_hardware_cursor())
@@ -511,7 +672,7 @@ impl KmsOutputPresenter {
             RenderGraph::compile_composited_fallback(
                 &state.scene,
                 output_rect,
-                damage,
+                damage.clone(),
                 fallback_caps,
                 cursor,
                 ScanoutDemotionReason::AtomicTestRejected,
@@ -532,43 +693,15 @@ impl KmsOutputPresenter {
         let mut dmabuf = slot
             .export()
             .map_err(|e| format!("swapchain dmabuf export failed: {e}"))?;
-        let mut target = renderer
-            .bind(&mut dmabuf)
-            .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
 
-        let clear_color = if state.is_session_locked() {
-            LinearRgba::BLACK
-        } else {
-            DEFAULT_CLEAR_LINEAR
-        };
-
-        let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
-
-        let (frame_stats, sync_point) = gles_backend
-            .render_output_frame(
-                renderer,
-                &mut target,
-                &comp_graph,
-                &state.gles_textures,
-                physical_size,
-                self.scale,
-                Transform::Normal,
-                clear_color,
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-        self.stats.missing_textures += frame_stats.missing_textures as u64;
-        drop(target);
-
-        // Export explicit GLES render finish fence if supported, otherwise wait synchronously.
-        let render_fence = match sync_point.export() {
-            Some(fd) => Some(fd),
-            None => {
-                let _ = sync_point.wait();
-                None
-            }
-        };
+        let render_fence = self.render_graph_into_swapchain(
+            state,
+            renderer,
+            gles_backend,
+            &mut dmabuf,
+            &comp_graph,
+            physical_size,
+        )?;
 
         let fb = self
             .exporter
@@ -585,7 +718,7 @@ impl KmsOutputPresenter {
         );
         let primary_dst = Rectangle::from_size(crtc_size);
 
-        let submitted_with_hw_cursor = if cursor_geom.is_some()
+        let (final_fb, submitted_with_hw_cursor) = if cursor_geom.is_some()
             && self.try_submit_planes(
                 &fb,
                 primary_src,
@@ -593,46 +726,183 @@ impl KmsOutputPresenter {
                 render_fence.as_ref().map(|f| f.as_fd()),
                 cursor_geom,
             ) {
-            true
+            (fb, true)
+        } else if cursor_geom.is_some() {
+            // Cursor plane rejected by KMS atomic test: NEVER drop the cursor silently!
+            // Re-render into the same swapchain slot with software cursor enabled, then submit
+            // primary-only (explicitly disabling the cursor plane).
+            debug!(
+                output = %self.name,
+                "cursor plane rejected by KMS; re-rendering frame with software cursor fallback"
+            );
+            drop(fb);
+            drop(render_fence);
+            let sw_caps = KmsCapabilities {
+                hardware_cursor_enabled: false,
+                ..caps
+            };
+            let sw_graph = RenderGraph::compile_composited_fallback(
+                &state.scene,
+                output_rect,
+                damage,
+                sw_caps,
+                cursor,
+                ScanoutDemotionReason::SoftwareCursorRequired,
+            );
+            let sw_fence = self.render_graph_into_swapchain(
+                state,
+                renderer,
+                gles_backend,
+                &mut dmabuf,
+                &sw_graph,
+                physical_size,
+            )?;
+            let sw_fb = self
+                .exporter
+                .add_framebuffer(
+                    self.surface.device_fd(),
+                    ExportBuffer::Allocator(&*slot),
+                    true,
+                )
+                .map_err(|e| format!("swapchain sw-cursor fb export failed: {e}"))?
+                .ok_or_else(|| "swapchain sw-cursor fb export returned None".to_string())?;
+            self.submit_primary_no_cursor(
+                &sw_fb,
+                primary_src,
+                primary_dst,
+                sw_fence.as_ref().map(|f| f.as_fd()),
+            )?;
+            (sw_fb, false)
         } else {
-            // Retry primary-only if cursor plane failed atomic test.
-            let primary_only = [PlaneState {
-                handle: self.surface.plane(),
-                config: Some(PlaneConfig {
-                    src: primary_src,
-                    dst: primary_dst,
-                    transform: crate::outputs::to_smithay_transform(self.transform),
-                    alpha: 1.0,
-                    damage_clips: None,
-                    fb: *fb.as_ref(),
-                    fence: render_fence.as_ref().map(|f| f.as_fd()),
-                }),
-            }];
-            if self.surface.commit_pending() {
-                self.surface
-                    .commit(primary_only, true)
-                    .map_err(|e| format!("drm commit failed: {e}"))?;
-            } else {
-                self.surface
-                    .page_flip(primary_only, true)
-                    .map_err(|e| format!("drm page_flip failed: {e}"))?;
-            }
-            false
+            self.submit_primary_no_cursor(
+                &fb,
+                primary_src,
+                primary_dst,
+                render_fence.as_ref().map(|f| f.as_fd()),
+            )?;
+            (fb, false)
         };
 
         self.swapchain.submitted(&slot);
         self.pending_frame = Some(PresentedFrame {
-            _fb: fb,
+            fb: final_fb,
+            primary_src,
+            primary_dst,
             _backing: PresentedBacking::Composited(slot),
         });
+        self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
         self.stats.record_submit(Instant::now(), false);
         self.needs_redraw = false;
+        self.cursor_dirty = false;
+        self.pending_damage.clear();
         self.last_direct_scanout = false;
         self.last_hardware_cursor = submitted_with_hw_cursor;
         Ok(PresentOutcome::Composited {
             hardware_cursor: submitted_with_hw_cursor,
         })
+    }
+
+    /// Lazily import graph DMA-BUFs, render `graph` into `dmabuf` with software cursor texture
+    /// when needed, and retain sampled `RendererBuffer`s until the GLES finish fence signals.
+    fn render_graph_into_swapchain(
+        &mut self,
+        state: &mut PoiseState,
+        renderer: &mut GlesRenderer,
+        gles_backend: &mut GlesRenderBackend,
+        dmabuf: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+        graph: &RenderGraph,
+        physical_size: Size<i32, Physical>,
+    ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        ensure_graph_dmabufs_imported(renderer, state, graph);
+        let sampled_buffers = collect_graph_buffers(graph, state);
+
+        let sw_cursor_tex = if matches!(
+            graph.kms_plan.cursor,
+            CursorPlanePlan::SoftwareComposite { .. }
+        ) {
+            self.ensure_software_cursor_texture(renderer, state)
+        } else {
+            None
+        };
+
+        let mut target = renderer
+            .bind(dmabuf)
+            .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
+
+        let clear_color = if state.is_session_locked() {
+            LinearRgba::BLACK
+        } else {
+            DEFAULT_CLEAR_LINEAR
+        };
+
+        let wallpaper = state.wallpaper.clone();
+        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
+
+        let (frame_stats, sync_point) = gles_backend
+            .render_output_frame(
+                renderer,
+                &mut target,
+                graph,
+                &state.gles_textures,
+                physical_size,
+                self.scale,
+                Transform::Normal,
+                clear_color,
+                sw_cursor_tex.as_ref(),
+            )
+            .map_err(|e| e.to_string())?;
+        self.stats.missing_textures += frame_stats.missing_textures as u64;
+        drop(target);
+
+        // Export explicit GLES render finish fence and retain sampled client `RendererBuffer`s
+        // until GPU sampling finishes (preventing premature syncobj release signaling).
+        let render_fence = sync_point.export();
+        if render_fence.is_some() {
+            let _retained = state.retain_buffers_until_fence(sampled_buffers, &sync_point);
+        } else {
+            let _ = sync_point.wait();
+            drop(sampled_buffers);
+        }
+        Ok(render_fence)
+    }
+
+    fn submit_primary_no_cursor(
+        &self,
+        primary_fb: &GbmFramebuffer,
+        primary_src: Rectangle<f64, BufferCoords>,
+        primary_dst: Rectangle<i32, Physical>,
+        primary_fence: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> Result<(), String> {
+        let mut planes = Vec::with_capacity(2);
+        planes.push(PlaneState {
+            handle: self.surface.plane(),
+            config: Some(PlaneConfig {
+                src: primary_src,
+                dst: primary_dst,
+                transform: crate::outputs::to_smithay_transform(self.transform),
+                alpha: 1.0,
+                damage_clips: None,
+                fb: *primary_fb.as_ref(),
+                fence: primary_fence,
+            }),
+        });
+        if let Some((cursor_handle, _)) = &self.cursor_plane {
+            planes.push(PlaneState {
+                handle: *cursor_handle,
+                config: None,
+            });
+        }
+        if self.surface.commit_pending() {
+            self.surface
+                .commit(planes, true)
+                .map_err(|e| format!("drm commit failed: {e}"))?;
+        } else {
+            self.surface
+                .page_flip(planes, true)
+                .map_err(|e| format!("drm page_flip failed: {e}"))?;
+        }
+        Ok(())
     }
 
     fn try_submit_planes(
@@ -695,17 +965,73 @@ impl KmsOutputPresenter {
         submit.is_ok()
     }
 
+    /// Upload (and cache) the active Xcursor image as a GLES `ImportedTexture` for software-cursor
+    /// fallback rendering.
+    fn ensure_software_cursor_texture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        state: &PoiseState,
+    ) -> Option<ImportedTexture> {
+        let icon = match &state.cursor_status {
+            CursorImageStatus::Hidden => return None,
+            CursorImageStatus::Named(icon) => *icon,
+            CursorImageStatus::Surface(_) => {
+                // Client cursor surfaces are already sampled directly from `state.gles_textures`;
+                // provide the default cursor only if the client surface texture is absent.
+                smithay::input::pointer::CursorIcon::Default
+            }
+        };
+        let target = self
+            .cursor_theme
+            .target_size_for_scale(self.scale, self.cursor_size);
+        let sig = named_cursor_signature(icon, target);
+        if let Some((cached_sig, tex)) = &self.sw_cursor_tex
+            && *cached_sig == sig
+        {
+            return Some(tex.clone());
+        }
+        let loaded = self.cursor_theme.load(icon, target);
+        let rgba = loaded.to_rgba8();
+        match renderer.import_memory(
+            &rgba,
+            Fourcc::Abgr8888,
+            Size::from((loaded.width as i32, loaded.height as i32)),
+            false,
+        ) {
+            Ok(gles_tex) => {
+                let imported = ImportedTexture::from_2d(gles_tex, false);
+                self.sw_cursor_tex = Some((sig, imported.clone()));
+                Some(imported)
+            }
+            Err(err) => {
+                warn!(output = %self.name, "failed to upload software cursor texture: {err}");
+                None
+            }
+        }
+    }
+
     /// Ensure the dedicated DRM cursor plane has an uploaded `GbmFramebuffer` matching `state.cursor_status`.
     fn ensure_cursor_framebuffer(&mut self, state: &PoiseState) -> Result<(), String> {
         let (cw, ch) = self.cursor_size;
+        let target_size = self
+            .cursor_theme
+            .target_size_for_scale(self.scale, self.cursor_size);
         let signature = match &state.cursor_status {
             CursorImageStatus::Hidden => return Ok(()),
-            CursorImageStatus::Named(_) => 1u64,
+            CursorImageStatus::Named(icon) => named_cursor_signature(*icon, target_size),
             CursorImageStatus::Surface(surf) => {
                 let sid = state.surface_to_id.get(&surf.id()).copied();
                 sid.and_then(|id| state.scene.surfaces.get(id))
                     .and_then(|s| s.effective_buffer(false))
-                    .map_or(1u64, |b| b.id.saturating_add(10))
+                    .map_or_else(
+                        || {
+                            named_cursor_signature(
+                                smithay::input::pointer::CursorIcon::Default,
+                                target_size,
+                            )
+                        },
+                        |b| b.id.saturating_add(10),
+                    )
             }
         };
         if self.cursor_signature == Some(signature) && self.cursor_fb.is_some() {
@@ -715,33 +1041,63 @@ impl KmsOutputPresenter {
         let mut argb_pixels = vec![0u8; (cw * ch * 4) as usize];
         let mut populated_from_client = false;
 
-        if let CursorImageStatus::Surface(surf) = &state.cursor_status
-            && let Some(&sid) = state.surface_to_id.get(&surf.id())
-            && let Some(&buf_id) = state.surface_latest_buffer.get(&sid)
-            && let Some(rec) = state.committed_buffers.get(&buf_id)
-        {
-            let _ = with_buffer_contents(&rec.renderer_buffer, |ptr, len, spec| {
-                if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
-                    let copy_w = (spec.width as u32).min(cw) as usize;
-                    let copy_h = (spec.height as u32).min(ch) as usize;
-                    let stride = spec.stride as usize;
-                    if len >= stride.saturating_mul(copy_h) {
-                        // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
-                        let src = unsafe { std::slice::from_raw_parts(ptr, len) };
-                        for row in 0..copy_h {
-                            let s = &src[row * stride..row * stride + copy_w * 4];
-                            let d = &mut argb_pixels
-                                [row * (cw as usize) * 4..row * (cw as usize) * 4 + copy_w * 4];
-                            d.copy_from_slice(s);
+        if let CursorImageStatus::Surface(surf) = &state.cursor_status {
+            let client_buf = state
+                .surface_to_id
+                .get(&surf.id())
+                .and_then(|sid| state.surface_latest_buffer.get(sid))
+                .and_then(|buf_id| state.committed_buffers.get(buf_id))
+                .map(|rec| rec.renderer_buffer.clone())
+                .or_else(|| {
+                    smithay::wayland::compositor::with_states(surf, |states| {
+                        states
+                            .data_map
+                            .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>(
+                            )
+                            .and_then(|d| d.lock().ok())
+                            .and_then(|g| g.buffer().cloned())
+                    })
+                });
+            if let Some(buf) = client_buf {
+                let _ = with_buffer_contents(&buf, |ptr, len, spec| {
+                    if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
+                        let copy_w = (spec.width as u32).min(cw) as usize;
+                        let copy_h = (spec.height as u32).min(ch) as usize;
+                        let stride = spec.stride as usize;
+                        let offset = spec.offset.max(0) as usize;
+                        if len >= offset.saturating_add(stride.saturating_mul(copy_h)) {
+                            // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
+                            let src = unsafe {
+                                std::slice::from_raw_parts(ptr.add(offset), stride * copy_h)
+                            };
+                            for row in 0..copy_h {
+                                let s = &src[row * stride..row * stride + copy_w * 4];
+                                let d = &mut argb_pixels
+                                    [row * (cw as usize) * 4..row * (cw as usize) * 4 + copy_w * 4];
+                                d.copy_from_slice(s);
+                            }
+                            populated_from_client = true;
                         }
-                        populated_from_client = true;
                     }
-                }
-            });
+                });
+            }
         }
 
         if !populated_from_client {
-            render_default_arrow_cursor(&mut argb_pixels, cw, ch);
+            let icon = match &state.cursor_status {
+                CursorImageStatus::Named(icon) => *icon,
+                _ => smithay::input::pointer::CursorIcon::Default,
+            };
+            let loaded = self.cursor_theme.load(icon, target_size);
+            let copy_w = loaded.width.min(cw) as usize;
+            let copy_h = loaded.height.min(ch) as usize;
+            let src_stride = (loaded.width as usize) * 4;
+            let dst_stride = (cw as usize) * 4;
+            for row in 0..copy_h {
+                let s = &loaded.argb8888[row * src_stride..row * src_stride + copy_w * 4];
+                let d = &mut argb_pixels[row * dst_stride..row * dst_stride + copy_w * 4];
+                d.copy_from_slice(s);
+            }
         }
 
         let mut bo = self
@@ -842,33 +1198,6 @@ pub(crate) fn choose_swapchain_format(
         }
     }
     (Fourcc::Xrgb8888, vec![Modifier::Invalid])
-}
-
-/// Rasterize a crisp white-with-dark-outline pointer arrow into a BGRA8888/ARGB8888-LE cursor buffer.
-fn render_default_arrow_cursor(buf: &mut [u8], width: u32, height: u32) {
-    let cursor_h = 20u32.min(height);
-    for y in 0..cursor_h {
-        let max_x = ((y + 1).min(13)).min(width);
-        for x in 0..max_x {
-            let is_edge = x == 0 || x + 1 == max_x || y + 1 == cursor_h;
-            let idx = ((y * width + x) * 4) as usize;
-            if idx + 4 <= buf.len() {
-                if is_edge {
-                    // Opaque dark outline (premultiplied BGRA in little-endian ARGB8888)
-                    buf[idx] = 24;
-                    buf[idx + 1] = 24;
-                    buf[idx + 2] = 28;
-                    buf[idx + 3] = 255;
-                } else {
-                    // Crisp white fill
-                    buf[idx] = 250;
-                    buf[idx + 1] = 250;
-                    buf[idx + 2] = 255;
-                    buf[idx + 3] = 255;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
