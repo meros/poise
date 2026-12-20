@@ -141,6 +141,8 @@ pub struct Object {
     pub busy: bool,
     /// `wl_buffer`: releases to come for uses that only the replay made.
     pub extra_uses: u32,
+    /// `wl_buffer`: surfaces that keep it in [`Surface::earlier`].
+    pub earlier_on: Vec<Key>,
     /// `wl_data_source`: a drag was started with it.
     pub dragged: bool,
     /// `wl_registry`: names that the app has been told.
@@ -178,6 +180,7 @@ impl Object {
             context: None,
             busy: false,
             extra_uses: 0,
+            earlier_on: Vec::new(),
             dragged: false,
             announced: HashSet::new(),
             rounds: 0,
@@ -211,7 +214,6 @@ pub struct Full;
 #[derive(Debug, Default)]
 pub struct Ledger {
     objects: HashMap<Key, Object>,
-
     /// Order of requests; also gives out keys, so that both sort together.
     clock: u64,
 }
@@ -272,7 +274,6 @@ impl Ledger {
             return Err(Full);
         }
         let key = self.tick();
-
         self.objects.insert(key, object);
         Ok(key)
     }
@@ -291,8 +292,12 @@ impl Ledger {
             surfaces.first().copied().unwrap_or(parent)
         };
         let shell = self.get(key).is_some_and(|o| o.iface.shell.is_some());
+        // A frame callback has nothing to apply, and there can be very many.
+        let stateful = self.get(key).is_some_and(|o| !o.iface.requests.is_empty());
         if let Some(s) = self.surface_mut(tied_to) {
-            s.tied.push(key);
+            if stateful {
+                s.tied.push(key);
+            }
             if shell {
                 s.role = key;
                 s.committed = false;
@@ -354,6 +359,7 @@ impl Ledger {
             refs.extend(contents.flat_map(Content::refs));
         }
         if o.tied_to != key
+            && !o.iface.requests.is_empty()
             && let Some(s) = self.surface_mut(o.tied_to)
         {
             s.tied.retain(|k| *k != key);
@@ -467,13 +473,16 @@ impl Ledger {
         let mut dropped: Vec<Key> = Vec::new();
         if s.pending.attach.is_some() {
             let explicit = !s.pending.extra.is_empty();
+            let mut kept = None;
+            let mut too_old = None;
             let next = std::mem::take(&mut s.pending);
             let buffer = next.buffer();
             let last = std::mem::replace(&mut s.current, next);
             if explicit && last.buffer().is_some() && !last.extra.is_empty() {
+                kept = last.buffer();
                 s.earlier.push_back(last);
                 if s.earlier.len() > MAX_EARLIER {
-                    dropped.extend(s.earlier.pop_front().iter().flat_map(Content::refs));
+                    too_old = s.earlier.pop_front();
                 }
             } else {
                 dropped.extend(last.refs());
@@ -481,6 +490,18 @@ impl Ledger {
             if buffer.is_none() && s.role != 0 {
                 // Unmapped: the next commit is an initial commit again.
                 s.committed = false;
+            }
+            if let Some(b) = kept.and_then(|b| self.get_mut(b)) {
+                b.earlier_on.push(surface);
+            }
+            if let Some(content) = too_old {
+                let b = content.buffer().and_then(|b| self.get_mut(b));
+                if let Some(b) = b
+                    && let Some(i) = b.earlier_on.iter().position(|k| *k == surface)
+                {
+                    b.earlier_on.swap_remove(i);
+                }
+                dropped.extend(content.refs());
             }
             if !explicit && let Some(b) = buffer.and_then(|b| self.get_mut(b)) {
                 b.busy = true;
@@ -526,11 +547,15 @@ impl Ledger {
 
     /// Do not keep the memory of a destroyed buffer for its release point.
     fn forget_earlier(&mut self, buffer: Key) {
-        if self.get(buffer).is_none_or(|o| !o.value || o.refs == 0) {
+        let Some(o) = self.get_mut(buffer) else {
             return;
-        }
+        };
+        let surfaces = std::mem::take(&mut o.earlier_on);
         let mut dropped = Vec::new();
-        for s in self.objects.values_mut().filter_map(|o| o.surface.as_mut()) {
+        for surface in surfaces {
+            let Some(s) = self.surface_mut(surface) else {
+                continue;
+            };
             s.earlier.retain(|c| {
                 let keep = c.buffer() != Some(buffer);
                 if !keep {

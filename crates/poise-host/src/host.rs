@@ -27,12 +27,8 @@ use crate::x11::{QUICK_EXIT, XDisplay, restart_backoff, satellite_command};
 const SERIAL_MARGIN: u32 = 10_000;
 /// An app whose connection Poise closed waits this long, to see whether Poise itself is gone.
 const GRACE: Duration = Duration::from_millis(500);
-/// A build that runs this long after it was ready is good.
-const PROBATION: Duration = Duration::from_secs(10);
 /// How long Poise may take until it is ready, and the apps until they are moved.
 const START_LIMIT: Duration = Duration::from_secs(60);
-/// The same for a new build during a switch: the old one is a better choice than a long wait.
-const SWITCH_LIMIT: Duration = Duration::from_secs(20);
 const MOVE_LIMIT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(5);
 /// How long a Poise that was asked to stop may take.
@@ -51,6 +47,10 @@ pub struct Options {
     pub admin: Option<PathBuf>,
     /// Restart Poise when it does not answer for this long. Zero turns that off.
     pub hang_limit: Duration,
+    /// How long a new build may take until it is ready: the old one is better than a long wait.
+    pub switch_limit: Duration,
+    /// A build that runs this long after it was ready is good.
+    pub probation: Duration,
     /// The command that runs Poise. `--host-fd <n>` is added.
     pub command: Vec<String>,
 }
@@ -66,6 +66,8 @@ struct Listener {
 
 struct Poise {
     pid: i32,
+    /// `pid` may belong to another program by now.
+    reaped: bool,
     conn: Conn,
     started: Instant,
     /// Its hello was accepted.
@@ -597,6 +599,7 @@ impl Host {
         let now = Instant::now();
         Ok(Poise {
             pid: i32::try_from(child.id()).unwrap_or(0),
+            reaped: false,
             conn: Conn::new(ours, FdCount::default())?,
             started: now,
             welcomed: false,
@@ -739,7 +742,7 @@ impl Host {
     }
 
     fn kill_poise(&self) {
-        if let Some(p) = &self.poise {
+        if let Some(p) = self.poise.as_ref().filter(|p| !p.reaped) {
             sys::kill(p.pid, libc::SIGKILL);
         }
     }
@@ -754,14 +757,17 @@ impl Host {
                 break;
             }
         }
+        self.kill_poise();
         let Some(p) = self.poise.take() else { return };
-        sys::kill(p.pid, libc::SIGKILL);
         self.gone_at = Some(Instant::now());
         self.lost.clear();
         let now_ms = self.now_ms() as u32;
+        // Below the first serial of the next Poise.
+        let serial = self.serial.wrapping_add(SERIAL_MARGIN - 1);
         let mut failed = Vec::new();
         for (id, app) in &mut self.apps {
             app.now_ms = now_ms;
+            app.serial = serial;
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let last = loop {
                     match app.read_up() {
@@ -804,7 +810,7 @@ impl Host {
             self.restart_at = Some(Instant::now());
             return;
         }
-        let good = p.ready.is_some_and(|r| r.elapsed() >= PROBATION) && p.settled;
+        let good = p.ready.is_some_and(|r| r.elapsed() >= self.options.probation) && p.settled;
         log(&format!(
             "Poise (pid {}) ended after {:.1} s",
             p.pid,
@@ -850,6 +856,9 @@ impl Host {
         for (pid, status) in sys::reap() {
             if self.poise.as_ref().is_some_and(|p| p.pid == pid) {
                 log(&format!("Poise: {}", sys::describe(status)));
+                if let Some(p) = &mut self.poise {
+                    p.reaped = true;
+                }
                 self.poise_gone();
             }
             let Some(x) = self.x11.as_mut().filter(|x| x.pid == Some(pid)) else {
@@ -874,7 +883,7 @@ impl Host {
         if let Some(p) = &self.poise {
             times.extend(p.stopping);
             times.extend(self.start_deadline(p));
-            times.extend(Self::probation_end(p).filter(|_| self.on_probation()));
+            times.extend(self.probation_end(p));
             if !self.options.hang_limit.is_zero() && p.ready.is_some() {
                 times.push(match p.ping_sent {
                     Some(t) => t + self.options.hang_limit,
@@ -889,8 +898,12 @@ impl Host {
         self.switch.is_some() || self.failures > 0
     }
 
-    fn probation_end(p: &Poise) -> Option<Instant> {
-        p.ready.filter(|_| p.settled).map(|r| r + PROBATION)
+    /// When a build that is on probation counts as good.
+    fn probation_end(&self, p: &Poise) -> Option<Instant> {
+        let counts = self.on_probation() && p.settled && p.stopping.is_none();
+        p.ready
+            .filter(|_| counts)
+            .map(|r| r + self.options.probation)
     }
 
     /// When Poise must be ready and have all apps.
@@ -898,7 +911,7 @@ impl Host {
         match p.ready {
             None => {
                 let limit = if self.switch.is_some() {
-                    SWITCH_LIMIT
+                    self.options.switch_limit
                 } else {
                     START_LIMIT
                 };
@@ -959,7 +972,7 @@ impl Host {
             return;
         }
         let ready = p.ready.is_some();
-        if self.on_probation() && Self::probation_end(p).is_some_and(|t| now >= t) {
+        if self.probation_end(p).is_some_and(|t| now >= t) {
             self.failures = 0;
             if let Some(switch) = self.switch.take() {
                 self.previous = Some(switch.from);

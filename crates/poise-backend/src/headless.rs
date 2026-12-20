@@ -11,6 +11,7 @@ use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use serde_json::json;
 use tracing::{debug, info, warn};
 
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -32,6 +33,10 @@ pub struct HeadlessConfig {
     pub wayland_socket_path: Option<PathBuf>,
     /// Control socket of `poise-host`, when that started Poise.
     pub host: Option<Arc<OwnedFd>>,
+    /// What this Poise tells the host about itself, for tests.
+    pub pretend: Pretend,
+    /// Outputs beside the first one: name, width and height.
+    pub more_outputs: Vec<(String, u32, u32)>,
     pub ipc_socket: PathBuf,
     /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
     pub ai_socket: Option<PathBuf>,
@@ -59,6 +64,8 @@ impl Default for HeadlessConfig {
             wayland_socket: None,
             wayland_socket_path: None,
             host: None,
+            pretend: Pretend::default(),
+            more_outputs: Vec::new(),
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             ai_socket: None,
@@ -208,7 +215,7 @@ where
         }
     };
 
-    let wayland_spec = WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, wayland_spec)?;
+    let wayland_spec = WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(
@@ -230,6 +237,21 @@ where
             modifier: Modifier::Linear,
         }]);
         state.init_drm_syncobj(device.clone());
+    }
+    let mut x = cfg.width as i32;
+    for (name, w, h) in &cfg.more_outputs {
+        state.add_managed_output(
+            name,
+            *w,
+            *h,
+            60_000,
+            (0, 0),
+            "Poise",
+            "Headless",
+            (x, 0),
+            1.0,
+        );
+        x += *w as i32;
     }
     runtime.start_session(&mut state);
 

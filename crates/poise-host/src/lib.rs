@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod child_env;
+pub mod cli;
 pub mod control;
 pub mod host;
 pub mod ledger;

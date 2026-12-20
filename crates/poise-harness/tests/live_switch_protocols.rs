@@ -1,0 +1,313 @@
+//! What each protocol does when Poise is killed under an app, seen by a strict client.
+
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use poise_harness::hosted::HostedDesk;
+use poise_harness::raw_client::{A, RawClient};
+
+/// Wait until the running Poise has handled everything on every connection.
+fn settle(desk: &HostedDesk, apps: &mut [&mut RawClient]) {
+    for _ in 0..2 {
+        for app in &mut *apps {
+            app.roundtrip();
+        }
+        let _ = desk.windows();
+    }
+}
+
+#[test]
+fn nothing_is_announced_again() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--second-output"]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    for (interface, names) in app.globals.clone() {
+        for (name, version) in names {
+            app.bind(&interface, name, version);
+        }
+    }
+    app.roundtrip();
+    let globals = app.globals.clone();
+    let before = app.events.len();
+    for _ in 0..3 {
+        desk.kill_and_wait();
+        app.roundtrip();
+    }
+    assert_eq!(app.globals, globals);
+    for e in &app.events[before..] {
+        let news = ["global", "global_remove", "format", "modifier", "supported_intent"];
+        assert!(!news.contains(&&*e.name), "{e:?}");
+    }
+    assert_eq!(app.count(w.role, "close"), 0);
+}
+
+#[test]
+fn a_menu_closes_and_another_can_open() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    let menu = app.popup(w.xdg);
+    let submenu = app.popup(menu.xdg);
+    desk.kill_and_wait();
+    app.roundtrip();
+    let closed: Vec<u32> = app
+        .events
+        .iter()
+        .filter(|e| e.name == "popup_done")
+        .map(|e| e.object)
+        .collect();
+    assert_eq!(closed, [submenu.role, menu.role], "children close first");
+
+    // The app does not know yet and goes on drawing, then cleans up.
+    app.draw(submenu.surface, 60, 40, 0xff00_00ff);
+    app.roundtrip();
+    app.close_window(submenu);
+    app.close_window(menu);
+    app.roundtrip();
+    let again = app.popup(w.xdg);
+    assert_eq!(app.count(again.role, "popup_done"), 0);
+
+    // A role can also be given anew to the same surface.
+    desk.kill_and_wait();
+    app.expect(again.role, "popup_done");
+    app.call(again.role, "destroy", vec![]);
+    let top = app.call(again.xdg, "get_toplevel", vec![]);
+    app.call(top, "set_title", vec![A::S("was a menu")]);
+    app.call(again.surface, "attach", vec![A::O(0), A::I(0), A::I(0)]);
+    app.call(again.surface, "commit", vec![]);
+    let seen = app.count(again.xdg, "configure");
+    assert!(app.wait(|a| a.count(again.xdg, "configure") > seen));
+    app.draw(again.surface, 100, 100, 0xffff_ffff);
+    app.roundtrip();
+    let names: Vec<String> = desk.windows().into_iter().map(|w| w.0).collect();
+    assert_eq!(names, ["app", "was a menu"]);
+}
+
+#[test]
+fn a_menu_can_open_while_poise_is_gone() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    let menu = app.popup(w.xdg);
+    let next = desk.kill();
+    // On a menu that is about to be closed.
+    let sub = app.popup(menu.xdg);
+    desk.wait_for(next);
+    app.expect(menu.role, "popup_done");
+    app.expect(sub.role, "popup_done");
+    app.close_window(sub);
+    app.close_window(menu);
+    app.roundtrip();
+}
+
+fn offer(app: &mut RawClient, text: &str) -> u32 {
+    let manager = app.global("wl_data_device_manager");
+    let source = app.call(manager, "create_data_source", vec![]);
+    app.call(source, "offer", vec![A::S("text/plain")]);
+    app.call(source, "offer", vec![A::S(text)]);
+    source
+}
+
+fn data_device(app: &mut RawClient) -> u32 {
+    let manager = app.global("wl_data_device_manager");
+    let seat = app.global("wl_seat");
+    app.call(manager, "get_data_device", vec![A::O(seat)])
+}
+
+fn keyboard(app: &mut RawClient) -> u32 {
+    let seat = app.global("wl_seat");
+    app.call(seat, "get_keyboard", vec![])
+}
+
+/// Paste what is on the clipboard: `copier` writes its answer.
+fn paste(paster: &mut RawClient, device: u32, copier: &mut RawClient, source: u32) -> String {
+    paster.roundtrip();
+    let offer = paster.of(device, "selection").last().expect("selection");
+    let offer = offer.word(0);
+    assert_ne!(offer, 0, "the clipboard is empty");
+    let (mut read, write) = UnixStream::pair().unwrap();
+    let write = A::Fd(OwnedFd::from(write));
+    paster.call(offer, "receive", vec![A::S("text/plain"), write]);
+    paster.roundtrip();
+    copier.expect(source, "send");
+    {
+        let sent = copier.of(source, "send").last().unwrap().args[1].clone();
+        let poise_host::wire::Arg::Fd(fd) = sent else {
+            panic!("no descriptor");
+        };
+        // SAFETY: `fd` is open until the end of this block.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) };
+        let mut out = UnixStream::from(fd.try_clone_to_owned().unwrap());
+        out.write_all(b"copied").unwrap();
+    }
+    copier.events.retain(|e| e.name != "send");
+    paster.roundtrip();
+    let mut text = String::new();
+    read.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    read.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn the_clipboard_survives() {
+    let desk = HostedDesk::start();
+    let mut copier = RawClient::connect(&desk.wayland_socket);
+    let keys = keyboard(&mut copier);
+    let device = data_device(&mut copier);
+    copier.window("copier");
+    let serial = copier.expect(keys, "enter").word(0);
+    let source = offer(&mut copier, "x-test/one");
+    copier.call(device, "set_selection", vec![A::O(source), A::U(serial)]);
+    copier.roundtrip();
+
+    let mut paster = RawClient::connect(&desk.wayland_socket);
+    let target = data_device(&mut paster);
+    paster.window("paster");
+    assert_eq!(
+        paste(&mut paster, target, &mut copier, source),
+        "copied",
+        "before a switch"
+    );
+    for _ in 0..2 {
+        desk.kill_and_wait();
+        settle(&desk, &mut [&mut copier, &mut paster]);
+        assert_eq!(paste(&mut paster, target, &mut copier, source), "copied");
+    }
+    assert_eq!(copier.count(source, "cancelled"), 0);
+
+    // A new copy replaces the old one, and its owner hears that.
+    let keys = keyboard(&mut paster);
+    let serial = paster.expect(keys, "enter").word(0);
+    let new = offer(&mut paster, "x-test/two");
+    paster.call(target, "set_selection", vec![A::O(new), A::U(serial)]);
+    settle(&desk, &mut [&mut copier, &mut paster]);
+    copier.expect(source, "cancelled");
+}
+
+#[test]
+fn keys_and_pointer_are_let_go_and_come_back() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let keys = keyboard(&mut app);
+    let seat = app.global("wl_seat");
+    let pointer = app.call(seat, "get_pointer", vec![]);
+    let w = app.window("app");
+    let _ = desk.command("poise_motion_abs 300 300");
+    app.expect(keys, "enter");
+    app.expect(pointer, "enter");
+    let _ = desk.command("poise_key 30 1");
+    app.expect(keys, "key");
+    for round in 1..4 {
+        desk.kill_and_wait();
+        app.roundtrip();
+        // The strict client checks that each enter has its leave.
+        assert!(app.wait(|a| a.count(keys, "enter") == round + 1));
+        assert!(app.wait(|a| a.count(pointer, "enter") == round + 1));
+        assert_eq!(app.count(keys, "leave"), round);
+        assert_eq!(app.count(pointer, "leave"), round);
+        let at = app.of(pointer, "enter").last().unwrap();
+        assert_eq!((at.word(1), at.word(2), at.word(3)), (w.surface, 300 << 8, 300 << 8));
+    }
+    // A key that was down over the switch is not stuck.
+    let _ = desk.command("poise_key 30 1");
+    let _ = desk.command("poise_key 30 0");
+    app.roundtrip();
+    assert_eq!(app.of(keys, "key").last().unwrap().word(3), 0);
+}
+
+#[test]
+fn frame_callbacks_and_buffers_come_back() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    for _ in 0..3 {
+        let frame = app.call(w.surface, "frame", vec![]);
+        let old = app.draw(w.surface, 300, 200, 0xffff_0000);
+        app.flush();
+        desk.kill_and_wait();
+        app.expect(frame, "done");
+        app.draw(w.surface, 300, 200, 0xff00_ff00);
+        app.expect(old, "release");
+        app.idle(Duration::from_millis(30));
+        assert_eq!(app.count(old, "release"), 1);
+        app.call(old, "destroy", vec![]);
+        app.events.clear();
+        app.roundtrip();
+    }
+}
+
+#[test]
+fn state_set_before_a_commit_is_kept() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let shell = app.global("xdg_wm_base");
+    let surface = app.surface();
+    let xdg = app.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+    let top = app.call(xdg, "get_toplevel", vec![]);
+    app.call(top, "set_title", vec![A::S("half made")]);
+    app.roundtrip();
+    // No commit yet: nothing may come of it until the app goes on.
+    desk.kill_and_wait();
+    app.roundtrip();
+    assert_eq!(app.count(xdg, "configure"), 0);
+    app.call(surface, "commit", vec![]);
+    app.expect(xdg, "configure");
+    // Configured, but no buffer.
+    desk.kill_and_wait();
+    app.roundtrip();
+    let buffer = app.buffer(50, 50, 0xffff_ffff);
+    app.call(surface, "attach", vec![A::O(buffer), A::I(0), A::I(0)]);
+    app.roundtrip();
+    // Attached, but not committed.
+    let before = desk.windows();
+    desk.kill_and_wait();
+    assert_eq!(desk.windows(), before);
+    app.call(surface, "commit", vec![]);
+    app.roundtrip();
+    let names: Vec<String> = desk.windows().into_iter().map(|w| w.0).collect();
+    assert_eq!(names, ["half made"]);
+}
+
+#[test]
+fn layer_surfaces_and_subsurfaces_come_back() {
+    let desk = HostedDesk::start();
+    let mut bar = RawClient::connect(&desk.wayland_socket);
+    let shell = bar.global("zwlr_layer_shell_v1");
+    let surface = bar.surface();
+    let args = vec![A::O(surface), A::O(0), A::U(2), A::S("bar")];
+    let role = bar.call(shell, "get_layer_surface", args);
+    bar.call(role, "set_size", vec![A::U(0), A::U(30)]);
+    bar.call(role, "set_anchor", vec![A::U(1 | 4 | 8)]);
+    bar.call(role, "set_exclusive_zone", vec![A::I(30)]);
+    bar.call(surface, "commit", vec![]);
+    let size = bar.expect(role, "configure");
+    assert_eq!((size.word(1), size.word(2)), (1280, 30));
+    bar.draw(surface, 1280, 30, 0xff11_2233);
+
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    let sub = app.global("wl_subcompositor");
+    let child = app.surface();
+    let role_of_child = app.call(sub, "get_subsurface", vec![A::O(child), A::O(w.surface)]);
+    app.call(role_of_child, "set_position", vec![A::I(7), A::I(9)]);
+    app.draw(child, 20, 20, 0xffff_ffff);
+    app.draw(w.surface, 1280, 690, 0xff00_00ff);
+    settle(&desk, &mut [&mut bar, &mut app]);
+    let before = desk.windows();
+    assert_eq!(before[0].2, [0, 30, 1280, 690]);
+    let dump = |desk: &HostedDesk| {
+        let dump: serde_json::Value =
+            serde_json::from_str(&desk.command("poise_debug_dump")).unwrap_or_default();
+        dump["surfaces"].clone()
+    };
+    let surfaces = dump(&desk);
+    for _ in 0..3 {
+        desk.kill_and_wait();
+        settle(&desk, &mut [&mut bar, &mut app]);
+        assert_eq!(desk.windows(), before);
+        assert_eq!(dump(&desk), surfaces);
+        assert_eq!(bar.count(role, "closed"), 0);
+    }
+}

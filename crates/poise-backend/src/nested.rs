@@ -28,6 +28,7 @@ use tracing::{info, warn};
 use crate::headless::poll_ipc_with_state_and_gles;
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
+use crate::host::Pretend;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
@@ -480,7 +481,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let height = initial_size.h.max(1) as u32;
 
     let mut runtime = SharedRuntime::new(
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, || {
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
             wayland_spec_from_opt(&cfg.wayland_socket)
         })?,
         &cfg.ipc_socket,
@@ -724,7 +725,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     }
     let offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
     let mut runtime = SharedRuntime::new(
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, || {
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
             wayland_spec_from_opt(&cfg.wayland_socket)
         })?,
         &cfg.ipc_socket,

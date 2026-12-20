@@ -175,9 +175,9 @@ mod tests {
 
     #[test]
     fn every_rule_names_a_real_message() {
-        let known = interfaces();
+        let known = Table::new(interfaces()).unwrap();
         for (interface, message) in rules::named_messages() {
-            let Some(i) = known.iter().find(|i| i.name == interface) else {
+            let Some(i) = known.get(interface) else {
                 // A protocol that Poise does not speak (yet).
                 assert_eq!(interface, "zwlr_export_dmabuf_frame_v1");
                 continue;

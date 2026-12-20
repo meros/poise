@@ -69,6 +69,8 @@ pub struct Message {
 #[serde(rename_all = "snake_case")]
 pub enum MadeUp {
     Word(u32),
+    /// A serial above all that the old Poise used.
+    Serial,
     /// The argument with this index of the event that started the state.
     Same(usize),
 }
@@ -211,7 +213,7 @@ fn check(i: &Interface) -> Result<(), String> {
             let m = event(op)?;
             let fits = m.args.len() == args.len()
                 && m.args.iter().zip(args).all(|(ty, a)| match a {
-                    MadeUp::Word(_) => *ty == ArgType::Word,
+                    MadeUp::Word(_) | MadeUp::Serial => *ty == ArgType::Word,
                     MadeUp::Same(n) => on.args.get(*n).is_some_and(|from| {
                         from == ty && matches!(ty, ArgType::Word | ArgType::Object)
                     }),

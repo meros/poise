@@ -25,7 +25,7 @@ use tracing::error;
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::poll_ipc_full;
-use crate::host::HostConnection;
+use crate::host::{HostConnection, Pretend};
 use crate::ipc::IpcServer;
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
@@ -53,11 +53,12 @@ impl WaylandSocketSpec {
     pub fn host_or(
         host: Option<&Arc<OwnedFd>>,
         config: &PoiseConfig,
+        pretend: &Pretend,
         own: impl FnOnce() -> Self,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         host.map_or_else(
             || Ok(own()),
-            |fd| Ok(Self::Host(Box::new(HostConnection::connect(fd, config)?))),
+            |fd| Ok(Self::Host(Box::new(HostConnection::connect(fd, config, pretend)?))),
         )
     }
 }

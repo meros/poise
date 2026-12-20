@@ -174,12 +174,12 @@ const fn pair(
 }
 
 const PAIRS: &[PairRule] = {
-    use MadeUp::{Same, Word};
+    use MadeUp::{Same, Serial, Word};
     &[
-        pair("wl_keyboard", "enter", "leave", &[Same(0), Same(1)]),
+        pair("wl_keyboard", "enter", "leave", &[Serial, Same(1)]),
         PairRule {
             then: Some(("frame", &[])),
-            ..pair("wl_pointer", "enter", "leave", &[Same(0), Same(1)])
+            ..pair("wl_pointer", "enter", "leave", &[Serial, Same(1)])
         },
         pair("wl_touch", "down", "cancel", &[]),
         pair("wl_data_device", "enter", "leave", &[]),
@@ -201,19 +201,19 @@ const PAIRS: &[PairRule] = {
             "zwp_pointer_gesture_swipe_v1",
             "begin",
             "end",
-            &[Same(0), Same(1), Word(1)],
+            &[Serial, Same(1), Word(1)],
         ),
         pair(
             "zwp_pointer_gesture_pinch_v1",
             "begin",
             "end",
-            &[Same(0), Same(1), Word(1)],
+            &[Serial, Same(1), Word(1)],
         ),
         pair(
             "zwp_pointer_gesture_hold_v1",
             "begin",
             "end",
-            &[Same(0), Same(1), Word(1)],
+            &[Serial, Same(1), Word(1)],
         ),
         PairRule {
             then: Some(("frame", &[Word(0)])),

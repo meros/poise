@@ -12,12 +12,14 @@ workspace = true
 poise-ai = { workspace = true }
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
+poise-host = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-math = { workspace = true }
 poise-render = { workspace = true, features = ["gles"] }
 poise-scene = { workspace = true }
 poise-wm = { workspace = true }
+libc = { workspace = true }
 smithay = { workspace = true }
 wayland-client = { workspace = true }
 wayland-scanner = { workspace = true }
@@ -27,6 +29,7 @@ wayland-protocols-misc = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 
+tracing-subscriber = { workspace = true }
+
 [dev-dependencies]
 x11rb = { workspace = true }
-tracing-subscriber = { workspace = true }

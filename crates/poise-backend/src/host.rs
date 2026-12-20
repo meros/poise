@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use poise_config::{PoiseConfig, XwaylandMode};
+use poise_config::{FocusFollowsMouse, PoiseConfig, XwaylandMode};
 use poise_host::control::{
     ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Welcome, Xwayland,
 };
@@ -76,6 +76,15 @@ pub fn host_pid(fd: &OwnedFd) -> Option<i32> {
     poise_host::sys::peer(&sock).ok().map(|p| p.pid)
 }
 
+/// For tests of version skew: what this Poise says about itself.
+#[derive(Debug, Clone, Default)]
+pub struct Pretend {
+    /// Interfaces that this build does not have.
+    pub without: Vec<String>,
+    pub snapshot_format: Option<u32>,
+    pub protocol: Option<u32>,
+}
+
 /// A host that has accepted this Poise.
 pub struct HostConnection {
     conn: Conn,
@@ -85,22 +94,28 @@ pub struct HostConnection {
 impl HostConnection {
     /// # Errors
     /// The host is gone, or cannot work with this build.
-    pub fn connect(fd: &OwnedFd, config: &PoiseConfig) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn connect(
+        fd: &OwnedFd,
+        config: &PoiseConfig,
+        pretend: &Pretend,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let sock = UnixStream::from(fd.try_clone()?);
         let mut conn = Conn::new(sock, FdCount::default())?;
         let satellite = match config.xwayland {
             XwaylandMode::Disable => None,
             _ => find_satellite().map(|p| p.to_string_lossy().into_owned()),
         };
+        let mut interfaces = crate::protocols::tables::interfaces();
+        interfaces.retain(|i| !pretend.without.contains(&i.name));
         let hello = Hello {
-            protocol: PROTOCOL,
+            protocol: pretend.protocol.unwrap_or(PROTOCOL),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            interfaces: crate::protocols::tables::interfaces(),
+            interfaces,
             xwayland: Xwayland {
                 satellite,
                 force: config.xwayland == XwaylandMode::Force,
             },
-            snapshot_format: SESSION_FORMAT,
+            snapshot_format: pretend.snapshot_format.unwrap_or(SESSION_FORMAT),
         };
         send(&mut conn, &FromPoise::Hello(hello));
         let until = Instant::now() + WELCOME_LIMIT;
@@ -473,7 +488,13 @@ impl PoiseState {
         self.sync_scene(0.0);
         self.reconciler.config.animate_layout = animate;
         let now = self.now_ms() as u32;
+        // The pointer enters what is under it, but the focus stays where it was.
+        let follows = std::mem::replace(
+            &mut self.config.focus_follows_mouse,
+            FocusFollowsMouse::No,
+        );
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
+        self.config.focus_follows_mouse = follows;
         self.scene.damage.mark_full();
     }
 

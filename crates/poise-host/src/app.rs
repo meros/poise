@@ -116,6 +116,8 @@ pub struct App {
     pub effects: Vec<Effect>,
     /// Session time for callbacks, set by the host.
     pub now_ms: u32,
+    /// Serial for events that the host makes up at a switch.
+    pub serial: u32,
 }
 
 type Step = Result<(), End>;
@@ -163,6 +165,7 @@ impl App {
             snapshot_format: 0,
             effects: Vec::new(),
             now_ms: 0,
+            serial: 0,
         })
     }
 
@@ -1259,6 +1262,7 @@ impl App {
                     .iter()
                     .map(|a| match a {
                         MadeUp::Word(w) => Some(Val::Word(*w)),
+                        MadeUp::Serial => Some(Val::Word(self.serial)),
                         MadeUp::Same(n) => match started.get(*n)? {
                             // Without the surface the app has already forgotten the focus.
                             Val::Obj(k) if !self.ledger.get(*k).is_some_and(|o| o.registered) => {
