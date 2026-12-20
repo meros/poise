@@ -7,9 +7,9 @@ use thiserror::Error;
 
 use super::dto::{
     AgentHudResult, ConfigImportResult, ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS,
-    ERR_NOT_FOUND, HistoryStepResult, LayoutPreviewResult, ModeToggleResult, PeekWorkspaceResult,
-    PreviewCancelResult, PreviewCommitResult, TransactionResult, WindowCaptureDiffResult,
-    WindowCaptureResult,
+    ERR_NOT_FOUND, ERR_SESSION_LOCKED, HistoryStepResult, LayoutPreviewResult, ModeToggleResult,
+    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, TransactionResult,
+    WindowCaptureDiffResult, WindowCaptureResult,
 };
 use crate::approval::{ApprovalQueue, ApprovalRequest, SetFocusGuardParams};
 use crate::audit::AuditJournal;
@@ -39,6 +39,8 @@ pub enum AiBackendError {
     #[error("{0}")]
     InvalidParams(String),
     #[error("{0}")]
+    SessionLocked(String),
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -49,6 +51,7 @@ impl AiBackendError {
             Self::NotFound(_) => ERR_NOT_FOUND,
             Self::CaptureUnavailable(_) => ERR_CAPTURE_UNAVAILABLE,
             Self::InvalidParams(_) => ERR_INVALID_PARAMS,
+            Self::SessionLocked(_) => ERR_SESSION_LOCKED,
             Self::Internal(_) => ERR_INTERNAL,
         }
     }

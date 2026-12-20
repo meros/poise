@@ -31,6 +31,8 @@ pub const ERR_INTERNAL: i32 = -32603;
 pub const ERR_PERMISSION_DENIED: i32 = -32001;
 pub const ERR_NOT_FOUND: i32 = -32002;
 pub const ERR_CAPTURE_UNAVAILABLE: i32 = -32003;
+/// Refused because the session is locked; works again after the unlock.
+pub const ERR_SESSION_LOCKED: i32 = -32004;
 
 /// JSON-RPC 2.0 request envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

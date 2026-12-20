@@ -98,6 +98,8 @@ struct PresentedFrame {
     _backing: PresentedBacking,
     _overlays: Vec<PresentedOverlay>,
     _damage_clips: Option<PlaneDamageClips>,
+    /// When rendering started, so a session lock can tell frames from before and after it.
+    rendered: Instant,
 }
 
 struct CursorPlaneBuffer {
@@ -147,6 +149,8 @@ pub struct KmsOutputPresenter {
     /// Per-output accumulated scene damage (immune to multi-output damage clobber).
     pub pending_damage: DamageTracker,
     pub powered: bool,
+    /// Draw although `powered` is off: the screen still shows a frame from before a pending lock.
+    pub lock_frame_due: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -279,6 +283,7 @@ impl KmsOutputPresenter {
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
             powered: true,
+            lock_frame_due: false,
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -293,7 +298,22 @@ impl KmsOutputPresenter {
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
-        self.powered && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+        (self.powered || self.lock_frame_due)
+            && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+    }
+
+    /// Whether the screen can show a frame. `powered` is only what was asked for: `power off`
+    /// leaves the CRTC on with its last frame.
+    #[must_use]
+    pub fn can_show_content(&self) -> bool {
+        self.powered || self.active_frame.is_some() || self.pending_frame.is_some()
+    }
+
+    /// Whether a lock requested at `since` must wait for this output.
+    #[must_use]
+    pub fn holds_back_lock(&self, since: Instant) -> bool {
+        let on_screen = self.active_frame.as_ref().map(|f| f.rendered);
+        crate::session_lock::holds_back_lock(since, self.can_show_content(), on_screen)
     }
 
     /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
@@ -586,7 +606,7 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         gles_backend: &mut GlesRenderBackend,
     ) -> Result<PresentOutcome, String> {
-        if !self.powered {
+        if !self.powered && !self.lock_frame_due {
             self.needs_redraw = false;
             self.cursor_dirty = false;
             self.pending_damage.clear();
@@ -600,6 +620,7 @@ impl KmsOutputPresenter {
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);
         };
+        let rendered = Instant::now();
 
         // ── Fast Path 0: Hardware Cursor-Plane-Only Update (zero GLES3 work) ──
         if !self.needs_redraw && !self.pending_damage.is_dirty() && self.cursor_dirty {
@@ -756,6 +777,7 @@ impl KmsOutputPresenter {
                             _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
                             _overlays: Vec::new(),
                             _damage_clips: damage_clips,
+                            rendered,
                         });
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
@@ -1083,6 +1105,7 @@ impl KmsOutputPresenter {
             _backing: PresentedBacking::Composited(slot),
             _overlays: final_overlays,
             _damage_clips: damage_clips,
+            rendered,
         });
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;

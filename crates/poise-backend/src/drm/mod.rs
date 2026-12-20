@@ -71,6 +71,7 @@ use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
+use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
 use poise_wm::{OutputModeInfo, OutputTransform};
 
@@ -1181,9 +1182,7 @@ impl DrmRuntime {
                     return;
                 };
 
-                if state.is_session_locked() {
-                    state.confirm_session_lock_presented();
-                }
+                self.try_confirm_lock(state);
 
                 // Real kernel VBlank timestamp + accurate per-output presentation flags.
                 let (timestamp, hw_seq, has_hw_clock) = match metadata {
@@ -1480,7 +1479,22 @@ impl DrmRuntime {
         flush_pending_shm_uploads_gles(&mut gpu.renderer, state);
     }
 
+    /// Confirm a pending session lock once no screen shows a frame from before it. Also called
+    /// without a vblank: an output can go away or be dark, and then no flip will come.
+    fn try_confirm_lock(&mut self, state: &mut PoiseState) {
+        let since = state.session_locking_since();
+        let mut shown = true;
+        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
+            let holds_back = since.is_some_and(|t| presenter.holds_back_lock(t));
+            presenter.lock_frame_due = holds_back && !presenter.powered;
+            shown &= !holds_back;
+        }
+        // While switched away another VT has the screens; coming back starts with a new frame.
+        state.confirm_session_lock(shown || !self.session_active);
+    }
+
     fn post_dispatch(&mut self, state: &mut PoiseState) {
+        self.try_confirm_lock(state);
         if !self.session_active {
             return;
         }
@@ -1578,6 +1592,11 @@ impl DrmRuntime {
                 Some(cur) => cur.min(FLIP_TIMEOUT),
                 None => FLIP_TIMEOUT,
             });
+        }
+        // A lock is confirmed in the end even if an output never flips.
+        if let Some(since) = state.session_locking_since() {
+            let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(since.elapsed());
+            wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
         wakeup
     }

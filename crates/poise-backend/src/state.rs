@@ -267,6 +267,7 @@ pub enum SessionLockStatus {
         locker: Option<SessionLocker>,
         owner: ExtSessionLockV1,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
+        since: Instant,
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
@@ -1239,6 +1240,8 @@ impl PoiseState {
     ///
     /// Returns `(frame, from_frozen_snapshot)`.
     pub fn capture_window_rgba(&self, window: WindowId) -> Result<(RgbaFrame, bool), String> {
+        self.refuse_while_locked("window capture")
+            .map_err(|e| e.to_string())?;
         let sid = self
             .window_surface_id(window)
             .ok_or_else(|| format!("window {} has no attached Wayland surface", window.raw()))?;
@@ -1286,12 +1289,13 @@ impl PoiseState {
         self.session_lock.is_locked()
     }
 
-    /// Confirm pending `ext-session-lock-v1` lock once outputs have presented a cleared/lock frame.
-    pub fn confirm_session_lock_presented(&mut self) {
+    /// Confirm the pending lock. Backends call [`Self::confirm_session_lock`], which decides when.
+    pub(crate) fn confirm_session_lock_presented(&mut self) {
         if let SessionLockStatus::Locking {
             locker,
             owner,
             surfaces,
+            ..
         } = &mut self.session_lock
         {
             if let Some(l) = locker.take() {
@@ -2885,6 +2889,10 @@ impl PoiseState {
                 return Some((reply, Vec::new()));
             }
         } else if let Some(path) = trimmed.strip_prefix("poise_screenshot ") {
+            if let Err(err) = self.refuse_while_locked("screenshot") {
+                let reply = json!([{ "success": false, "error": err.to_string() }]);
+                return Some((reply.to_string(), Vec::new()));
+            }
             let p = PathBuf::from(path.trim());
             self.pending_screenshot_path = Some(p.clone());
             self.scene.damage.mark_full();
@@ -3962,7 +3970,10 @@ impl PoiseState {
         }
     }
 
-    fn lock_surface_focus_at(&self, pos: Point) -> Option<(WlSurface, SmithayPoint<f64, Logical>)> {
+    pub(crate) fn lock_surface_focus_at(
+        &self,
+        pos: Point,
+    ) -> Option<(WlSurface, SmithayPoint<f64, Logical>)> {
         let oid = self.wm.output_at(pos).or(self.primary_output_id)?;
         let ls = self.session_lock.surfaces()?.get(&oid)?;
         let rect = self.output_rect_for(oid)?;
@@ -4685,11 +4696,17 @@ impl SessionLockHandler for PoiseState {
         }
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
+        if self.floating_drag.is_some() {
+            // Ends the drag as releasing the button does.
+            self.forward_pointer_button(0x110, false, self.now_ms() as u32);
+        }
         self.session_lock = SessionLockStatus::Locking {
             owner: confirmation.ext_session_lock().clone(),
             locker: Some(confirmation),
             surfaces: HashMap::new(),
+            since: Instant::now(),
         };
+        self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
     }
@@ -4747,6 +4764,7 @@ impl SessionLockHandler for PoiseState {
         if give_focus {
             self.set_lock_keyboard_focus(Some(wl_surface));
         }
+        self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
     }
