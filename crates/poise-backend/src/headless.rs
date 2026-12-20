@@ -241,7 +241,8 @@ where
 
     let mut hooks = HeadlessHooks {
         offscreen_gles,
-        renderer: RecordingBackend::new(),
+        // Nothing reads the recorded frames here: keep none, so a long session stays flat.
+        renderer: RecordingBackend::with_history_limit(0),
         last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,
