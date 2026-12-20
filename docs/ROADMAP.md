@@ -259,7 +259,7 @@ Steps 1 to 4 change no behaviour. Each step starts from the branch of the step b
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
 | 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
-| L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame | — | In progress |
+| L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame (`fix/v0.8-lock-holes`) | — | Shipped |
 | 1 | `poise-types` | — | Shipped |
 | 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Queued |
 | 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
