@@ -330,6 +330,7 @@ impl PoiseState {
                         node.local_rect = Rect::new(pos.x, pos.y, w * scale, h * scale);
                         node.visible = parent_visible && alpha > 0.001;
                         node.opacity = alpha;
+                        node.surface_scale = scale;
                         node.only_output = only_output;
                     }
                     _ => node.visible = false,

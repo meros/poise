@@ -445,7 +445,7 @@ impl RenderGraph {
 
                 ops.push(DrawOp::LiquidGlassOverlay {
                     node_id: node.id,
-                    origin: node.world_bounds,
+                    origin: node.surface_bounds,
                     shapes: glass.shapes.clone(),
                     material: glass.material.clone(),
                     effective_alpha: glass.effective_alpha,
@@ -579,7 +579,7 @@ impl RenderGraph {
                             src_rect: node.src_rect,
                             local_rect: node.local_rect,
                             world_transform: node.world_transform,
-                            world_bounds: node.world_bounds,
+                            world_bounds: node.surface_bounds,
                             opacity: node.opacity,
                             clip: node.clip,
                             fill_key: node.fill_key,
@@ -771,7 +771,7 @@ fn analyze_direct_scanout(
     if !candidate.world_transform.is_pure_2d_translation() {
         return Err(ScanoutDemotionReason::NonAxisAlignedTransform);
     }
-    if !candidate.world_bounds.approx_eq(output_rect, 0.5) {
+    if !candidate.surface_bounds.approx_eq(output_rect, 0.5) {
         return Err(ScanoutDemotionReason::BoundsMismatch);
     }
     let SceneNodeKind::SurfaceInstance { surface, .. } = candidate.kind else {

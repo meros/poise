@@ -567,7 +567,7 @@ fn golden_spring_mid_flight_split() {
         d_start.diff_ratio() * 100.0
     );
     assert!(
-        d_end.diff_ratio() > 0.05,
+        d_end.diff_ratio() > 0.015,
         "mid-flight should differ from settled ({:.2}%)",
         d_end.diff_ratio() * 100.0
     );

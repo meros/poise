@@ -1526,7 +1526,17 @@ impl PoiseState {
     }
 
     fn sync_subsurface_rects(&mut self) {
-        let updates: Vec<(SceneNodeId, Rect, i32, bool, f32, Option<Rect>)> = self
+        struct SubsurfaceUpdate {
+            node_id: SceneNodeId,
+            rect: Rect,
+            z_index: i32,
+            visible: bool,
+            opacity: f32,
+            scale: f32,
+            only_output: Option<Rect>,
+        }
+
+        let updates: Vec<SubsurfaceUpdate> = self
             .subsurfaces
             .values()
             .filter_map(|sub| {
@@ -1569,24 +1579,26 @@ impl PoiseState {
                     h * scale,
                 );
                 let vis = p.visible && w > 0.0 && h > 0.0;
-                Some((
-                    sub.scene_node,
+                Some(SubsurfaceUpdate {
+                    node_id: sub.scene_node,
                     rect,
-                    p.z_index + sub.z_order,
-                    vis,
-                    p.opacity,
-                    p.only_output,
-                ))
+                    z_index: p.z_index + sub.z_order,
+                    visible: vis,
+                    opacity: p.opacity,
+                    scale,
+                    only_output: p.only_output,
+                })
             })
             .collect();
 
-        for (node_id, rect, z_index, visible, opacity, only_output) in updates {
-            if let Some(node) = self.scene.get_mut(node_id) {
-                node.local_rect = rect;
-                node.z_index = z_index;
-                node.visible = visible;
-                node.opacity = opacity;
-                node.only_output = only_output;
+        for u in updates {
+            if let Some(node) = self.scene.get_mut(u.node_id) {
+                node.local_rect = u.rect;
+                node.z_index = u.z_index;
+                node.visible = u.visible;
+                node.opacity = u.opacity;
+                node.surface_scale = u.scale;
+                node.only_output = u.only_output;
             }
         }
     }
@@ -1946,13 +1958,28 @@ impl PoiseState {
         };
         let is_focused = self.wm.focused_window() == Some(window);
         let is_fullscreen = self.wm.is_window_fullscreen(window);
-        let (_, _, w, h) = rect.to_i32_rounded();
+        let is_floating = self
+            .wm
+            .window_to_node
+            .get(&window)
+            .is_some_and(|&nid| self.wm.is_floating(nid));
+        let is_tiled = !is_fullscreen && !is_floating;
+        let content_rect = self.reconciler.window_content_rect(&self.wm, window, rect);
+        let (_, _, w, h) = content_rect.to_i32_rounded();
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w.max(1), h.max(1))));
-            state.states.set(xdg_toplevel::State::TiledLeft);
-            state.states.set(xdg_toplevel::State::TiledRight);
-            state.states.set(xdg_toplevel::State::TiledTop);
-            state.states.set(xdg_toplevel::State::TiledBottom);
+            for edge in [
+                xdg_toplevel::State::TiledLeft,
+                xdg_toplevel::State::TiledRight,
+                xdg_toplevel::State::TiledTop,
+                xdg_toplevel::State::TiledBottom,
+            ] {
+                if is_tiled {
+                    state.states.set(edge);
+                } else {
+                    state.states.unset(edge);
+                }
+            }
             if is_focused {
                 state.states.set(xdg_toplevel::State::Activated);
             } else {
@@ -1967,22 +1994,52 @@ impl PoiseState {
         toplevel.send_configure();
     }
 
-    /// Tell every window whose fullscreen state changed and that got no configure with it yet,
-    /// because its size is the same. This looks at the tree, so it does not matter what made the
-    /// change: a key, IPC, undo, or another window that became fullscreen.
+    /// Tell every window whose fullscreen state, tiled state, or content size (e.g. border width)
+    /// changed without a container-rect configure. Looks at the tree, so it does not matter what
+    /// made the change: a key, IPC, config reload, undo, or another window becoming fullscreen.
     fn sync_toplevel_fullscreen(&self) {
         for (&window, toplevel) in &self.window_toplevels {
-            // The first configure has the state in it.
+            // The first configure has the state and content size in it.
             if !toplevel.is_initial_configure_sent() {
                 continue;
             }
-            let wanted = self.wm.is_window_fullscreen(window);
+            let is_fullscreen = self.wm.is_window_fullscreen(window);
+            let is_floating = self
+                .wm
+                .window_to_node
+                .get(&window)
+                .is_some_and(|&nid| self.wm.is_floating(nid));
+            let is_tiled = !is_fullscreen && !is_floating;
+            let content_size = self.wm.window_rect(window).map(|r| {
+                let c = self.reconciler.window_content_rect(&self.wm, window, r);
+                let (_, _, w, h) = c.to_i32_rounded();
+                SmithaySize::from((w.max(1), h.max(1)))
+            });
             let changed = toplevel.with_pending_state(|state| {
-                if wanted {
+                let mut changed = if is_fullscreen {
                     state.states.set(xdg_toplevel::State::Fullscreen)
                 } else {
                     state.states.unset(xdg_toplevel::State::Fullscreen)
+                };
+                for edge in [
+                    xdg_toplevel::State::TiledLeft,
+                    xdg_toplevel::State::TiledRight,
+                    xdg_toplevel::State::TiledTop,
+                    xdg_toplevel::State::TiledBottom,
+                ] {
+                    changed |= if is_tiled {
+                        state.states.set(edge)
+                    } else {
+                        state.states.unset(edge)
+                    };
                 }
+                if let Some(sz) = content_size
+                    && state.size != Some(sz)
+                {
+                    state.size = Some(sz);
+                    changed = true;
+                }
+                changed
             });
             if changed {
                 toplevel.send_configure();
@@ -2045,7 +2102,9 @@ impl PoiseState {
                     state.states.unset(xdg_toplevel::State::Activated);
                 }
             });
-            toplevel.send_pending_configure();
+            if toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
         }
 
         let target_surface = layer_target.or_else(|| {
@@ -3959,7 +4018,12 @@ impl CompositorHandler for PoiseState {
             events.extend(self.place_new_toplevel(window_id, surface));
             self.process_wm_events(events);
 
-            if let Some(rect) = self.wm.window_rect(window_id) {
+            if self
+                .window_toplevels
+                .get(&window_id)
+                .is_some_and(|t| !t.is_initial_configure_sent())
+                && let Some(rect) = self.wm.window_rect(window_id)
+            {
                 self.send_toplevel_configure(window_id, rect);
             }
             just_materialized = true;
@@ -4276,7 +4340,9 @@ impl XdgDecorationHandler for PoiseState {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
@@ -4284,14 +4350,18 @@ impl XdgDecorationHandler for PoiseState {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 }
 

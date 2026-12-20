@@ -517,6 +517,40 @@ impl SceneReconciler {
             + self.walkthrough_nodes.len()
     }
 
+    /// Border width in logical pixels drawn around `window` (`0.0` while fullscreen).
+    #[must_use]
+    pub fn window_border_width(&self, wm: &WmState, window: WindowId) -> f32 {
+        let Some(&node_id) = wm.window_to_node.get(&window) else {
+            return self.config.border_width;
+        };
+        let Some(container) = wm.containers.get(&node_id) else {
+            return self.config.border_width;
+        };
+        if container.fullscreen.is_fullscreen() {
+            return 0.0;
+        }
+        let has_agent_status = container
+            .as_leaf()
+            .and_then(|meta| AgentStatus::from_annotation(&meta.annotation))
+            .is_some();
+        if has_agent_status {
+            self.config.border_width.max(3.0)
+        } else {
+            self.config.border_width
+        }
+    }
+
+    /// Inner surface rect of `window` inside `outer_rect` (inset by the active border).
+    #[must_use]
+    pub fn window_content_rect(&self, wm: &WmState, window: WindowId, outer_rect: Rect) -> Rect {
+        let border_w = self.window_border_width(wm, window);
+        if border_w > 0.0 {
+            outer_rect.inset(border_w)
+        } else {
+            outer_rect
+        }
+    }
+
     pub fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         self.window_surfaces.insert(window, surface);
     }
@@ -934,19 +968,9 @@ impl SceneReconciler {
             let agent_status = AgentStatus::from_annotation(&meta.annotation);
             let active_pulse = self.active_provenance_pulse(win, now_ms);
 
-            let raw_border_w = if is_fullscreen {
-                0.0
-            } else if agent_status.is_some() {
-                self.config.border_width.max(3.0)
-            } else {
-                self.config.border_width
-            };
+            let raw_border_w = self.window_border_width(wm, win);
             let border_w = raw_border_w * ws_scale;
-            let raw_content_rect = if raw_border_w > 0.0 {
-                raw_target_rect.inset(raw_border_w)
-            } else {
-                raw_target_rect
-            };
+            let raw_content_rect = self.window_content_rect(wm, win, raw_target_rect);
             let content_rect =
                 ws_tx.map_or(raw_content_rect, |tx| tx.transform_rect(raw_content_rect));
             let scaled_corner_radius = self.config.corner_radius * ws_scale;
@@ -1080,6 +1104,7 @@ impl SceneReconciler {
                 sn.z_index = base_z + 1;
                 sn.opacity = ws_alpha;
                 sn.only_output = only_output;
+                sn.surface_scale = ws_scale;
                 sn.clip = inner_clip;
                 sn.kind = SceneNodeKind::SurfaceInstance {
                     surface: surface_id,

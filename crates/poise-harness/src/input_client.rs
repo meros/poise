@@ -244,6 +244,45 @@ impl InputTestClient {
         self.commit_buffer_with_margin(w, h, margin);
     }
 
+    /// Commit an opaque ARGB8888 buffer of arbitrary logical size `(w, h)` painted by `pixel_bgra`.
+    pub fn commit_custom_buffer(
+        &mut self,
+        w: i32,
+        h: i32,
+        pixel_bgra: impl Fn(i32, i32) -> [u8; 4],
+    ) {
+        let (w, h) = (w.max(1), h.max(1));
+        let stride = w * 4;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        for y in 0..h {
+            let row: Vec<u8> = (0..w).flat_map(|x| pixel_bgra(x, y)).collect();
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.qh();
+        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
+            file.as_file().as_fd(),
+            stride * h,
+            &qh,
+            (),
+        );
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        if let (Some(serial), Some(xdg)) = (
+            self.state.pending_configure_serial.take(),
+            self.state.xdg_surface.as_ref(),
+        ) {
+            xdg.ack_configure(serial);
+        }
+        let surface = self.state.surface.as_ref().expect("surface");
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        pool.destroy();
+        self.shm_files.push(file);
+        self.state.mapped = true;
+        self.roundtrip();
+    }
+
     /// Promise that the surface is opaque there. Takes effect with the next commit.
     pub fn set_opaque_region(&self, x: i32, y: i32, w: i32, h: i32) {
         let compositor = self.state.compositor.as_ref().expect("wl_compositor");
@@ -1240,5 +1279,103 @@ mod tests {
         let v = inspect(&comp);
         assert_eq!(v["pointer"]["x"].as_f64(), Some(330.0));
         assert_eq!(v["pointer"]["y"].as_f64(), Some(200.0));
+    }
+
+    /// A client enforcing a minimum size larger than its tile (e.g. Spotify at 800x600 in a
+    /// 640x720 half-screen tile) must render at 1:1 logical pixels clipped to the tile instead of
+    /// being squashed horizontally or stretched vertically, and pointer events must line up 1:1.
+    #[test]
+    fn oversized_surface_is_cropped_one_to_one_not_squashed() {
+        let mut config = test_config();
+        config.appearance.corner_radius = 0.0;
+        let comp = HeadlessCompositor::start_with_gles(1280, 720, config, false);
+
+        let mut spotify = InputTestClient::connect(&comp.wayland_socket);
+        spotify.open_toplevel("spotify");
+        let mut other = InputTestClient::connect(&comp.wayland_socket);
+        other.open_toplevel("other");
+        assert!(spotify.wait_until(T, |s| s.configure_size == Some((640, 720))));
+
+        // Client ignores the 640x720 configure and commits 800x600 (wider than the 640px tile,
+        // shorter than its 720px height): red fill, green vertical band at x=300..320, blue past
+        // x=640 (must be clipped out, never squashed into the tile).
+        spotify.commit_custom_buffer(800, 600, |x, _y| {
+            if (300..320).contains(&x) {
+                [0, 255, 0, 255] // BGRA green
+            } else if x >= 640 {
+                [255, 0, 0, 255] // BGRA blue
+            } else {
+                [0, 0, 255, 255] // BGRA red
+            }
+        });
+        spotify.bind_pointer();
+
+        let mut capture = crate::capture::CaptureClient::connect(&comp.wayland_socket);
+        let frame = capture.capture_wlr(None).expect("screencopy");
+
+        // Green band stays at x=305 (if squashed by 640/800=0.8 it would have landed at x=240..256).
+        let stripe = frame.pixel(305, 100);
+        assert!(
+            stripe[1] > 230 && stripe[0] < 30 && stripe[2] < 30,
+            "marker at x=305 must stay 1:1 green, got {stripe:?}"
+        );
+        let before_stripe = frame.pixel(245, 100);
+        assert!(
+            before_stripe[0] > 230 && before_stripe[1] < 30,
+            "x=245 must stay red (not squashed stripe), got {before_stripe:?}"
+        );
+        // Right edge of the 640px tile is still red (blue x>=640 is clipped out).
+        let right_edge = frame.pixel(635, 100);
+        assert!(
+            right_edge[0] > 230 && right_edge[2] < 30,
+            "x=635 must stay red (blue overflow clipped), got {right_edge:?}"
+        );
+        // Below the 600px buffer height (y=660) must not be stretched red/green.
+        let below = frame.pixel(305, 660);
+        assert!(
+            below[0] < 80 && below[1] < 80,
+            "y=660 below 600px buffer must not be stretched, got {below:?}"
+        );
+
+        // Pointer coordinates match the 1:1 rendered surface.
+        let _ = comp.run_command("poise_motion_abs 100 50");
+        assert!(spotify.wait_until(T, |s| s.pointer_inside));
+        let _ = comp.run_command("poise_motion_abs 305 100");
+        assert!(
+            spotify.wait_until(T, |s| s.pointer_motions.last() == Some(&(305.0, 100.0))),
+            "{:?}",
+            spotify.state.pointer_motions
+        );
+    }
+
+    /// Toplevels are configured with their inner content size (inset by the border), and expand to
+    /// the full output when fullscreen removes the border.
+    #[test]
+    fn bordered_window_is_configured_with_content_size_and_full_size_on_fullscreen() {
+        let mut config = test_config();
+        config.appearance.border_width = 4.0;
+        let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("app");
+        assert!(
+            app.wait_until(T, |s| s.configure_size == Some((1272, 712))),
+            "expected border-inset configure (1272, 712), got {:?}",
+            app.state.configure_size
+        );
+
+        assert!(app.request(|t| t.set_fullscreen(None)) > 0);
+        assert!(
+            app.wait_until(T, |s| s.fullscreen && s.configure_size == Some((1280, 720))),
+            "expected full output on fullscreen, got {:?}",
+            app.state.configure_size
+        );
+
+        assert!(app.request(|t| t.unset_fullscreen()) > 0);
+        assert!(
+            app.wait_until(T, |s| !s.fullscreen
+                && s.configure_size == Some((1272, 712))),
+            "expected border-inset size after exiting fullscreen, got {:?}",
+            app.state.configure_size
+        );
     }
 }

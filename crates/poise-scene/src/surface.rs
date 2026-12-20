@@ -231,6 +231,37 @@ impl SurfaceSource {
         self.window_geometry.map_or(Point::ZERO, |g| g.origin())
     }
 
+    /// Logical surface size in surface-local coordinates (after `buffer_scale` and `wp_viewporter`).
+    #[must_use]
+    pub fn logical_size(&self, buffer: BufferHandle) -> (f32, f32) {
+        let scale = self.buffer_scale.max(1) as f32;
+        if let Some((w, h)) = self.viewport_dst {
+            (w.max(0.0), h.max(0.0))
+        } else if let Some(src) = self.viewport_src {
+            (src.w.max(0.0), src.h.max(0.0))
+        } else {
+            (buffer.width as f32 / scale, buffer.height as f32 / scale)
+        }
+    }
+
+    /// Visible window region in surface-local logical coordinates (`window_geometry` clamped to
+    /// the logical surface, or the whole surface when unset).
+    #[must_use]
+    pub fn content_bounds(&self, buffer: BufferHandle) -> Rect {
+        let (w, h) = self.logical_size(buffer);
+        let Some(geo) = self.window_geometry else {
+            return Rect::new(0.0, 0.0, w, h);
+        };
+        let x0 = geo.x.clamp(0.0, w);
+        let y0 = geo.y.clamp(0.0, h);
+        let x1 = geo.right().clamp(0.0, w);
+        let y1 = geo.bottom().clamp(0.0, h);
+        if x1 <= x0 || y1 <= y0 {
+            return Rect::new(0.0, 0.0, w, h);
+        }
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     /// Part of `buffer` to sample, in buffer pixels: the viewport source cropped to the window
     /// geometry. `None` means the whole buffer.
     #[must_use]
@@ -262,6 +293,51 @@ impl SurfaceSource {
             (x1 - x0) * sx,
             (y1 - y0) * sy,
         ))
+    }
+
+    /// Buffer crop and drawn logical size for a surface presented at 1:1 logical pixels inside
+    /// `max_size`. Oversized surfaces (e.g. a client enforcing a `min_size` larger than its tile)
+    /// are cropped instead of squashed; undersized surfaces keep their natural size instead of
+    /// stretching.
+    #[must_use]
+    pub fn clipped_sample(
+        &self,
+        buffer: BufferHandle,
+        max_size: (f32, f32),
+    ) -> (Option<Rect>, (f32, f32)) {
+        let scale = self.buffer_scale.max(1) as f32;
+        let viewport = self
+            .viewport_src
+            .map(|v| Rect::new(v.x * scale, v.y * scale, v.w * scale, v.h * scale));
+        let full = viewport
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32));
+        let (surf_w, surf_h) = self
+            .viewport_dst
+            .unwrap_or((full.w / scale, full.h / scale));
+        if surf_w <= 0.0 || surf_h <= 0.0 {
+            return (viewport, (0.0, 0.0));
+        }
+        let content = self.content_bounds(buffer);
+        let draw_w = content.w.min(max_size.0.max(0.0));
+        let draw_h = content.h.min(max_size.1.max(0.0));
+        if draw_w <= 0.0 || draw_h <= 0.0 {
+            return (viewport, (0.0, 0.0));
+        }
+        let covers_whole_surface = content.x <= 0.0
+            && content.y <= 0.0
+            && (draw_w - surf_w).abs() < 0.01
+            && (draw_h - surf_h).abs() < 0.01;
+        if covers_whole_surface {
+            return (viewport, (draw_w, draw_h));
+        }
+        let (sx, sy) = (full.w / surf_w, full.h / surf_h);
+        let crop = Rect::new(
+            full.x + content.x * sx,
+            full.y + content.y * sy,
+            draw_w * sx,
+            draw_h * sy,
+        );
+        (Some(crop), (draw_w, draw_h))
     }
 
     /// Whether something behind the window can show through it: it has content, and neither the
@@ -569,6 +645,61 @@ mod tests {
         assert_eq!(
             s.sample_rect(buffer(200, 100)),
             Some(Rect::new(0.0, 0.0, 200.0, 100.0))
+        );
+    }
+
+    #[test]
+    fn clipped_sample_crops_oversized_and_preserves_undersized_at_one_to_one() {
+        let buffer = |width, height| BufferHandle {
+            id: 1,
+            width,
+            height,
+            opaque: true,
+            generation: 1,
+        };
+
+        // Spotify enforcing an 800x600 minimum size inside a 716x850 half-screen tile:
+        // crop width to 716 and keep height at 600 (never squash X or stretch Y).
+        let mut s = SurfaceSource::new(SurfaceId(1));
+        assert_eq!(
+            s.clipped_sample(buffer(800, 600), (716.0, 850.0)),
+            (Some(Rect::new(0.0, 0.0, 716.0, 600.0)), (716.0, 600.0))
+        );
+
+        // Oversized in both axes (800x600 in 475x440).
+        assert_eq!(
+            s.clipped_sample(buffer(800, 600), (475.0, 440.0)),
+            (Some(Rect::new(0.0, 0.0, 475.0, 440.0)), (475.0, 440.0))
+        );
+
+        // Integer HiDPI buffer_scale = 2: 1600x1200 buffer -> 800x600 logical, cropped to 716x600.
+        s.buffer_scale = 2;
+        assert_eq!(
+            s.clipped_sample(buffer(1600, 1200), (716.0, 600.0)),
+            (Some(Rect::new(0.0, 0.0, 1432.0, 1200.0)), (716.0, 600.0))
+        );
+
+        // Fractional scale via wp_viewporter: 1200x900 buffer with viewport_dst = 800x600.
+        s.buffer_scale = 1;
+        s.viewport_dst = Some((800.0, 600.0));
+        assert_eq!(
+            s.clipped_sample(buffer(1200, 900), (716.0, 600.0)),
+            (Some(Rect::new(0.0, 0.0, 1074.0, 900.0)), (716.0, 600.0))
+        );
+
+        // Oversized surface with CSD shadow margins: skip margin AND crop right overflow.
+        s.viewport_dst = None;
+        s.window_geometry = Some(Rect::new(16.0, 10.0, 800.0, 600.0));
+        assert_eq!(
+            s.clipped_sample(buffer(832, 642), (716.0, 600.0)),
+            (Some(Rect::new(16.0, 10.0, 716.0, 600.0)), (716.0, 600.0))
+        );
+
+        // Undersized surface (400x300 in 716x600 tile) stays 400x300 instead of stretching.
+        s.window_geometry = None;
+        assert_eq!(
+            s.clipped_sample(buffer(400, 300), (716.0, 600.0)),
+            (None, (400.0, 300.0))
         );
     }
 

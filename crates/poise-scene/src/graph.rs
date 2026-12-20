@@ -105,6 +105,8 @@ pub struct SceneNode {
     /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
     /// `workspace_transform` pushed past its output's edge does not bleed onto a neighbour).
     pub only_output: Option<Rect>,
+    /// Presentation scale baked into `local_rect` (e.g. from `workspace_transform`), default `1.0`.
+    pub surface_scale: f32,
     pub anim_rect: Option<SpringRect>,
     pub anim_opacity: Option<Spring>,
 }
@@ -146,6 +148,9 @@ pub struct ResolvedNode {
     pub local_rect: Rect,
     pub world_transform: Mat4,
     pub world_bounds: Rect,
+    /// World-space bounds actually covered by the surface buffer when rendered 1:1 (equals
+    /// `world_bounds` for clones, non-surface nodes, and surfaces that fill their node).
+    pub surface_bounds: Rect,
     pub opacity: f32,
     pub desaturation: f32,
     pub clip: Option<Squircle>,
@@ -248,6 +253,7 @@ impl SceneGraph {
                 z_index: 0,
                 visible: true,
                 only_output: None,
+                surface_scale: 1.0,
                 anim_rect: None,
                 anim_opacity: None,
             },
@@ -284,6 +290,7 @@ impl SceneGraph {
             z_index: 0,
             visible: true,
             only_output: None,
+            surface_scale: 1.0,
             anim_rect: None,
             anim_opacity: None,
         };
@@ -423,6 +430,7 @@ impl SceneGraph {
                 local_rect: root_rect,
                 world_transform: Mat4::IDENTITY,
                 world_bounds: root_rect,
+                surface_bounds: root_rect,
                 opacity: 1.0,
                 desaturation: 0.0,
                 clip: None,
@@ -460,14 +468,16 @@ impl SceneGraph {
                 ..
             } = ov
             {
-                let resolved = self.resolve_kind_media(kind, *clip, *local_rect, *opacity);
+                let resolved = self.resolve_kind_media(kind, *clip, *local_rect, 1.0, *opacity);
                 let world_bounds = transform_rect_aabb(*transform, *local_rect);
+                let surface_bounds = transform_rect_aabb(*transform, resolved.draw_rect);
                 out.push(ResolvedNode {
                     id: *id,
                     kind: kind.clone(),
                     local_rect: *local_rect,
                     world_transform: *transform,
                     world_bounds,
+                    surface_bounds,
                     opacity: (*opacity * resolved.surf_alpha).clamp(0.0, 1.0),
                     desaturation: 0.0,
                     clip: *clip,
@@ -514,16 +524,24 @@ impl SceneGraph {
         let only_output = node.only_output.or(parent_only_output);
 
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
-            let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
+            let resolved = self.resolve_kind_media(
+                &node.kind,
+                node.clip,
+                node.local_rect,
+                node.surface_scale,
+                opacity,
+            );
             let final_opacity = (opacity * resolved.surf_alpha).clamp(0.0, 1.0);
             if final_opacity > 0.001 {
                 let world_bounds = transform_rect_aabb(world_transform, node.local_rect);
+                let surface_bounds = transform_rect_aabb(world_transform, resolved.draw_rect);
                 out.push(ResolvedNode {
                     id: node.id,
                     kind: node.kind.clone(),
                     local_rect: node.local_rect,
                     world_transform,
                     world_bounds,
+                    surface_bounds,
                     opacity: final_opacity,
                     desaturation,
                     clip: node.clip,
@@ -557,9 +575,11 @@ impl SceneGraph {
         kind: &SceneNodeKind,
         clip: Option<Squircle>,
         local_rect: Rect,
+        surface_scale: f32,
         node_opacity: f32,
     ) -> ResolvedMedia {
         let rounded = clip.is_some_and(|c| !c.is_sharp());
+        let scale = surface_scale.max(1e-4);
         match kind {
             SceneNodeKind::SurfaceInstance {
                 surface,
@@ -570,7 +590,17 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
+                let (src_rect, draw_rect) = match (src, buffer) {
+                    (Some(s), Some(b)) => {
+                        let (crop, (w, h)) =
+                            s.clipped_sample(b, (local_rect.w / scale, local_rect.h / scale));
+                        (
+                            crop,
+                            Rect::new(local_rect.x, local_rect.y, w * scale, h * scale),
+                        )
+                    }
+                    _ => (None, local_rect),
+                };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
@@ -578,6 +608,7 @@ impl SceneGraph {
                 ResolvedMedia {
                     buffer,
                     src_rect,
+                    draw_rect,
                     input_region,
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
@@ -589,7 +620,17 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
+                let (src_rect, draw_rect) = match (src, buffer) {
+                    (Some(s), Some(b)) => {
+                        let (crop, (w, h)) =
+                            s.clipped_sample(b, (local_rect.w / scale, local_rect.h / scale));
+                        (
+                            crop,
+                            Rect::new(local_rect.x, local_rect.y, w * scale, h * scale),
+                        )
+                    }
+                    _ => (None, local_rect),
+                };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
                     self.resolve_surface_glass(
@@ -602,6 +643,7 @@ impl SceneGraph {
                 ResolvedMedia {
                     buffer,
                     src_rect,
+                    draw_rect,
                     input_region,
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
@@ -617,6 +659,7 @@ impl SceneGraph {
                 ResolvedMedia {
                     buffer,
                     src_rect,
+                    draw_rect: local_rect,
                     input_region: InputRegion::Infinite,
                     needs_offscreen: rounded && multi_sub,
                     surf_alpha,
@@ -626,6 +669,7 @@ impl SceneGraph {
             SceneNodeKind::Group { offscreen_required } => ResolvedMedia {
                 buffer: None,
                 src_rect: None,
+                draw_rect: local_rect,
                 input_region: InputRegion::Infinite,
                 needs_offscreen: *offscreen_required || rounded,
                 surf_alpha: 1.0,
@@ -655,6 +699,7 @@ impl SceneGraph {
                 ResolvedMedia {
                     buffer: None,
                     src_rect: None,
+                    draw_rect: local_rect,
                     input_region: InputRegion::Infinite,
                     needs_offscreen: false,
                     surf_alpha: 1.0,
@@ -664,6 +709,7 @@ impl SceneGraph {
             _ => ResolvedMedia {
                 buffer: None,
                 src_rect: None,
+                draw_rect: local_rect,
                 input_region: InputRegion::Infinite,
                 needs_offscreen: false,
                 surf_alpha: 1.0,
@@ -732,6 +778,7 @@ impl SceneGraph {
 struct ResolvedMedia {
     buffer: Option<BufferHandle>,
     src_rect: Option<Rect>,
+    draw_rect: Rect,
     input_region: InputRegion,
     needs_offscreen: bool,
     surf_alpha: f32,
@@ -831,5 +878,64 @@ mod tests {
 
         let list = graph.collect_paint_order();
         assert!(list[0].needs_offscreen_clip);
+    }
+
+    #[test]
+    fn surface_instance_clips_one_to_one_while_clone_scales_full_surface() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let buf = BufferHandle {
+            id: 7,
+            width: 800,
+            height: 600,
+            opaque: true,
+            generation: 1,
+        };
+        graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
+
+        graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(10.0, 20.0, 640.0, 720.0),
+        );
+        graph.add_clone(
+            graph.root,
+            surf,
+            Some(WindowId(1)),
+            Rect::new(700.0, 50.0, 320.0, 240.0),
+            true,
+        );
+
+        let list = graph.collect_paint_order();
+        assert_eq!(list.len(), 2);
+        // Live SurfaceInstance: cropped to 640 wide, natural 600 tall (not squashed or stretched).
+        assert_eq!(list[0].world_bounds, Rect::new(10.0, 20.0, 640.0, 720.0));
+        assert_eq!(list[0].surface_bounds, Rect::new(10.0, 20.0, 640.0, 600.0));
+        assert_eq!(list[0].src_rect, Some(Rect::new(0.0, 0.0, 640.0, 600.0)));
+        // CloneNode thumbnail: scales the entire buffer into its 320x240 card.
+        assert_eq!(list[1].surface_bounds, Rect::new(700.0, 50.0, 320.0, 240.0));
+        assert_eq!(list[1].src_rect, None);
+
+        // Workspace transform at 0.5x scales the clipped surface instead of double-cropping it.
+        let scaled = graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(2)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(100.0, 100.0, 320.0, 360.0),
+        );
+        graph.get_mut(scaled).unwrap().surface_scale = 0.5;
+        let list = graph.collect_paint_order();
+        assert_eq!(
+            list[2].surface_bounds,
+            Rect::new(100.0, 100.0, 320.0, 300.0)
+        );
+        assert_eq!(list[2].src_rect, Some(Rect::new(0.0, 0.0, 640.0, 600.0)));
     }
 }

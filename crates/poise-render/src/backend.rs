@@ -241,6 +241,9 @@ mod tests {
             }),
             vec![],
         );
+        scene
+            .surfaces
+            .set_viewport(surf, None, Some((1920.0, 1200.0)));
         scene.add_node(
             scene.root,
             SceneNodeKind::SurfaceInstance {
@@ -388,5 +391,65 @@ mod tests {
         );
         assert!(RenderGraph::compile(&scene, left, vec![left]).direct_scanout);
         assert!(!RenderGraph::compile(&scene, right, vec![right]).direct_scanout);
+    }
+
+    #[test]
+    fn direct_scanout_demotes_undersized_and_crops_oversized_fullscreen_surface() {
+        use crate::graph::{PrimaryPlanePlan, ScanoutDemotionReason};
+
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(poise_wm::WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+
+        // Smaller buffer must not stretch to the CRTC via direct scanout.
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 1,
+                width: 800,
+                height: 600,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        let small = RenderGraph::compile(&scene, output, vec![output]);
+        assert!(!small.direct_scanout);
+        assert_eq!(
+            small.kms_plan.primary,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::BoundsMismatch,
+            }
+        );
+
+        // Oversized buffer promotes with src_rect cropped to 1280x720.
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 2,
+                width: 1600,
+                height: 900,
+                opaque: true,
+                generation: 2,
+            }),
+            vec![],
+        );
+        let large = RenderGraph::compile(&scene, output, vec![output]);
+        assert!(large.direct_scanout);
+        match large.kms_plan.primary {
+            PrimaryPlanePlan::DirectScanout { src_rect, .. } => {
+                assert_eq!(src_rect, Rect::new(0.0, 0.0, 1280.0, 720.0));
+            }
+            other => panic!("expected DirectScanout, got {other:?}"),
+        }
     }
 }
