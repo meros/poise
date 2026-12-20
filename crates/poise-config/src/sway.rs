@@ -15,7 +15,7 @@ use poise_input::{
 use poise_math::Srgba;
 use poise_wm::{
     FocusWrapping, LayerEffects, LayoutMode, WindowRule, WorkspaceAssignment,
-    parse_output_directive, parse_sway_commands, split_output_directives,
+    parse_for_window_rule, parse_output_directive, parse_sway_commands, split_output_directives,
 };
 
 use crate::{AccelProfile, PoiseConfig};
@@ -180,6 +180,12 @@ pub fn parse_sway_config(src: &str) -> PoiseConfig {
                     Some("stacking" | "stacked") => LayoutMode::Stacked,
                     _ => LayoutMode::SplitH,
                 };
+            }
+            "hide_lone_tab" => {
+                cfg.appearance.hide_lone_tab = matches!(
+                    tokens.get(1).map(String::as_str),
+                    Some("1" | "yes" | "on" | "true" | "enable" | "enabled" | "active")
+                );
             }
             "focus_on_window_activation" => {
                 cfg.focus_on_window_activation =
@@ -526,47 +532,7 @@ fn apply_output_directive(cfg: &mut PoiseConfig, selector: &str, tokens: &[Strin
 }
 
 fn parse_for_window(line: &str) -> Option<WindowRule> {
-    let start = line.find('[')?;
-    let end = line[start..].find(']')? + start;
-    let crit_body = &line[start + 1..end];
-    let actions_body = line[end + 1..].trim();
-
-    let mut rule = WindowRule::default();
-    for tok in split_tokens(crit_body) {
-        if let Some((k, v)) = tok.split_once('=') {
-            let v = v.trim_matches('"').trim_matches('\'');
-            match k {
-                "app_id" => rule.app_id = Some(v.to_string()),
-                "title" => rule.title = Some(v.to_string()),
-                "class" => rule.class = Some(v.to_string()),
-                "shell" => rule.shell = poise_wm::WindowShell::parse(v),
-                _ => {}
-            }
-        }
-    }
-
-    for seg in actions_body.split(',') {
-        let toks = split_tokens(seg.trim());
-        match toks.first().map(String::as_str) {
-            Some("floating") => {
-                rule.floating = Some(toks.get(1).map(String::as_str) != Some("disable"));
-            }
-            Some("sticky") => {
-                rule.sticky = Some(toks.get(1).map(String::as_str) != Some("disable"));
-            }
-            Some("border") => {
-                rule.border_none = Some(toks.get(1).map(String::as_str) == Some("none"));
-            }
-            Some("title_format") => {
-                if let Some(fmt) = toks.get(1) {
-                    rule.title_format = Some(fmt.clone());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    rule.has_criteria().then_some(rule)
+    parse_for_window_rule(line).ok()
 }
 
 /// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
@@ -975,6 +941,58 @@ bindswitch --reload --locked lid:off output eDP-1 enable
                 target: "eDP-1".into(),
                 directives: vec![poise_wm::OutputDirective::Disable],
             }]
+        );
+    }
+
+    #[test]
+    fn parses_arbitrary_for_window_hide_lone_tab_and_glass_tab_strip() {
+        let cfg = parse_sway_config(
+            r#"
+hide_lone_tab on
+for_window [app_id="foot" floating] resize set 800 600, move position center, blur disable, shadows disable
+for_window [title="^PiP$"] move container to workspace 3, sticky enable, mark pip
+layer_effects "tab-strip" {
+  liquid_glass enable;
+  liquid_glass_surface squircle;
+  liquid_glass_fill_key #32302f;
+  liquid_glass_fill_key_alpha 0.50;
+  corner_radius 14;
+}
+"#,
+        );
+        assert!(cfg.appearance.hide_lone_tab);
+        let roundtrip = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("toml round trip");
+        assert!(roundtrip.appearance.hide_lone_tab);
+
+        assert_eq!(cfg.window_rules.len(), 2);
+        let r0 = &cfg.window_rules[0];
+        assert_eq!(r0.app_id.as_deref(), Some("foot"));
+        assert!(r0.criteria.as_ref().is_some_and(|c| c.floating));
+        assert_eq!(
+            r0.command.as_deref(),
+            Some("resize set 800 600, move position center, blur disable, shadows disable")
+        );
+
+        let r1 = &cfg.window_rules[1];
+        assert_eq!(r1.title.as_deref(), Some("^PiP$"));
+        assert_eq!(r1.sticky, Some(true));
+        assert_eq!(
+            r1.command.as_deref(),
+            Some("move container to workspace 3, sticky enable, mark pip")
+        );
+
+        let tab_fx = cfg
+            .layer_effects
+            .get("tab-strip")
+            .expect("tab-strip glass material");
+        assert!(tab_fx.liquid_glass);
+        assert_eq!(tab_fx.corner_radius, 14.0);
+        assert_eq!(tab_fx.fill_key, "#32302f");
+
+        assert!(
+            !parse_sway_config("hide_lone_tab off")
+                .appearance
+                .hide_lone_tab
         );
     }
 }

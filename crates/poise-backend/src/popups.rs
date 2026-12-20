@@ -90,7 +90,11 @@ impl PoiseState {
         self.popup_parent_origin_scaled(parent, 1.0)
     }
 
-    fn popup_parent_origin_scaled(&self, parent: &WlSurface, scale: f32) -> Option<(Point, bool)> {
+    pub(crate) fn popup_parent_origin_scaled(
+        &self,
+        parent: &WlSurface,
+        scale: f32,
+    ) -> Option<(Point, bool)> {
         let key = parent.id();
         let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
             self.reconciler.node_for_window(win)?

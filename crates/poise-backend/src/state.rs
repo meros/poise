@@ -539,7 +539,10 @@ impl PoiseState {
         wm.inner_gap = config.layout.inner_gap;
         wm.outer_gap = config.layout.outer_gap;
         wm.tab_bar_height = config.appearance.tab_bar_height;
-        wm.window_rules = config.window_rules.clone();
+        wm.hide_lone_tab = config.appearance.hide_lone_tab;
+        wm.default_blur_enabled = config.appearance.blur.enabled;
+        wm.default_shadows_enabled = config.appearance.shadow.enabled;
+        wm.set_window_rules(config.window_rules.clone());
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
         for (ns, fx) in &config.layer_effects {
@@ -1486,6 +1489,7 @@ impl PoiseState {
         self.sync_subsurface_rects();
         self.sync_wlr_foreign_toplevels();
         self.sync_popup_rects();
+        self.sync_ime_popup_rects();
 
         if self.is_session_locked() {
             let mut overrides = vec![SceneOverride::HideBaseLayer {
@@ -1522,6 +1526,7 @@ impl PoiseState {
             let _ = self.scene.tick(dt_secs);
             self.sync_subsurface_rects();
             self.sync_popup_rects();
+            self.sync_ime_popup_rects();
         }
     }
 
@@ -1921,7 +1926,10 @@ impl PoiseState {
                 self.wm.inner_gap = next.layout.inner_gap;
                 self.wm.outer_gap = next.layout.outer_gap;
                 self.wm.tab_bar_height = next.appearance.tab_bar_height;
-                self.wm.window_rules = next.window_rules.clone();
+                self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
+                self.wm.default_blur_enabled = next.appearance.blur.enabled;
+                self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
+                self.wm.set_window_rules(next.window_rules.clone());
                 self.wm.workspace_outputs = next.workspace_outputs.clone();
                 self.wm.workspace_bindings = next.bound_workspaces();
                 for (ns, fx) in &next.layer_effects {
@@ -3437,6 +3445,7 @@ impl PoiseState {
                 .get(&root_key)
                 .map(|l| l.scene_node)
                 .or_else(|| self.popups.scene_node_for(&root_key))
+                .or_else(|| self.ime_popup_scene_node_for(&root_key))
         };
         let parent_window = self
             .surface_to_window
@@ -3933,6 +3942,7 @@ impl CompositorHandler for PoiseState {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_lock_surface(surface);
+        self.forget_ime_popup_surface(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -3972,6 +3982,9 @@ impl CompositorHandler for PoiseState {
             root_surface = parent;
         }
         self.sync_subsurface_tree(&root_surface);
+        if self.input_protocols.ime_popups.contains_key(&surface.id()) {
+            self.sync_ime_popup_rects();
+        }
 
         // Notify preferred fractional scale on commit if requested.
         let scale = f64::from(self.focused_output_scale());

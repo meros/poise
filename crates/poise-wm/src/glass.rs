@@ -13,7 +13,7 @@ impl GlassSurfaceKind {
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "convex_squircle" => Some(Self::ConvexSquircle),
+            "convex_squircle" | "squircle" => Some(Self::ConvexSquircle),
             "droplet" => Some(Self::Droplet),
             _ => None,
         }

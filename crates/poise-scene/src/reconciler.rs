@@ -433,6 +433,7 @@ pub struct SceneReconciler {
     last_tab_extras: Vec<(f32, f32, Option<Rect>)>,
     last_tab_hover: Option<(NodeId, NodeId)>,
     last_tab_style: Option<(Oklch, Oklch, f32)>,
+    last_tab_glass: Option<poise_wm::LayerEffects>,
 }
 
 impl SceneReconciler {
@@ -457,6 +458,7 @@ impl SceneReconciler {
             last_tab_extras: Vec::new(),
             last_tab_hover: None,
             last_tab_style: None,
+            last_tab_glass: None,
         }
     }
 
@@ -1006,13 +1008,20 @@ impl SceneReconciler {
                 rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
             };
 
+            let mut blur = self.config.blur;
+            if let Some(override_blur) = meta.blur {
+                blur.enabled = override_blur;
+            }
             let blur_kind = SceneNodeKind::BackdropBlur {
                 surface: surface_id,
-                blur: self.config.blur,
+                blur,
                 // Tiled windows have nothing but the desktop behind them.
-                xray: self.config.blur.xray || !wm.is_floating(node_id),
+                xray: blur.xray || !wm.is_floating(node_id),
             };
-            let shadow = self.config.shadow;
+            let mut shadow = self.config.shadow;
+            if let Some(override_shadows) = meta.shadows {
+                shadow.enabled = override_shadows;
+            }
             let shadow_color = shadow.color_for(is_focused);
             let shadow_blur_radius = shadow.blur_radius * ws_scale;
             let shadow_offset = [shadow.offset[0] * ws_scale, shadow.offset[1] * ws_scale];
@@ -1075,21 +1084,37 @@ impl SceneReconciler {
                 }
             });
 
+            let want_blur_visible = visible && !is_fullscreen && blur.is_active();
+            let mut blur_changed = false;
             if let Some(bn) = scene.get_mut(entry.blur_node) {
-                bn.visible = visible && !is_fullscreen && self.config.blur.is_active();
+                if bn.visible != want_blur_visible || bn.kind != blur_kind {
+                    blur_changed = true;
+                }
+                bn.visible = want_blur_visible;
                 bn.z_index = base_z;
                 bn.opacity = ws_alpha;
                 bn.only_output = only_output;
                 bn.clip = inner_clip;
                 bn.kind = blur_kind;
             }
+            if blur_changed {
+                scene.damage.add_rect(content_rect);
+            }
+            let want_shadow_visible = visible && !is_fullscreen && has_shadow;
+            let mut shadow_changed = false;
             if let Some(sn) = scene.get_mut(entry.shadow_node) {
-                sn.visible = visible && !is_fullscreen && has_shadow;
+                if sn.visible != want_shadow_visible || sn.kind != shadow_kind {
+                    shadow_changed = true;
+                }
+                sn.visible = want_shadow_visible;
                 sn.z_index = base_z;
                 sn.opacity = ws_alpha;
                 sn.only_output = only_output;
                 sn.clip = outer_clip;
                 sn.kind = shadow_kind;
+            }
+            if shadow_changed {
+                scene.damage.add_rect(shadow_rect);
             }
             if let Some(bn) = scene.get_mut(entry.border_node) {
                 bn.visible = visible && border_w > 0.0;
@@ -1427,6 +1452,11 @@ impl SceneReconciler {
                 extras.push((1.0, 1.0, None));
             }
         }
+        let tab_glass = wm
+            .layer_effects
+            .get("tab-strip")
+            .filter(|fx| fx.has_backdrop_effect())
+            .cloned();
         let style_key = (
             self.config.focused_border,
             self.config.unfocused_border,
@@ -1451,6 +1481,7 @@ impl SceneReconciler {
             && extras == self.last_tab_extras
             && self.hovered_tab == self.last_tab_hover
             && self.last_tab_style == Some(style_key)
+            && self.last_tab_glass == tab_glass
             && self.tab_bar_nodes.iter().all(|id| scene.get(*id).is_some());
         if unchanged {
             return;
@@ -1462,20 +1493,39 @@ impl SceneReconciler {
         self.last_tab_extras.clone_from(&extras);
         self.last_tab_hover = self.hovered_tab;
         self.last_tab_style = Some(style_key);
+        self.last_tab_glass.clone_from(&tab_glass);
 
         if bars.is_empty() {
             return;
         }
 
+        let is_glass_strip = tab_glass.is_some();
         let accent = self.config.focused_border;
         let unfocused_accent = self.config.unfocused_border;
         let track_color = Oklch::new(0.18, 0.014, accent.h, 0.96).to_linear_rgba();
-        let focused_fill =
-            Oklch::new(0.30, (accent.c * 0.45).min(0.08), accent.h, 1.0).to_linear_rgba();
-        let active_unfocused_fill =
-            Oklch::new(0.26, 0.022, unfocused_accent.h, 1.0).to_linear_rgba();
-        let inactive_fill = Oklch::new(0.21, 0.012, accent.h, 0.96).to_linear_rgba();
-        let hovered_fill = Oklch::new(0.26, 0.028, accent.h, 0.98).to_linear_rgba();
+        let focused_fill = if is_glass_strip {
+            // SwayFX PR #49 glass tab strip: translucent accent-tinted pill over frosted glass.
+            Oklch::new(0.42, (accent.c * 0.65).min(0.11), accent.h, 0.42).to_linear_rgba()
+        } else {
+            Oklch::new(0.30, (accent.c * 0.45).min(0.08), accent.h, 1.0).to_linear_rgba()
+        };
+        let active_unfocused_fill = if is_glass_strip {
+            Oklch::new(0.68, 0.012, unfocused_accent.h, 0.16).to_linear_rgba()
+        } else {
+            Oklch::new(0.26, 0.022, unfocused_accent.h, 1.0).to_linear_rgba()
+        };
+        let inactive_fill = if is_glass_strip {
+            // Transparent inactive slot so titles sit directly on the glass strip while remaining
+            // hit-testable via `SceneNodeKind::TabSlot`.
+            LinearRgba::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            Oklch::new(0.21, 0.012, accent.h, 0.96).to_linear_rgba()
+        };
+        let hovered_fill = if is_glass_strip {
+            Oklch::new(0.70, 0.018, accent.h, 0.12).to_linear_rgba()
+        } else {
+            Oklch::new(0.26, 0.028, accent.h, 0.98).to_linear_rgba()
+        };
         let focused_indicator = accent.to_linear_rgba();
         let unfocused_indicator = Oklch::new(
             (unfocused_accent.l + 0.14).min(0.75),
@@ -1495,24 +1545,66 @@ impl SceneReconciler {
                 continue;
             }
             let track_radius = self.config.corner_radius.min(6.0) * bar_scale;
-            let tab_radius = self.config.corner_radius.clamp(3.0, 5.0) * bar_scale;
-            // Subtle recessed track behind all tabs in this container (`z`).
-            let track_id = scene.add_node(
-                scene.root,
-                SceneNodeKind::SolidRect { color: track_color },
-                bar.bar_rect,
-            );
-            if let Some(tn) = scene.get_mut(track_id) {
-                tn.z_index = z;
-                tn.opacity = bar_alpha;
-                tn.only_output = only_output;
-                tn.clip = (track_radius > 0.5).then(|| Squircle::smooth(track_radius));
-            }
+            let tab_radius = if is_glass_strip {
+                self.config.corner_radius.clamp(6.0, 10.0) * bar_scale
+            } else {
+                self.config.corner_radius.clamp(3.0, 5.0) * bar_scale
+            };
+            // Recessed track behind all tabs in this container (`z`): frosted `LiquidGlassRect`
+            // when `layer_effects "tab-strip"` is configured, or crisp solid track otherwise.
+            let track_id = if let Some(glass_fx) = &tab_glass {
+                let mut mat = glass_fx.clone();
+                if mat.fill_color == "none" && mat.fill_alpha < 0.0 {
+                    if mat.fill_key != "none" && mat.fill_key_alpha > 0.0 {
+                        mat.fill_color = mat.fill_key.clone();
+                        mat.fill_alpha = mat.fill_key_alpha;
+                    } else {
+                        mat.fill_color = "#1c1e26".to_string();
+                        mat.fill_alpha = 0.42;
+                    }
+                }
+                let strip_r = if mat.corner_radius > 0.0 {
+                    mat.corner_radius * bar_scale
+                } else {
+                    self.config.corner_radius * bar_scale
+                };
+                let max_r = (bar.bar_rect.h * 0.5).min(bar.bar_rect.w * 0.5);
+                let top_r = strip_r.min(max_r);
+                let bottom_r = (top_r * 0.25).min(3.0 * bar_scale);
+                let id = scene.add_node(
+                    scene.root,
+                    SceneNodeKind::LiquidGlassRect {
+                        material: Box::new(mat),
+                        radii: [top_r, top_r, bottom_r, bottom_r],
+                        feather: 0.75,
+                    },
+                    bar.bar_rect,
+                );
+                if let Some(tn) = scene.get_mut(id) {
+                    tn.z_index = z;
+                    tn.opacity = bar_alpha;
+                    tn.only_output = only_output;
+                }
+                id
+            } else {
+                let id = scene.add_node(
+                    scene.root,
+                    SceneNodeKind::SolidRect { color: track_color },
+                    bar.bar_rect,
+                );
+                if let Some(tn) = scene.get_mut(id) {
+                    tn.z_index = z;
+                    tn.opacity = bar_alpha;
+                    tn.only_output = only_output;
+                    tn.clip = (track_radius > 0.5).then(|| Squircle::smooth(track_radius));
+                }
+                id
+            };
             self.tab_bar_nodes.push(track_id);
 
             for tab in &bar.tabs {
-                let pad_x = 2.0_f32 * bar_scale;
-                let pad_y = 2.0_f32 * bar_scale;
+                let pad_x = if is_glass_strip { 4.0_f32 } else { 2.0_f32 } * bar_scale;
+                let pad_y = if is_glass_strip { 4.0_f32 } else { 2.0_f32 } * bar_scale;
                 let slot_rect = Rect::new(
                     tab.rect.x + pad_x,
                     tab.rect.y + pad_y,
@@ -3031,5 +3123,135 @@ mod tests {
         );
         assert!(n_restored.local_rect.approx_eq(out_rect, 0.5));
         assert_eq!(n_restored.only_output, None);
+    }
+
+    #[test]
+    fn per_window_blur_and_shadow_overrides_respect_fullscreen_bypass() {
+        let mut wm = WmState::new();
+        wm.set_gaps(4.0, 0.0);
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("Term", "foot");
+        let (w2, _) = wm.open_window("Browser", "firefox");
+
+        let mut scene = SceneGraph::new();
+        // Global blur & shadow start disabled; override only w1 on.
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            blur: WindowBlur {
+                enabled: false,
+                ..WindowBlur::default()
+            },
+            shadow: WindowShadow {
+                enabled: false,
+                ..WindowShadow::default()
+            },
+            ..ReconcilerConfig::default()
+        });
+        let (_, res) = wm.run_commands(r#"[app_id="foot"] blur enable, shadows enable"#);
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let w1_nodes = reconciler.window_nodes[&w1];
+        let w2_nodes = reconciler.window_nodes[&w2];
+        assert!(scene.get(w1_nodes.blur_node).unwrap().visible);
+        assert!(scene.get(w1_nodes.shadow_node).unwrap().visible);
+        assert!(!scene.get(w2_nodes.blur_node).unwrap().visible);
+        assert!(!scene.get(w2_nodes.shadow_node).unwrap().visible);
+
+        // Fullscreen bypasses both even when explicitly enabled per window.
+        let (_, res) = wm.run_commands(r#"[app_id="foot"] fullscreen enable"#);
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 16);
+        assert!(!scene.get(w1_nodes.blur_node).unwrap().visible);
+        assert!(!scene.get(w1_nodes.shadow_node).unwrap().visible);
+
+        // Exiting fullscreen restores per-window effects; enabling global and disabling w2 works too.
+        let (_, res) = wm.run_commands(r#"[app_id="foot"] fullscreen disable"#);
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.config.blur.enabled = true;
+        reconciler.config.shadow.enabled = true;
+        let (_, res) = wm.run_commands(r#"[app_id="firefox"] blur disable, shadows disable"#);
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 32);
+        assert!(scene.get(w1_nodes.blur_node).unwrap().visible);
+        assert!(scene.get(w1_nodes.shadow_node).unwrap().visible);
+        assert!(!scene.get(w2_nodes.blur_node).unwrap().visible);
+        assert!(!scene.get(w2_nodes.shadow_node).unwrap().visible);
+    }
+
+    #[test]
+    fn glass_tab_strip_projects_liquid_glass_rect_when_configured_and_zero_churn() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (_w1, _) = wm.open_window("Editor", "nvim");
+        let (_w2, _) = wm.open_window("Terminal", "foot");
+        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        // Without `tab-strip` layer_effects, tab bar uses SolidRect (no LiquidGlassRect).
+        assert!(
+            !scene
+                .collect_paint_order()
+                .iter()
+                .any(|n| matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. })),
+            "default tab strip must not emit LiquidGlassRect"
+        );
+
+        // Configure `tab-strip` glass material: track becomes LiquidGlassRect with ResolvedGlass,
+        // inactive TabSlot stays present for hit-testing with transparent fill.
+        let (_, res) = wm.run_commands(
+            r#"layer_effects "tab-strip" "liquid_glass enable; liquid_glass_surface squircle; liquid_glass_fill_key #32302f; liquid_glass_fill_key_alpha 0.5""#,
+        );
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 16);
+
+        let glass_ids = reconciler.tab_bar_node_ids().to_vec();
+        let paint = scene.collect_paint_order();
+        let glass_node = paint
+            .iter()
+            .find(|n| matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. }))
+            .expect("expected LiquidGlassRect tab strip");
+        let resolved = glass_node.glass.as_ref().expect("resolved glass");
+        assert_eq!(resolved.material.fill_color, "#32302f");
+        assert!((resolved.material.fill_alpha - 0.5).abs() < 0.01);
+
+        let slots: Vec<_> = paint
+            .iter()
+            .filter_map(|n| match n.kind {
+                SceneNodeKind::TabSlot { focused, color, .. } => Some((focused, color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots.len(), 2);
+        assert!(
+            slots.iter().any(|(focused, c)| *focused && c.a > 0.2),
+            "focused tab pill should be visible over glass"
+        );
+        assert!(
+            slots.iter().any(|(focused, c)| !*focused && c.a == 0.0),
+            "inactive tab slot should be transparent on glass while remaining hit-testable"
+        );
+
+        // Idle reconcile must not churn tab bar nodes.
+        reconciler.reconcile(&wm, &mut scene, 32);
+        assert_eq!(reconciler.tab_bar_node_ids(), glass_ids.as_slice());
+
+        // Disabling `tab-strip` glass reverts back to plain SolidRect track.
+        let (_, res) = wm.run_commands(r#"layer_effects "tab-strip" "liquid_glass disable""#);
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 48);
+        assert!(
+            !scene
+                .collect_paint_order()
+                .iter()
+                .any(|n| matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. })),
+            "disabling tab-strip glass should remove LiquidGlassRect"
+        );
     }
 }

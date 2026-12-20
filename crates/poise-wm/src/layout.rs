@@ -15,6 +15,8 @@ pub struct Spacing {
     pub inner_gap: f32,
     /// Height of one title bar of tabbed and stacked containers (`0.0` for none).
     pub tab_bar_height: f32,
+    /// Hide the tab/stack title bar when a container holds only a single child (`hide_lone_tab`).
+    pub hide_lone_tab: bool,
 }
 
 /// Compute `(total_bar_height, single_row_height)` reserved at the top of a container for its
@@ -27,7 +29,25 @@ pub fn tab_bar_metrics(
     area: Rect,
     tab_bar_height: f32,
 ) -> (f32, f32) {
-    if child_count == 0 || tab_bar_height <= 0.0 || area.h <= 1.0 || area.w <= 1.0 {
+    tab_bar_metrics_ex(layout, child_count, area, tab_bar_height, false)
+}
+
+/// Like [`tab_bar_metrics`], with optional `hide_lone_tab` suppression for single-child
+/// tabbed/stacked containers.
+#[must_use]
+pub fn tab_bar_metrics_ex(
+    layout: LayoutMode,
+    child_count: usize,
+    area: Rect,
+    tab_bar_height: f32,
+    hide_lone_tab: bool,
+) -> (f32, f32) {
+    if child_count == 0
+        || (hide_lone_tab && child_count <= 1)
+        || tab_bar_height <= 0.0
+        || area.h <= 1.0
+        || area.w <= 1.0
+    {
         return (0.0, 0.0);
     }
     match layout {
@@ -112,7 +132,13 @@ pub(crate) fn layout_subtree(
 
     let horizontal = match layout {
         LayoutMode::Tabbed | LayoutMode::Stacked => {
-            let (bar_h, _) = tab_bar_metrics(layout, children.len(), area, spacing.tab_bar_height);
+            let (bar_h, _) = tab_bar_metrics_ex(
+                layout,
+                children.len(),
+                area,
+                spacing.tab_bar_height,
+                spacing.hide_lone_tab,
+            );
             let content_area = Rect::new(area.x, area.y + bar_h, area.w, (area.h - bar_h).max(0.0));
             for child_id in children {
                 layout_subtree(child_id, content_area, spacing, containers);

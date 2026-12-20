@@ -43,6 +43,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     zwp_input_method_v2::{self, ZwpInputMethodV2},
+    zwp_input_popup_surface_v2::{self, ZwpInputPopupSurfaceV2},
 };
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
@@ -77,6 +78,8 @@ pub struct InputClientState {
     pub confined_pointer: Option<ZwpConfinedPointerV1>,
     pub text_input: Option<ZwpTextInputV3>,
     pub input_method: Option<ZwpInputMethodV2>,
+    pub ime_popup_surface: Option<wl_surface::WlSurface>,
+    pub ime_popup: Option<ZwpInputPopupSurfaceV2>,
     pub inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     pub swipe_gesture: Option<ZwpPointerGestureSwipeV1>,
     pub virtual_pointer: Option<ZwlrVirtualPointerV1>,
@@ -105,6 +108,7 @@ pub struct InputClientState {
     pub im_active: bool,
     pub im_done: u32,
     pub im_content_purpose: Option<u32>,
+    pub ime_popup_cursor_rects: Vec<(i32, i32, i32, i32)>,
 
     pub inhibitor_active: Option<bool>,
 }
@@ -430,6 +434,20 @@ impl InputTestClient {
         self.roundtrip();
     }
 
+    pub fn disable_text_input(&mut self) {
+        let ti = self.state.text_input.as_ref().expect("text input");
+        ti.disable();
+        ti.commit();
+        self.roundtrip();
+    }
+
+    pub fn set_text_input_cursor_rect(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let ti = self.state.text_input.as_ref().expect("text input");
+        ti.set_cursor_rectangle(x, y, w, h);
+        ti.commit();
+        self.roundtrip();
+    }
+
     pub fn create_input_method(&mut self) {
         let qh = self.qh();
         let mgr = self
@@ -439,6 +457,41 @@ impl InputTestClient {
             .expect("input method mgr");
         let seat = self.state.seat.as_ref().expect("wl_seat");
         self.state.input_method = Some(mgr.get_input_method(seat, &qh, ()));
+        self.roundtrip();
+    }
+
+    /// IME side: create a `zwp_input_popup_surface_v2` and attach a `(w, h)` SHM buffer.
+    pub fn create_ime_popup(&mut self, w: i32, h: i32) {
+        let qh = self.qh();
+        let surface = self
+            .state
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        let im = self.state.input_method.as_ref().expect("input method");
+        let popup = im.get_input_popup_surface(&surface, &qh, ());
+        let stride = w * 4;
+        let mut file = tempfile::NamedTempFile::new().expect("ime shm");
+        let row = vec![0xffu8; stride as usize];
+        for _ in 0..h {
+            file.write_all(&row).expect("write ime shm");
+        }
+        file.flush().expect("flush ime shm");
+        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
+            file.as_file().as_fd(),
+            stride * h,
+            &qh,
+            (),
+        );
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        pool.destroy();
+        self.shm_files.push(file);
+        self.state.ime_popup_surface = Some(surface);
+        self.state.ime_popup = Some(popup);
         self.roundtrip();
     }
 
@@ -848,6 +901,27 @@ impl Dispatch<ZwpInputMethodV2, ()> for InputClientState {
     }
 }
 
+impl Dispatch<ZwpInputPopupSurfaceV2, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputPopupSurfaceV2,
+        event: zwp_input_popup_surface_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_input_popup_surface_v2::Event::TextInputRectangle {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            state.ime_popup_cursor_rects.push((x, y, width, height));
+        }
+    }
+}
+
 impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for InputClientState {
     fn event(
         state: &mut Self,
@@ -1058,6 +1132,76 @@ mod tests {
         ime.ime_commit_string("héllo 世界");
         assert!(app.wait_until(T, |s| s.committed_text == ["héllo 世界"]));
         assert!(app.state.text_input_done > 0);
+    }
+
+    #[test]
+    fn ime_popup_surface_is_composited_positioned_and_cleaned_up() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
+        let mut ime = InputTestClient::connect(&comp.wayland_socket);
+        ime.create_input_method();
+
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel("gtk-entry");
+        app.bind_keyboard();
+        assert!(app.wait_until(T, |s| s.keyboard_focused));
+        app.create_text_input();
+        assert!(app.wait_until(T, |s| s.text_input_entered));
+
+        app.enable_text_input();
+        assert!(ime.wait_until(T, |s| s.im_active && s.im_done > 0));
+        app.set_text_input_cursor_rect(100, 80, 2, 20);
+
+        // IME creates a 200x120 candidate popup and commits an SHM buffer.
+        ime.create_ime_popup(200, 120);
+
+        let v = inspect(&comp);
+        assert_eq!(v["ime_popups"], 1, "{v}");
+        let rects = v["ime_popup_rects"].as_array().expect("ime_popup_rects");
+        assert_eq!(rects.len(), 1, "{v}");
+        assert_eq!(rects[0]["visible"], true, "{v}");
+        assert_eq!(rects[0]["x"].as_f64(), Some(100.0), "{v}");
+        assert_eq!(rects[0]["y"].as_f64(), Some(100.0), "{v}");
+        assert_eq!(rects[0]["w"].as_f64(), Some(200.0), "{v}");
+        assert_eq!(rects[0]["h"].as_f64(), Some(120.0), "{v}");
+        assert_eq!(rects[0]["z_index"].as_i64(), Some(750), "{v}");
+
+        // Move cursor near bottom-right corner: candidate popup flips above cursor and clamps left.
+        app.set_text_input_cursor_rect(1180, 660, 2, 20);
+        assert!(ime.wait_until(T, |s| {
+            s.ime_popup_cursor_rects.contains(&(1180, 660, 2, 20))
+        }));
+        let v = inspect(&comp);
+        let rects = v["ime_popup_rects"].as_array().expect("ime_popup_rects");
+        assert_eq!(rects[0]["visible"], true, "{v}");
+        assert_eq!(rects[0]["x"].as_f64(), Some(1080.0), "{v}");
+        assert_eq!(rects[0]["y"].as_f64(), Some(540.0), "{v}");
+
+        // Disabling text input dismisses the popup from the scene graph.
+        app.disable_text_input();
+        assert!(ime.wait_until(T, |s| !s.im_active));
+        let v = inspect(&comp);
+        assert_eq!(v["ime_popups"], 0, "{v}");
+        assert_eq!(v["ime_popup_rects"].as_array().unwrap().len(), 0, "{v}");
+
+        // Re-enabling text input restores the popup with its buffer intact.
+        app.enable_text_input();
+        assert!(ime.wait_until(T, |s| s.im_active));
+        let v = inspect(&comp);
+        assert_eq!(v["ime_popups"], 1, "{v}");
+        assert_eq!(v["ime_popup_rects"][0]["visible"], true, "{v}");
+
+        // Dropping the IME client cleanly removes the scene node and surface bookkeeping.
+        drop(ime);
+        let deadline = Instant::now() + T;
+        while Instant::now() < deadline {
+            if inspect(&comp)["ime_popups"] == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let v = inspect(&comp);
+        assert_eq!(v["ime_popups"], 0, "{v}");
+        assert_eq!(v["ime_popup_rects"].as_array().unwrap().len(), 0, "{v}");
     }
 
     #[test]

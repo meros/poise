@@ -169,6 +169,9 @@ pub struct AppearanceConfig {
     pub corner_exponent: f32,
     /// Logical height in pixels of a single tab/stack title bar row (`0.0` disables tab bars).
     pub tab_bar_height: f32,
+    /// Hide the tab/stack title bar when a tabbed or stacked container has only a single window
+    /// (SwayFX `hide_lone_tab`).
+    pub hide_lone_tab: bool,
     pub spring_stiffness: f32,
     pub animate_layout: bool,
     pub focused_border: Oklch,
@@ -184,6 +187,7 @@ impl Default for AppearanceConfig {
             corner_radius: 12.0,
             corner_exponent: 3.2,
             tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
+            hide_lone_tab: false,
             spring_stiffness: 420.0,
             animate_layout: true,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),

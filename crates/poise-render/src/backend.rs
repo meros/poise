@@ -452,4 +452,73 @@ mod tests {
             other => panic!("expected DirectScanout, got {other:?}"),
         }
     }
+
+    #[test]
+    fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
+        use poise_scene::{ReconcilerConfig, SceneReconciler};
+        use poise_wm::{LayoutMode, WindowBlur, WindowShadow, WmCommand, WmState};
+
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut wm = WmState::new();
+        wm.set_gaps(4.0, 0.0);
+        wm.add_output("DP-1", output, 1.0);
+        let (w1, _) = wm.open_window("Video", "mpv");
+        let (w2, _) = wm.open_window("Docs", "firefox");
+
+        // Explicitly enable blur & shadows per window on mpv, then fullscreen it: direct scanout
+        // must still succeed.
+        let (_, res) =
+            wm.run_commands(r#"[app_id="mpv"] blur enable, shadows enable, fullscreen enable"#);
+        assert!(res.iter().all(Result::is_ok));
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            blur: WindowBlur {
+                enabled: false,
+                ..WindowBlur::default()
+            },
+            shadow: WindowShadow {
+                enabled: false,
+                ..WindowShadow::default()
+            },
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+        for win in [w1, w2] {
+            scene.surfaces.commit_buffer(
+                reconciler.surface_for_window(win).unwrap(),
+                Some(BufferHandle {
+                    id: win.0,
+                    width: 1280,
+                    height: 720,
+                    opaque: true,
+                    generation: 1,
+                }),
+                vec![],
+            );
+        }
+        assert!(
+            RenderGraph::compile(&scene, output, vec![output]).direct_scanout,
+            "per-window blur/shadow overrides must not block fullscreen direct scanout"
+        );
+
+        // Exit fullscreen, switch to tabbed mode with `tab-strip` glass material, and verify a
+        // LiquidGlass render pass is compiled for the tab strip.
+        let (_, res) = wm.run_commands(
+            r#"[app_id="mpv"] fullscreen disable; layer_effects "tab-strip" "liquid_glass enable; liquid_glass_surface squircle; liquid_glass_frost_radius 14""#,
+        );
+        assert!(res.iter().all(Result::is_ok));
+        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
+        reconciler.reconcile(&wm, &mut scene, 16);
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        assert!(
+            graph
+                .passes
+                .iter()
+                .any(|p| matches!(p.kind, PassKind::LiquidGlass { .. })),
+            "expected LiquidGlass pass for frosted glass tab strip"
+        );
+    }
 }

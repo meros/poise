@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::CommandError;
 use crate::exec::CommandResult;
 use crate::id::{NodeId, WindowId, WorkspaceId};
-use crate::layout::{LayoutEngineKind, tab_bar_metrics};
+use crate::layout::{LayoutEngineKind, tab_bar_metrics_ex};
 use crate::state::{WmEvent, WmState};
 use crate::tree::{ContainerKind, LayoutMode};
 
@@ -82,7 +82,13 @@ impl WmState {
         let container = self.containers.get(&parent)?;
         let layout = self.layout_of(parent)?;
         let count = container.children().len();
-        let (bar_h, row_h) = tab_bar_metrics(layout, count, container.rect, self.tab_bar_height);
+        let (bar_h, row_h) = tab_bar_metrics_ex(
+            layout,
+            count,
+            container.rect,
+            self.tab_bar_height,
+            self.hide_lone_tab,
+        );
         if bar_h <= 0.5 || index >= count {
             return None;
         }
@@ -443,5 +449,61 @@ mod tests {
         assert_eq!(bars_nested[0].tabs[1].title, "H[Beta, Gamma]");
         assert!(!bars_nested[0].tabs[1].is_leaf);
         assert_eq!(bars_nested[0].tabs[0].target_window, Some(w1));
+    }
+
+    #[test]
+    fn hide_lone_tab_hides_strip_for_single_window_and_shows_on_second() {
+        let mut wm = WmState::new();
+        wm.hide_lone_tab = true;
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("Solo", "foot");
+        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
+
+        // Single window in tabbed container: no tab bar, no deco_rect, full height.
+        assert!(wm.visible_tab_bars().is_empty());
+        assert_eq!(wm.deco_rect_for_node(wm.window_to_node[&w1]), None);
+        assert!(
+            wm.window_rect(w1)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5)
+        );
+
+        // Same for stacked mode.
+        wm.apply(WmCommand::SetLayout(LayoutMode::Stacked));
+        assert!(wm.visible_tab_bars().is_empty());
+        assert!(
+            wm.window_rect(w1)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5)
+        );
+
+        // Opening a second window reveals the tab strip and insets windows below it.
+        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
+        let (w2, _) = wm.open_window("Second", "foot");
+        assert_eq!(wm.visible_tab_bars().len(), 1);
+        assert!(wm.deco_rect_for_node(wm.window_to_node[&w1]).is_some());
+        assert!(
+            wm.window_rect(w2)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 26.0, 1280.0, 694.0), 0.5)
+        );
+
+        // Closing the second window hides the strip again and restores full height.
+        wm.close_window(w2);
+        assert!(wm.visible_tab_bars().is_empty());
+        assert!(
+            wm.window_rect(w1)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5)
+        );
+
+        // Runtime IPC `hide_lone_tab off` reveals the lone strip immediately.
+        run(&mut wm, "hide_lone_tab off");
+        assert_eq!(wm.visible_tab_bars().len(), 1);
+        assert!(
+            wm.window_rect(w1)
+                .unwrap()
+                .approx_eq(Rect::new(0.0, 26.0, 1280.0, 694.0), 0.5)
+        );
     }
 }

@@ -5,7 +5,7 @@ use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
 use crate::solver::SolvedLayout;
-use crate::tree::{AgentAnnotation, LayoutMode};
+use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +244,14 @@ pub enum WmCommand {
     SetSticky(bool),
     SetBorderNone(bool),
     SetTitleFormat(String),
+    /// Per-window backdrop blur override (`blur enable|disable|toggle`); `None` toggles.
+    SetWindowBlur(Option<bool>),
+    /// Per-window drop shadow override (`shadows enable|disable|toggle`); `None` toggles.
+    SetWindowShadows(Option<bool>),
+    /// Register a `for_window [criteria] <command>` rule at runtime.
+    ForWindow(Box<WindowRule>),
+    /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
+    SetHideLoneTab(Option<bool>),
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
     MoveToWorkspace(String),
@@ -441,12 +449,75 @@ pub fn parse_sway_commands(input: &str) -> Result<Vec<WmCommand>, ParseCommandEr
     }
 }
 
+/// Parse a `for_window [criteria] <command>` directive (from Sway config or Sway IPC).
+///
+/// Accepts any valid Sway criteria inside `[...]` and any valid Sway command list (`,` or `;`
+/// separated) after it.
+pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("for_window")
+        .or_else(|| {
+            let prefix = trimmed.get(..10)?;
+            prefix
+                .eq_ignore_ascii_case("for_window")
+                .then_some(&trimmed[10..])
+        })
+        .ok_or_else(|| ParseCommandError::Unknown(trimmed.to_string()))?;
+    if !rest.starts_with(char::is_whitespace) {
+        return Err(ParseCommandError::Unknown(trimmed.to_string()));
+    }
+    let Some((criteria, actions_rest)) = parse_criteria_prefix(rest)? else {
+        return Err(ParseCommandError::Invalid(
+            "Expected 'for_window [criteria] <command>'".to_string(),
+        ));
+    };
+    let actions_body = actions_rest.trim();
+    if actions_body.is_empty() {
+        return Err(ParseCommandError::MissingArg("for_window"));
+    }
+    let parsed = parse_sway_commands(actions_body)?;
+
+    let mut rule = WindowRule {
+        app_id: criteria.app_id.clone(),
+        title: criteria.title.clone(),
+        class: criteria.class.clone(),
+        shell: criteria.shell.as_deref().and_then(WindowShell::parse),
+        criteria: Some(criteria),
+        command: Some(actions_body.to_string()),
+        ..WindowRule::default()
+    };
+    for cmd in &parsed {
+        match cmd {
+            WmCommand::SetFloating(v) => rule.floating = Some(*v),
+            WmCommand::SetSticky(v) => rule.sticky = Some(*v),
+            WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
+            WmCommand::SetTitleFormat(fmt) => rule.title_format = Some(fmt.clone()),
+            _ => {}
+        }
+    }
+    Ok(rule)
+}
+
 /// Like [`parse_sway_commands`], but also returns the commands before the first error: sway runs
 /// those.
 #[must_use]
 pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandError>) {
     let mut cmds = Vec::new();
     for group in split_unquoted(input, ';') {
+        let trimmed_group = group.trim();
+        if let Some(prefix) = trimmed_group.get(..10)
+            && prefix.eq_ignore_ascii_case("for_window")
+            && trimmed_group[10..].starts_with(char::is_whitespace)
+        {
+            match parse_for_window_rule(trimmed_group) {
+                Ok(rule) => {
+                    cmds.push(WmCommand::ForWindow(Box::new(rule)));
+                    continue;
+                }
+                Err(error) => return (cmds, Some(error)),
+            }
+        }
         let (criteria, rest) = match parse_criteria_prefix(group) {
             Ok(Some((criteria, rest))) => (Some(criteria), rest),
             Ok(None) => (None, group),
@@ -657,6 +728,18 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             let fmt = rest.join(" ");
             Ok(WmCommand::SetTitleFormat(fmt))
         }
+        "blur" => Ok(WmCommand::SetWindowBlur(parse_toggle(
+            &rest,
+            "blur enable|disable|toggle",
+        )?)),
+        "shadows" => Ok(WmCommand::SetWindowShadows(parse_toggle(
+            &rest,
+            "shadows enable|disable|toggle",
+        )?)),
+        "hide_lone_tab" => Ok(WmCommand::SetHideLoneTab(parse_toggle(
+            &rest,
+            "hide_lone_tab on|off|enable|disable|toggle",
+        )?)),
         "fullscreen" => {
             const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
             let args = lower(&rest);
@@ -769,15 +852,24 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         },
         // Accept harmless sway styling/config commands passed over IPC cleanly.
         "corner_radius"
-        | "shadows"
         | "shadow_blur_radius"
         | "shadow_color"
-        | "blur"
+        | "shadow_inactive_color"
+        | "shadow_offset"
         | "blur_passes"
         | "blur_radius"
+        | "blur_xray"
+        | "blur_noise"
+        | "blur_brightness"
+        | "blur_contrast"
+        | "blur_saturation"
         | "animation_duration_ms"
         | "default_border"
         | "default_floating_border"
+        | "inhibit_idle"
+        | "opacity"
+        | "max_render_time"
+        | "shortcuts_inhibitor"
         | "client.focused"
         | "client.focused_inactive"
         | "client.unfocused"

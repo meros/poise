@@ -30,7 +30,8 @@ pub mod workspace_transform;
 pub use command::{
     Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
     OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
-    Unit, WmCommand, parse_command_list, parse_sway_commands, parse_workspace_num,
+    Unit, WmCommand, parse_command_list, parse_for_window_rule, parse_sway_commands,
+    parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
 pub use exec::FocusWrapping;
@@ -50,7 +51,7 @@ pub use layer::{
 };
 pub use layout::{
     DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
-    Spacing, arrange_workspace, tab_bar_metrics,
+    Spacing, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,

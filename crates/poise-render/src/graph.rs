@@ -464,12 +464,14 @@ impl RenderGraph {
                     });
                 }
                 SceneNodeKind::TabSlot { color, .. } => {
-                    ops.push(DrawOp::SolidRect {
-                        rect: node.world_bounds,
-                        color: *color,
-                        opacity: node.opacity,
-                        clip: node.clip,
-                    });
+                    if color.a > 0.001 {
+                        ops.push(DrawOp::SolidRect {
+                            rect: node.world_bounds,
+                            color: *color,
+                            opacity: node.opacity,
+                            clip: node.clip,
+                        });
+                    }
                 }
                 SceneNodeKind::TextLabel {
                     text,

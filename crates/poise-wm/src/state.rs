@@ -236,6 +236,12 @@ pub struct WmState {
     pub outer_gap: f32,
     /// Reserved logical height for a single tab/stack title bar row (`0.0` disables tab bars).
     pub tab_bar_height: f32,
+    /// Hide the tab/stack title bar on single-child tabbed or stacked containers (`hide_lone_tab`).
+    pub hide_lone_tab: bool,
+    /// Global default blur toggle (used when evaluating per-window `blur toggle`).
+    pub default_blur_enabled: bool,
+    /// Global default shadow toggle (used when evaluating per-window `shadows toggle`).
+    pub default_shadows_enabled: bool,
     pub default_layout: LayoutMode,
     pub active_binding_mode: String,
     pub configures: ConfigureTracker,
@@ -246,6 +252,9 @@ pub struct WmState {
     next_transform_revision: u64,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
+    /// Indices of `window_rules` already executed for each window (Sway `for_window` executes
+    /// each matching rule at most once per container).
+    applied_window_rules: BTreeMap<WindowId, BTreeSet<usize>>,
     /// `workspace "<name>" output <outputs...>` assignments, in config order.
     pub workspace_outputs: Vec<WorkspaceAssignment>,
     /// Workspaces that key bindings switch to, in config order (names for new outputs).
@@ -298,6 +307,9 @@ impl WmState {
             inner_gap: 0.0,
             outer_gap: 0.0,
             tab_bar_height: DEFAULT_TAB_BAR_HEIGHT,
+            hide_lone_tab: false,
+            default_blur_enabled: false,
+            default_shadows_enabled: false,
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
             configures: ConfigureTracker::new(150),
@@ -305,6 +317,7 @@ impl WmState {
             workspace_transforms: BTreeMap::new(),
             next_transform_revision: 1,
             window_rules: Vec::new(),
+            applied_window_rules: BTreeMap::new(),
             workspace_outputs: Vec::new(),
             workspace_bindings: Vec::new(),
             previous_workspace: None,
@@ -362,6 +375,24 @@ impl WmState {
             self.relayout_workspace(ws_id, &mut events);
         }
         events
+    }
+
+    pub fn set_hide_lone_tab(&mut self, hide: bool) -> Vec<WmEvent> {
+        if self.hide_lone_tab == hide {
+            return Vec::new();
+        }
+        self.hide_lone_tab = hide;
+        let mut events = Vec::new();
+        let ws_ids: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
+        for ws_id in ws_ids {
+            self.relayout_workspace(ws_id, &mut events);
+        }
+        events
+    }
+
+    pub fn set_window_rules(&mut self, rules: Vec<WindowRule>) {
+        self.window_rules = rules;
+        self.applied_window_rules.clear();
     }
 
     pub fn set_clock_ms(&mut self, now_ms: u64) {
@@ -937,6 +968,8 @@ impl WmState {
             annotation: AgentAnnotation::default(),
             shell: crate::tree::WindowShell::XdgShell,
             transient_for: None,
+            blur: None,
+            shadows: None,
         }
     }
 
@@ -1848,35 +1881,65 @@ impl WmState {
     }
 
     fn apply_rules_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
-        let Some(&node_id) = self.window_to_node.get(&window) else {
-            return;
-        };
-        let Some(meta) = self.containers.get(&node_id).and_then(Container::as_leaf) else {
-            return;
-        };
-        let matching: Vec<WindowRule> = self
-            .window_rules
-            .iter()
-            .filter(|r| r.matches(meta))
-            .cloned()
-            .collect();
-        for rule in matching {
-            if let Some(want_float) = rule.floating {
-                self.set_floating(node_id, want_float, events);
-            }
-            if let Some(sticky) = rule.sticky {
-                self.set_sticky(node_id, sticky);
-            }
-            if let Some(meta) = self
-                .containers
-                .get_mut(&node_id)
-                .and_then(Container::as_leaf_mut)
+        let rule_count = self.window_rules.len();
+        for idx in 0..rule_count {
+            if self
+                .applied_window_rules
+                .get(&window)
+                .is_some_and(|applied| applied.contains(&idx))
             {
-                if let Some(border_none) = rule.border_none {
-                    meta.border_none = border_none;
+                continue;
+            }
+            let Some(&node_id) = self.window_to_node.get(&window) else {
+                return;
+            };
+            let Some(container) = self.containers.get(&node_id) else {
+                return;
+            };
+            let Some(meta) = container.as_leaf() else {
+                return;
+            };
+            let rule = &self.window_rules[idx];
+            let matched = match &rule.criteria {
+                Some(criteria) => self.container_matches(container, criteria),
+                None => rule.matches(meta),
+            };
+            if !matched {
+                continue;
+            }
+            let rule = rule.clone();
+            self.applied_window_rules
+                .entry(window)
+                .or_default()
+                .insert(idx);
+
+            if let Some(cmd_str) = &rule.command {
+                let (commands, _) = parse_command_list(cmd_str);
+                for cmd in commands {
+                    if !self.containers.contains_key(&node_id) {
+                        return;
+                    }
+                    let _ = self.run_command(cmd, Some(node_id), events);
+                    self.finish_changes(events);
                 }
-                if let Some(fmt) = rule.title_format {
-                    meta.title_format = Some(fmt);
+            } else {
+                if let Some(want_float) = rule.floating {
+                    self.set_floating(node_id, want_float, events);
+                }
+                if let Some(sticky) = rule.sticky {
+                    self.set_sticky(node_id, sticky);
+                }
+                if let Some(meta) = self
+                    .containers
+                    .get_mut(&node_id)
+                    .and_then(Container::as_leaf_mut)
+                {
+                    if let Some(border_none) = rule.border_none {
+                        meta.border_none = border_none;
+                    }
+                    if let Some(fmt) = rule.title_format {
+                        meta.title_format = Some(fmt);
+                    }
                 }
             }
         }
@@ -2024,6 +2087,7 @@ impl WmState {
             })
             .expect("a window has a container in the tree");
         self.window_to_node.remove(&window);
+        self.applied_window_rules.remove(&window);
         self.configures.remove(window);
         let parent = self.parent(id);
         self.remove_container(id);
@@ -2137,6 +2201,13 @@ impl WmState {
                 dy,
             } => {
                 self.apply_workspace_transform(&target, scale, alpha, dx, dy, events)?;
+            }
+            WmCommand::ForWindow(rule) => {
+                self.window_rules.push(*rule);
+            }
+            WmCommand::SetHideLoneTab(on) => {
+                let next = on.unwrap_or(!self.hide_lone_tab);
+                events.extend(self.set_hide_lone_tab(next));
             }
             WmCommand::WithCriteria {
                 criteria,
@@ -2512,6 +2583,7 @@ impl WmState {
         let spacing = Spacing {
             inner_gap: self.inner_gap.max(0.0),
             tab_bar_height: self.tab_bar_height.max(0.0),
+            hide_lone_tab: self.hide_lone_tab,
         };
         arrange_workspace(&ws, area, spacing, &mut self.containers);
         if let Some(id) = self.fullscreen_on(ws_id) {
@@ -3349,5 +3421,72 @@ mod tests {
         let (b, _) = wm.open_window("b", "B");
         assert_eq!(wm.window_rect(a), Some(Rect::new(7.0, 7.0, 491.0, 486.0)));
         assert_eq!(wm.window_rect(b), Some(Rect::new(502.0, 7.0, 491.0, 486.0)));
+    }
+
+    #[test]
+    fn for_window_dispatches_arbitrary_sway_commands_once_per_window() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        wm.default_blur_enabled = true;
+        wm.default_shadows_enabled = false;
+
+        // Register rules via both parse_for_window_rule and runtime Sway IPC `for_window`.
+        let rule1 = crate::parse_for_window_rule(
+            r#"for_window [app_id="^foot$"] floating enable, resize set 640 400, move position center, mark term, blur disable, shadows enable"#,
+        )
+        .expect("valid for_window");
+        wm.window_rules.push(rule1);
+
+        let (_, res) = wm.run_commands(
+            r#"for_window [title="Picture-in-Picture"] move container to workspace 3, sticky enable, border none"#,
+        );
+        assert!(res.iter().all(Result::is_ok), "runtime for_window IPC");
+
+        let (_, res) = wm.run_commands(r#"for_window [app_id="toggle-me"] floating toggle"#);
+        assert!(res.iter().all(Result::is_ok));
+
+        // Opening foot fires rule1 atomically across all chained commands.
+        let (w_foot, _) = wm.open_window("shell", "foot");
+        let n_foot = wm.window_to_node[&w_foot];
+        assert!(wm.is_floating(n_foot));
+        let r_foot = wm.window_rect(w_foot).unwrap();
+        assert!(
+            r_foot.approx_eq(Rect::new(320.0, 160.0, 640.0, 400.0), 1.0),
+            "expected centered 640x400, got {r_foot:?}"
+        );
+        assert!(wm.containers[&n_foot].marks.contains(&"term".to_string()));
+        let meta = wm.containers[&n_foot].as_leaf().unwrap();
+        assert_eq!(meta.blur, Some(false));
+        assert_eq!(meta.shadows, Some(true));
+
+        // Title update triggers the PiP rule once, moving it to workspace 3.
+        let (w_pip, _) = wm.open_window("YouTube", "firefox");
+        wm.update_window_metadata(w_pip, Some("Picture-in-Picture".to_string()), None);
+        let ws_pip = wm.window_workspace(w_pip).unwrap();
+        assert_eq!(wm.workspaces[&ws_pip].name, "3");
+        let n_pip = wm.window_to_node[&w_pip];
+        assert!(wm.containers[&n_pip].sticky);
+        assert!(wm.containers[&n_pip].as_leaf().unwrap().border_none);
+
+        // Moving w_pip back to workspace 1 and changing title again must NOT re-trigger rule2.
+        let (_, res) = wm.run_commands(r#"[app_id="firefox"] move container to workspace 1"#);
+        assert!(res.iter().all(Result::is_ok));
+        wm.update_window_metadata(w_pip, Some("Picture-in-Picture (2)".to_string()), None);
+        let ws_after = wm.window_workspace(w_pip).unwrap();
+        assert_eq!(wm.workspaces[&ws_after].name, "1");
+
+        // `floating toggle` rule must fire once on open and NOT toggle back off on title update.
+        let (w_tog, _) = wm.open_window("first", "toggle-me");
+        let n_tog = wm.window_to_node[&w_tog];
+        assert!(wm.is_floating(n_tog));
+        wm.update_window_metadata(w_tog, Some("second".to_string()), None);
+        assert!(wm.is_floating(n_tog));
+
+        // Runtime per-window `blur toggle` and `shadows toggle` inherit global defaults when None.
+        let (_, res) = wm.run_commands(r#"[app_id="firefox"] blur toggle, shadows toggle"#);
+        assert!(res.iter().all(Result::is_ok));
+        let pip_meta = wm.containers[&n_pip].as_leaf().unwrap();
+        assert_eq!(pip_meta.blur, Some(false), "toggled from default true");
+        assert_eq!(pip_meta.shadows, Some(true), "toggled from default false");
     }
 }

@@ -178,6 +178,12 @@ pub struct WindowMeta {
     /// The window this one is a dialog of (`xdg_toplevel.set_parent`).
     #[serde(default)]
     pub transient_for: Option<WindowId>,
+    /// Per-window backdrop blur override (`None` inherits global `appearance.blur.enabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<bool>,
+    /// Per-window drop shadow override (`None` inherits global `appearance.shadow.enabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
 }
 
 impl WindowMeta {
@@ -227,7 +233,9 @@ impl WindowShell {
 /// Rule matched against newly opened or updated windows (`for_window [...]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowRule {
+    #[serde(default)]
     pub app_id: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
     /// X11 `WM_CLASS` class (`for_window [class="Steam"]`).
     #[serde(default)]
@@ -235,17 +243,29 @@ pub struct WindowRule {
     /// `for_window [shell="xwayland"]`.
     #[serde(default)]
     pub shell: Option<WindowShell>,
+    /// Full Sway criteria (`[app_id="..." con_mark="..." floating pid=...]`). When present,
+    /// matching uses the full criteria engine instead of only the legacy fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<crate::criteria::WindowCriteria>,
+    #[serde(default)]
     pub floating: Option<bool>,
+    #[serde(default)]
     pub sticky: Option<bool>,
+    #[serde(default)]
     pub border_none: Option<bool>,
+    #[serde(default)]
     pub title_format: Option<String>,
+    /// Arbitrary Sway command sequence to dispatch on matching windows (`,` / `;` separated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 impl WindowRule {
     /// Whether this rule has any criteria at all (rules without one are dropped by the parser).
     #[must_use]
     pub fn has_criteria(&self) -> bool {
-        self.app_id.is_some()
+        self.criteria.is_some()
+            || self.app_id.is_some()
             || self.title.is_some()
             || self.class.is_some()
             || self.shell.is_some()

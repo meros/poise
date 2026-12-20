@@ -194,7 +194,7 @@ impl WmState {
             .collect()
     }
 
-    fn container_matches(&self, c: &Container, criteria: &WindowCriteria) -> bool {
+    pub(crate) fn container_matches(&self, c: &Container, criteria: &WindowCriteria) -> bool {
         let id_ok = criteria
             .con_id
             .is_none_or(|wanted| wanted == c.id.raw() || wanted == c.id.raw() + IPC_CONTAINER_BASE);

@@ -140,6 +140,18 @@ impl WmState {
             WmCommand::SetTitleFormat(format) => {
                 self.edit_window(target, |meta| meta.title_format = Some(format))
             }
+            WmCommand::SetWindowBlur(on) => {
+                let default_on = self.default_blur_enabled;
+                self.edit_window(target, |meta| {
+                    meta.blur = Some(on.unwrap_or_else(|| !meta.blur.unwrap_or(default_on)));
+                })
+            }
+            WmCommand::SetWindowShadows(on) => {
+                let default_on = self.default_shadows_enabled;
+                self.edit_window(target, |meta| {
+                    meta.shadows = Some(on.unwrap_or_else(|| !meta.shadows.unwrap_or(default_on)));
+                })
+            }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
