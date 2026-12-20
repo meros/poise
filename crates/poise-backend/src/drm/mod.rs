@@ -71,6 +71,7 @@ use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
+use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
 use poise_wm::{OutputModeInfo, OutputTransform};
 
@@ -1181,9 +1182,7 @@ impl DrmRuntime {
                     return;
                 };
 
-                if state.is_session_locked() {
-                    state.confirm_session_lock_presented();
-                }
+                self.try_confirm_lock(state);
 
                 // Real kernel VBlank timestamp + accurate per-output presentation flags.
                 let (timestamp, hw_seq, has_hw_clock) = match metadata {
@@ -1480,8 +1479,23 @@ impl DrmRuntime {
         flush_pending_shm_uploads_gles(&mut gpu.renderer, state);
     }
 
+    /// Confirm a pending session lock once no screen shows a frame from before it. Also called
+    /// without a vblank: an output can go away or be dark, and then no flip will come.
+    fn try_confirm_lock(&mut self, state: &mut PoiseState) {
+        let since = state.session_locking_since();
+        let mut shown = true;
+        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
+            let holds_back = since.is_some_and(|t| presenter.holds_back_lock(t));
+            presenter.lock_frame_due = holds_back && !presenter.powered;
+            shown &= !holds_back;
+        }
+        // While switched away another VT has the screens; coming back starts with a new frame.
+        state.confirm_session_lock(shown || !self.session_active);
+    }
+
     fn post_dispatch(&mut self, state: &mut PoiseState) {
         if !self.session_active {
+            self.try_confirm_lock(state);
             return;
         }
         self.recover_lost_flips();
@@ -1520,6 +1534,8 @@ impl DrmRuntime {
         if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
             self.process_output_requests(state);
         }
+        // After the changes to outputs above, which decide who has to show a lock frame.
+        self.try_confirm_lock(state);
 
         // Scripted pointer motion (`seat - cursor move|set`), handled on the exact same cursor
         // fast-path as libinput motion (marks `cursor_dirty`, not full primary-plane redraw).
@@ -1578,6 +1594,11 @@ impl DrmRuntime {
                 Some(cur) => cur.min(FLIP_TIMEOUT),
                 None => FLIP_TIMEOUT,
             });
+        }
+        // A lock is confirmed in the end even if an output never flips.
+        if let Some(since) = state.session_locking_since() {
+            let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(since.elapsed());
+            wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
         wakeup
     }

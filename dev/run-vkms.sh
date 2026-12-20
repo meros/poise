@@ -255,6 +255,53 @@ if [[ -n "$WAYLAND_NAME" ]]; then
     fi
 fi
 
+# 6. Session lock, last because it stays locked. One output is off, which leaves its last frame on
+# the screen; then a second locker takes over from a killed one with every output off. `locked` must
+# come after a lock frame on each, not from the timeout that covers broken outputs.
+SWAYLOCK="$(command -v swaylock || true)"
+if [[ -z "$SWAYLOCK" ]]; then
+    SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)"
+    [[ -n "$SWAYLOCK" ]] && SWAYLOCK="$SWAYLOCK/bin/swaylock"
+fi
+if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
+    lock_check() { # lock_check <number of confirmed locks expected> <description>
+        env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 30 "$SWAYLOCK" -C /dev/null -c 202020 \
+            >>"$OUT/swaylock.log" 2>&1 &
+        LOCKER=$!
+        for _ in $(seq 1 50); do
+            (($(grep -c 'confirmed locked' "$LOG") >= $1)) && break
+            sleep 0.1
+        done
+        if (($(grep -c 'confirmed locked' "$LOG") == $1)) && ! grep -q 'confirming the lock anyway' "$LOG"; then
+            say "ok   $2"
+        else
+            say "FAIL $2"
+            FAILS=$((FAILS + 1))
+        fi
+        kill -KILL "$LOCKER" 2>/dev/null || true
+        wait "$LOCKER" 2>/dev/null || true
+    }
+    # Frames on outputs that are off: only a lock draws there.
+    dark_frames() { dump | jq -c "$outputs | map(select(.powered | not).stats.frames_presented)"; }
+    dark_drawn() { # dark_drawn <frames before> <description>
+        dump >"$OUT/dump.json"
+        check "$2" "$outputs | map(select(.powered | not).stats.frames_presented) | length > 0 and ([., $1] | transpose | all(.[0] > .[1]))"
+    }
+    ipc output "$(jq -r "$outputs[0].name" "$OUT/dump.json")" power off
+    sleep 0.3
+    before="$(dark_frames)"
+    lock_check 1 "lock is confirmed with one output off"
+    dark_drawn "$before" "the output that is off shows a lock frame"
+    ipc output '*' power off
+    sleep 0.3
+    before="$(dark_frames)"
+    lock_check 2 "lock is confirmed with every output off"
+    dark_drawn "$before" "every output that is off shows a lock frame"
+    check "still locked after the locker was killed" ".session_locked == true"
+else
+    say "skip session lock: swaylock not available"
+fi
+
 kill -0 "$POISE_PID" 2>/dev/null || { FAILS=$((FAILS + 1)); say "FAIL poise died during the checks"; }
 grep -qE 'panicked|SIGSEGV' "$LOG" && { FAILS=$((FAILS + 1)); say "FAIL panic/crash in $LOG"; }
 

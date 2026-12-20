@@ -190,6 +190,7 @@ pub fn inject_virtual_input(
     window_id: WindowId,
     command: VirtualInputCommand,
 ) -> Result<VirtualInputResult, AiBackendError> {
+    state.refuse_while_locked("input injection")?;
     if !state.wm.window_to_node.contains_key(&window_id) {
         return Err(AiBackendError::NotFound(format!(
             "window {} not found",
