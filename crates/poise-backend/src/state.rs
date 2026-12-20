@@ -1526,13 +1526,31 @@ impl PoiseState {
     }
 
     fn sync_subsurface_rects(&mut self) {
-        let updates: Vec<(SceneNodeId, Rect, i32, bool)> = self
+        let updates: Vec<(SceneNodeId, Rect, i32, bool, f32, Option<Rect>)> = self
             .subsurfaces
             .values()
             .filter_map(|sub| {
                 let parent_node = self.scene.get(sub.scene_node)?.parent?;
                 let p = self.scene.get(parent_node)?;
-                let origin = self.scene.surface_origin(parent_node)?;
+                let tx = match p.kind {
+                    SceneNodeKind::SurfaceInstance {
+                        window: Some(win), ..
+                    } => self.reconciler.active_window_transform(&self.wm, win),
+                    _ => None,
+                };
+                let scale = tx.map_or(1.0, |t| t.scale);
+                let content_offset = match p.kind {
+                    SceneNodeKind::SurfaceInstance { surface, .. } => self
+                        .scene
+                        .surfaces
+                        .get(surface)
+                        .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset),
+                    _ => Point::ZERO,
+                };
+                let origin = Point::new(
+                    p.local_rect.x - content_offset.x * scale,
+                    p.local_rect.y - content_offset.y * scale,
+                );
                 let src = self.scene.surfaces.get(sub.surface_id);
                 let (w, h) = src
                     .and_then(|s| {
@@ -1544,17 +1562,31 @@ impl PoiseState {
                         })
                     })
                     .unwrap_or((0.0, 0.0));
-                let rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
+                let rect = Rect::new(
+                    origin.x + sub.offset.x * scale,
+                    origin.y + sub.offset.y * scale,
+                    w * scale,
+                    h * scale,
+                );
                 let vis = p.visible && w > 0.0 && h > 0.0;
-                Some((sub.scene_node, rect, p.z_index + sub.z_order, vis))
+                Some((
+                    sub.scene_node,
+                    rect,
+                    p.z_index + sub.z_order,
+                    vis,
+                    p.opacity,
+                    p.only_output,
+                ))
             })
             .collect();
 
-        for (node_id, rect, z_index, visible) in updates {
+        for (node_id, rect, z_index, visible, opacity, only_output) in updates {
             if let Some(node) = self.scene.get_mut(node_id) {
                 node.local_rect = rect;
                 node.z_index = z_index;
                 node.visible = visible;
+                node.opacity = opacity;
+                node.only_output = only_output;
             }
         }
     }
@@ -1780,6 +1812,9 @@ impl PoiseState {
                 }
                 WmEvent::LayerEffectsUpdated { namespace } => {
                     debug!(%namespace, "layer_effects updated");
+                }
+                WmEvent::WorkspaceTransformUpdated { workspace } => {
+                    debug!(workspace = workspace.raw(), "workspace_transform updated");
                 }
                 _ => {}
             }

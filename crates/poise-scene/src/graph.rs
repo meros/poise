@@ -102,6 +102,9 @@ pub struct SceneNode {
     pub clip: Option<Squircle>,
     pub z_index: i32,
     pub visible: bool,
+    /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
+    /// `workspace_transform` pushed past its output's edge does not bleed onto a neighbour).
+    pub only_output: Option<Rect>,
     pub anim_rect: Option<SpringRect>,
     pub anim_opacity: Option<Spring>,
 }
@@ -156,6 +159,8 @@ pub struct ResolvedNode {
     pub glass: Option<ResolvedGlass>,
     /// Marker paint to take out of `buffer` because glass stands in for it.
     pub fill_key: Option<FillKey>,
+    /// When `Some`, restrict rendering of this node to the output matching this rect.
+    pub only_output: Option<Rect>,
 }
 
 impl ResolvedNode {
@@ -242,6 +247,7 @@ impl SceneGraph {
                 clip: None,
                 z_index: 0,
                 visible: true,
+                only_output: None,
                 anim_rect: None,
                 anim_opacity: None,
             },
@@ -277,6 +283,7 @@ impl SceneGraph {
             clip: None,
             z_index: 0,
             visible: true,
+            only_output: None,
             anim_rect: None,
             anim_opacity: None,
         };
@@ -425,9 +432,10 @@ impl SceneGraph {
                 needs_offscreen_clip: false,
                 glass: None,
                 fill_key: None,
+                only_output: None,
             });
         } else {
-            self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, &mut out);
+            self.walk_node(self.root, Mat4::IDENTITY, 1.0, 0.0, None, &mut out);
         }
 
         // Append non-destructive injected override nodes sorted by z_index.
@@ -469,6 +477,7 @@ impl SceneGraph {
                     needs_offscreen_clip: resolved.needs_offscreen,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(kind),
+                    only_output: None,
                 });
             }
         }
@@ -482,6 +491,7 @@ impl SceneGraph {
         parent_transform: Mat4,
         parent_opacity: f32,
         parent_desat: f32,
+        parent_only_output: Option<Rect>,
         out: &mut Vec<ResolvedNode>,
     ) {
         let Some(node) = self.nodes.get(&id) else {
@@ -501,6 +511,7 @@ impl SceneGraph {
         let world_transform = parent_transform * node.transform;
         let opacity = (parent_opacity * node.opacity).clamp(0.0, 1.0);
         let desaturation = (parent_desat + node.desaturation).clamp(0.0, 1.0);
+        let only_output = node.only_output.or(parent_only_output);
 
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
             let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
@@ -522,6 +533,7 @@ impl SceneGraph {
                     needs_offscreen_clip: resolved.needs_offscreen,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(&node.kind),
+                    only_output,
                 });
             }
         }
@@ -529,7 +541,14 @@ impl SceneGraph {
         let mut children = node.children.clone();
         children.sort_by_key(|cid| self.nodes.get(cid).map_or(0, |c| c.z_index));
         for child_id in children {
-            self.walk_node(child_id, world_transform, opacity, desaturation, out);
+            self.walk_node(
+                child_id,
+                world_transform,
+                opacity,
+                desaturation,
+                only_output,
+                out,
+            );
         }
     }
 

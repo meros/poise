@@ -26,6 +26,7 @@ use crate::tree::{
 };
 use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, OutputNames, WorkspaceAssignment};
+use crate::workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};
 
 /// Events emitted by `WmState` mutations for downstream planes (Scene, IPC, Backend).
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +105,9 @@ pub enum WmEvent {
     CursorWarpRequested(CursorWarp),
     LayerEffectsUpdated {
         namespace: String,
+    },
+    WorkspaceTransformUpdated {
+        workspace: WorkspaceId,
     },
     WindowAnnotated {
         window: WindowId,
@@ -237,6 +241,9 @@ pub struct WmState {
     pub configures: ConfigureTracker,
     /// Per-layer-shell-namespace glass & blur material state (swaypplet `layer_effects`).
     pub layer_effects: BTreeMap<String, LayerEffects>,
+    /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
+    pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
+    next_transform_revision: u64,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
     /// `workspace "<name>" output <outputs...>` assignments, in config order.
@@ -295,6 +302,8 @@ impl WmState {
             active_binding_mode: "default".to_string(),
             configures: ConfigureTracker::new(150),
             layer_effects: BTreeMap::new(),
+            workspace_transforms: BTreeMap::new(),
+            next_transform_revision: 1,
             window_rules: Vec::new(),
             workspace_outputs: Vec::new(),
             workspace_bindings: Vec::new(),
@@ -535,6 +544,9 @@ impl WmState {
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.active_workspace = ws_id;
         }
+        if let Some(t) = self.workspace_transforms.get_mut(&ws_id) {
+            t.staged = None;
+        }
         self.relayout_workspace(ws_id, events);
     }
 
@@ -731,6 +743,38 @@ impl WmState {
             .map(|w| w.id)
     }
 
+    pub(crate) fn apply_workspace_transform(
+        &mut self,
+        target: &WorkspaceTransformTarget,
+        scale: f32,
+        alpha: f32,
+        dx: f32,
+        dy: f32,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let ws_id = match target {
+            WorkspaceTransformTarget::Current => self.active_workspace_id().ok_or_else(|| {
+                CommandError::Failed("workspace_transform: no workspace 'current'".to_string())
+            })?,
+            WorkspaceTransformTarget::Name(name) => {
+                self.find_workspace_by_name(name).ok_or_else(|| {
+                    CommandError::Failed(format!("workspace_transform: no workspace '{name}'"))
+                })?
+            }
+        };
+        if self.workspace_output_rect(ws_id).is_none() {
+            return Ok(());
+        }
+        let shown = self.is_workspace_shown(ws_id);
+        let rev = self.next_transform_revision;
+        self.next_transform_revision = self.next_transform_revision.wrapping_add(1).max(1);
+        let entry = self.workspace_transforms.entry(ws_id).or_default();
+        if entry.apply(shown, scale, alpha, dx, dy, rev) {
+            events.push(WmEvent::WorkspaceTransformUpdated { workspace: ws_id });
+        }
+        Ok(())
+    }
+
     /// Create (or update) a sandboxed offscreen Agent Workspace decoupled from physical outputs.
     ///
     /// Never switches the user's active workspace or steals human focus.
@@ -841,6 +885,7 @@ impl WmState {
         let last = self.closing_workspace(ws_id).expect("checked above");
         self.containers.retain(|_, c| c.workspace != ws_id);
         self.workspaces.remove(&ws_id);
+        self.workspace_transforms.remove(&ws_id);
         self.pending.dirty.remove(&ws_id);
         self.finish_changes(&mut events);
 
@@ -1004,22 +1049,28 @@ impl WmState {
     }
 
     #[must_use]
-    pub fn is_window_visible(&self, window: WindowId) -> bool {
+    pub fn is_workspace_shown(&self, ws_id: WorkspaceId) -> bool {
+        self.workspaces
+            .get(&ws_id)
+            .and_then(|w| self.outputs.get(&w.output?))
+            .is_some_and(|o| o.active_workspace == ws_id)
+    }
+
+    #[must_use]
+    pub fn workspace_output_rect(&self, ws_id: WorkspaceId) -> Option<Rect> {
+        let ws = self.workspaces.get(&ws_id)?;
+        let out = self.outputs.get(&ws.output?)?;
+        Some(out.rect)
+    }
+
+    /// Whether `window` would be drawn if its workspace were on screen (not scratchpad-hidden,
+    /// not obstructed by a fullscreen container, and not behind an inactive tab/stack sibling).
+    #[must_use]
+    pub fn is_window_visible_on_workspace(&self, window: WindowId) -> bool {
         let Some(&id) = self.window_to_node.get(&window) else {
             return false;
         };
-        let ws = self.containers[&id].workspace;
         if self.is_scratchpad_hidden(id) || self.obstructing_fullscreen(id).is_some() {
-            return false;
-        }
-        // Nothing that is covered gets here.
-        let covers_all = self.global_fullscreen().is_some();
-        let on_screen = self
-            .workspaces
-            .get(&ws)
-            .and_then(|w| self.outputs.get(&w.output?))
-            .is_some_and(|o| o.active_workspace == ws);
-        if !covers_all && !on_screen {
             return false;
         }
         // Below tabs and stacks, only the active branch of each shows. Nothing outside of a
@@ -1037,6 +1088,20 @@ impl WmState {
             child = parent;
         }
         true
+    }
+
+    #[must_use]
+    pub fn is_window_visible(&self, window: WindowId) -> bool {
+        if !self.is_window_visible_on_workspace(window) {
+            return false;
+        }
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return false;
+        };
+        let ws = self.containers[&id].workspace;
+        // Nothing that is covered gets here.
+        let covers_all = self.global_fullscreen().is_some();
+        covers_all || self.is_workspace_shown(ws)
     }
 
     /// Open a new managed window, applying any matching [`SemanticRule`]s (including offscreen
@@ -1482,6 +1547,8 @@ impl WmState {
         self.default_layout = snapshot.default_layout;
         self.active_binding_mode = snapshot.active_binding_mode;
         self.layer_effects = snapshot.layer_effects;
+        self.workspace_transforms
+            .retain(|ws, _| self.workspaces.contains_key(ws));
 
         // Reconcile windows closed since the checkpoint was taken.
         let vanished: Vec<WindowId> = self
@@ -2061,6 +2128,15 @@ impl WmState {
                 if entry.apply_directives(&directives).is_ok() {
                     events.push(WmEvent::LayerEffectsUpdated { namespace });
                 }
+            }
+            WmCommand::WorkspaceTransform {
+                target,
+                scale,
+                alpha,
+                dx,
+                dy,
+            } => {
+                self.apply_workspace_transform(&target, scale, alpha, dx, dy, events)?;
             }
             WmCommand::WithCriteria {
                 criteria,

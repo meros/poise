@@ -25,6 +25,7 @@ mod tree_ops;
 pub mod wallpaper;
 pub mod window_effects;
 pub mod workspace_ops;
+pub mod workspace_transform;
 
 pub use command::{
     Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
@@ -77,3 +78,4 @@ pub use tree::{
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};
 pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};
+pub use workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};

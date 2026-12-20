@@ -18,8 +18,8 @@ pub use overlay::{
     clamp_local_rect, project_local_rect,
 };
 pub use reconciler::{
-    AgentStatus, DEFAULT_PROVENANCE_PULSE_MS, ProvenanceKind, ProvenancePulse, ReconcilerConfig,
-    SceneReconciler,
+    ActiveWorkspaceTransform, AgentStatus, DEFAULT_PROVENANCE_PULSE_MS, ProvenanceKind,
+    ProvenancePulse, ReconcilerConfig, SceneReconciler,
 };
 pub use surface::{
     BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,

@@ -6,6 +6,7 @@ use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::LayoutEngineKind;
 use crate::solver::SolvedLayout;
 use crate::tree::{AgentAnnotation, LayoutMode};
+use crate::workspace_transform::WorkspaceTransformTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -327,6 +328,15 @@ pub enum WmCommand {
     LayerEffects {
         namespace: String,
         directives: String,
+    },
+    /// SwayFX / swaypplet workspace presentation transform:
+    /// `workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]`.
+    WorkspaceTransform {
+        target: WorkspaceTransformTarget,
+        scale: f32,
+        alpha: f32,
+        dx: f32,
+        dy: f32,
     },
     /// `nop <payload>` (used by swaypplet keybind hooks such as `nop swaypplet toggle`).
     Nop(Option<String>),
@@ -741,6 +751,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 directives,
             })
         }
+        "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
         "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
         "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
@@ -1237,6 +1248,62 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
     }
 }
 
+fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandError> {
+    if args.len() < 3 {
+        return Err(ParseCommandError::MissingArg("workspace_transform"));
+    }
+    if args.len() != 3 && args.len() != 5 {
+        return Err(ParseCommandError::Invalid(
+            "workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]".to_string(),
+        ));
+    }
+    let target = if args[0] == "current" {
+        WorkspaceTransformTarget::Current
+    } else {
+        WorkspaceTransformTarget::Name(args[0].clone())
+    };
+    let scale: f32 = args[1]
+        .parse()
+        .ok()
+        .filter(|v: &f32| v.is_finite() && *v > 0.0 && *v <= 4.0)
+        .ok_or_else(|| {
+            ParseCommandError::Invalid(format!("workspace_transform: bad scale '{}'", args[1]))
+        })?;
+    let alpha: f32 = args[2]
+        .parse()
+        .ok()
+        .filter(|v: &f32| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or_else(|| {
+            ParseCommandError::Invalid(format!("workspace_transform: bad alpha '{}'", args[2]))
+        })?;
+    let (dx, dy) = if args.len() == 5 {
+        let dx: f32 = args[3]
+            .parse()
+            .ok()
+            .filter(|v: &f32| v.is_finite() && (-100_000.0..=100_000.0).contains(v))
+            .ok_or_else(|| {
+                ParseCommandError::Invalid(format!("workspace_transform: bad dx '{}'", args[3]))
+            })?;
+        let dy: f32 = args[4]
+            .parse()
+            .ok()
+            .filter(|v: &f32| v.is_finite() && (-100_000.0..=100_000.0).contains(v))
+            .ok_or_else(|| {
+                ParseCommandError::Invalid(format!("workspace_transform: bad dy '{}'", args[4]))
+            })?;
+        (dx, dy)
+    } else {
+        (0.0, 0.0)
+    };
+    Ok(WmCommand::WorkspaceTransform {
+        target,
+        scale,
+        alpha,
+        dx,
+        dy,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1322,5 +1389,46 @@ mod tests {
     fn parses_poise_undo_and_redo() {
         let cmds = parse_sway_commands("poise_undo; poise_redo").expect("undo/redo commands");
         assert_eq!(cmds, vec![WmCommand::Undo, WmCommand::Redo]);
+    }
+
+    #[test]
+    fn parses_workspace_transform_commands() {
+        let cmds = parse_sway_commands(
+            r#"workspace_transform "2" 0.8 0 1061 0; workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform current 1 1"#,
+        )
+        .expect("workspace_transform must parse");
+        assert_eq!(
+            cmds,
+            vec![
+                WmCommand::WorkspaceTransform {
+                    target: WorkspaceTransformTarget::Name("2".to_string()),
+                    scale: 0.8,
+                    alpha: 0.0,
+                    dx: 1061.0,
+                    dy: 0.0,
+                },
+                WmCommand::WorkspaceTransform {
+                    target: WorkspaceTransformTarget::Name("1".to_string()),
+                    scale: 0.8,
+                    alpha: 0.85,
+                    dx: -1061.0,
+                    dy: 0.0,
+                },
+                WmCommand::WorkspaceTransform {
+                    target: WorkspaceTransformTarget::Current,
+                    scale: 1.0,
+                    alpha: 1.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                },
+            ]
+        );
+        // Validation errors match SwayFX's bounds and arity checks.
+        assert!(parse_sway_commands("workspace_transform 1 0 1").is_err());
+        assert!(parse_sway_commands("workspace_transform 1 4.5 1").is_err());
+        assert!(parse_sway_commands("workspace_transform 1 0.8 -0.1").is_err());
+        assert!(parse_sway_commands("workspace_transform 1 0.8 1.1").is_err());
+        assert!(parse_sway_commands("workspace_transform 1 0.8 1 100").is_err());
+        assert!(parse_sway_commands("workspace_transform 1 0.8 1 200000 0").is_err());
     }
 }

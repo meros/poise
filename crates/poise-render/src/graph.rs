@@ -377,12 +377,12 @@ impl RenderGraph {
         let mut xray_blur = paint_list.iter().find_map(|n| match n.kind {
             SceneNodeKind::BackdropBlur {
                 blur, xray: true, ..
-            } if n.world_bounds.intersects(output_rect) => Some(blur),
+            } if node_visible_on_output(n, output_rect) => Some(blur),
             _ => None,
         });
 
         for node in paint_list {
-            if !node.world_bounds.intersects(output_rect) {
+            if !node_visible_on_output(node, output_rect) {
                 continue;
             }
             let of_window = matches!(
@@ -648,6 +648,22 @@ impl RenderGraph {
     }
 }
 
+fn node_visible_on_output(node: &ResolvedNode, output_rect: Rect) -> bool {
+    if !node.world_bounds.intersects(output_rect) {
+        return false;
+    }
+    if let Some(only) = node.only_output {
+        let center = Point::new(
+            output_rect.x + output_rect.w * 0.5,
+            output_rect.y + output_rect.h * 0.5,
+        );
+        if !only.contains(center) {
+            return false;
+        }
+    }
+    true
+}
+
 fn plan_cursor_plane(
     cursor: Option<CursorDescriptor>,
     output_rect: Rect,
@@ -721,11 +737,11 @@ fn analyze_direct_scanout(
     // shadow or blur of a window on the next output puts under a fullscreen surface here.
     let last_surface = paint_list
         .iter()
-        .rposition(|n| n.surface_id().is_some() && n.world_bounds.intersects(output_rect));
+        .rposition(|n| n.surface_id().is_some() && node_visible_on_output(n, output_rect));
     let foreground: Vec<&ResolvedNode> = paint_list
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.world_bounds.intersects(output_rect))
+        .filter(|(_, n)| node_visible_on_output(n, output_rect))
         .filter(|(i, n)| match n.kind {
             SceneNodeKind::SolidRect { .. } => false,
             SceneNodeKind::WindowShadow { .. } | SceneNodeKind::BackdropBlur { .. } => {
@@ -794,4 +810,78 @@ fn expand_damage_for_region(damage: &mut Vec<Rect>, region: Rect, radius: f32, o
         }
     }
     damage.extend(additions);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poise_scene::{ReconcilerConfig, SceneReconciler};
+    use poise_wm::WmState;
+
+    #[test]
+    fn workspace_transform_clips_to_own_output_on_multi_output() {
+        let mut wm = WmState::new();
+        let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
+        wm.add_output("eDP-1", out1, 1.0);
+        let (w1, _) = wm.open_window("left", "Alacritty");
+        wm.add_output("DP-1", out2, 1.0);
+        let (_, res) = wm.run_commands("focus output DP-1");
+        assert!(res.iter().all(Result::is_ok), "focus DP-1");
+        let (w2, _) = wm.open_window("right", "Alacritty");
+        let (_, res) = wm.run_commands("fullscreen enable");
+        assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        reconciler.reconcile(&wm, &mut scene, 0);
+
+        let s1 = reconciler.surface_for_window(w1).unwrap();
+        let s2 = reconciler.surface_for_window(w2).unwrap();
+        scene.surfaces.commit_buffer(
+            s1,
+            Some(BufferHandle {
+                id: 1,
+                generation: 1,
+                width: 1280,
+                height: 720,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.commit_buffer(
+            s2,
+            Some(BufferHandle {
+                id: 2,
+                generation: 1,
+                width: 1280,
+                height: 720,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+
+        // Push workspace 1 right by +1061px so its world_bounds overlap out2 (1280..2560).
+        let (_, res) = wm.run_commands(r#"workspace_transform "1" 0.8 0.85 1061 0"#);
+        assert!(res.iter().all(Result::is_ok), "transform ws 1");
+        reconciler.reconcile(&wm, &mut scene, 16);
+
+        let g1 = RenderGraph::compile(&scene, out1, vec![out1]);
+        let g2 = RenderGraph::compile(&scene, out2, vec![out2]);
+
+        let out1_has_s1 = g1.passes.iter().any(|p| match &p.kind {
+            PassKind::MainComposite { ops } => ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Surface { surface, .. } if *surface == s1)),
+            _ => false,
+        });
+        assert!(out1_has_s1, "ws 1 must still render on its own output");
+        assert!(
+            g2.direct_scanout,
+            "ws 1 spilling past out1's right edge must not bleed into out2 or break its direct scanout"
+        );
+    }
 }

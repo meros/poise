@@ -87,6 +87,10 @@ impl PoiseState {
     /// Top-left corner, in global logical coordinates, of the buffer of a popup's parent
     /// (a managed toplevel window or another popup). `None` when the parent is unknown.
     fn popup_parent_origin(&self, parent: &WlSurface) -> Option<(Point, bool)> {
+        self.popup_parent_origin_scaled(parent, 1.0)
+    }
+
+    fn popup_parent_origin_scaled(&self, parent: &WlSurface, scale: f32) -> Option<(Point, bool)> {
         let key = parent.id();
         let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
             self.reconciler.node_for_window(win)?
@@ -96,7 +100,19 @@ impl PoiseState {
             self.layer_surfaces.get(&key).map(|l| l.scene_node)?
         };
         let node = self.scene.get(node_id)?;
-        Some((self.scene.surface_origin(node_id)?, node.visible))
+        let offset = match node.kind {
+            SceneNodeKind::SurfaceInstance { surface, .. } => self
+                .scene
+                .surfaces
+                .get(surface)
+                .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset),
+            _ => Point::ZERO,
+        };
+        let origin = Point::new(
+            node.local_rect.x - offset.x * scale,
+            node.local_rect.y - offset.y * scale,
+        );
+        Some((origin, node.visible))
     }
 
     /// Unconstrain a popup against the output under its parent and store the result as the
@@ -280,16 +296,22 @@ impl PoiseState {
             let wl = p.surface.wl_surface().clone();
             let scene_node = p.scene_node;
             let sid = p.surface_id;
+            let tx = p
+                .window
+                .and_then(|win| self.reconciler.active_window_transform(&self.wm, win));
+            let scale = tx.map_or(1.0, |t| t.scale);
+            let alpha = tx.map_or(1.0, |t| t.alpha);
+            let only_output = tx.map(|t| t.output_rect);
             let geometry = p.surface.with_pending_state(|s| s.geometry);
             let placed = p.surface.get_parent_surface().and_then(|parent| {
-                let (origin, visible) = self.popup_parent_origin(&parent)?;
+                let (origin, visible) = self.popup_parent_origin_scaled(&parent, scale)?;
                 let parent_geo = window_geometry_offset(&parent);
                 let own_geo = window_geometry_offset(&wl);
                 let g = to_rect(geometry);
                 Some((
                     Point::new(
-                        origin.x + parent_geo.x + g.x - own_geo.x,
-                        origin.y + parent_geo.y + g.y - own_geo.y,
+                        origin.x + (parent_geo.x + g.x - own_geo.x) * scale,
+                        origin.y + (parent_geo.y + g.y - own_geo.y) * scale,
                     ),
                     visible,
                 ))
@@ -305,8 +327,10 @@ impl PoiseState {
             if let Some(node) = self.scene.get_mut(scene_node) {
                 match (placed, size) {
                     (Some((pos, parent_visible)), Some((w, h))) if w > 0.0 && h > 0.0 => {
-                        node.local_rect = Rect::new(pos.x, pos.y, w, h);
-                        node.visible = parent_visible;
+                        node.local_rect = Rect::new(pos.x, pos.y, w * scale, h * scale);
+                        node.visible = parent_visible && alpha > 0.001;
+                        node.opacity = alpha;
+                        node.only_output = only_output;
                     }
                     _ => node.visible = false,
                 }

@@ -291,6 +291,9 @@ impl WmState {
         if let Some(out) = self.outputs.get_mut(&dst) {
             out.active_workspace = ws_id;
         }
+        if let Some(t) = self.workspace_transforms.get_mut(&ws_id) {
+            t.staged = None;
+        }
         // As in sway, the source output picks a replacement before an empty workspace that this
         // one now covers goes away, so it does not get that name.
         if let Some(src) = src {
@@ -403,6 +406,7 @@ impl WmState {
             };
             let root = last.workspace.root;
             self.workspaces.remove(&ws_id);
+            self.workspace_transforms.remove(&ws_id);
             self.containers.remove(&root);
             self.workspace_home.remove(&ws_id);
             self.output_last_active.retain(|_, w| *w != ws_id);

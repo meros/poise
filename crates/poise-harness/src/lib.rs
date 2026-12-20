@@ -1505,6 +1505,23 @@ mod tests {
             .expect("get_binding_state");
         assert!(state.payload_str().unwrap().contains("swaypplet-jump"));
 
+        // swaypplet's Meta+Tab workspace switcher drives the row with `workspace_transform`.
+        let tx_ok = comp.run_command(r#"workspace_transform "1" 0.8 0.85 -1061 0"#);
+        assert!(
+            tx_ok.contains("\"success\":true"),
+            "workspace_transform must succeed over SWAYSOCK: {tx_ok}"
+        );
+        let tx_reset = comp.run_command(r#"workspace_transform current 1 1 0 0"#);
+        assert!(
+            tx_reset.contains("\"success\":true"),
+            "workspace_transform reset must succeed: {tx_reset}"
+        );
+        let tx_missing = comp.run_command(r#"workspace_transform "no-such-ws" 0.8 1 0 0"#);
+        assert!(
+            tx_missing.contains("\"success\":false"),
+            "unknown workspace must fail cleanly: {tx_missing}"
+        );
+
         let mut sub = comp.ipc();
         assert!(sub.subscribe(&["binding"]).unwrap().contains("true"));
         let _ = comp.run_command("nop swaypplet toggle");

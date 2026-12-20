@@ -121,21 +121,37 @@ impl WmState {
             return out;
         }
         for output in self.outputs.values() {
-            let Some(ws) = self.workspaces.get(&output.active_workspace) else {
-                continue;
-            };
-            if let Some(fullscreen) = self.fullscreen_on(ws.id) {
-                self.collect_tab_bars(fullscreen, &mut out);
-                continue;
-            }
-            if ws.layout_engine == LayoutEngineKind::ManualTree {
-                self.collect_tab_bars(ws.root, &mut out);
-            }
-            for &id in &ws.floating {
-                self.collect_tab_bars(id, &mut out);
-            }
+            self.collect_workspace_tab_bars(output.active_workspace, &mut out);
         }
         out
+    }
+
+    /// The title bars belonging to workspace `ws_id` (used both for active workspaces and for
+    /// peeking workspaces rendered via `workspace_transform`).
+    #[must_use]
+    pub fn tab_bars_for_workspace(&self, ws_id: WorkspaceId) -> Vec<TabBarLayout> {
+        let mut out = Vec::new();
+        if self.tab_bar_height <= 0.0 || self.global_fullscreen().is_some() {
+            return out;
+        }
+        self.collect_workspace_tab_bars(ws_id, &mut out);
+        out
+    }
+
+    fn collect_workspace_tab_bars(&self, ws_id: WorkspaceId, out: &mut Vec<TabBarLayout>) {
+        let Some(ws) = self.workspaces.get(&ws_id) else {
+            return;
+        };
+        if let Some(fullscreen) = self.fullscreen_on(ws.id) {
+            self.collect_tab_bars(fullscreen, out);
+            return;
+        }
+        if ws.layout_engine == LayoutEngineKind::ManualTree {
+            self.collect_tab_bars(ws.root, out);
+        }
+        for &id in &ws.floating {
+            self.collect_tab_bars(id, out);
+        }
     }
 
     fn collect_tab_bars(&self, id: NodeId, out: &mut Vec<TabBarLayout>) {
