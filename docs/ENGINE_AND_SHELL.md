@@ -1,6 +1,6 @@
 # Engine and shell: Poise as a stack, i3 as one application of it
 
-Status: proposal, draft 4. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
+Status: proposal, draft 5. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
 
 ## Goal
 
@@ -85,54 +85,80 @@ pub trait Shell {
 
 pub struct Plan { pub windows: BTreeMap<WindowId, WindowPlan>, pub focus: Focus }   // every open window
 pub struct WindowPlan {
-    pub content: Rect,          // layout coordinates, snapped to pixels, never transformed
-    pub size: SizeRule,         // Exact, or ClientChooses
-    pub states: WindowStates,   // tiled edges, fullscreen, maximised, resizing, activated
-    pub active: bool,           // false: takes no input, and the client may be told it is suspended
+    pub size: SizeRule,         // Exact(size), or ClientChooses { gravity }
+    pub output: OutputId,       // for scale and wl_output while the window is not drawn
+    pub states: WindowStates,   // tiled edges, fullscreen, maximised, minimised, resizing, activated
+    pub decoration: Decoration, // who draws the frame: server or client
+    pub live: bool,             // false: takes no input, and the client may be told it is suspended
 }
 pub enum Focus { Window(WindowId), Shell, None }      // Shell: an overlay has the keys
 ```
 
-**World** per window: title, app id, X11 properties, pid, parent, size limits, requests (fullscreen, maximise, minimise, urgent),
-decoration mode, committed geometry size, and whether it has content. Also outputs, input devices, seat state with `locked`, time, frame statistics.
+Several windows may be `activated` at once: a Mac-like shell keeps the parent of a sheet active. The keyboard goes to one place.
 
-**Events:** window opened (at its initial commit, so title and parent are known), changed, closed (with its last state); output and
-device added, changed, removed; key, pointer, enter, gesture, switch, timer; a message on a named socket; a finished capture; content changed (opt-in).
+**World** per window: title, app id, X11 properties, pid, parent, modal, size limits, wished decoration, urgent, where a dock wants it to
+minimise to, committed geometry size, and whether it has content. Also outputs, input devices, seat state with `locked`, time, frame statistics.
 
-**Effects:** close, spawn, warp pointer, cursor shape, dismiss popups, timer, send on a socket, configure the engine (devices, outputs,
-cursor theme), capture a window, inject input, watch content, toggle the shortcuts inhibitor, exit.
+**Events:** window opened (at its initial commit, so title and parent are known), changed, closed (with its last state); a client's
+request (move, resize, fullscreen, maximise, minimise, activate, window menu); output and device added, changed, removed; key, pointer, enter,
+gesture, switch, timer, frame.
 
-**Scene** nodes have a stable key, a parent, geometry, a band and a hit tag (client content, or an opaque number that the shell decodes).
+**Effects:** close, spawn, cursor shape, dismiss popups, timer, request a frame, configure the engine (devices, outputs, cursor theme), exit.
 
-- `Window(id)` draws the whole surface tree. The engine adds subsurfaces, clipping passes and popups. A window may be drawn several times; one node is its anchor, where popups attach.
+**Optional services**, for shells with automation or IPC; a minimal shell never meets them: named sockets, window capture, injected input, watching a
+window's content, warping the pointer, the shortcuts inhibitor, frame statistics.
+
+**Scene** nodes are: window, rectangle, outline, text, image, shadow, backdrop (blur, glass), group, clone. Each has a stable key, a parent,
+geometry, a band and a hit tag (client content, or an opaque number that the shell decodes). Text can be measured outside `scene`, through `World`.
+
+- `Window(id)` draws the whole surface tree. The engine adds subsurfaces, clipping passes and popups. A window may be drawn several times; one node is its anchor, where popups attach. The engine works out output enter, scale and popup limits from where the anchor is going, so a window on a long strip or in a scaled space is right. Popups are not clipped by the group around their window.
 - The engine sends frame callbacks to windows that are drawn, whatever the plan says. A window that shrinks into a dock stays live.
 - Layer-shell panels are the engine's nodes. The shell can attach a material to them by namespace.
-- Rect, opacity, colour, crossfade and transform (as scale, rotation, offset) can carry a transition: jump, spring, or spring with a start velocity. The engine runs it. A look that needs another kind of motion asks for a `scene` call on the next frame.
+- Rect, opacity, colour, crossfade and transform (as scale, rotation, offset) can carry a transition: jump, spring, or spring with a start velocity. The engine runs it. A shell that needs another kind of motion, such as scrolling with inertia, requests frames and computes the positions itself.
 - A removed node with an exit transition becomes a ghost: it keeps its texture and place, cannot be hit, and is revived if its key returns.
 - Materials (blur, shadow, glass) are general engine capabilities with parameters. The look chooses them.
 
 ## Contract 2: WM and look
 
 ```rust
-pub struct Desktop { pub spaces: Vec<Space>, pub items: Vec<Item>, pub focus: Focus, pub cause: Option<Cause> }
-pub struct Space { pub id: SpaceId, pub output: OutputId, pub clip: Rect, pub view: View }   // View: offset, scale, opacity, motion
-pub enum Item { Window(Placement), Group(Group) }                                            // bottom to top
-pub struct Placement { pub window: WindowId, pub space: SpaceId, pub outer: Rect, pub plan: WindowPlan, pub frame: Frame }
-pub struct Group { pub id: GroupId, pub space: SpaceId, pub outer: Rect, pub body: Rect, pub slots: Vec<Slot>, pub kind: GroupKind }
-pub struct Frame { pub kind: FrameKind, pub width: Option<f32>, pub edges: EdgeMask, pub label: String, pub style: StyleOverrides }
+pub struct Desktop { pub spaces: Vec<Space>, pub items: Vec<Item>, pub focus: Focus }        // items bottom to top
+pub struct Space { pub id: SpaceId, pub output: OutputId, pub clip: Rect, pub view: View }
+pub struct View { pub offset: Point, pub scale: f32, pub opacity: f32, pub motion: Motion }
+pub enum Motion { Follow, Settle { velocity: Vec2 }, Jump }    // a finger holds it, it was let go, no motion. The look picks the curve
 
-/// What layout must know about a look. Plain data, made by the look for one output scale.
-pub struct LookMetrics { pub frames: [Insets; FrameKind::COUNT], pub strip: f32, pub min_content: Size }
+pub enum Item { Window(Placement), Group(Group) }
+pub struct Placement {
+    pub window: WindowId, pub space: SpaceId, pub outer: Rect, pub content: Rect,
+    pub shown: Shown,                       // Normal, Minimised { to: Option<Rect> }, Hidden
+    pub view: Option<View>,                 // an overview moves single windows with this
+    pub attached_to: Option<WindowId>,      // sheet or dialog that moves with its parent
+    pub plan: WindowPlan, pub frame: Frame,
+}
+pub struct Group {
+    pub id: GroupId, pub space: SpaceId, pub outer: Rect, pub body: Rect,
+    pub frame: Frame, pub kind: GroupKind, pub slots: Vec<Slot>,
+}
+pub struct Frame { pub kind: FrameKind, pub label: String, pub parts: PartSet, pub style: StyleOverrides }
+pub enum FrameKind { Normal, Dialog, Sheet, Maximised, Fullscreen, Bare }
+
+/// What layout must know about a look. Plain data, made by the look for each output.
+pub struct LookMetrics { pub frames: Map<FrameKind, Insets>, pub groups: Map<GroupKind, GroupInsets>, pub minimised: Size, pub min_content: Size }
 
 /// What a decoration means. The look draws it, the WM acts on it.
-pub enum Part { Title, Close, Minimise, Maximise, Menu, Edge(Edge), Slot { group: GroupId, child: ItemKey } }
+pub struct Hit { pub item: ItemKey, pub part: Part, pub pointer: PartPointer }   // press, drag, release, double click; button; modifiers; drawn rect
+pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot(ItemKey), Icon }
 ```
 
-- WM: `desktop(&World, &LookMetrics) -> &Desktop` and `event(...)`, which also takes a `Part` that was clicked or dragged.
-- Look: `metrics(scale) -> LookMetrics`, `scene(&World, &Desktop, out)`, and hover and press on its parts.
+- WM: `desktop(&World, metrics per output) -> &Desktop` and `event(...)`, which also takes a `Hit`.
+- Look: `metrics(&Output) -> LookMetrics`, `scene(&World, &Desktop, out)`, and hover and press on its parts, which may request a frame.
 - The shell derives the engine's `Plan` from `Desktop` in one function.
-- `content` is computed once, from `outer`, the metrics, the client's size and pixel rounding. Configures, look and Sway IPC all read it.
-- Opened and closed items show in the key diff. `Cause` is only for what a diff cannot show: minimised to a place, or a space switch with its direction. It is kept until a draw has used it.
+- `content` is computed once, from `outer`, the metrics, the client's size and pixel rounding. Plan, look and Sway IPC all read it.
+- `Desktop` is state only, never "what just happened". The look compares it with what it drew last, so several changes between two frames lose nothing.
+- `Frame.parts` is what the WM supports for this item, so a look draws no dead minimise button on i3.
+- `StyleOverrides` holds what rules and users set for one item: border width, hidden edges, blur, shadow, accent. Layout and look read the same value; a look may clamp or ignore it.
+- The look shows an item as active from `plan.states.activated`, not from `focus`: opening a menu must not grey the title.
+- A menu from a title bar is a shell overlay. The look supplies its style.
+- An overview is the shell changing `view` on placements before the look runs. Only the look draws windows.
 - The shell turns things like agent status into `StyleOverrides`. Neither WM nor look knows the word "agent".
 
 ## The loop
@@ -166,6 +192,11 @@ pub enum Part { Title, Close, Minimise, Maximise, Menu, Edge(Edge), Slot { group
 - **Undo:** an ordinary WM event. It must cope with windows that have closed since.
 - **Live switch:** the engine keeps a map from host object to `WindowId`. After replay it calls `restore` once, then settles. No events come before that. The shell's snapshot goes to the host after changes, because a killed process cannot be asked.
 
+## Known gaps, added when a shell needs them
+
+Mesh on a window node (genie), app icons and nearest-neighbour fonts, global menu address, panels that slide with a full-screen space.
+Each is an engine capability and changes neither contract's shape.
+
 ## Migration
 
 Small PRs on `main`, no long branch. Steps 1 to 4 change no behaviour: every golden frame and IPC test stays identical.
@@ -176,14 +207,14 @@ Small PRs on `main`, no long branch. Steps 1 to 4 change no behaviour: every gol
 | 1 | Move ids, outputs, materials and layer types out of `poise-wm` | render and scene graph import nothing from `poise-wm` |
 | 2 | Move overlay and agent drawing out of the reconciler | `reconcile()` has neither |
 | 3 | WM produces `Desktop`; the reconciler reads only that | no `WmState` in the look |
-| 4 | Split out `poise-look-fx`. Write a Windows 3.1 look as a test fixture | it renders, and its close button works, without edits to WM or scene |
+| 4 | Split out `poise-look-fx`. Write a Windows 3.1 look as a test fixture: system menu, minimised icons (with a small test WM), maximised window | it works without edits to the i3 WM or the scene |
 | — | **Stop point.** WM and look are separate. Do v0.7 M3 layouts here | a week of daily use |
 | 5 | `World`, and ids from the engine, agreed with the live-switch work | host snapshot round-trips |
 | 6 | Move bindings, config, IPC and AI into a concrete `ShellI3` | no `WmState` or `poise_ai` in the backend |
 | 7 | Change the loop rules, one PR each | within 10% of the baselines |
 | 8 | Extract `trait Shell` | a fixture shell of a few hundred lines runs |
 
-**Stop and keep what we have** if, at step 4, the look still needs a way around `Desktop`, or the 3.1 look needs more than two additions to it.
+**Stop and keep what we have** if, at step 4, the look still needs a way around `Desktop`, or the 3.1 look needs more than two additions to what step 3 landed.
 
 ## Second opinion
 
@@ -204,3 +235,6 @@ separate WM and look crates, a declarative scene, engine-owned lock, popups and 
 1. **Case tracing.** 16 findings. Added spaces, style overrides, capture, socket events, shell-first input. Settle and draw were separated.
 2. **Feasibility against Smithay and the code.** 12 findings. Two contracts instead of one, inline events, and rules for lock, ghosts, live switch, drags and commits.
 3. **Cost and simplicity.** AI got a home, decoration clicks got a meaning, metrics became data, and the overlay crate, custom loops and most causes were cut. The migration was reordered so that the first half stands alone.
+4. **Four other shells on paper:** Windows 3.1, Mac-like, scrolling, kiosk. 13 shape errors, so "i3 is only one application" was not yet true.
+   Hits now name their item, minimised is a state, metrics are per output, client requests and decoration have a path, the WM says
+   why something moves and the look how, causes are gone, and automation is optional.
