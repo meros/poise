@@ -1455,6 +1455,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-desktop"
+version = "0.1.0"
+dependencies = [
+ "poise-math",
+ "poise-shell",
+ "poise-types",
+ "serde",
+]
+
+[[package]]
 name = "poise-harness"
 version = "0.1.0"
 dependencies = [
@@ -1551,6 +1561,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-shell"
+version = "0.1.0"
+dependencies = [
+ "poise-math",
+ "poise-types",
+]
+
+[[package]]
 name = "poise-types"
 version = "0.1.0"
 dependencies = [
@@ -1562,7 +1580,10 @@ dependencies = [
 name = "poise-wm"
 version = "0.1.0"
 dependencies = [
+ "poise-desktop",
  "poise-math",
+ "poise-scene",
+ "poise-shell",
  "poise-types",
  "proptest",
  "regex",

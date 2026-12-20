@@ -150,8 +150,10 @@ Keep heavy dependencies (`smithay`, `drm`, `wayland-server`, `xkbcommon`) strict
 crates/
 ├── poise-math/        # Pure geometry, Mat4, SDF primitives, springs, color (Oklab/Oklch) — 0 heavy deps
 ├── poise-types/       # Shared vocabulary: window and output ids, output settings, materials, layer-shell types — depends only on poise-math
-├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends on poise-math, poise-types
-├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, overlay data, damage — depends on poise-math, poise-types
+├── poise-shell/       # Contract between engine and shell; so far the Plan that clients and the keyboard are told — depends on poise-math, poise-types
+├── poise-desktop/     # Contract between WM and look: Desktop, frames, style overrides, look metrics — depends on poise-math, poise-types, poise-shell
+├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait, and the Desktop it shows — depends on poise-math, poise-types, poise-shell, poise-desktop
+├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, overlay data, damage, motion — depends on poise-math, poise-types
 ├── poise-look-fx/     # The look: the reconciler that turns WM state into scene nodes, and the AI overlays — depends on poise-math, poise-types, poise-scene, poise-wm
 ├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene, poise-look-fx
 ├── poise-ipc/         # i3/Sway IPC wire protocol + modern typed RPC types — depends on poise-wm

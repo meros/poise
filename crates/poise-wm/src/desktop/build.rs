@@ -1,0 +1,528 @@
+//! From the tree to a [`Desktop`]. Pure: the same tree always gives the same desktop.
+
+use std::collections::BTreeMap;
+
+use poise_desktop::{
+    Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, PartKind,
+    PartSet, Placement, Shown, Slot, Space, StyleOverrides, View,
+};
+use poise_math::{Point, Rect, Size};
+use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
+use poise_types::{OutputId, WindowId};
+
+use crate::id::{NodeId, WorkspaceId};
+use crate::layout::LayoutEngineKind;
+use crate::state::WmState;
+use crate::tree::{
+    Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace, WorkspaceKind,
+};
+use crate::workspace_transform::WorkspaceTransform;
+
+pub(super) fn desktop(
+    wm: &WmState,
+    metrics: &BTreeMap<OutputId, LookMetrics>,
+    styles: &BTreeMap<WindowId, StyleOverrides>,
+) -> Desktop {
+    let spaces: Vec<Space> = wm.workspaces.values().map(|ws| space(wm, ws)).collect();
+    let builder = Builder {
+        wm,
+        metrics,
+        no_metrics: LookMetrics::default(),
+        hidden_borders: wm
+            .workspaces
+            .keys()
+            .map(|&ws| (ws, hides_lone_border(wm, ws)))
+            .collect(),
+        presented: wm
+            .workspaces
+            .keys()
+            .map(|&ws| (ws, Presented::of(wm, ws)))
+            .collect(),
+    };
+
+    let windows: Vec<(NodeId, Placement)> = wm
+        .window_to_node
+        .values()
+        .filter_map(|&id| {
+            let container = wm.containers.get(&id)?;
+            let meta = container.as_leaf()?;
+            let style = styles.get(&meta.window).cloned().unwrap_or_default();
+            Some((id, builder.placement(container, meta, style)))
+        })
+        .collect();
+    let window_styles: BTreeMap<WindowId, &StyleOverrides> = windows
+        .iter()
+        .map(|(_, p)| (p.window, &p.frame.style))
+        .collect();
+    let groups: Vec<(NodeId, Group)> = builder
+        .group_nodes()
+        .into_iter()
+        .filter_map(|id| Some((id, builder.group(id, &window_styles)?)))
+        .collect();
+
+    let mut items: Vec<(i32, Item)> = Vec::with_capacity(windows.len() + groups.len());
+    items.extend(windows.into_iter().map(|(id, p)| {
+        let height = builder.height(id, p.frame.style.raise);
+        (height, Item::Window(p))
+    }));
+    // Titles are above all windows of their layer.
+    items.extend(groups.into_iter().map(|(id, g)| {
+        let height = titles_height(builder.height(id, false));
+        (height, Item::Group(g))
+    }));
+    items.sort_by_key(|(height, _)| *height);
+
+    let mut desktop = Desktop {
+        spaces,
+        items: items.into_iter().map(|(_, item)| item).collect(),
+        focus: wm.focused_window().map_or(Focus::None, Focus::Window),
+    };
+    // Live is what is drawn.
+    let live: Vec<bool> = desktop
+        .items
+        .iter()
+        .map(|i| desktop.is_visible(i))
+        .collect();
+    for (item, live) in desktop.items.iter_mut().zip(live) {
+        if let Item::Window(p) = item {
+            p.plan.live = live;
+        }
+    }
+    desktop
+}
+
+/// How `workspace_transform` shows a workspace now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presented {
+    Plainly,
+    Transformed,
+    /// Transformed, while another workspace is the active one of the output.
+    Peeking,
+}
+
+impl Presented {
+    fn of(wm: &WmState, ws: WorkspaceId) -> Self {
+        if away_transform(wm, ws).is_none() {
+            return Self::Plainly;
+        }
+        if wm.is_workspace_shown(ws) {
+            return Self::Transformed;
+        }
+        let visible = away_transform(wm, ws).is_some_and(|t| t.alpha > 0.001);
+        if visible {
+            Self::Peeking
+        } else {
+            Self::Plainly
+        }
+    }
+}
+
+/// The transform of `ws`, if it moves the workspace away from where it is at rest.
+fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> {
+    wm.workspace_transforms
+        .get(&ws)
+        .filter(|t| t.active && !t.is_identity_target())
+        .filter(|_| wm.workspace_output_rect(ws).is_some())
+}
+
+fn space(wm: &WmState, ws: &Workspace) -> Space {
+    let output = ws.output.filter(|o| wm.outputs.contains_key(o));
+    let full = match &ws.kind {
+        WorkspaceKind::Agent { logical_size, .. } => {
+            Rect::from_origin_size(Point::ZERO, *logical_size)
+        }
+        WorkspaceKind::User => wm
+            .workspace_output_rect(ws.id)
+            .unwrap_or_else(|| wm.workspace_area(ws.id)),
+    };
+    let view_at = |(scale, dx, dy): (f32, f32, f32), alpha: f32| View {
+        offset: Point::new(dx, dy),
+        scale: scale.max(0.01),
+        opacity: alpha.clamp(0.0, 1.0),
+        motion: Motion::Jump,
+    };
+    let away = away_transform(wm, ws.id);
+    // A container that covers all outputs shows whatever workspace it is on.
+    let covers_all = wm
+        .global_fullscreen()
+        .is_some_and(|id| wm.workspace_of(id) == Some(ws.id));
+    let at_rest = || {
+        if wm.is_workspace_shown(ws.id) || covers_all {
+            return View::REST;
+        }
+        // Out of sight, at the place it will come from.
+        let target = away.map(|t| (t.scale, t.dx, t.dy));
+        let staged = wm.workspace_transforms.get(&ws.id).and_then(|t| t.staged);
+        target
+            .or(staged)
+            .map_or(View::HIDDEN, |place| view_at(place, 0.0))
+    };
+    let presented = Presented::of(wm, ws.id);
+    let view = match (away, presented) {
+        (Some(t), Presented::Transformed | Presented::Peeking) => {
+            view_at((t.scale, t.dx, t.dy), t.alpha)
+        }
+        _ => at_rest(),
+    };
+    let enter_from = away
+        .filter(|_| presented == Presented::Peeking)
+        .and_then(|t| t.entry_origin)
+        .map(|place| view_at(place, 0.0));
+    let clip = if away.is_some() || output.is_none() {
+        full
+    } else {
+        wm.total_output_bounds().unwrap_or(full)
+    };
+    Space {
+        id: ws.id.into(),
+        output,
+        clip,
+        pivot: full.center(),
+        view,
+        enter_from,
+    }
+}
+
+/// `smart_borders` and `hide_edge_borders smart` take the border from a lone tiled window.
+fn hides_lone_border(wm: &WmState, ws: WorkspaceId) -> bool {
+    if wm.tiled_window_count(ws) > 1 {
+        return false;
+    }
+    let (inner, outer) = wm.effective_workspace_gaps(ws);
+    let no_gaps = inner <= 0.0 && outer <= 0.0;
+    match (wm.smart_borders, wm.hide_edge_borders) {
+        (SmartBorders::On, _) | (_, HideEdgeBorders::Smart) => true,
+        (SmartBorders::NoGaps, _) | (_, HideEdgeBorders::SmartNoGaps) => no_gaps,
+        _ => false,
+    }
+}
+
+struct Builder<'a> {
+    wm: &'a WmState,
+    metrics: &'a BTreeMap<OutputId, LookMetrics>,
+    no_metrics: LookMetrics,
+    hidden_borders: BTreeMap<WorkspaceId, bool>,
+    presented: BTreeMap<WorkspaceId, Presented>,
+}
+
+impl Builder<'_> {
+    fn placement(
+        &self,
+        container: &Container,
+        meta: &WindowMeta,
+        style: StyleOverrides,
+    ) -> Placement {
+        let wm = self.wm;
+        let id = container.id;
+        let fullscreen = container.fullscreen.is_fullscreen();
+        let floating = wm.is_floating(id);
+        let shown = self.shown(id);
+        let output = self.output_for(container.workspace);
+        let metrics = output
+            .and_then(|o| self.metrics.get(&o))
+            .unwrap_or(&self.no_metrics);
+
+        let frame = self.window_frame(container, meta, style, floating);
+        let outer = container.rect;
+        let content = metrics.content_rect(frame.kind, &frame.style, outer);
+        let (_, _, w, h) = content.to_i32_rounded();
+        let tiled = !fullscreen && !floating;
+        let space = self.space_of(container);
+        Placement {
+            window: meta.window,
+            space,
+            group: container
+                .parent
+                .filter(|p| group_kind(wm.layout_of(*p)).is_some())
+                .map(Into::into),
+            outer,
+            content,
+            shown,
+            view: None,
+            motion: Motion::Jump,
+            in_focus: wm
+                .focused_node
+                .is_some_and(|f| f == id || wm.has_ancestor(id, f)),
+            plan: WindowPlan {
+                size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
+                output,
+                states: WindowStates {
+                    tiled: if tiled { Edges::ALL } else { Edges::NONE },
+                    fullscreen,
+                    activated: wm.focused_node == Some(id),
+                    ..WindowStates::default()
+                },
+                decoration: Decoration::Server,
+                // Set from the spaces once they are all known.
+                live: false,
+            },
+            frame,
+        }
+    }
+
+    fn window_frame(
+        &self,
+        container: &Container,
+        meta: &WindowMeta,
+        mut style: StyleOverrides,
+        floating: bool,
+    ) -> Frame {
+        let wm = self.wm;
+        let bare = meta.border_none && style.min_border.is_none() && style.border_width.is_none();
+        let kind = if container.fullscreen.is_fullscreen() {
+            FrameKind::Fullscreen
+        } else if bare {
+            FrameKind::Bare
+        } else if container.floating && meta.transient_for.is_some() {
+            FrameKind::Dialog
+        } else {
+            FrameKind::Normal
+        };
+        let rule = if floating {
+            wm.floating_border_width
+        } else if self.hidden_borders.get(&container.workspace) == Some(&true) {
+            Some(0.0)
+        } else {
+            None
+        };
+        if !bare {
+            style.border_width = style.border_width.or(rule);
+        }
+        style.blur = style.blur.or(meta.blur);
+        // As in SwayFX: no gaps, no shadows between the tiles.
+        let has_gaps = wm.inner_gap > 0.0 || wm.outer_gap > 0.0;
+        style.shadow = if floating || has_gaps {
+            style.shadow.or(meta.shadows)
+        } else {
+            Some(false)
+        };
+        let parts = PartSet::EMPTY.with(PartKind::Title).with(PartKind::Close);
+        Frame {
+            kind,
+            label: wm.container_tab_label(container.id).0,
+            parts: if floating && kind != FrameKind::Fullscreen {
+                parts.with(PartKind::Edge)
+            } else {
+                parts
+            },
+            style,
+        }
+    }
+
+    /// Tabbed and stacked containers with something in them, outer ones first.
+    fn group_nodes(&self) -> Vec<NodeId> {
+        let wm = self.wm;
+        let on_spaces = wm
+            .workspaces
+            .values()
+            .flat_map(|ws| std::iter::once(ws.root).chain(ws.floating.iter().copied()));
+        let parked = wm
+            .scratchpad
+            .iter()
+            .copied()
+            .filter(|id| wm.is_scratchpad_hidden(*id));
+        on_spaces
+            .chain(parked)
+            .flat_map(|top| wm.subtree(top))
+            .filter(|id| group_kind(wm.layout_of(*id)).is_some() && !wm.children(*id).is_empty())
+            .collect()
+    }
+
+    fn group(
+        &self,
+        id: NodeId,
+        window_styles: &BTreeMap<WindowId, &StyleOverrides>,
+    ) -> Option<Group> {
+        let wm = self.wm;
+        let container = wm.containers.get(&id)?;
+        let kind = group_kind(container.layout_mode())?;
+        let slots = if self.has_titles(container) {
+            self.slots(container, window_styles)
+        } else {
+            Vec::new()
+        };
+        let outer = container.rect;
+        let titles = slots.last().map_or(0.0, |s| s.rect.bottom() - outer.y);
+        Some(Group {
+            id: id.into(),
+            space: self.space_of(container),
+            outer,
+            body: Rect::new(
+                outer.x,
+                outer.y + titles,
+                outer.w,
+                (outer.h - titles).max(0.0),
+            ),
+            shown: self.shown(id),
+            motion: Motion::Jump,
+            frame: Frame {
+                kind: if container.fullscreen.is_fullscreen() {
+                    FrameKind::Fullscreen
+                } else {
+                    FrameKind::Normal
+                },
+                label: wm.container_tab_label(id).0,
+                parts: PartSet::EMPTY.with(PartKind::Slot),
+                style: StyleOverrides::default(),
+            },
+            kind,
+            slots,
+        })
+    }
+
+    /// `MasterStack` lays out windows without regard for the groups they are in, and has room for
+    /// titles only in what floats or is fullscreen.
+    fn has_titles(&self, container: &Container) -> bool {
+        self.wm.is_floating(container.id)
+            || self.wm.fullscreen_ancestor(container.id).is_some()
+            || self
+                .wm
+                .workspaces
+                .get(&container.workspace)
+                .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::ManualTree)
+    }
+
+    fn slots(
+        &self,
+        container: &Container,
+        window_styles: &BTreeMap<WindowId, &StyleOverrides>,
+    ) -> Vec<Slot> {
+        let wm = self.wm;
+        let id = container.id;
+        let active = wm.active_child(id);
+        // With focus on this container or one around it, its active slot shows that.
+        let focus_around = wm
+            .focused_node
+            .is_some_and(|f| f == id || wm.has_ancestor(id, f));
+        let focus_in = |child: NodeId| {
+            wm.focused_node
+                .is_some_and(|f| f == child || wm.has_ancestor(f, child))
+        };
+        let window_of = |node: NodeId| Some(wm.containers.get(&node)?.as_leaf()?.window);
+        container
+            .children()
+            .iter()
+            .filter_map(|&child| {
+                let relative = wm.deco_rect_for_node(child)?;
+                let window = wm.focus_inactive_window(child).and_then(window_of);
+                let is_active = active == Some(child);
+                Some(Slot {
+                    item: window_of(child)
+                        .map_or_else(|| ItemKey::Group(child.into()), ItemKey::Window),
+                    window,
+                    rect: Rect::new(
+                        relative.x + container.rect.x,
+                        relative.y + container.rect.y,
+                        relative.w,
+                        relative.h,
+                    ),
+                    label: wm.container_tab_label(child).0,
+                    active: is_active,
+                    focused: focus_in(child) || (focus_around && is_active),
+                    // Poise does not keep urgency yet.
+                    urgent: false,
+                    style: window
+                        .and_then(|w| window_styles.get(&w).copied().cloned())
+                        .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    fn space_of(&self, container: &Container) -> Option<poise_desktop::SpaceId> {
+        (!self.wm.is_scratchpad_hidden(container.id)).then(|| container.workspace.into())
+    }
+
+    /// The output of `ws`, or where the user is when it has none.
+    fn output_for(&self, ws: WorkspaceId) -> Option<OutputId> {
+        let wm = self.wm;
+        let exists = |o: &OutputId| wm.outputs.contains_key(o);
+        wm.workspaces
+            .get(&ws)
+            .and_then(|w| w.output)
+            .filter(exists)
+            .or(wm.focused_output.filter(exists))
+            .or_else(|| wm.outputs.keys().next().copied())
+    }
+
+    /// The same for windows and groups: in front in every group around it, and not covered.
+    fn shown(&self, id: NodeId) -> Shown {
+        let wm = self.wm;
+        if wm.is_scratchpad_hidden(id) || wm.obstructing_fullscreen(id).is_some() {
+            return Shown::Hidden;
+        }
+        // The workspace itself stays focusable below what is fullscreen on it, and is covered.
+        let covered = |ws| wm.fullscreen_on(ws).is_some_and(|f| f != id);
+        if wm.is_workspace_root(id) && wm.workspace_of(id).is_some_and(covered) {
+            return Shown::Hidden;
+        }
+        // Nothing outside of a fullscreen container matters to what is in it.
+        let top = wm.fullscreen_ancestor(id);
+        let in_front = std::iter::successors(Some(id), |n| wm.parent(*n))
+            .take_while(|n| Some(*n) != top)
+            .all(|n| {
+                wm.parent(n).is_none_or(|p| {
+                    group_kind(wm.layout_of(p)).is_none() || wm.active_child(p) == Some(n)
+                })
+            });
+        if in_front {
+            Shown::Normal
+        } else {
+            Shown::Hidden
+        }
+    }
+
+    /// Layer of a window, low to high: peeking workspaces, tiles, what floats, fullscreen, and
+    /// dialogs of what is fullscreen. These are the heights that the reconciler draws at.
+    fn height(&self, id: NodeId, raised: bool) -> i32 {
+        let wm = self.wm;
+        let presented = wm
+            .workspace_of(id)
+            .and_then(|ws| self.presented.get(&ws).copied())
+            .unwrap_or(Presented::Plainly);
+        let boost = if raised { 260 } else { 0 };
+        let fullscreen = wm.fullscreen_ancestor(id).is_some();
+        let floating = self.floating_index(id);
+        let step = |band: usize, most: usize| {
+            floating.map_or(0, |(index, len)| {
+                (index * (band / len.max(1)).clamp(1, most)).min(band) as i32
+            })
+        };
+        match presented {
+            Presented::Peeking if fullscreen || floating.is_none() => -80,
+            Presented::Peeking => -70 + step(55, 5),
+            // Among the other workspaces of a switcher, and below the bar.
+            Presented::Transformed if fullscreen => 10,
+            _ if fullscreen => 500,
+            _ if floating.is_none() => 10 + boost,
+            _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
+            _ => 100 + step(140, 10) + boost,
+        }
+    }
+
+    fn floating_index(&self, id: NodeId) -> Option<(usize, usize)> {
+        let wm = self.wm;
+        let top = wm.toplevel(id);
+        let container = wm.containers.get(&top).filter(|c| c.floating)?;
+        let order = &wm.workspaces.get(&container.workspace)?.floating;
+        let index = order.iter().position(|n| *n == top)?;
+        Some((index, order.len()))
+    }
+}
+
+/// Height of the titles of a group at height `group`: above its windows, and where several
+/// floating containers share a band, below the next one.
+const fn titles_height(group: i32) -> i32 {
+    match group {
+        100..500 | -70..-10 => group + 4,
+        _ => group + 8,
+    }
+}
+
+fn group_kind(layout: Option<LayoutMode>) -> Option<GroupKind> {
+    match layout? {
+        LayoutMode::Tabbed => Some(GroupKind::Tabs),
+        LayoutMode::Stacked => Some(GroupKind::Stack),
+        LayoutMode::SplitH | LayoutMode::SplitV => None,
+    }
+}
