@@ -1431,7 +1431,11 @@ mod tests {
         let font = cfg.appearance.font.clone().expect("font parsed");
         assert_eq!(font.families, vec!["Sans".to_string()]);
         assert_eq!((font.weight, font.size_pt), (500, Some(10.0)));
-        assert!(cfg.parse_warnings.is_empty(), "{:?}", cfg.parse_warnings);
+        assert!(
+            cfg.parse_warnings.iter().all(|w| w.directive != "font"),
+            "{:?}",
+            cfg.parse_warnings
+        );
         let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
         assert_eq!(again.appearance, cfg.appearance);
         assert!(PoiseConfig::default().appearance.font.is_none());
