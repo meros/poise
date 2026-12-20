@@ -409,6 +409,54 @@ mod tests {
     }
 
     #[test]
+    fn held_input_only_switches_the_vt() {
+        use smithay::backend::input::KeyState::{Pressed, Released};
+        const CTRL: u32 = 37;
+        const ALT: u32 = 64;
+        const SUPER: u32 = 133;
+        const KEY_2: u32 = 11;
+        const F2: u32 = 68;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let key = |state: &mut PoiseState, code: u32, dir| state.forward_key(code.into(), dir, 0);
+
+        let chord = |state: &mut PoiseState| {
+            for (code, dir) in [
+                (SUPER, Pressed),
+                (KEY_2, Pressed),
+                (KEY_2, Released),
+                (SUPER, Released),
+            ] {
+                key(state, code, dir);
+            }
+            state.wm.active_workspace_id()
+        };
+
+        let first = state.wm.active_workspace_id();
+        state.input_held = true;
+        assert_eq!(chord(&mut state), first, "no other binding runs");
+        assert_eq!(state.pending_vt_switch, None);
+
+        for code in [CTRL, ALT, F2] {
+            key(&mut state, code, Pressed);
+        }
+        assert_eq!(state.pending_vt_switch.take(), Some(2));
+
+        // Released after the screens came back: the client never saw the press.
+        state.input_held = false;
+        for code in [F2, ALT, CTRL] {
+            key(&mut state, code, Released);
+        }
+        for code in [CTRL, ALT, F2] {
+            key(&mut state, code, Pressed);
+        }
+        assert_eq!(state.pending_vt_switch, Some(2), "keys work again");
+        for code in [F2, ALT, CTRL] {
+            key(&mut state, code, Released);
+        }
+        assert_ne!(chord(&mut state), first, "bindings work again");
+    }
+
+    #[test]
     fn idle_runtime_sleeps_with_zero_polling_timeout() {
         let (_tmp, runtime, state) = make_test_runtime_and_state();
         assert_eq!(

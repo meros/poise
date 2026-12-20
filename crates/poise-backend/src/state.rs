@@ -420,6 +420,9 @@ pub struct PoiseState {
     // Session lock, VT switching, DPMS, wallpaper
     pub session_lock: SessionLockStatus,
     pub pending_vt_switch: Option<i32>,
+    /// The screens are black while Poise gets ready to draw (after a VT switch). Keys only switch
+    /// the VT: nobody sees where they would go.
+    pub input_held: bool,
     pub pending_output_power: Vec<(OutputId, bool)>,
     /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
     /// the backend applies them like libinput motion; otherwise they apply at once.
@@ -694,6 +697,7 @@ impl PoiseState {
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
             pending_vt_switch: None,
+            input_held: false,
             pending_output_power: Vec::new(),
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,

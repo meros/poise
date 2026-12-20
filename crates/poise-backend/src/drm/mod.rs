@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
 pub mod output;

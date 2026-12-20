@@ -312,6 +312,9 @@ impl PoiseState {
         if !pressed {
             // A client that saw the press always sees the release, or the key sticks there.
             let forward = !self.keys.intercepted.remove(&id);
+            if self.input_held {
+                return (forward, None);
+            }
             let reading = match &self.keys.awaiting_release {
                 Some((key, reading)) if *key == id => {
                     let reading = reading.clone();
@@ -335,6 +338,20 @@ impl PoiseState {
                 self.wm.active_binding_trigger = Some(binding_trigger_from_reading(&reading));
             }
             return (forward, action);
+        }
+
+        if self.input_held {
+            self.keys.awaiting_release = None;
+            let action = [mode.as_str(), "default"]
+                .into_iter()
+                .find_map(|mode| {
+                    self.keymap
+                        .bound_reading(mode, &readings.binding, true, locked)
+                })
+                .map(|(_, binding)| binding.action.clone())
+                .filter(|action| matches!(action, InputAction::SwitchVt(_)));
+            self.keys.intercepted.insert(id);
+            return (false, action);
         }
 
         self.keys.awaiting_release = self
