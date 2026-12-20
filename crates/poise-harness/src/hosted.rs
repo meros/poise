@@ -249,11 +249,21 @@ impl HostedDesk {
     pub fn picture(&self) -> Option<RgbaFrame> {
         let path = self.tmp.path().join("screen.png");
         let cmd = format!("poise_capture_png {}", path.display());
-        let reply = IpcClient::connect(&self.ipc_socket)
-            .ok()?
-            .run_command(&cmd)
-            .ok()?;
-        let reply: Value = serde_json::from_str(&reply).ok()?;
+        // Not `IpcClient`: it gives up after 5 s, and a software renderer that many tests share
+        // can take longer.
+        let mut sock = UnixStream::connect(&self.ipc_socket).ok()?;
+        sock.set_read_timeout(Some(LIMIT)).ok()?;
+        let mut frame = b"i3-ipc".to_vec();
+        frame.extend((cmd.len() as u32).to_ne_bytes());
+        frame.extend(0u32.to_ne_bytes()); // RUN_COMMAND
+        frame.extend(cmd.as_bytes());
+        sock.write_all(&frame).ok()?;
+        let mut header = [0; 14];
+        sock.read_exact(&mut header).ok()?;
+        let len = u32::from_ne_bytes(header[6..10].try_into().ok()?) as usize;
+        let mut reply = vec![0; len];
+        sock.read_exact(&mut reply).ok()?;
+        let reply: Value = serde_json::from_slice(&reply).ok()?;
         (reply["success"] == true).then(|| RgbaFrame::load_png(&path).expect("picture"))
     }
 

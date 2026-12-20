@@ -21,6 +21,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.layout.outer_gap = 0.0;
     config.appearance.border_width = 0.0;
     config.appearance.animate_layout = false;
+    // Pictures must be quick on a software renderer that many tests share.
+    config.appearance.blur.enabled = false;
+    config.appearance.shadow.enabled = false;
+    config.appearance.corner_radius = 0.0;
     config.xwayland = XwaylandMode::Disable;
     let mut cfg = HeadlessConfig {
         config,

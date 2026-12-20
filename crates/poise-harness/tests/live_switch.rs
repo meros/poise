@@ -117,6 +117,25 @@ fn an_app_can_start_while_poise_is_gone() {
     assert_eq!(names(&desk), ["early"]);
 }
 
+/// GTK opens short connections at start; one that closes while Poise is gone is not moved (the
+/// spike replayed it into a closed socket).
+#[test]
+fn an_app_that_leaves_while_poise_is_gone_is_not_moved() {
+    let desk = HostedDesk::start();
+    let mut stays = InputTestClient::connect(&desk.wayland_socket);
+    stays.open_toplevel("stays");
+    let mut leaves = InputTestClient::connect(&desk.wayland_socket);
+    leaves.open_toplevel("leaves");
+    leaves.roundtrip();
+    let next = desk.kill();
+    drop(leaves);
+    let status = desk.wait_for(next);
+    assert_eq!(status["apps"].as_array().map(Vec::len), Some(1));
+    stays.roundtrip();
+    assert_eq!(names(&desk), ["stays"]);
+    assert!(!desk.log().contains("disconnected"), "{}", desk.log());
+}
+
 #[test]
 fn a_hung_poise_is_replaced() {
     let desk = HostedDesk::start_with(&["--probation", "0", "--hang-limit", "1"], &[]);
