@@ -388,7 +388,7 @@ impl WmState {
     }
 
     pub(super) fn sticky_target(&mut self, target: Target, want: Option<bool>) -> CommandResult {
-        let id = target.container_or("No current container")?;
+        let id = self.container_or_group(target)?;
         let want = want.unwrap_or(!self.containers[&id].sticky);
         self.set_sticky(id, want);
         Ok(())
@@ -422,9 +422,14 @@ impl WmState {
         global: bool,
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
-        // Sway ignores the command when the workspace itself is focused.
-        let Some(id) = target.container else {
-            return Ok(());
+        let id = match target.container {
+            Some(id) => id,
+            // On the workspace: end what is fullscreen on it, or show everything tiled on it.
+            None => match (self.fullscreen_on(target.workspace), enable) {
+                (Some(covering), None | Some(false)) => covering,
+                (None, Some(false)) => return Ok(()),
+                (_, None | Some(true)) => self.container_or_group(target)?,
+            },
         };
         let enable = enable.unwrap_or(!self.fullscreen_mode(id).is_fullscreen());
         let mode = match (enable, global) {

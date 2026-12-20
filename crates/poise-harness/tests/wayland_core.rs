@@ -737,3 +737,97 @@ fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
     let tree_wrap = comp.get_tree();
     assert!(tree_wrap.nodes[1].nodes[0].nodes[0].nodes[0].focused);
 }
+
+#[test]
+fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let across = zwlr_layer_surface_v1::Anchor::Top
+        | zwlr_layer_surface_v1::Anchor::Left
+        | zwlr_layer_surface_v1::Anchor::Right;
+    let wait = Duration::from_secs(2);
+
+    let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
+    bar.open_layer_surface_configured(
+        zwlr_layer_shell_v1::Layer::Top,
+        "bar",
+        across,
+        (0, 0, 0, 0),
+        (0, 40),
+        40,
+        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+        None,
+    );
+    let mut osd = WaylandTestClient::connect(&comp.wayland_socket);
+    osd.open_layer_surface_configured(
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "osd",
+        across,
+        (100, 0, 0, 0),
+        (0, 40),
+        0,
+        zwlr_layer_surface_v1::KeyboardInteractivity::None,
+        None,
+    );
+    let mut left = WaylandTestClient::connect(&comp.wayland_socket);
+    left.open_toplevel("left", "foot");
+    let mut right = WaylandTestClient::connect(&comp.wayland_socket);
+    right.open_toplevel("right", "foot");
+    assert_eq!(left.wait_for_size((640, 680), wait), (640, 680));
+
+    let visible = |namespace: &str| {
+        let layers: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_layers")).expect("layers json");
+        layers["layers"]
+            .as_array()
+            .expect("layers")
+            .iter()
+            .find(|l| l["namespace"] == namespace)
+            .and_then(|l| l["visible"].as_bool())
+            .expect("layer")
+    };
+    let click_bar = || -> serde_json::Value {
+        serde_json::from_str(&comp.run_command("poise_click 100 20")).expect("click json")
+    };
+    assert!(visible("bar"));
+    assert_eq!(click_bar()[0]["focused_layer"], "bar");
+
+    // One window.
+    comp.run_command("fullscreen");
+    assert_eq!(right.wait_for_size((1280, 720), wait), (1280, 720));
+    assert!(!visible("bar"));
+    assert!(visible("osd"), "overlays stay above fullscreen");
+    assert!(click_bar()[0]["focused_layer"].is_null());
+    comp.run_command("fullscreen");
+    assert!(visible("bar"));
+
+    // Everything on the workspace, side by side.
+    comp.run_command("focus parent");
+    comp.run_command("fullscreen");
+    assert_eq!(left.wait_for_size((640, 720), wait), (640, 720));
+    assert_eq!(right.wait_for_size((640, 720), wait), (640, 720));
+    assert!(!visible("bar"));
+
+    // A launcher that takes the keyboard shows above it.
+    let mut launcher = WaylandTestClient::connect(&comp.wayland_socket);
+    launcher.open_layer_surface_configured(
+        zwlr_layer_shell_v1::Layer::Top,
+        "launcher",
+        across,
+        (200, 0, 0, 0),
+        (0, 40),
+        0,
+        zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+        None,
+    );
+    assert!(visible("launcher"));
+    launcher.destroy_layer_surface();
+
+    // Another workspace has its bar, and it comes back when fullscreen ends.
+    comp.run_command("workspace 9");
+    assert!(visible("bar"));
+    comp.run_command("workspace back_and_forth");
+    assert!(!visible("bar"));
+    comp.run_command("fullscreen");
+    assert_eq!(left.wait_for_size((640, 680), wait), (640, 680));
+    assert!(visible("bar"));
+}

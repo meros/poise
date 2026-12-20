@@ -76,6 +76,7 @@ pub mod protocols;
 pub mod runtime;
 pub mod safety;
 pub mod session_env;
+pub mod session_lock;
 pub mod state;
 pub mod toplevel_policy;
 #[cfg(feature = "ai")]

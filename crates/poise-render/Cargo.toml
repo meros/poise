@@ -15,7 +15,7 @@ vulkan = ["dep:libc"]
 
 [dependencies]
 poise-math = { workspace = true }
-poise-wm = { workspace = true }
+poise-types = { workspace = true }
 poise-scene = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -28,3 +28,5 @@ libc = { workspace = true, optional = true }
 [dev-dependencies]
 poise-ai = { workspace = true }
 poise-input = { workspace = true }
+poise-look-fx = { workspace = true }
+poise-wm = { workspace = true }

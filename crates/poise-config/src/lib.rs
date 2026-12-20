@@ -3,6 +3,7 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod sway;
+mod sway_input;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,16 @@ pub struct ConfigWarning {
     pub line: usize,
     pub directive: String,
     pub message: String,
+}
+
+impl std::fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.file {
+            Some(file) => write!(f, "{}:{}", file.display(), self.line)?,
+            None => write!(f, "line {}", self.line)?,
+        }
+        write!(f, ": {}: {}", self.directive, self.message)
+    }
 }
 
 /// Sway `focus_follows_mouse yes|no|always`.

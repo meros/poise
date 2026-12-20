@@ -323,6 +323,31 @@ fn move_to_outputs_and_marks() {
 }
 
 #[test]
+fn windows_belong_to_an_output_also_while_hidden() {
+    let mut desk = Desk::new(2);
+    let output = |desk: &Desk, window| {
+        let id = desk.wm.window_output(window).expect("an output");
+        desk.wm.outputs[&id].name.clone()
+    };
+    let hidden = desk.open("hidden");
+    desk.run("workspace 5");
+    let parked = desk.open("parked");
+    assert_eq!(output(&desk, hidden), "O0");
+    // Workspace 5 goes away, and the focus is on the other output by then.
+    desk.run("move scratchpad; focus output O1; focus output O0; workspace 1; focus output O1");
+    assert_eq!(output(&desk, hidden), "O0");
+    assert_eq!(output(&desk, parked), "O0");
+    desk.run("scratchpad show");
+    assert_eq!(output(&desk, parked), "O1");
+    desk.run("move scratchpad; focus output O0");
+    assert_eq!(output(&desk, parked), "O1");
+    // Its output is unplugged.
+    let o1 = desk.wm.find_output_by_name("O1").unwrap();
+    desk.wm.remove_output(o1);
+    assert_eq!(output(&desk, parked), "O0");
+}
+
+#[test]
 fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);
     desk.run("open a; focus parent; move workspace to output right");
@@ -625,6 +650,93 @@ fn fullscreen_works_on_any_container() {
 }
 
 #[test]
+fn fullscreen_works_on_everything_on_a_workspace() {
+    let mut desk = Desk::build(&format!("{CROSS}; focus parent; focus parent"));
+    assert_eq!(desk.tree(), "H[a V[b c]]*");
+    let output = desk.wm.find_output_by_name("O0").expect("output");
+    assert!(!desk.wm.is_output_covered(output));
+    desk.run("fullscreen");
+    assert_eq!(desk.tree(), "H[H[a V[b c]]!*]");
+    assert!(desk.wm.is_output_covered(output));
+    for window in desk.windows.clone() {
+        assert!(desk.wm.is_window_visible(window));
+    }
+    // Once more ends it, and the workspace uses the same group the next time.
+    desk.run("fullscreen");
+    assert_eq!(desk.tree(), "H[H[a V[b c]]*]");
+    assert!(!desk.wm.is_output_covered(output));
+    desk.run("focus parent; fullscreen");
+    assert_eq!(desk.tree(), "H[H[a V[b c]]!*]");
+
+    // One window is its own group, and a tabbed workspace keeps its tabs.
+    gives("open a; focus parent; fullscreen", "H[a!*]");
+    gives(
+        "open a; open b; focus parent; layout tabbed; fullscreen",
+        "H[T[a b]!*]",
+    );
+    gives("open a; focus parent; fullscreen disable", "H[a]*");
+    assert!(Desk::new(1).error("fullscreen").contains("empty"));
+}
+
+#[test]
+fn commands_work_on_everything_on_a_workspace() {
+    const ALL: &str = "open a; open b; focus parent";
+    let mut desk = Desk::build(&format!("{ALL}; mark x"));
+    assert_eq!(desk.tree(), "H[H[a b]*]");
+    desk.run("focus child; [con_mark=x] fullscreen");
+    assert_eq!(desk.wm.containers[&desk.node("a")].rect.h, 500.0);
+
+    let mut desk = Desk::build(ALL);
+    assert!(desk.error("move left").contains("output"));
+    desk.run("move right");
+    assert_eq!(desk.tree(), "H[H[a b]*]");
+    assert!(desk.rect("a").x >= 1000.0);
+
+    let mut desk = Desk::build(
+        "focus output right; open c; mark x; focus output left; open a; open b; focus parent",
+    );
+    desk.run("swap container with mark x");
+    assert_eq!(desk.tree(), "H[c*]");
+    assert_eq!(desk.named("2"), "H[H[a b]]");
+    desk.run("open d; mark y; focus parent");
+    assert!(
+        desk.error("swap container with mark y")
+            .contains("ancestor")
+    );
+
+    gives(&format!("{ALL}; sticky enable"), "H[H[a b]$*]");
+    for command in ["mark x", "sticky enable", "move right"] {
+        assert!(Desk::new(2).error(command).contains("empty"), "{command}");
+    }
+}
+
+#[test]
+fn window_settings_work_on_whole_containers() {
+    let mut desk = Desk::build(&format!("{CROSS}; blur enable; focus parent; blur toggle"));
+    let blur = |desk: &Desk, name: &str| {
+        desk.wm.containers[&desk.node(name)]
+            .as_leaf()
+            .and_then(|m| m.blur)
+    };
+    // The first window decides, so they do not flip apart.
+    assert!(blur(&desk, "b").is_some());
+    assert_eq!(blur(&desk, "b"), blur(&desk, "c"));
+    assert_eq!(blur(&desk, "a"), None);
+    desk.run("focus parent; blur disable");
+    for name in ["a", "b", "c"] {
+        assert_eq!(blur(&desk, name), Some(false));
+    }
+}
+
+#[test]
+fn layout_changes_a_floating_container() {
+    gives(
+        "open a; open b; splitv; open c; focus parent; floating enable; layout tabbed",
+        "H[a] ~ T[b c]*",
+    );
+}
+
+#[test]
 fn scratchpad_cycles_and_keeps_whole_containers() {
     let mut desk =
         Desk::build("open a; open b; open c; move scratchpad; [title=b] move scratchpad");
@@ -669,7 +781,6 @@ fn marks_are_unique_and_toggle() {
     assert!(marks(&desk, "b").is_empty());
     desk.run("mark --add --toggle z; mark z2; focus parent");
     assert_eq!(marks(&desk, "b"), ["z2"]);
-    assert!(desk.error("mark root").contains("containers"));
 }
 
 #[test]
@@ -1012,4 +1123,14 @@ proptest! {
             prop_assert_eq!(open.count(), desk.windows.len(), "lost a window: {:?}", history);
         }
     }
+}
+
+#[test]
+fn a_workspace_keeps_the_focus_on_a_group() {
+    let mut desk = Desk::build(
+        "open a; open b; focus parent; fullscreen; workspace 9; workspace back_and_forth",
+    );
+    assert_eq!(desk.tree(), "H[H[a b]!*]");
+    desk.run("fullscreen");
+    assert_eq!(desk.tree(), "H[H[a b]*]");
 }

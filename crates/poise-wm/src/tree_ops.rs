@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::Rect;
 
-use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
@@ -233,6 +233,16 @@ impl WmState {
             .values()
             .find(|c| c.fullscreen == FullscreenMode::Global)
             .map(|c| c.id)
+    }
+
+    /// Something fullscreen covers `output`: on its visible workspace, or on all outputs.
+    #[must_use]
+    pub fn is_output_covered(&self, output: OutputId) -> bool {
+        self.global_fullscreen().is_some()
+            || self
+                .outputs
+                .get(&output)
+                .is_some_and(|o| self.fullscreen_on(o.active_workspace).is_some())
     }
 
     /// The nearest container at or above `id` that is fullscreen.
@@ -600,6 +610,25 @@ impl WmState {
             c.focus_seq = seq;
         }
         Some(branch)
+    }
+
+    /// One container with everything tiled on `ws`, for a command on the workspace itself that
+    /// needs a container: the only child if there is one, else a new branch around them all. It
+    /// takes over the focus of the workspace. `None` when nothing is tiled there.
+    pub(crate) fn tiled_group(&mut self, ws: WorkspaceId) -> Option<NodeId> {
+        let root = self.root_of(ws)?;
+        let group = if let [only] = *self.children(root) {
+            only
+        } else {
+            let group = self.wrap_children(ws)?;
+            self.set_layout(root, LayoutMode::SplitH);
+            group
+        };
+        if self.focused_node == Some(root) {
+            self.raw_focus(group);
+            self.focused_node = Some(group);
+        }
+        Some(group)
     }
 
     /// Make the children of `branch` the tiled containers of the empty workspace `ws`, which

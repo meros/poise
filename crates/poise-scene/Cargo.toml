@@ -10,5 +10,5 @@ workspace = true
 
 [dependencies]
 poise-math = { workspace = true }
-poise-wm = { workspace = true }
+poise-types = { workspace = true }
 serde = { workspace = true }

@@ -1,0 +1,23 @@
+//! Vocabulary shared by the engine, the WM and the look: ids, outputs, materials, layer-shell types.
+//!
+//! Depends only on `poise-math`. No policy and no window-management state.
+
+pub mod glass;
+pub mod id;
+pub mod layer;
+pub mod output;
+pub mod wallpaper;
+pub mod window_effects;
+
+pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
+pub use id::{OutputId, WindowId};
+pub use layer::{
+    LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
+    LayerPlane, LayerSpec, arrange_layers,
+};
+pub use output::{
+    DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
+    parse_output_directives, split_output_directives,
+};
+pub use wallpaper::Wallpaper;
+pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

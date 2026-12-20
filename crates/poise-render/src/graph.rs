@@ -6,7 +6,7 @@ use poise_math::{
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_wm::{FillKey, LayerEffects, WindowBlur};
+use poise_types::{FillKey, LayerEffects, WindowBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
@@ -1424,7 +1424,7 @@ fn collect_subsurface_group_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_scene::{ReconcilerConfig, SceneReconciler};
+    use poise_look_fx::{ReconcilerConfig, SceneReconciler};
     use poise_wm::WmState;
 
     #[test]

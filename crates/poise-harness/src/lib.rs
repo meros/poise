@@ -305,6 +305,10 @@ pub struct ClientState {
     pub pointer: Option<wl_pointer::WlPointer>,
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
     pub output: Option<wl_output::WlOutput>,
+    /// Every `wl_output` with the name it sent.
+    pub outputs: Vec<(wl_output::WlOutput, String)>,
+    /// Every `wl_surface.enter` (true) and `leave` (false), in order.
+    pub surface_outputs: Vec<(wl_surface::WlSurface, bool, wl_output::WlOutput)>,
     pub dmabuf: Option<ZwpLinuxDmabufV1>,
     pub wm_base: Option<xdg_wm_base::XdgWmBase>,
     pub decoration_mgr: Option<ZxdgDecorationManagerV1>,
@@ -342,6 +346,8 @@ pub struct ClientState {
     pub pending_layer_serial: Option<u32>,
     pub decoration_mode: Option<zxdg_toplevel_decoration_v1::Mode>,
     pub preferred_scale_120: Option<u32>,
+    /// Every `preferred_scale` event, in order, with the object it came to.
+    pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
 }
@@ -778,9 +784,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                     }
                 }
                 "wl_output" => {
-                    if state.output.is_none() {
-                        state.output = Some(registry.bind(name, version.min(4), qh, ()));
-                    }
+                    let output: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+                    state.output.get_or_insert_with(|| output.clone());
+                    state.outputs.push((output, String::new()));
                 }
                 "zwp_linux_dmabuf_v1" => {
                     // Bind at v3 so legacy Format/Modifier events arrive for protocol tests.
@@ -965,13 +971,18 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
 impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &xdg_surface::XdgSurface,
+        xdg: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
+            // A popup's configure is acked at once; the main surface's with its next buffer.
+            if state.xdg_surface.as_ref() != Some(xdg) {
+                xdg.ack_configure(serial);
+                return;
+            }
             state.pending_configure_serial = Some(serial);
             state.configure_count += 1;
         }
@@ -1045,7 +1056,7 @@ impl Dispatch<ZxdgToplevelDecorationV1, ()> for ClientState {
 impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &WpFractionalScaleV1,
+        fractional_scale: &WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
         _: &(),
         _: &Connection,
@@ -1053,6 +1064,9 @@ impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.preferred_scale_120 = Some(scale);
+            state
+                .preferred_scales
+                .push((fractional_scale.clone(), scale));
         }
     }
 }
@@ -1119,12 +1133,46 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
 delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
-delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let (entered, output) = match event {
+            wl_surface::Event::Enter { output } => (true, output),
+            wl_surface::Event::Leave { output } => (false, output),
+            _ => return,
+        };
+        state
+            .surface_outputs
+            .push((surface.clone(), entered, output));
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        output: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event
+            && let Some(entry) = state.outputs.iter_mut().find(|(o, _)| o == output)
+        {
+            entry.1 = name;
+        }
+    }
+}
 delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
-delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
 delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
 delegate_noop!(ClientState: ignore ZxdgDecorationManagerV1);

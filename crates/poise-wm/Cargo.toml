@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 poise-math = { workspace = true }
+poise-types = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

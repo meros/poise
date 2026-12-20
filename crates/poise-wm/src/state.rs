@@ -1250,6 +1250,20 @@ impl WmState {
         self.containers.get(&node_id).map(|c| c.workspace)
     }
 
+    /// The output that `window` belongs to: that of its workspace, also while it is hidden. A
+    /// window in the scratchpad belongs to the output it was on last.
+    #[must_use]
+    pub fn window_output(&self, window: WindowId) -> Option<OutputId> {
+        let &id = self.window_to_node.get(&window)?;
+        if self.is_scratchpad_hidden(id) {
+            let area = self.containers.get(&self.toplevel(id))?.scratchpad_area;
+            if let Some(out) = self.outputs.values().find(|o| o.rect == area) {
+                return Some(out.id);
+            }
+        }
+        self.workspaces.get(&self.window_workspace(window)?)?.output
+    }
+
     #[must_use]
     pub fn is_workspace_shown(&self, ws_id: WorkspaceId) -> bool {
         self.workspaces

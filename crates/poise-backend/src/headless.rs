@@ -154,14 +154,12 @@ impl BackendLoopHooks for HeadlessHooks {
         if !dmg.is_empty() || state.is_session_locked() {
             let frame_start = Instant::now();
             let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
-            let direct_scanout = self
-                .renderer
-                .execute(&graph)
-                .map(|stats| stats.direct_scanout)
-                .unwrap_or(graph.direct_scanout);
+            let result = self.renderer.execute(&graph);
+            let shown = result.is_ok();
+            let direct_scanout = result.map_or(graph.direct_scanout, |stats| stats.direct_scanout);
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             state.telemetry.record_frame(frame_us, direct_scanout);
-            state.confirm_session_lock_presented();
+            state.confirm_session_lock(shown);
         }
         state.send_frame_callbacks();
         state.send_presentation_feedback();
@@ -408,6 +406,11 @@ pub(crate) fn poll_ipc_full(
                 if let Some(path_str) = trimmed.strip_prefix("poise_capture_png ") {
                     let path = path_str.trim();
                     let reply_json = match offscreen_gles.as_deref_mut() {
+                        _ if state.is_session_locked() => {
+                            let err = state.refuse_while_locked("screenshot").err();
+                            json!({ "success": false, "error": err.map(|e| e.to_string()) })
+                                .to_string()
+                        }
                         Some(gles) => {
                             flush_pending_shm_uploads(gles, state);
                             state.sync_scene(0.0);

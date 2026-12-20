@@ -13,7 +13,7 @@ risking a black-screen lockup, and how to get logs back out when something break
 | Panics | The hook logs the panic with a backtrace, writes `$XDG_STATE_HOME/poise/crash-<unix-ts>.log`, restores the VT, then unwinds (DRM devices and the session drop normally). Exit code 101. |
 | VT switch / session pause | On pause: input suspended, DRM master dropped, the emergency-chord state reset. On resume: DRM master regained, surfaces reset (full re-modeset), connectors rescanned, libinput re-armed, full redraw. Logged with the pause duration. |
 | Suspend/resume | logind pauses and resumes the session's devices around sleep, which takes the same path as a VT switch. A flip lost across resume is caught by the flip watchdog. |
-| Lost flips / GPU reset | A page flip with no VBlank after 500 ms is reset and logged (`page flip never completed`). `DrmEvent::Error` is logged as an error with a running count. Nothing blocks on the GPU. |
+| Lost page flips | A page flip with no VBlank after 500 ms is reset and logged (`page flip never completed`). `DrmEvent::Error` is logged as an error with a running count. A GPU reset that loses the GL context is not recovered, and setting a mode blocks the main loop. |
 | `dev/run-tty.sh` watchdog | Pings Poise over IPC every 5 s. After 3 failed pings it records a stack (`eu-stack`, if installed), sends `SIGTERM`, then `SIGKILL`, and puts the console back. |
 
 ## Logs
@@ -95,6 +95,8 @@ startup lines, which start swaypplet, the idle manager, the lock screen and the 
 systemd user services.
 
 Check a config without starting anything: `poise --check-config [--config <path>]` (exit 0 = OK).
+It prints a warning, with file and line, for every setting Poise ignores or applies differently;
+warnings do not change the exit code. The same warnings go to the log at start and on reload.
 
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
 

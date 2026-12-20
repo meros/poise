@@ -394,6 +394,7 @@ impl BackendLoopHooks for NestedHooks {
         let screenshot_path = state.pending_screenshot_path.take();
         let wallpaper = state.wallpaper.clone();
 
+        let mut rendered = true;
         let bound_ok = if let Ok((renderer, mut framebuffer)) = self.backend.bind() {
             self.gles_backend
                 .ensure_wallpaper(renderer, wallpaper.as_ref());
@@ -418,7 +419,10 @@ impl BackendLoopHooks for NestedHooks {
                             }
                         }
                     }
-                    Err(err) => warn!("frame render+readback failed: {err}"),
+                    Err(err) => {
+                        rendered = false;
+                        warn!("frame render+readback failed: {err}");
+                    }
                 }
             } else if let Err(err) = self.gles_backend.render_into_frame(
                 renderer,
@@ -426,6 +430,7 @@ impl BackendLoopHooks for NestedHooks {
                 &graph,
                 &state.gles_textures,
             ) {
+                rendered = false;
                 warn!("frame render failed: {err}");
             }
             true
@@ -441,12 +446,14 @@ impl BackendLoopHooks for NestedHooks {
                 )
                     .into(),
             );
-            let _ = self.backend.submit(Some(&[full]));
+            let submitted = self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             state.telemetry.record_frame(frame_us, false);
-            state.confirm_session_lock_presented();
+            state.confirm_session_lock(rendered && submitted);
             state.send_frame_callbacks();
             state.send_presentation_feedback();
+        } else {
+            state.confirm_session_lock(false);
         }
         drop(sampled_buffers);
     }
@@ -682,7 +689,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                     state.telemetry.record_frame(frame_us, stats.direct_scanout);
-                    state.confirm_session_lock_presented();
+                    state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
                         if let Err(err) = img.save_png(&path) {
                             warn!("failed to save screenshot to {}: {err}", path.display());
@@ -691,7 +698,10 @@ impl BackendLoopHooks for OffscreenGlesHooks {
                         }
                     }
                 }
-                Err(err) => warn!("offscreen GLES3 render failed: {err}"),
+                Err(err) => {
+                    warn!("offscreen GLES3 render failed: {err}");
+                    state.confirm_session_lock(false);
+                }
             }
             drop(sampled_buffers);
         }

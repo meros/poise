@@ -28,7 +28,7 @@ use poise_math::{
     gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
-use poise_wm::{GlassSurfaceKind, LayerEffects, Wallpaper, WindowBlur};
+use poise_types::{GlassSurfaceKind, LayerEffects, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -2355,7 +2355,7 @@ impl GlesPipeline {
         src_rect: Option<Rect>,
         opacity: f32,
         clip: Option<Squircle>,
-        fill_key: Option<poise_wm::FillKey>,
+        fill_key: Option<poise_types::FillKey>,
         srgb_blend: bool,
         color_xform: &SurfaceColorTransform,
         out_w: i32,

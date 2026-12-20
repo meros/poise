@@ -10,8 +10,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
-    wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
+    wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -65,6 +66,7 @@ pub struct InputClientState {
     pub gestures_mgr: Option<ZwpPointerGesturesV1>,
     pub virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
     pub security_context_mgr: Option<WpSecurityContextManagerV1>,
+    pub data_device_mgr: Option<wl_data_device_manager::WlDataDeviceManager>,
     /// Every global interface name the registry advertised to this client.
     pub advertised: Vec<String>,
 
@@ -111,6 +113,10 @@ pub struct InputClientState {
     pub ime_popup_cursor_rects: Vec<(i32, i32, i32, i32)>,
 
     pub inhibitor_active: Option<bool>,
+
+    pub last_button_serial: Option<u32>,
+    /// What happened to a drag: `enter`, `action`, `leave`, `drop`, `cancelled`, `performed`.
+    pub drag_events: Vec<&'static str>,
 }
 
 /// Keeps a security-context listener alive (dropping the close fd ends it).
@@ -574,6 +580,21 @@ impl InputTestClient {
         self.roundtrip();
     }
 
+    /// Start a drag-and-drop with the last button press. The client takes any drop on itself.
+    pub fn start_drag(&mut self) {
+        let qh = self.qh();
+        let seat = self.state.seat.clone().expect("wl_seat");
+        let mgr = self.state.data_device_mgr.as_ref().expect("wl_data_device");
+        let source = mgr.create_data_source(&qh, ());
+        source.offer("text/plain".to_string());
+        source.set_actions(wl_data_device_manager::DndAction::Copy);
+        let serial = self.state.last_button_serial.expect("a button press");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        mgr.get_data_device(&seat, &qh, ())
+            .start_drag(Some(&source), surface, None, serial);
+        self.roundtrip();
+    }
+
     /// Issue `xdg_toplevel.resize(seat, serial, edges)` for client-side-decorated interactive resize.
     pub fn request_toplevel_resize(&mut self, serial: u32, edges: xdg_toplevel::ResizeEdge) {
         let seat = self.state.seat.clone().expect("wl_seat");
@@ -677,6 +698,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
             }
             "wp_security_context_manager_v1" => {
                 state.security_context_mgr = Some(registry.bind(name, 1, qh, ()));
+            }
+            "wl_data_device_manager" => {
+                state.data_device_mgr = Some(registry.bind(name, version.min(3), qh, ()));
             }
             "zwlr_virtual_pointer_manager_v1" => {
                 state.virtual_pointer_mgr = Some(registry.bind(name, version.min(2), qh, ()));
@@ -795,6 +819,54 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputClientState {
                 surface_y,
                 ..
             } => state.pointer_motions.push((surface_x, surface_y)),
+            wl_pointer::Event::Button { serial, .. } => state.last_button_serial = Some(serial),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::Enter { serial, id, .. } => {
+                if let Some(offer) = id {
+                    offer.accept(serial, Some("text/plain".to_string()));
+                    let copy = wl_data_device_manager::DndAction::Copy;
+                    offer.set_actions(copy, copy);
+                }
+                state.drag_events.push("enter");
+            }
+            wl_data_device::Event::Leave => state.drag_events.push("leave"),
+            wl_data_device::Event::Drop => state.drag_events.push("drop"),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(InputClientState, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for InputClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Action { .. } => state.drag_events.push("action"),
+            wl_data_source::Event::Cancelled => state.drag_events.push("cancelled"),
+            wl_data_source::Event::DndDropPerformed => state.drag_events.push("performed"),
             _ => {}
         }
     }
@@ -977,6 +1049,8 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for InputClientState {
 
 delegate_noop!(InputClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(InputClientState: ignore wl_region::WlRegion);
+delegate_noop!(InputClientState: ignore wl_data_device_manager::WlDataDeviceManager);
+delegate_noop!(InputClientState: ignore wl_data_offer::WlDataOffer);
 delegate_noop!(InputClientState: ignore wl_surface::WlSurface);
 delegate_noop!(InputClientState: ignore wl_shm::WlShm);
 delegate_noop!(InputClientState: ignore wl_shm_pool::WlShmPool);

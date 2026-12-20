@@ -55,6 +55,11 @@ impl PopupTracker {
     pub fn window_for(&self, surface: &ObjectId) -> Option<WindowId> {
         self.popups.get(surface).and_then(|p| p.window)
     }
+
+    #[must_use]
+    pub fn parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
+        self.popups.get(surface)?.surface.get_parent_surface()
+    }
 }
 
 fn to_rect(r: Rectangle<i32, Logical>) -> Rect {
@@ -178,15 +183,6 @@ impl PoiseState {
                 (None, 1)
             }
         });
-        if let Some(out) = self
-            .wm
-            .focused_output
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            out.smithay_output.enter(&wl_surface);
-        }
-
         let sid = self.ensure_surface_id(&wl_surface);
         let scene_node = self.scene.add_node(
             self.scene.root,
@@ -212,6 +208,7 @@ impl PoiseState {
                 grabbed: false,
             },
         );
+        self.update_surface_output(&wl_surface);
     }
 
     /// `XdgShellHandler::reposition_request`.

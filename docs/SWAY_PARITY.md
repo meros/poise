@@ -30,7 +30,7 @@ A command that cannot be carried out gives `success: false` with a reason and ch
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
-| `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children. |
+| `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children, and for whole workspaces (see below). |
 | `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
 | `kill` | As sway: asks every window of the container to close. |
 | `workspace_layout`, `focus_wrapping` (config) | As sway. |
@@ -77,6 +77,13 @@ Sway does something that looks like a mistake:
 
 Because Poise is different:
 
+- Commands work at every level of the tree. On a workspace (`focus parent` up to the top),
+  `fullscreen`, `sticky`, `mark`, `swap` and `move left|right|up|down` act on everything tiled there
+  as one container; sway ignores or refuses them. `layout` on a floating split changes that split.
+  Border, title, blur and shadow settings go to every window of a container.
+- `bottom` and `top` layer surfaces (bars) are hidden on an output that something fullscreen covers,
+  so they do not show through gaps or translucent windows. A `top` surface with exclusive keyboard
+  focus (a launcher) stays above. `overlay` surfaces always show.
 - A tiled window that starts to float keeps its place and shrinks a little. Sway uses the size that
   the client first asked for.
 - Moving an unfocused window to the scratchpad leaves the focus where it is.

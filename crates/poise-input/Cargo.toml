@@ -12,4 +12,5 @@ workspace = true
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
 poise-scene = { workspace = true }
+poise-look-fx = { workspace = true }
 serde = { workspace = true }

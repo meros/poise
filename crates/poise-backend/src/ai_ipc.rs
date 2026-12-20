@@ -28,8 +28,8 @@ use poise_ai::{
     dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
+use poise_look_fx::ProvenanceKind;
 use poise_math::Rect;
-use poise_scene::ProvenanceKind;
 use poise_wm::{
     LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
 };
@@ -678,23 +678,28 @@ impl AiIpcServer {
                 let mut remaining = Vec::with_capacity(client.pending_visual_waits.len());
                 for wait in std::mem::take(&mut client.pending_visual_waits) {
                     if now >= wait.deadline {
-                        let current_hash = state
-                            .capture_window_rgba(wait.window_id)
-                            .ok()
-                            .map(|(f, _)| {
-                                format_dhash64(compute_dhash64(f.width, f.height, &f.data))
-                            })
-                            .or_else(|| wait.baseline_hash.map(format_dhash64));
-                        let resp = JsonRpcResponse::ok(
-                            wait.id,
-                            json!(VisualChangeWaitResult {
-                                window_id: wait.window_id.raw(),
-                                changed: false,
-                                timed_out: true,
-                                dhash64: current_hash,
-                                diff: None,
-                            }),
-                        );
+                        let resp = if let Err(err) = state.refuse_while_locked("window capture") {
+                            let err = AiBackendError::from(err);
+                            JsonRpcResponse::err(wait.id, err.rpc_code(), err.to_string())
+                        } else {
+                            let current_hash = state
+                                .capture_window_rgba(wait.window_id)
+                                .ok()
+                                .map(|(f, _)| {
+                                    format_dhash64(compute_dhash64(f.width, f.height, &f.data))
+                                })
+                                .or_else(|| wait.baseline_hash.map(format_dhash64));
+                            JsonRpcResponse::ok(
+                                wait.id,
+                                json!(VisualChangeWaitResult {
+                                    window_id: wait.window_id.raw(),
+                                    changed: false,
+                                    timed_out: true,
+                                    dhash64: current_hash,
+                                    diff: None,
+                                }),
+                            )
+                        };
                         if let Ok(encoded) = serde_json::to_string(&resp)
                             && let Err(err) = client.write_line(&encoded)
                         {
@@ -916,6 +921,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         max_width: Option<u32>,
         if_changed_since_hash: Option<u64>,
     ) -> Result<WindowCaptureResult, AiBackendError> {
+        self.state.refuse_while_locked("window capture")?;
         if !self.state.wm.window_to_node.contains_key(&window_id) {
             return Err(AiBackendError::NotFound(format!(
                 "window {} not found",
@@ -994,6 +1000,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         include_png: bool,
         tile_size: u32,
     ) -> Result<WindowCaptureDiffResult, AiBackendError> {
+        self.state.refuse_while_locked("window capture")?;
         if !self.state.wm.window_to_node.contains_key(&window_id) {
             return Err(AiBackendError::NotFound(format!(
                 "window {} not found",
@@ -2041,12 +2048,12 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
     ai_server.flush_pending_writes(state);
     // 1. Flush events and visual-commit dirty windows generated prior to this poll (Wayland
     //    client commits, Sway IPC) to existing subscribers and armed waiters before processing
-    //    new subscriptions or waits.
+    //    new subscriptions or waits. Visual changes behind a lock screen wait for the unlock.
     if !state.ai.queued_ai_events.is_empty() {
         let pre_events = std::mem::take(&mut state.ai.queued_ai_events);
         ai_server.broadcast_events(&pre_events, state);
     }
-    if !state.ai.visually_dirty_windows.is_empty() {
+    if !state.ai.visually_dirty_windows.is_empty() && !state.is_session_locked() {
         let dirty = std::mem::take(&mut state.ai.visually_dirty_windows);
         ai_server.notify_visual_changes(&dirty, state);
     }
@@ -2109,6 +2116,15 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
                     tile_size,
                     timeout_ms,
                 } => {
+                    if let Err(err) = state.refuse_while_locked("window capture") {
+                        let err = AiBackendError::from(err);
+                        let resp = JsonRpcResponse::err(id, err.rpc_code(), err.to_string());
+                        if !write_rpc_response(&mut client, &resp) {
+                            keep_alive = false;
+                            break;
+                        }
+                        continue;
+                    }
                     let (baseline_frame, baseline_hash) = match state.capture_window_rgba(window_id)
                     {
                         Ok((f, _)) => {
@@ -2145,7 +2161,7 @@ pub fn poll_ai_ipc(ai_server: &mut AiIpcServer, state: &mut PoiseState) {
         let post_events = std::mem::take(&mut state.ai.queued_ai_events);
         ai_server.broadcast_events(&post_events, state);
     }
-    if !state.ai.visually_dirty_windows.is_empty() {
+    if !state.ai.visually_dirty_windows.is_empty() && !state.is_session_locked() {
         let dirty = std::mem::take(&mut state.ai.visually_dirty_windows);
         ai_server.notify_visual_changes(&dirty, state);
     }

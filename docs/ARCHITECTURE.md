@@ -1,5 +1,7 @@
 # Poise Architecture Blueprint
 
+> Where this is going: [Engine and shell](ENGINE_AND_SHELL.md) separates the engine, the window manager and the look. This page describes the code as it is until those steps land.
+
 ## 1. Core Thesis
 
 Sway and SwayFX hit a hard ceiling because they couple **window management state**, **scene presentation**, **input hit-testing**, and **hardware scanout** into a rigid axis-aligned pipeline (`wlr_scene`). Poise eliminates this ceiling by separating the compositor into **four strictly decoupled planes** built in **Rust** on top of **Smithay** (using Smithay selectively for DRM/KMS, `libinput`, `libseat`, `XWayland`, `wayland-server`, and protocol state — **not** `smithay::desktop::Space` as our scene graph).
@@ -17,7 +19,7 @@ Sway and SwayFX hit a hard ceiling because they couple **window management state
 
 ### Plane 2: `poise-scene` — Retained, Transformable, Multi-Instanced Scene Graph
 - **`SurfaceStore` & zero-copy clones:** Wayland `wl_surface` (+ subsurface trees) live in a central store holding the latest GPU buffer handle plus a **frozen last-good-frame snapshot** (so obscured/minimized/off-workspace windows never render blank). Multiple `SurfaceInstanceNode` / `CloneNode` entries reference the same `SurfaceSource` with zero extra client rendering or CPU copies.
-- **Reconciler + spring physics:** Diffs `poise-wm` state changes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
+- **Reconciler + spring physics** (in `poise-look-fx`): Diffs `poise-wm` state changes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
 - **Full transforms & subsurface masking:** Every node carries full 2D/3D transforms (`Mat4`), opacity, desaturation, and $C^2$ squircle SDF clip shapes. Complex multi-subsurface clients that require rounded clipping automatically route through a single offscreen `GroupNode` pass (preventing SwayFX-style subsurface bleed).
 
 ### Plane 3: `poise-input` — Unified Hit-Testing & Composition Mode Stack
@@ -31,8 +33,8 @@ Compiles visible `poise-scene` subtrees per output into an explicit DAG of passe
 3. **Mipmapped thumbnail pre-pass:** Downscales high-DPI textures when rendered as tiny Exposé/switcher clones to avoid aliasing shimmer.
 4. **Linear `F16` color pipeline & `wp-color-management-v1` (v2):** Surfaces decode via exact per-surface EOTF (sRGB, Gamma 2.2/2.8, BT.1886, ST 2084 PQ, HLG, ExtendedLinear/scRGB, Power) anchored to reference white (`1.0 = reference_white_nits`) and convert via 3×3 Bradford-adapted gamut matrices into linear half-float (`RGBA16F`) working space where Oklch halos, Dual-Kawase blurs, shadows, and Liquid Glass optics execute. The presentation pass applies ITU-R BT.2408 Hermite knee tone-mapping and encodes to SDR sRGB, wide-gamut Display-P3, HDR10 BT.2020/PQ (including 10-bit `A2B10G10R10` + DRM `HDR_OUTPUT_METADATA` / `Colorspace=BT2020_RGB`), HLG, or scRGB. Direct scanout automatically demotes on `ColorSpaceMismatch` and promotes when surface and output color descriptions match.
 5. **Two-stage `Plane4Renderer` (`--renderer auto|gles|vulkan`):**
-   - **Stage 1 (GLES3):** Extended GLES3 (`GlesRenderer` + custom FBOs, `F16` targets, Dual-Kawase blur, explicit sync), acting as the default fallback whenever Vulkan 1.3 or an ICD is unavailable.
-   - **Stage 2 (Vulkan 1.3):** Native Vulkan 1.3 compute pipeline (`crates/poise-render/src/vulkan/`, dynamically loading `libvulkan.so.1` with GLSL 450 → SPIR-V 1.3 compute shaders) executing `RGBA16F` composition, Liquid Glass, Oklch wide-gamut halos, and HDR10/scRGB output; verified hermetically on Mesa Lavapipe inside `nix flake check`.
+   - **Stage 1 (GLES3):** Extended GLES3 (`GlesRenderer` + custom FBOs, `F16` targets, Dual-Kawase blur, explicit sync), which draws the real screen (DRM/KMS) always, whatever `--renderer` says, and is the fallback elsewhere when Vulkan 1.3 or an ICD is unavailable.
+   - **Stage 2 (Vulkan 1.3):** Native Vulkan 1.3 compute pipeline (`crates/poise-render/src/vulkan/`, dynamically loading `libvulkan.so.1` with GLSL 450 → SPIR-V 1.3 compute shaders) executing `RGBA16F` composition, Liquid Glass, Oklch wide-gamut halos, and HDR10/scRGB output; verified hermetically on Mesa Lavapipe inside `nix flake check`. Offscreen only so far: the DRM/KMS backend probes Vulkan but does not draw with it.
 6. **Dedicated KMS/cursor thread (Phase 3):** Offloads atomic page-flips and hardware cursor plane updates off the main loop.
 
 ---
@@ -43,7 +45,7 @@ Wayland protocols are thin adapters registered against internal capability trait
 
 ### 3-Tier External Control & Plugin Model
 1. **Tier 1 — Drop-in i3/Sway IPC (`SWAYSOCK`):** Wire-compatible JSON IPC so `waybar`, `swaymsg`, and existing scripts work immediately.
-2. **Tier 2 — Typed Control RPC + Standard Shell Protocols:** `ext-workspace-v1`, `ext-foreign-toplevel-list-v1`, `ext-image-copy-capture-v1`, `ext-background-effect-v1`, plus a structured streaming socket.
+2. **Tier 2 — Typed Control RPC + Standard Shell Protocols:** `ext-foreign-toplevel-list-v1`, `ext-image-copy-capture-v1`, `wlrfx-background-effect-shape-v1`, plus a structured streaming socket. `ext-workspace-v1` and `ext-background-effect-v1` are planned, not built.
 3. **Tier 3 — Sandboxed Shaders & Extensions (Post-MVP):** Custom GLSL/WGSL transition shaders + fuel-budgeted WASM/Lua layouts and modes (crash-isolated, ABI-stable).
 
 ---
@@ -147,12 +149,14 @@ Keep heavy dependencies (`smithay`, `drm`, `wayland-server`, `xkbcommon`) strict
 ```text
 crates/
 ├── poise-math/        # Pure geometry, Mat4, SDF primitives, springs, color (Oklab/Oklch) — 0 heavy deps
-├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends only on poise-math
-├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, reconciler, damage — depends on poise-math, poise-wm
-├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene
+├── poise-types/       # Shared vocabulary: window and output ids, output settings, materials, layer-shell types — depends only on poise-math
+├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends on poise-math, poise-types
+├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, overlay data, damage — depends on poise-math, poise-types
+├── poise-look-fx/     # The look: the reconciler that turns WM state into scene nodes, and the AI overlays — depends on poise-math, poise-types, poise-scene, poise-wm
+├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene, poise-look-fx
 ├── poise-ipc/         # i3/Sway IPC wire protocol + modern typed RPC types — depends on poise-wm
 ├── poise-config/      # KDL/TOML config schema, validation, hot-reload diffing — depends on poise-math, poise-wm
-├── poise-render/      # Plane 4: Render Graph DAG, RenderBackend trait, GLES3/noop backends, shaders
+├── poise-render/      # Plane 4: Render Graph DAG, RenderBackend trait, GLES3/noop backends, shaders — depends on poise-math, poise-types, poise-scene
 ├── poise-backend/     # Smithay integration: DRM/KMS, winit/nested, headless, libinput, Wayland protocol adapters
 ├── poise-compositor/  # Thin binary wiring everything together (`poise`)
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)
@@ -170,6 +174,6 @@ crates/
 ## 5. Phased Roadmap
 
 - **v0.1 Alpha (MVP Foundation):** SOTA Nix/Cargo workspace, fast incremental build setup, `poise-wm` i3 tree + property tests, `poise-scene` with spring animations + zero-copy clone primitives, `poise-input` hit-testing + basic mode stack, `poise-render` Render Graph with GLES3 + headless/noop backend, Smithay nested (winit/wayland) + headless backend, minimal `xdg-shell` clients tiling & moving/splitting/focusing, `SWAYSOCK` IPC basics, `poisectl`, and automated headless Wayland client integration tests.
-- **v0.2 Daily Driver:** Full DRM/KMS + `libinput` + `libseat`, `XWayland`, `wlr-layer-shell`, `linux-drm-syncobj-v1`, multi-output fractional scaling, full Sway IPC parity.
-- **v0.3 Visual Craft & Cloned Compositions:** Direct scanout & KMS overlay fast-path, `F16` linear blending, cached Dual-Kawase blur + `ext-background-effect-v1`, $C^2$ squircles + 1px HiDPI specular rims, Oklch borders, modern GPU tab/stack chrome, Exposé, Workspace Overview, Live Switcher, PiP mirror.
-- **v0.4+ Scale-Up:** Dedicated KMS/cursor thread, `fifo-v1`/`commit-timing-v1`, custom shaders & sandboxed WASM/Lua extensions, Vulkan 1.3 linear `F16` backend + `wp-color-management-v1` HDR10 (shipped in `v0.6` M2).
+- **v0.2 Daily Driver:** Full DRM/KMS + `libinput` + `libseat`, `XWayland`, `wlr-layer-shell`, `linux-drm-syncobj-v1`, multi-output fractional scaling (outputs with different scales: being fixed in `fix/per-output-scale`), full Sway IPC parity.
+- **v0.3 Visual Craft & Cloned Compositions:** Direct scanout & KMS overlay fast-path, `F16` linear blending, cached Dual-Kawase blur + `wlrfx-background-effect-shape-v1`, $C^2$ squircles + 1px HiDPI specular rims, Oklch borders, modern GPU tab/stack chrome, Exposé, Workspace Overview, Live Switcher, PiP mirror.
+- **v0.4+ Scale-Up:** Dedicated KMS/cursor thread, `fifo-v1`/`commit-timing-v1`, custom shaders & sandboxed WASM/Lua extensions, Vulkan 1.3 linear `F16` backend + `wp-color-management-v1` HDR10 (shipped in `v0.6` M2; the real screen still draws with GLES3).
