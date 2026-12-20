@@ -1,5 +1,7 @@
 # Poise Architecture Blueprint
 
+> Where this is going: [Engine and shell](ENGINE_AND_SHELL.md) separates the engine, the window manager and the look. This page describes the code as it is until those steps land.
+
 ## 1. Core Thesis
 
 Sway and SwayFX hit a hard ceiling because they couple **window management state**, **scene presentation**, **input hit-testing**, and **hardware scanout** into a rigid axis-aligned pipeline (`wlr_scene`). Poise eliminates this ceiling by separating the compositor into **four strictly decoupled planes** built in **Rust** on top of **Smithay** (using Smithay selectively for DRM/KMS, `libinput`, `libseat`, `XWayland`, `wayland-server`, and protocol state — **not** `smithay::desktop::Space` as our scene graph).

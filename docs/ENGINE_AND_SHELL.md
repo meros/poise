@@ -1,6 +1,6 @@
 # Engine and shell: Poise as a stack, i3 as one application of it
 
-Status: proposal, reviewed in six rounds, waits for the owner's decision. Nothing is built. The Rust below is a sketch that shows who knows what, not a final API.
+Status: accepted by the owner 2026-12-20, steps 0 to 8. Reviewed in six rounds. Progress is in [ROADMAP.md](ROADMAP.md). The Rust below is a sketch that shows who knows what, not a final API.
 
 ## Goal
 
@@ -216,7 +216,7 @@ Small PRs on `main`, no long branch. Steps 1 to 4 change no behaviour: every gol
 | 2 | Move `reconciler.rs` unchanged into `poise-look-fx`. Allowlist three new edges: look-fx to `poise-wm`, and `poise-input` and `poise-backend` to look-fx. The data types in `overlay.rs` stay in `poise-scene`; the code that draws spotlight, callouts and walkthrough becomes its own module in look-fx | `poise-scene` does not depend on `poise-wm` |
 | 3 | Create `poise-desktop`, and `poise-shell` with the `Plan` types only. The WM produces `Desktop`; the look reads that and the surface store. Agent borders, halos, badges and the spotlight raise go through `StyleOverrides`: until step 6 the backend turns annotations into a map per window and passes it to `desktop()`, before `content` is computed, and refreshes it each frame while one is animated | `poise-look-fx` does not depend on `poise-wm` |
 | 4 | Write a Windows 3.1 look as a test fixture: system menu, minimised icons (with a small test WM), maximised window | it works without edits to the i3 WM or the scene |
-| — | **Stop point.** WM and look are separate. Do v0.7 M3 layouts here | a week of daily use |
+| — | **Checkpoint.** WM and look are separate. v0.7 M3 layouts start here, beside step 5 | a week of daily use |
 | 5 | `World`, and ids from the engine, agreed with the live-switch work | host snapshot round-trips |
 | 6 | Move bindings, config, IPC, AI, and the modes and keymap actions of `poise-input` into a concrete `ShellI3` | nothing above the line depends on a crate below it; the allowlist is empty |
 | 7 | Change the loop rules, one PR each | within 10% of the baselines |

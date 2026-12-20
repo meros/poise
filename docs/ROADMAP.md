@@ -251,6 +251,25 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 
 ---
 
+## Active Cycle: `v0.8` — Engine and Shell
+
+Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
+Steps 1 to 4 change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
+
+| Step | Work | Needs | Status |
+| --- | --- | --- | --- |
+| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
+| L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame | — | In progress |
+| 1 | `poise-types` | — | In progress |
+| 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Queued |
+| 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
+| 4 | Windows 3.1 look as a test fixture | 3 | Queued |
+| M3 | `v0.7` M3: stateful layouts, snap-to-edge, live scaled windows, Exposé | 4 | Queued |
+| 5 | `World`, and window ids from the engine | 3, live switch phase 1 | Queued |
+| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (several branches) | 5 | Queued |
+| 7 | The new loop rules, one change each | 0, L, 6 | Queued |
+| 8 | `trait Shell` and a small fixture shell | 7 | Queued |
+
 ## Dogfood readiness
 
 Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out from the "dogfood readiness" review).
