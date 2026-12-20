@@ -223,7 +223,8 @@ Small PRs on `main`, no long branch. Steps 1 to 4 change no behaviour: every gol
 | 8 | Extract `trait Shell` | a fixture shell of a few hundred lines runs |
 
 **Step 1 in detail.** To `poise-types`: `WindowId`, `OutputId`; `LayerEffects`, `GlassSurfaceKind`, `FillKey`, `parse_hex_rgb`, `WindowBlur`,
-`WindowShadow`, `MAX_BLUR_PASSES`, `Wallpaper`; `OutputTransform`, `OutputModeInfo`, `OutputDirective`, `DisabledOutput` and their parsers; all of `layer.rs`.
+`WindowShadow`, `MAX_BLUR_PASSES`, `Wallpaper`; `OutputTransform`, `OutputModeInfo`, `OutputDirective`, `DisabledOutput` and their parsers; all of `layer.rs`;
+and the `define_id!` macro, with which `poise-wm` declares the two ids it keeps.
 Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `NodeId`, `WindowShell`, `ConfigureTracker`.
 `SceneNodeKind::TabSlot` carries `NodeId` today; it becomes an opaque number that `poise-input` converts back.
 

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use poise_math::{LinearRgba, Oklch, Rect};
-use poise_wm::{GlassSurfaceKind, LayerEffects, WindowId};
+use poise_types::{GlassSurfaceKind, LayerEffects, WindowId};
 use serde::{Deserialize, Serialize};
 
 /// Default opacity for Spotlight Focus Dimming scrims over non-target areas.

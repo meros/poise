@@ -4,7 +4,7 @@ Living tracker of shipped milestones, active branches, and queued milestones for
 
 ## Architectural Guardrails
 
-- **4-Plane Decoupling & Strict Dependency Quarantine:** Pure core crates (`poise-math`, `poise-wm`, `poise-scene`, `poise-input`, `poise-ipc`, `poise-config`, `poise-ai`) have **zero** Smithay, Wayland, DRM, or GPU dependencies.
+- **4-Plane Decoupling & Strict Dependency Quarantine:** Pure core crates (`poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-input`, `poise-ipc`, `poise-config`, `poise-ai`) have **zero** Smithay, Wayland, DRM, or GPU dependencies.
 - **Sway Drop-in Compatibility:** `SWAYSOCK` remains 100% Sway/i3 IPC compatible; AI-native extensions live cleanly on a dedicated `POISE_AI_SOCK` JSON-RPC 2.0 control plane.
 - **Verification Gate (required before landing any milestone into `main`):**
   1. `cargo fmt --all -- --check`
@@ -260,7 +260,7 @@ Steps 1 to 4 change no behaviour. Each step starts from the branch of the step b
 | --- | --- | --- | --- |
 | 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
 | L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame | — | In progress |
-| 1 | `poise-types` | — | In progress |
+| 1 | `poise-types` | — | Shipped |
 | 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Queued |
 | 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
 | 4 | Windows 3.1 look as a test fixture | 3 | Queued |

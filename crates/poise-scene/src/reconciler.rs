@@ -2371,8 +2371,8 @@ impl SceneReconciler {
                 let slot_id = scene.add_node(
                     scene.root,
                     SceneNodeKind::TabSlot {
-                        container: tab.container_id,
-                        child: tab.child_id,
+                        container: tab.container_id.raw(),
+                        child: tab.child_id.raw(),
                         window: tab.target_window,
                         is_leaf: tab.is_leaf,
                         active: tab.is_active,
