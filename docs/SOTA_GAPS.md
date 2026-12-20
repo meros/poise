@@ -1,0 +1,172 @@
+# Where Poise falls short of the best compositors
+
+Reviewed 2026-12-20 against Poise `main` at `e86a15a`. This is a list of gaps and an order to close
+them in, not a plan for how to build each one.
+
+## The short answer
+
+Poise matches sway's window behaviour and adds SwayFX's effects. It is behind in the plain parts:
+what happens when the screen turns off, when you come back to it, when a second screen has another
+scale, and when you touch the laptop's own touchscreen.
+
+1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
+2. Find the 13-second freeze on return. It is the likeliest way to lose a session.
+3. Stop redrawing the screen for clients that changed nothing.
+4. Support the touchscreen and pen.
+5. Say so when the config asks for something Poise ignores.
+
+How sure we are, per gap:
+
+- **Reproduced**: we ran it and saw it, on the virtual screen (vkms) or with `--check-config`.
+- **Seen**: in a log from the owner's laptop. The cause may be open.
+- **Code**: the code that would do it does not exist. Not tried on hardware.
+
+Sizes are rough: S is one place in the code, M is several files, L is a design of its own.
+
+## The gaps, ranked
+
+First by what the owner notices daily, then by the risk of losing the session. `state.rs` and `drm/`
+are in `crates/poise-backend/src/`.
+
+| # | Gap | What the owner notices | Proof | Size | Must wait for |
+|---|---|---|---|---|---|
+| 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Being fixed:** `fix/output-power-off` (`t_810a64ffcec574ad`) |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | #2 (same files) |
+| 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
+| 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
+| 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect, and the check says "config OK" | Reproduced | S to warn, M to support | Warning: nothing. Support: #5 |
+| 7 | Tab titles know one font | No glyphs for the 🎵 and 📧 in the owner's titles; `font` is ignored | Code | S–M | Nothing |
+| 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | Live switch; then M for GPU reset |
+| 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7 |
+| 10 | Swipes act only when the fingers lift | Workspace changes do not follow the hand | Code | M | Step 3 and M3 |
+| 11 | No picture under the pointer when dragging | A dragged file or tab is invisible | Code | S–M | #1 (same file) |
+| 12 | Small everyday gaps: key lights, frozen apps, hidden idle inhibitors | Caps Lock light stays dark; no "not responding"; a hidden tab keeps the screen awake | Code | S each | #1 (same file) |
+
+"Same file" is about merge conflicts, not design. Those gaps need no v0.8 step, but should land
+before step 6 moves the input and config code.
+
+### Evidence, and who does it better
+
+| # | In Poise | Better elsewhere |
+|---|---|---|
+| 1 | `state.rs:4471` sends the *focused* output's scale on every commit. The right lookup (`state.rs:1660`) runs only when outputs change. A window that stayed on a scale-2 screen was told 2.0, 1.25, 2.0 as focus moved. After `move container to output`, the client also got no leave or enter. No test has two scales | wlroots uses the [largest scale of the outputs a surface is on](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.0/types/scene/surface.c) |
+| 2 | `drm/mod.rs:1491` sets a flag and `drm/scanout.rs:589` then skips drawing. Nothing disables the CRTC. The kernel still said `On` and `enabled` while IPC said `power: false` | sway [disables the output](https://github.com/swaywm/sway/blob/1.12/sway/config/output.c); niri [clears the surface](https://github.com/niri-wm/niri/blob/v26.04/src/backend/tty.rs). Both also let tools do it over a Wayland protocol |
+| 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card | Not compared: no other compositor was tried through the same switch |
+| 4 | `state.rs:4457` treats every commit as a new buffer, and `state.rs:3604` treats "no damage" as "all of it". The client asked only for frame callbacks: about 60 redraws/s, against 0 when idle | niri [answers such callbacks from a timer](https://github.com/niri-wm/niri/blob/v26.04/src/niri.rs) and does not draw |
+| 5 | The seat gets only a keyboard and a pointer (`state.rs:592`). Touch and tablet events end in `_ => {}` (`drm/mod.rs:1389`) | sway, niri, Hyprland and COSMIC support touch and tablets; sway can [map a device to a screen](https://github.com/swaywm/sway/blob/1.12/sway/sway-input.5.scd) |
+| 6 | `apply_input_directive` (`poise-config/src/sway.rs:1181`) only checks whether the selector says "touchpad". Unknown keys end in `_ => {}` (line 1261). One setting applies to all devices (`drm/mod.rs:1714`) | sway applies settings per device |
+| 7 | `poise-render/src/font.rs:518` loads the built-in Inter font and nothing else. No emoji, no Chinese, Japanese or Korean | sway draws titles with Pango and the system fonts |
+| 8 | Nothing in the backend or renderer checks for a lost GL context. The flip watchdog redraws on the same context. [LIVE_SWITCH.md](LIVE_SWITCH.md) is the answer for crashes | sway [creates the renderer again](https://github.com/swaywm/sway/blob/1.12/sway/server.c) after a reset |
+| 9 | `drm/mod.rs:1222` sends callbacks and draws at once, so a client's answer waits for the next frame. `max_render_time` is accepted and ignored (`poise-wm/src/command.rs:938`). A cursor-only flip also uses up the frame | KWin [predicts the draw time and starts late](https://invent.kde.org/plasma/kwin/-/blob/v6.8.4/src/core/renderloop.cpp); so does [COSMIC](https://github.com/pop-os/cosmic-comp/blob/epoch-1.12.0/src/backend/kms/surface/timings.rs). [GNOME 51](https://release.gnome.org/51/) reports better scheduling too. sway's default and niri do *not* start late |
+| 10 | `bindgesture` fires at the end (`input_protocols.rs:577`). The inertia and rubber-band code in `poise-math` has no callers | [niri](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Gestures.md), Hyprland, COSMIC, GNOME and KDE follow the fingers |
+| 11 | `ClientDndGrabHandler` is empty (`state.rs:5177`), so the icon surface is never drawn | sway and niri draw it |
+| 12 | LED changes are not handled (`state.rs:5142`). No `xdg_wm_base` ping exists. Idle inhibitors count while hidden (`state.rs:4791`) | niri sets the LEDs; Hyprland [has a "not responding" dialog](https://github.com/hyprwm/Hyprland/blob/v0.57.2/src/config/values/ConfigValues.cpp); sway counts only [visible inhibitors](https://github.com/swaywm/sway/blob/1.12/sway/desktop/idle_inhibit_v1.c) |
+
+### Smaller gaps, worth a line each
+
+- **Protocols.** Missing: `ext-workspace` (sway 1.12 and niri have it), `xdg-foreign` (portal dialogs
+  cannot attach to their window), `fifo` and `commit-timing` (Smithay 0.7.1 has both). Screen and
+  window sharing is in place.
+- **Accessibility.** No zoom and no screen reader support. niri has had [Orca
+  support](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Accessibility.md) since 25.08.
+  Hyprland and COSMIC can zoom. sway has neither.
+- **VRR.** Per screen only. niri and Hyprland can limit it to chosen or fullscreen windows.
+- **Colour.** No ICC profile, and the screen's own primaries are not read. The wide-gamut OLED may
+  show too strong colours. sway 1.12 can fix both, but not by default.
+- **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
+  test. sway, niri and Hyprland ship numbered releases with notes.
+
+## Claims that are larger than the code
+
+| Claim | What exists |
+|---|---|
+| "DRM/KMS device reset resilience" (ROADMAP, `v0.6` M1); "Lost flips / GPU reset" (DOGFOODING) | Lost page flips are handled. A lost GL context is not (#8) |
+| "Vulkan / HDR Linear Compositor Backend", Shipped (ROADMAP, `v0.6` M2) | On the real screen Vulkan is only probed (`drm/mod.rs:235`); drawing is always GLES. HDR assumes a 1000-nit screen (`drm/mod.rs:1022`) |
+| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. Every health line from the 18–20 December sessions says `direct=0`. We do not know whether a fullscreen window was open |
+| Frosted blur via `ext-background-effect-v1` (README, ARCHITECTURE) | Only `wlrfx-background-effect-shape-v1` exists. niri 26.04 and Hyprland have the `ext` one |
+| "Multi-output fractional scaling" (ROADMAP) | Wrong with two scales (#1) |
+| AI limits are "strictly" enforced (ROADMAP, `v0.3` M4) | True for a client that uses a token. One that connects without a token is full admin (`poise-ai/src/session.rs:319`). The roadmap says so, but a token then limits only programs that choose it |
+| "The backend never sets `VRR_ENABLED`" (HARDWARE) | Out of date the other way: it does (`drm/mod.rs:934`) |
+
+## What Poise already does better
+
+- **Sway behaviour is tested against a real sway.** niri and Hyprland have other layouts, so for an
+  i3 user this is the point.
+- **Undo for layout changes**, and **an audited control interface for AI agents**. We know of neither in
+  the other six, but did not search for them.
+- **Real KMS tests without a screen.** Gaps 1, 2 and 4 were reproduced with `dev/run-vkms.sh`.
+- **Ways out when stuck:** an emergency key chord, and a console that comes back after a panic.
+
+On par, not better: blur and shadows per window (SwayFX has them), and hiding capture and input
+injection from sandboxed apps (sway does it too; Poise has a test for the list).
+
+## Not worth doing now
+
+| Idea | Why not |
+|---|---|
+| More than one GPU | This laptop has one. Poise ignores the others safely |
+| Vulkan on the real screen | No gain the owner would see is known, and GLES works |
+| ICC profiles | Wide-gamut colours annoy less than gaps 1–7 |
+| Turning on overlay planes for power | KWin measured [13.3 to 11.5 W](https://zamundaaa.github.io/wayland/2025/10/23/more-kms-offloading.html) for 4K video, on AMD. Measure here first |
+| niri-style scrolling layout | M3 builds the layouts it needs |
+| VR headsets, own remote desktop | No use for them here |
+
+## How to compare fairly (not run)
+
+The baselines in step 0 measure Poise from the inside, without a GPU. They catch regressions, but
+cannot compare compositors. This needs tools that look from the outside and treat all four the same.
+
+**Same for all:** one nixpkgs revision (it had niri 26.04 and Hyprland 0.57.2 on the review date),
+release builds, eDP-1 at 2880×1800, 120 Hz, scale 2, VRR off, same wallpaper, same clients and window
+sizes, no bar, fixed brightness, same power profile. Run Poise and Hyprland twice: effects off and
+effects on. sway and niri run without effects. Compare "off" with "off". Two minutes of warm-up, random
+order. Five runs of one minute per scene; for idle power, one run of five minutes per scene and login.
+Report the median and the spread, and publish the raw numbers. SwayFX, the owner's session today, can
+replace sway if the question is "what do I gain by switching".
+
+| Measure | Tool | Scenes |
+|---|---|---|
+| Frame cost | CPU time from `/proc/<pid>/stat`, GPU time from `/proc/<pid>/fdinfo`, per shown frame. Missed frames from a small `wp_presentation` client | Scrolling terminal, 60 fps video, moving a floating window, workspace switch |
+| Input latency, relative | A client changes colour on a key press. The key comes from `uinput`; the end is its `wp_presentation` time | Idle, and with a video beside it |
+| Input latency, real | A microcontroller acts as a USB keyboard and reads a photodiode on the screen. 200 presses | The same client |
+| Idle power | `BAT0/power_now` each second, plus context switches from `/proc/<pid>/status` as a count of wakeups | Static desktop; blinking terminal cursor; a client that only asks for frame callbacks (#4); screen off (#2) |
+
+**Without a screen, by an agent:** write the client and the scripts, and test them on Poise on vkms.
+Count redraws and wakeups when idle, CPU per frame, and memory over 24 hours. Whether sway, niri and
+Hyprland also start on the vkms seat must be tried first. vkms numbers say nothing about GPU cost,
+latency or power.
+
+**At the real screen, by the owner:**
+
+1. Unplug the dock and charger, with the battery between 40 and 80 %.
+2. Log in to one compositor, start the script, and keep hands off until it beeps: about an hour.
+   The script stores versions and settings with the results.
+3. Repeat for the six set-ups (Poise and Hyprland count twice). Start with Poise and sway. Log in again
+   for a second and third pass only where the difference is close to the spread.
+4. For real latency only: tape the photodiode to the same spot each time. 10 minutes per compositor.
+
+**What would mislead:** comparing glass against no glass; trusting `wp_presentation` alone, since each
+compositor reports its own time; the first run after a login; differences smaller than the spread.
+
+## What we could not verify
+
+- The cause of the 13-second freeze (#3), and whether it can happen without sway on the other VT.
+- Which real apps commit without changes (#4).
+- Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
+- Any claim about speed against the others. No numbers exist for this laptop.
+- Direct scanout, overlay planes, tearing and HDR on real hardware.
+- Memory growth over days.
+
+## Versions compared
+
+Release pages and source at the tag, read on 2026-12-20. The others were not run.
+
+| Compositor | Version | Source |
+|---|---|---|
+| sway / wlroots | 1.12 / 0.20 | [release](https://github.com/swaywm/sway/releases/tag/1.12) |
+| niri | 26.04 | [release](https://github.com/niri-wm/niri/releases/tag/v26.04) |
+| Hyprland | 0.57.2 | [release](https://github.com/hyprwm/Hyprland/releases/tag/v0.57.2) |
+| KWin | 6.8.4 | [source](https://invent.kde.org/plasma/kwin/-/tree/v6.8.4) |
+| Mutter | 51 | [GNOME 51 notes](https://release.gnome.org/51/) |
+| COSMIC | epoch 1.12.0 | [source](https://github.com/pop-os/cosmic-comp/tree/epoch-1.12.0) |
