@@ -815,7 +815,10 @@ impl Host {
             self.restart_at = Some(Instant::now());
             return;
         }
-        let good = p.ready.is_some_and(|r| r.elapsed() >= self.options.probation) && p.settled;
+        let good = p
+            .ready
+            .is_some_and(|r| r.elapsed() >= self.options.probation)
+            && p.settled;
         log(&format!(
             "Poise (pid {}) ended after {:.1} s",
             p.pid,

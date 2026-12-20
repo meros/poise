@@ -39,7 +39,10 @@ fn windows_keep_their_places_over_a_crash() {
     for _ in 0..3 {
         desk.kill_and_wait();
         assert_eq!(desk.windows(), before.0);
-        assert_eq!(format!("{:?}", desk.workspaces()), format!("{:?}", before.1));
+        assert_eq!(
+            format!("{:?}", desk.workspaces()),
+            format!("{:?}", before.1)
+        );
     }
     for app in &mut apps {
         app.roundtrip();
@@ -200,7 +203,9 @@ fn a_crash_loop_ends_the_session() {
         desk.kill();
         std::thread::sleep(Duration::from_millis(100));
         let up = Instant::now() + T;
-        while desk.ask(&json!({"cmd": "status"})).is_some_and(|s| s["ready"] != true)
+        while desk
+            .ask(&json!({"cmd": "status"}))
+            .is_some_and(|s| s["ready"] != true)
             && Instant::now() < up
         {
             std::thread::sleep(Duration::from_millis(5));

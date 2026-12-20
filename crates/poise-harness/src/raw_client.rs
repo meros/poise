@@ -76,9 +76,13 @@ pub struct RawClient {
     bound: HashMap<String, u32>,
     /// Answer `ping`, and ack configures. Real clients always do.
     pub polite: bool,
+    /// Check serials, and that each `enter` has its `leave`. Off for servers that send nonsense.
+    pub strict: bool,
     last_serial: u32,
     /// `enter` events without a `leave`: (object, interface).
     inside: HashSet<u32>,
+    /// What happened last, to explain a failure.
+    trace: std::collections::VecDeque<String>,
 }
 
 /// A window made by [`RawClient::window`].
@@ -119,8 +123,10 @@ impl RawClient {
             closed: false,
             bound: HashMap::new(),
             polite: true,
+            strict: true,
             last_serial: 0,
             inside: HashSet::new(),
+            trace: std::collections::VecDeque::new(),
         };
         client.add(1, "wl_display", 1);
         client.registry = client.call(1, "get_registry", vec![]);
@@ -147,7 +153,15 @@ impl RawClient {
             .collect()
     }
 
+    fn note(&mut self, what: String) {
+        if self.trace.len() > 60 {
+            self.trace.pop_front();
+        }
+        self.trace.push_back(what);
+    }
+
     fn add(&mut self, id: u32, interface: &str, version: u32) {
+        self.note(format!("new {interface}#{id}"));
         let iface = self.table.get(interface).expect("interface");
         let object = Object {
             iface,
@@ -207,6 +221,7 @@ impl RawClient {
                 self.add(new, &child, wire[2].word());
             }
         }
+        self.note(format!("{name}#{object}.{request} {wire:?}"));
         assert!(self.conn.send(object, op, &wire), "{name}.{request}");
         if msg.destructor {
             self.destroyed(object);
@@ -216,9 +231,8 @@ impl RawClient {
 
     fn destroyed(&mut self, id: u32) {
         self.inside.remove(&id);
-        if id >= 0xff00_0000 {
-            self.objects.remove(&id);
-        } else if let Some(o) = self.objects.get_mut(&id) {
+        // Like libwayland: events for it are dropped until the id names a new object.
+        if let Some(o) = self.objects.get_mut(&id) {
             o.dead = true;
         }
     }
@@ -314,12 +328,15 @@ impl RawClient {
     }
 
     fn event(&mut self, id: u32, op: u16, body: &[u8]) {
-        let o = self
-            .objects
-            .get(&id)
-            .unwrap_or_else(|| panic!("event {op} for unknown object {id}"));
+        let o = self.objects.get(&id).unwrap_or_else(|| {
+            let trace: Vec<_> = self.trace.iter().cloned().collect();
+            panic!("event {op} for unknown object {id}:\n{}", trace.join("\n"))
+        });
         let iface = o.iface.clone();
-        let msg = iface.events.get(usize::from(op)).expect("known event");
+        let msg = iface.events.get(usize::from(op)).unwrap_or_else(|| {
+            let trace: Vec<_> = self.trace.iter().cloned().collect();
+            panic!("event {op} for {}#{id}:\n{}", iface.name, trace.join("\n"))
+        });
         assert!(
             msg.since <= o.version,
             "{}.{} is newer than the object",
@@ -350,6 +367,7 @@ impl RawClient {
                 _ => {}
             }
         }
+        self.note(format!("event {}#{id}.{} {args:?}", iface.name, msg.name));
         let event = Event {
             object: id,
             interface: iface.name.clone(),
@@ -357,7 +375,9 @@ impl RawClient {
             args,
         };
         if !dead {
-            self.check(&event);
+            if self.strict {
+                self.check(&event);
+            }
             self.react(&event);
         }
         if msg.destructor {
@@ -365,6 +385,7 @@ impl RawClient {
         }
         if iface.name == "wl_display" && msg.name == "delete_id" {
             let gone = event.word(0);
+            self.note(format!("delete_id {gone}"));
             let old = self.objects.remove(&gone);
             assert!(old.is_some_and(|o| o.dead), "id {gone} is in use");
             self.free.push(gone);
@@ -379,7 +400,10 @@ impl RawClient {
     fn check(&mut self, e: &Event) {
         let serial = match (&*e.interface, &*e.name) {
             ("wl_keyboard" | "wl_pointer", "enter" | "key" | "button" | "leave" | "modifiers")
-            | ("xdg_surface" | "zwlr_layer_surface_v1" | "ext_session_lock_surface_v1", "configure")
+            | (
+                "xdg_surface" | "zwlr_layer_surface_v1" | "ext_session_lock_surface_v1",
+                "configure",
+            )
             | ("xdg_wm_base", "ping") => e.word(0),
             _ => 0,
         };
@@ -493,7 +517,11 @@ impl RawClient {
         let row: Vec<u8> = argb.to_ne_bytes().repeat((w * h) as usize);
         file.write_all(&row).expect("write shm");
         let shm = self.global("wl_shm");
-        let pool = self.call(shm, "create_pool", vec![A::Fd(file.into()), A::I(w * h * 4)]);
+        let pool = self.call(
+            shm,
+            "create_pool",
+            vec![A::Fd(file.into()), A::I(w * h * 4)],
+        );
         let args = vec![A::I(0), A::I(w), A::I(h), A::I(w * 4), A::U(0)];
         let buffer = self.call(pool, "create_buffer", args);
         self.call(pool, "destroy", vec![]);

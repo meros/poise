@@ -26,9 +26,9 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
 use crate::headless::poll_ipc_with_state_and_gles;
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
-use crate::host::Pretend;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 

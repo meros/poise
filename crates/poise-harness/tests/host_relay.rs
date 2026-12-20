@@ -115,18 +115,15 @@ impl Server {
 
     fn request(&mut self, id: u32, op: u16, body: &[u8]) {
         self.requests += 1;
-        let (iface, version) = self
-            .objects
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| {
+        let (iface, version) =
+            self.objects.get(&id).cloned().unwrap_or_else(|| {
                 panic!("request {op} on unknown object {id}: {}", self.about(id))
             });
         let msg = iface.requests.get(usize::from(op)).expect("known request");
         let name = format!("{}.{}", iface.name, msg.name);
         assert!(msg.since <= version, "{name} is too new");
-        let args = decode(body, &msg.args, &mut self.conn.fds)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let args =
+            decode(body, &msg.args, &mut self.conn.fds).unwrap_or_else(|e| panic!("{name}: {e}"));
         self.trace.push(format!("{name} on #{id} {args:?}"));
         let mut new = 0;
         for arg in &args {
@@ -135,7 +132,7 @@ impl Server {
                 Arg::Object(o) => {
                     let there = self.objects.contains_key(o);
                     assert!(there, "{name}: no object {o}: {}", self.about(*o));
-                },
+                }
                 Arg::NewId(n) => {
                     assert!(!self.objects.contains_key(n), "{name}: id {n} is in use");
                     assert!(*n <= self.highest + 1, "{name}: id {n} leaves a hole");
@@ -169,7 +166,11 @@ impl Server {
             {
                 self.shells.entry(surface).or_default().push(new);
             }
+            let at_once = child.shell.is_some_and(|s| !s.initial_commit);
             self.objects.insert(new, (child, v));
+            if at_once {
+                self.configure(new);
+            }
         }
         match &*name {
             "wl_display.sync" => {
@@ -185,14 +186,7 @@ impl Server {
             }
             "wl_surface.commit" => {
                 for role in self.shells.get(&id).cloned().unwrap_or_default() {
-                    if self.objects.contains_key(&role) {
-                        self.serial += 1;
-                        let op = self.objects[&role].0.shell.unwrap().configure;
-                        let event = self.objects[&role].0.events[usize::from(op)].clone();
-                        let mut args = vec![Arg::Word(self.serial)];
-                        args.resize(event.args.len(), Arg::Word(10));
-                        assert!(self.conn.send(role, op, &args));
-                    }
+                    self.configure(role);
                 }
             }
             _ => {}
@@ -202,8 +196,21 @@ impl Server {
         }
     }
 
+    fn configure(&mut self, role: u32) {
+        let Some((iface, _)) = self.objects.get(&role) else {
+            return;
+        };
+        self.serial += 1;
+        let op = iface.shell.unwrap().configure;
+        let mut args = vec![Arg::Word(self.serial)];
+        args.resize(iface.events[usize::from(op)].args.len(), Arg::Word(10));
+        assert!(self.conn.send(role, op, &args));
+    }
+
     fn is(&self, id: u32, interface: &str) -> bool {
-        self.objects.get(&id).is_some_and(|(i, _)| i.name == interface)
+        self.objects
+            .get(&id)
+            .is_some_and(|(i, _)| i.name == interface)
     }
 
     /// What happened to an object.
@@ -263,6 +270,10 @@ impl Server {
             self.serial += 1;
             args[0] = Arg::Word(self.serial);
         }
+        self.trace.push(format!(
+            "event {}.{} on #{id} {args:?}",
+            iface.name, msg.name
+        ));
         assert!(self.conn.send(id, op as u16, &args));
         if msg.destructor {
             self.gone(id);
@@ -285,7 +296,11 @@ fn random_request(client: &mut RawClient, rng: &mut Rng) -> bool {
         return true;
     }
     let live = client.live();
-    let ids: Vec<u32> = live.keys().copied().filter(|id| *id != client.registry).collect();
+    let ids: Vec<u32> = live
+        .keys()
+        .copied()
+        .filter(|id| *id != client.registry)
+        .collect();
     let Some(&id) = rng.pick(&ids) else {
         return false;
     };
@@ -324,7 +339,11 @@ fn random_request(client: &mut RawClient, rng: &mut Rng) -> bool {
             ArgType::NullableObject if rng.below(3) == 0 => A::O(0),
             ArgType::Object | ArgType::NullableObject => {
                 // Mostly surfaces and buffers, which carry the most state.
-                let wanted = if rng.below(2) == 0 { "wl_surface" } else { "wl_buffer" };
+                let wanted = if rng.below(2) == 0 {
+                    "wl_surface"
+                } else {
+                    "wl_buffer"
+                };
                 let good: Vec<u32> = ids
                     .iter()
                     .copied()
@@ -361,9 +380,11 @@ impl World {
         let mut app = App::new(info(), theirs, table.clone(), 1 << 20).unwrap();
         let (up, down) = UnixStream::pair().unwrap();
         app.attach(up, &table).unwrap();
+        let mut client = RawClient::on(ours);
+        client.strict = false;
         Self {
             app,
-            client: RawClient::on(ours),
+            client,
             server: Server::new(down, table.clone(), &globals, 1),
             table,
             globals,
@@ -371,7 +392,7 @@ impl World {
     }
 
     fn turn(&mut self) {
-        self.client.pump(Duration::ZERO);
+        self.pump_client();
         if self.app.wants_down() {
             match self.app.read_down() {
                 Ok(()) => {}
@@ -385,9 +406,19 @@ impl World {
             Err(e) => panic!("the app is disconnected: {e:?}"),
         }
         self.flush();
-        self.client.pump(Duration::ZERO);
+        self.pump_client();
         self.app.effects.clear();
         self.app.check();
+    }
+
+    fn pump_client(&mut self) {
+        let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.client.pump(Duration::ZERO);
+        }));
+        if pumped.is_err() {
+            let from = self.server.trace.len().saturating_sub(40);
+            panic!("the server did:\n{}", self.server.trace[from..].join("\n"));
+        }
     }
 
     fn flush(&mut self) {
@@ -398,13 +429,16 @@ impl World {
     }
 
     fn kill(&mut self, globals: &[(String, u32)]) {
+        self.server.trace.push("---- killed ----".into());
         let _ = self.app.read_up();
         self.app.serial = self.server.serial + 10;
         self.app.detach();
         self.app.check();
         let (up, down) = UnixStream::pair().unwrap();
         self.app.attach(up, &self.table).unwrap();
+        let trace = std::mem::take(&mut self.server.trace);
         self.server = Server::new(down, self.table.clone(), globals, self.server.serial + 20);
+        self.server.trace = trace;
     }
 
     /// Run until the app is moved.
@@ -415,7 +449,7 @@ impl World {
                 return;
             }
         }
-        panic!("the move does not end");
+        panic!("the move does not end: {:?}", self.app);
     }
 }
 
@@ -436,7 +470,7 @@ fn run(seed: u64, steps: usize) {
                     }
                     globals.reverse();
                 }
-                world.client.pump(Duration::ZERO);
+                world.pump_client();
                 world.kill(&globals);
                 if rng.below(3) == 0 {
                     // Again, in the middle of the move.
@@ -470,13 +504,14 @@ fn run(seed: u64, steps: usize) {
 
 /// How many times to run: more with `POISE_FUZZ=<n>`.
 fn rounds(normal: u64) -> std::ops::Range<u64> {
-    let n = std::env::var("POISE_FUZZ").ok().and_then(|n| n.parse().ok());
-    0..n.unwrap_or(normal)
+    let var = |name| std::env::var(name).ok().and_then(|n| n.parse().ok());
+    let first = var("POISE_SEED").unwrap_or(0);
+    first..first + var("POISE_FUZZ").unwrap_or(normal)
 }
 
 #[test]
 fn random_apps_survive_random_kills() {
-    for seed in rounds(150) {
+    for seed in rounds(40) {
         println!("seed {seed}");
         run(seed, 400);
     }

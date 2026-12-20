@@ -415,7 +415,9 @@ fn random_session(seed: u64, steps: usize) {
 
 #[test]
 fn random_sessions_survive_random_kills() {
-    let rounds = std::env::var("POISE_FUZZ").ok().and_then(|n| n.parse().ok());
+    let rounds = std::env::var("POISE_FUZZ")
+        .ok()
+        .and_then(|n| n.parse().ok());
     for seed in 0..rounds.unwrap_or(6) {
         println!("seed {seed}");
         random_session(seed, 60);

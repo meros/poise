@@ -489,10 +489,8 @@ impl PoiseState {
         self.reconciler.config.animate_layout = animate;
         let now = self.now_ms() as u32;
         // The pointer enters what is under it, but the focus stays where it was.
-        let follows = std::mem::replace(
-            &mut self.config.focus_follows_mouse,
-            FocusFollowsMouse::No,
-        );
+        let follows =
+            std::mem::replace(&mut self.config.focus_follows_mouse, FocusFollowsMouse::No);
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
         self.config.focus_follows_mouse = follows;
         self.refresh_pointer_constraint();

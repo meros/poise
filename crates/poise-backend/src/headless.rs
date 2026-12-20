@@ -215,7 +215,8 @@ where
         }
     };
 
-    let wayland_spec = WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
+    let wayland_spec =
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(

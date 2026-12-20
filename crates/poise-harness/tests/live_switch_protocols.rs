@@ -37,7 +37,13 @@ fn nothing_is_announced_again() {
     }
     assert_eq!(app.globals, globals);
     for e in &app.events[before..] {
-        let news = ["global", "global_remove", "format", "modifier", "supported_intent"];
+        let news = [
+            "global",
+            "global_remove",
+            "format",
+            "modifier",
+            "supported_intent",
+        ];
         assert!(!news.contains(&&*e.name), "{e:?}");
     }
     assert_eq!(app.count(w.role, "close"), 0);
@@ -210,7 +216,10 @@ fn keys_and_pointer_are_let_go_and_come_back() {
         assert_eq!(app.count(keys, "leave"), round);
         assert_eq!(app.count(pointer, "leave"), round);
         let at = app.of(pointer, "enter").last().unwrap();
-        assert_eq!((at.word(1), at.word(2), at.word(3)), (w.surface, 300 << 8, 300 << 8));
+        assert_eq!(
+            (at.word(1), at.word(2), at.word(3)),
+            (w.surface, 300 << 8, 300 << 8)
+        );
     }
     // A key that was down over the switch is not stuck.
     let _ = desk.command("poise_key 30 1");
@@ -302,8 +311,14 @@ fn layer_surfaces_and_subsurfaces_come_back() {
     let picture = desk.picture().expect("a picture");
     // Windows are drawn with effects, so the colors are not exact.
     let mut pixels = picture.data.chunks_exact(4);
-    assert!(pixels.clone().any(|p| p[0] > 220 && p[1] > 220), "subsurface");
-    assert!(pixels.any(|p| p[0] < 60 && p[1] < 60 && p[2] > 220), "window");
+    assert!(
+        pixels.clone().any(|p| p[0] > 220 && p[1] > 220),
+        "subsurface"
+    );
+    assert!(
+        pixels.any(|p| p[0] < 60 && p[1] < 60 && p[2] > 220),
+        "window"
+    );
     for _ in 0..3 {
         desk.kill_and_wait();
         settle(&desk, &mut [&mut bar, &mut app]);

@@ -67,11 +67,11 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
-use crate::host::Pretend;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::state::PoiseState;
@@ -262,7 +262,12 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             range: 1..32,
         },
     };
-    let wayland_spec = WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), own_socket)?;
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        &cfg.config,
+        &Pretend::default(),
+        own_socket,
+    )?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
     let loop_handle = runtime.loop_handle.clone();
 

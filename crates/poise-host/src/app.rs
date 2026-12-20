@@ -876,6 +876,16 @@ impl App {
                 }
             });
         }
+        if !complete && let Some(new) = child.take() {
+            // The app does not hear of the event, so it must not get the object either.
+            if let Some(o) = self.ledger.get(new) {
+                let (cid, sid, iface) = (o.cid, o.sid, o.iface.clone());
+                self.cids.remove(&cid);
+                self.ledger.unregister(new);
+                self.free_server_cids.insert(cid);
+                self.sids.insert(sid, (0, iface));
+            }
+        }
         Ok((complete.then_some(vals), child))
     }
 
@@ -960,10 +970,12 @@ impl App {
     /// A buffer from `zwp_linux_buffer_params_v1.create` is replayed with `create_immed`, which has
     /// the same arguments after the new id.
     fn adopt_buffer(&mut self, params: Key, buffer: Key, mut args: Vec<Val>) {
-        let op = self
-            .ledger
-            .get(params)
-            .and_then(|o| o.iface.request("create_immed"));
+        // Version 1 has no `create_immed`: the buffer then ends with this Poise.
+        let op = self.ledger.get(params).and_then(|o| {
+            let op = o.iface.request("create_immed")?;
+            let since = o.iface.requests[usize::from(op)].since;
+            (since <= o.version).then_some(op)
+        });
         let Some(op) = op else { return };
         args.insert(0, Val::New(buffer));
         if let Some(o) = self.ledger.get_mut(buffer) {
@@ -1001,7 +1013,8 @@ impl App {
     }
 
     fn send_down(&mut self, key: Key, op: u16, vals: &[Val]) {
-        let Some(o) = self.ledger.get(key) else {
+        // The app may already use the id of an object that it destroyed for another one.
+        let Some(o) = self.ledger.get(key).filter(|o| o.registered) else {
             return;
         };
         let cid = o.cid;

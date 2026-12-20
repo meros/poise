@@ -58,7 +58,11 @@ impl WaylandSocketSpec {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         host.map_or_else(
             || Ok(own()),
-            |fd| Ok(Self::Host(Box::new(HostConnection::connect(fd, config, pretend)?))),
+            |fd| {
+                Ok(Self::Host(Box::new(HostConnection::connect(
+                    fd, config, pretend,
+                )?)))
+            },
         )
     }
 }
