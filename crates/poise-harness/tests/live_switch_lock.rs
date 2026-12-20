@@ -64,16 +64,40 @@ fn start() -> (HostedDesk, RawClient) {
     (desk, app)
 }
 
-/// The window is seen within a while: windows fade in, and a software renderer is slow.
+/// The window is seen within a while: windows fade in, and a busy software renderer can take
+/// longer for the first picture than the IPC client waits (shaders are compiled then).
 fn appears(desk: &HostedDesk, app: &mut RawClient) -> bool {
-    let until = Instant::now() + Duration::from_secs(10);
-    while !shows_secret(desk) {
+    let until = Instant::now() + Duration::from_secs(60);
+    let (mut failed, mut greenest) = (0, [0u8; 4]);
+    loop {
+        match desk.picture() {
+            None => failed += 1,
+            Some(picture) => {
+                for p in picture.data.chunks_exact(4) {
+                    if is_secret(p) {
+                        return true;
+                    }
+                    if i32::from(p[1]) - i32::from(p[0].max(p[2]))
+                        > i32::from(greenest[1]) - i32::from(greenest[0].max(greenest[2]))
+                    {
+                        greenest.copy_from_slice(p);
+                    }
+                }
+            }
+        }
         if Instant::now() > until {
+            eprintln!(
+                "no window: {failed} pictures failed, greenest pixel {greenest:?}, windows {:?}",
+                desk.windows()
+            );
             return false;
         }
         app.pump(Duration::from_millis(50));
     }
-    true
+}
+
+fn is_secret(p: &[u8]) -> bool {
+    p[1] > 150 && p[0] < 100 && p[2] < 100
 }
 
 fn shows_secret(desk: &HostedDesk) -> bool {
@@ -82,7 +106,7 @@ fn shows_secret(desk: &HostedDesk) -> bool {
     };
     // Windows are drawn with effects, so the color is not exact.
     let mut pixels = picture.data.chunks_exact(4);
-    pixels.any(|p| p[1] > 150 && p[0] < 100 && p[2] < 100)
+    pixels.any(is_secret)
 }
 
 /// Look at the screen as often as possible until Poise `generation` is there, and a bit longer.
@@ -90,6 +114,7 @@ fn watch(desk: &HostedDesk, generation: u64) {
     let mut until = Instant::now() + Duration::from_secs(20);
     let mut there = false;
     while Instant::now() < until {
+        // Poise refuses pictures while locked; a picture is taken only if the lock was lost.
         assert!(!shows_secret(desk), "content was shown while locked");
         if let Some(s) = desk.ask(&json!({"cmd": "status"})) {
             if !there && s["ready"] == true && s["generation"].as_u64() >= Some(generation) {
