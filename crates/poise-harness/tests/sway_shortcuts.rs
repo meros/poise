@@ -510,3 +510,64 @@ fn virtual_keyboards_trigger_bindings() {
         [(X, true), (X, false), (Q, true), (Q, false)]
     );
 }
+
+/// Poise was away (VT switch) and comes back to a black screen while its GPU memory is restored.
+#[test]
+fn held_input_never_reaches_clients_or_sticks() {
+    const LEFT_BUTTON: u32 = 0x110;
+    const RIGHT_BUTTON: u32 = 0x111;
+    let s = Session::start("");
+    let mut win = s.window("typed-into");
+    win.bind_keyboard();
+    win.bind_pointer();
+    win.wait_until(Duration::from_secs(2), |c| c.keyboard_focused);
+    s.ok("poise_motion_abs 640 360");
+    assert!(win.wait_until(Duration::from_secs(2), |c| c.pointer_inside));
+    let button = |code: u32, down: bool| s.ok(&format!("poise_button {code} {}", u8::from(down)));
+
+    // Down when the session goes away: the client sees them come up at once, and only once.
+    s.key(X, true);
+    button(LEFT_BUTTON, true);
+    s.ok("poise_hold_input 1");
+    win.roundtrip();
+    assert_eq!(win.state.keys, [(X, true), (X, false)]);
+    assert_eq!(
+        win.state.buttons,
+        [(LEFT_BUTTON, true), (LEFT_BUTTON, false)]
+    );
+    win.state.keys.clear();
+    win.state.buttons.clear();
+    s.key(X, false);
+    button(LEFT_BUTTON, false);
+
+    // Typed and clicked blindly, some of it still down when the screen comes back.
+    s.press(&[Q]);
+    button(LEFT_BUTTON, true);
+    button(LEFT_BUTTON, false);
+    for code in [SUPER, SHIFT, A] {
+        s.key(code, true);
+    }
+    button(RIGHT_BUTTON, true);
+    s.ok("poise_hold_input 0");
+    button(RIGHT_BUTTON, false);
+    for code in [A, SHIFT, SUPER] {
+        s.key(code, false);
+    }
+    win.roundtrip();
+    assert_eq!(win.state.keys, [], "no blind key arrives");
+    assert_eq!(win.state.buttons, [], "no blind click arrives");
+
+    // Nothing is stuck: plain keys are plain again, and bindings match.
+    s.press(&[Q]);
+    button(LEFT_BUTTON, true);
+    button(LEFT_BUTTON, false);
+    s.press(&[SUPER, K1]);
+    s.wait_log("switch 1:t1a");
+    win.roundtrip();
+    let typed: Vec<_> = win.state.keys.iter().filter(|k| k.0 == Q).collect();
+    assert_eq!(typed, [&(Q, true), &(Q, false)]);
+    assert_eq!(
+        win.state.buttons,
+        [(LEFT_BUTTON, true), (LEFT_BUTTON, false)]
+    );
+}

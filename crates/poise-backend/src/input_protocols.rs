@@ -791,6 +791,18 @@ impl PoiseState {
                 self.forward_key((nums[0] as u32 + 8).into(), state, t);
                 Some(ok())
             }
+            "poise_button" if nums.len() == 2 => {
+                self.physical_button(nums[0] as u32, nums[1] != 0.0, t);
+                Some(ok())
+            }
+            "poise_hold_input" if nums.len() == 1 => {
+                if nums[0] != 0.0 {
+                    self.hold_input();
+                } else {
+                    self.resume_input();
+                }
+                Some(ok())
+            }
             "poise_release_keys" => {
                 self.release_held_keys();
                 Some(ok())

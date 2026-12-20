@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ai_bridge::EventTopic;
+use crate::drm::health::EmergencyChord;
 use poise_config::PoiseConfig;
 use poise_input::{
     InhibitRoute, InputAction, InputEvent, KeyReading, Keybinding, Keymap, ModeOutcome, Modifiers,
@@ -40,6 +41,14 @@ struct Repeat {
     due_ms: u64,
 }
 
+/// What the backend has to do after a key event from a real keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalKey {
+    Done,
+    SwitchVt(i32),
+    EmergencyExit,
+}
+
 /// What happened to the keys that are down.
 #[derive(Default)]
 pub(crate) struct KeyRouter {
@@ -48,6 +57,8 @@ pub(crate) struct KeyRouter {
     /// The `--release` binding of the last press. Any other press cancels it.
     awaiting_release: Option<(KeyId, KeyReading)>,
     repeat: Option<Repeat>,
+    /// Mouse buttons that are down, and whether clients saw the press.
+    buttons: HashMap<u32, bool>,
     virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
 }
 
@@ -257,6 +268,63 @@ impl PoiseState {
         self.finish_key(action);
     }
 
+    /// A key event from a real keyboard. The emergency exit comes before everything else, so it
+    /// also works while input is held.
+    pub fn physical_key(
+        &mut self,
+        emergency: &mut EmergencyChord,
+        keycode: Keycode,
+        state: KeyState,
+        time_msec: u32,
+    ) -> PhysicalKey {
+        let evdev = keycode.raw().saturating_sub(8);
+        if emergency.feed(evdev, state == KeyState::Pressed) {
+            if !self.is_session_locked() {
+                return PhysicalKey::EmergencyExit;
+            }
+            warn!(
+                "emergency exit chord ignored while the session is locked \
+                 (switch VT and kill poise instead)"
+            );
+        }
+        self.forward_key(keycode, state, time_msec);
+        self.pending_vt_switch
+            .take()
+            .map_or(PhysicalKey::Done, PhysicalKey::SwitchVt)
+    }
+
+    /// A button event from a real mouse. A press while input is held is dropped with its release.
+    pub fn physical_button(&mut self, button: u32, pressed: bool, time_msec: u32) {
+        let seen = if pressed {
+            self.keys.buttons.insert(button, !self.input_held);
+            !self.input_held
+        } else {
+            self.keys.buttons.remove(&button).unwrap_or(false)
+        };
+        if seen {
+            self.forward_pointer_button(button, pressed, time_msec);
+        }
+    }
+
+    /// The session goes away. From here until [`Self::resume_input`] nobody sees where input
+    /// would go, so it only switches the VT. Everything that is down is let go first.
+    pub fn hold_input(&mut self) {
+        self.release_held_keys();
+        let time = self.now_ms() as u32;
+        for (button, seen) in std::mem::take(&mut self.keys.buttons) {
+            if seen {
+                self.forward_pointer_button(button, false, time);
+            }
+        }
+        self.input_held = true;
+    }
+
+    /// The screens show the session again. Keys and buttons that went down during the hold and
+    /// come up later stay hidden from clients.
+    pub fn resume_input(&mut self) {
+        self.input_held = false;
+    }
+
     /// Let go of every key, when the session loses its input devices (VT switch, suspend). Their
     /// releases never arrive, and a Ctrl+Alt that stays down would keep all bindings from matching.
     pub fn release_held_keys(&mut self) {
@@ -313,7 +381,9 @@ impl PoiseState {
             // A client that saw the press always sees the release, or the key sticks there.
             let forward = !self.keys.intercepted.remove(&id);
             if self.input_held {
-                return (forward, None);
+                // Real keys were all let go when the hold began. One that comes up now went down
+                // while nobody could see where it goes.
+                return (forward && id.0.is_some(), None);
             }
             let reading = match &self.keys.awaiting_release {
                 Some((key, reading)) if *key == id => {

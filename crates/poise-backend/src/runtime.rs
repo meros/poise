@@ -457,6 +457,30 @@ mod tests {
     }
 
     #[test]
+    fn emergency_exit_works_while_input_is_held() {
+        use crate::drm::health::EmergencyChord;
+        use crate::keys::PhysicalKey;
+        use smithay::backend::input::KeyState::{Pressed, Released};
+        const CTRL: u32 = 37;
+        const ALT: u32 = 64;
+        const SHIFT: u32 = 50;
+        const ESCAPE: u32 = 9;
+        const F2: u32 = 68;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let mut chord = EmergencyChord::default();
+        state.hold_input();
+        let mut key = |state: &mut PoiseState, code: u32, dir| {
+            state.physical_key(&mut chord, code.into(), dir, 0)
+        };
+        assert_eq!(key(&mut state, CTRL, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, ALT, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, F2, Pressed), PhysicalKey::SwitchVt(2));
+        assert_eq!(key(&mut state, F2, Released), PhysicalKey::Done);
+        assert_eq!(key(&mut state, SHIFT, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, ESCAPE, Pressed), PhysicalKey::EmergencyExit);
+    }
+
+    #[test]
     fn idle_runtime_sleeps_with_zero_polling_timeout() {
         let (_tmp, runtime, state) = make_test_runtime_and_state();
         assert_eq!(
