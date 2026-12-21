@@ -7,6 +7,7 @@ pub mod glass;
 pub mod id;
 pub mod layer;
 pub mod output;
+pub mod text;
 pub mod wallpaper;
 pub mod window_effects;
 
@@ -21,5 +22,6 @@ pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
 };
+pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

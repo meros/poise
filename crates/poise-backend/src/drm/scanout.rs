@@ -13,7 +13,7 @@
 //!   render finish fence signals, preventing premature `linux-drm-syncobj-v1` release signals.
 
 use std::os::fd::{AsFd, AsRawFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
@@ -54,6 +54,15 @@ use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
+
+/// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameSteps {
+    /// Importing client buffers into GL.
+    pub import: Duration,
+    /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
+    pub draw: Duration,
+}
 
 /// Result of presenting one frame on a KMS CRTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +170,10 @@ pub struct KmsOutputPresenter {
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
+    /// Where the time of the last `render_and_present` went, for the slow frame log.
+    pub frame_steps: FrameSteps,
+    /// When a slow frame was last logged, and how many were not logged since.
+    pub slow_frames: (Option<Instant>, u32),
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
     /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
@@ -298,6 +311,8 @@ impl KmsOutputPresenter {
             last_async_flip: false,
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
+            frame_steps: FrameSteps::default(),
+            slow_frames: (None, 0),
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
         }
@@ -643,6 +658,7 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         gles_backend: &mut GlesRenderBackend,
     ) -> Result<PresentOutcome, String> {
+        self.frame_steps = FrameSteps::default();
         if !self.power.may_render(Instant::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
@@ -1171,7 +1187,10 @@ impl KmsOutputPresenter {
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let started = Instant::now();
         ensure_graph_dmabufs_imported(renderer, state, graph);
+        let imported = Instant::now();
+        self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
 
         let sw_cursor_tex = if matches!(
@@ -1216,6 +1235,7 @@ impl KmsOutputPresenter {
                 is_10bit_target,
             )
             .map_err(|e| e.to_string())?;
+        self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 

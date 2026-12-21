@@ -10,7 +10,7 @@ what happens when the screen turns off, when you come back to it, when a second 
 scale, and when you touch the laptop's own touchscreen.
 
 1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Find the 13-second freeze on return. **Being investigated.** It is the likeliest way to lose a session.
+2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
 5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
@@ -32,7 +32,7 @@ are in `crates/poise-backend/src/`.
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
 | 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | **Being investigated:** `t_92eff3989969e256`. A fix waits for #2 (same files) |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
@@ -52,7 +52,7 @@ before step 6 moves the input and config code.
 |---|---|---|
 | 1 | `state.rs:4471` sends the *focused* output's scale on every commit. The right lookup (`state.rs:1660`) runs only when outputs change. A window that stayed on a scale-2 screen was told 2.0, 1.25, 2.0 as focus moved. After `move container to output`, the client also got no leave or enter. No test has two scales | wlroots uses the [largest scale of the outputs a surface is on](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.0/types/scene/surface.c) |
 | 2 | `drm/mod.rs:1491` sets a flag and `drm/scanout.rs:589` then skips drawing. Nothing disables the CRTC. The kernel still said `On` and `enabled` while IPC said `power: false` | sway [disables the output](https://github.com/swaywm/sway/blob/1.12/sway/config/output.c); niri [clears the surface](https://github.com/niri-wm/niri/blob/v26.04/src/backend/tty.rs). sway and Hyprland also let tools do it over a Wayland protocol |
-| 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card | Not compared: no other compositor was tried through the same switch |
+| 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card. Found later: no kernel or flip timeout; Poise was in D state while about 530 MB came back from swap. A GL test program reproduced it, 14 s in one glFlush after 45 min in the background; the `EBUSY` is routine for sway | Not compared: no other compositor was tried through the same switch |
 | 4 | `state.rs:4457` treats every commit as a new buffer, and `state.rs:3604` treats "no damage" as "all of it". The client asked only for frame callbacks: about 60 redraws/s, against 0 when idle | niri [answers such callbacks from a timer](https://github.com/niri-wm/niri/blob/v26.04/src/niri.rs) and does not draw |
 | 5 | The seat gets only a keyboard and a pointer (`state.rs:592`). Touch and tablet events end in `_ => {}` (`drm/mod.rs:1389`) | sway, niri, Hyprland and COSMIC support touch and tablets; sway can [map a device to a screen](https://github.com/swaywm/sway/blob/1.12/sway/sway-input.5.scd) |
 | 6 | Was: `apply_input_directive` dropped unknown keys in `_ => {}`. Now `poise-config/src/sway_input.rs` warns, with file and line, about every input setting it does not apply as written: a sway setting Poise lacks, an unknown one, a value it changes or cannot read, and a selector it cannot honour. `--check-config` prints the warnings (exit code still 0) and so does the log at start and reload. On the owner's config: the four `map_to_output` lines, `seat xcursor_theme` and three title settings (`font` is applied since `feat/system-fonts`). One setting still applies to all devices (`drm/mod.rs:1714`). What is still dropped without a word is listed below the table | sway applies settings per device |
@@ -168,7 +168,7 @@ Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks
 
 ## What we could not verify
 
-- The cause of the 13-second freeze (#3), and whether it can happen without sway on the other VT.
+- The 13-second freeze (#3) itself was not reproduced in Poise; its cause was reproduced in a GL test program. It does not need sway: any time in the background under memory pressure will do.
 - Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
