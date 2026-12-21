@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
 use poise_wm::WindowId;
 use serde_json::{Value, json};
@@ -59,6 +60,9 @@ struct PendingPing {
     sent: Instant,
     window: WindowId,
     reason: PingReason,
+    /// The timeout timer, removed when the client answers or goes away, so that an answered ping
+    /// does not wake the loop 5 s later. `None` once it has fired.
+    timer: Option<RegistrationToken>,
 }
 
 /// Pings in flight and clients that stopped answering.
@@ -92,20 +96,36 @@ impl PoiseState {
         }
         self.xdg_ping.sent += 1;
         self.xdg_ping.pending.insert(
-            id,
+            id.clone(),
             PendingPing {
                 shell,
                 sent: Instant::now(),
                 window,
                 reason,
+                timer: None,
             },
         );
         let timer = Timer::from_duration(PING_TIMEOUT);
-        if let Err(err) = self.loop_handle.insert_source(timer, |_, _, state| {
+        let client = id.clone();
+        match self.loop_handle.insert_source(timer, move |_, _, state| {
+            if let Some(p) = state.xdg_ping.pending.get_mut(&client) {
+                p.timer = None;
+            }
             state.check_xdg_ping_timeouts();
             TimeoutAction::Drop
         }) {
-            warn!("xdg ping: cannot schedule the timeout: {err}");
+            Ok(token) => {
+                if let Some(p) = self.xdg_ping.pending.get_mut(&id) {
+                    p.timer = Some(token);
+                }
+            }
+            Err(err) => warn!("xdg ping: cannot schedule the timeout: {err}"),
+        }
+    }
+
+    fn cancel_ping_timer(&self, ping: &PendingPing) {
+        if let Some(token) = ping.timer {
+            self.loop_handle.remove(token);
         }
     }
 
@@ -138,6 +158,9 @@ impl PoiseState {
             return;
         };
         let ping = self.xdg_ping.pending.remove(&id);
+        if let Some(p) = &ping {
+            self.cancel_ping_timer(p);
+        }
         self.xdg_ping.answered += 1;
         if let Some(since) = self.xdg_ping.unresponsive.remove(&id) {
             info!(
@@ -151,8 +174,19 @@ impl PoiseState {
 
     /// Forget pings to clients that are gone.
     fn prune_xdg_pings(&mut self) {
+        let gone: Vec<ClientId> = self
+            .xdg_ping
+            .pending
+            .iter()
+            .filter(|(_, p)| !p.shell.alive())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            if let Some(p) = self.xdg_ping.pending.remove(&id) {
+                self.cancel_ping_timer(&p);
+            }
+        }
         let ping = &mut self.xdg_ping;
-        ping.pending.retain(|_, p| p.shell.alive());
         ping.unresponsive
             .retain(|id, _| ping.pending.contains_key(id));
     }
@@ -240,6 +274,7 @@ impl PoiseState {
             "sent": self.xdg_ping.sent,
             "answered": self.xdg_ping.answered,
             "pending": self.xdg_ping.pending.len(),
+            "timers": self.xdg_ping.pending.values().filter(|p| p.timer.is_some()).count(),
             "unresponsive": unresponsive,
         })
     }
