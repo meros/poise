@@ -1491,6 +1491,19 @@ fn collect_subsurface_group_ops(
     }
 }
 
+/// The physical start and length of the logical span `[start, start + len)` at `scale`, with
+/// both edges rounded to whole pixels (wlroots' `scale_box`), so neighbours still meet exactly.
+///
+/// At a fractional scale a logical origin can land between two pixels (5 at 1.5 is 7.5); a
+/// buffer drawn at the output's scale and sampled linearly there would be smeared across two
+/// pixels in each axis.
+#[must_use]
+pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
+    let p0 = (start * scale).round();
+    let p1 = ((start + len) * scale).round();
+    (p0, (p1 - p0).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

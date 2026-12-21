@@ -691,8 +691,13 @@ impl GlesRenderBackend {
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
                         stats.offscreen_group_passes += 1;
                         if !bounds.is_empty() {
-                            let gw = (bounds.w * scale).round().max(1.0) as i32;
-                            let gh = (bounds.h * scale).round().max(1.0) as i32;
+                            // The size its composite quad snaps to, so it is drawn 1:1.
+                            let (_, gw) =
+                                crate::graph::snap_span(bounds.x - origin_x, bounds.w, scale);
+                            let (_, gh) =
+                                crate::graph::snap_span(bounds.y - origin_y, bounds.h, scale);
+                            let gw = gw.max(1.0) as i32;
+                            let gh = gh.max(1.0) as i32;
                             let slot = next_group_slot;
                             next_group_slot += 1;
                             pipe.ensure_offscreen_group_fbo(gl, slot, gw, gh)?;
@@ -2069,7 +2074,7 @@ impl GlesPipeline {
                 let Some(group_fbo) = self.offscreen_group_fbos.get(slot) else {
                     return;
                 };
-                let (xform, qsize) = quad_transform(
+                let (xform, qsize) = texture_quad_transform(
                     *local_rect,
                     *bounds,
                     *world_transform,
@@ -2114,7 +2119,7 @@ impl GlesPipeline {
                 if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
                     return;
                 }
-                let (xform, qsize) = quad_transform(
+                let (xform, qsize) = texture_quad_transform(
                     *local_rect,
                     *world_bounds,
                     *world_transform,
@@ -2226,7 +2231,7 @@ impl GlesPipeline {
                 if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
                     return;
                 }
-                let (xform, qsize) = quad_transform(
+                let (xform, qsize) = texture_quad_transform(
                     *local_rect,
                     *world_bounds,
                     *world_transform,
@@ -3503,6 +3508,33 @@ impl GlesPipeline {
             gl.ActiveTexture(ffi::TEXTURE0);
         }
     }
+}
+
+/// [`quad_transform`] for a quad that samples a texture (a surface, a crossfade, an offscreen
+/// group): a pure translation is snapped to whole physical pixels, as on wlroots, so a buffer
+/// drawn at the output's scale reaches the screen 1:1 at a fractional scale too (see
+/// `crate::graph::snap_span`). Solid quads keep their exact fractional coverage.
+fn texture_quad_transform(
+    local_rect: Rect,
+    world_bounds: Rect,
+    world_transform: Mat4,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> (Mat4, (f32, f32)) {
+    if world_transform.is_pure_2d_translation() {
+        let (px, pw) = crate::graph::snap_span(world_bounds.x - origin_x, world_bounds.w, scale);
+        let (py, ph) = crate::graph::snap_span(world_bounds.y - origin_y, world_bounds.h, scale);
+        return (Mat4::translation(px, py, 0.0), (pw, ph));
+    }
+    quad_transform(
+        local_rect,
+        world_bounds,
+        world_transform,
+        origin_x,
+        origin_y,
+        scale,
+    )
 }
 
 /// Build the GPU `(u_transform, u_quad_size)` mapping local quad pixel coords `[0..w, 0..h]` to
