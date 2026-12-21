@@ -130,6 +130,36 @@ pub struct CaptureParams {
     pub draw_wallpaper: bool,
 }
 
+/// Make Mesa give freed buffers back to the kernel. It keeps them for a second to use them again,
+/// and only looks at them when another buffer is freed (a real one, not a piece of a shared slab,
+/// so the texture here is not tiny). Nothing is submitted to the GPU, so this
+/// does not bring back memory that was pushed out.
+///
+/// # Safety
+///
+/// The context of `gl` must be current on this thread.
+pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
+    let mut tex = 0;
+    // SAFETY: the caller keeps the context current.
+    unsafe {
+        gl.GenTextures(1, &mut tex);
+        gl.BindTexture(ffi::TEXTURE_2D, tex);
+        gl.TexImage2D(
+            ffi::TEXTURE_2D,
+            0,
+            ffi::RGBA8 as GLint,
+            1024,
+            1024,
+            0,
+            ffi::RGBA,
+            ffi::UNSIGNED_BYTE,
+            ptr::null(),
+        );
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        gl.DeleteTextures(1, &tex);
+    }
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
@@ -261,6 +291,30 @@ impl GlesRenderBackend {
     /// frames on the next GL pass (cleanly freeing GL textures/FBOs for unplugged monitors).
     pub fn schedule_output_eviction(&mut self, max_idle_frames: u64) {
         self.pending_evict_idle_frames = Some(max_idle_frames);
+    }
+
+    /// Free the GPU memory that the next frame can make again: effect targets, downscaled copies
+    /// and group targets of every output. For a session in the background, where it would only be
+    /// pushed out to the swap disk and read back.
+    pub fn release_rebuildable(&mut self, renderer: &mut GlesRenderer) -> Result<(), RenderError> {
+        let Some(pipe) = self.pipeline.as_mut() else {
+            return Ok(());
+        };
+        renderer
+            .with_context(|gl| {
+                for (_, pool) in pipe.output_pools.drain() {
+                    pool.destroy(gl);
+                }
+                for fbo in pipe.offscreen_group_fbos.drain(..) {
+                    fbo.destroy(gl);
+                }
+                for (_, pyramid) in pipe.mipmap_cache.drain() {
+                    pyramid.destroy(gl);
+                }
+                // Deleted textures are freed once the GPU is done with them.
+                unsafe { gl.Finish() };
+            })
+            .map_err(|e| RenderError::Backend(format!("releasing effect memory failed: {e}")))
     }
 
     /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a

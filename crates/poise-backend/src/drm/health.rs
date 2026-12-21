@@ -39,6 +39,9 @@ pub struct OutputStats {
     pub last_flip_latency_ms: f32,
     #[serde(skip)]
     flip_submitted_at: Option<Instant>,
+    /// The outstanding flip was already late at the last check.
+    #[serde(skip)]
+    flip_was_late: bool,
 }
 
 impl OutputStats {
@@ -63,6 +66,7 @@ impl OutputStats {
             self.composited_frames += 1;
         }
         self.flip_submitted_at = Some(now);
+        self.flip_was_late = false;
     }
 
     /// A cursor-plane-only atomic update was queued on KMS at `now` (primary FB unchanged).
@@ -70,6 +74,7 @@ impl OutputStats {
         self.frames_presented += 1;
         self.cursor_only_flips += 1;
         self.flip_submitted_at = Some(now);
+        self.flip_was_late = false;
     }
 
     /// The flip completed at `now`. `refresh_mhz` is the mode's refresh rate.
@@ -88,11 +93,14 @@ impl OutputStats {
         missed
     }
 
-    /// `true` when a submitted flip has been outstanding longer than [`FLIP_TIMEOUT`].
-    #[must_use]
-    pub fn flip_timed_out(&self, now: Instant) -> bool {
-        self.flip_submitted_at
-            .is_some_and(|t| now.saturating_duration_since(t) > FLIP_TIMEOUT)
+    /// `true` when a submitted flip has been outstanding longer than [`FLIP_TIMEOUT`]. Ask once
+    /// per turn of the event loop: the flip must be late on two turns. After a turn that took
+    /// longer than the timeout (slow frame on another output), its event may only be unread.
+    pub fn flip_timed_out(&mut self, now: Instant) -> bool {
+        let late = self
+            .flip_submitted_at
+            .is_some_and(|t| now.saturating_duration_since(t) > FLIP_TIMEOUT);
+        std::mem::replace(&mut self.flip_was_late, late) && late
     }
 
     /// Forget the outstanding flip (after a timeout reset or a VT switch).
@@ -213,10 +221,23 @@ mod tests {
         assert!(!s.flip_timed_out(t0));
         s.record_submit(t0, false);
         assert!(!s.flip_timed_out(t0 + Duration::from_millis(100)));
-        assert!(s.flip_timed_out(t0 + Duration::from_millis(600)));
+        assert!(!s.flip_timed_out(t0 + Duration::from_millis(600)));
+        assert!(s.flip_timed_out(t0 + Duration::from_millis(601)));
         s.clear_pending_flip(true);
         assert_eq!(s.flip_timeouts, 1);
         assert!(!s.flip_timed_out(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn flip_is_not_lost_when_only_its_event_is_unread() {
+        // 2026-12-20 18:59:19: a 524 ms frame on DP-3 right after the flip of eDP-1.
+        let mut s = OutputStats::default();
+        let t0 = Instant::now();
+        s.record_submit(t0, false);
+        assert!(!s.flip_timed_out(t0 + Duration::from_millis(524)));
+        s.record_vblank(t0 + Duration::from_millis(525), 60_000);
+        s.record_submit(t0 + Duration::from_millis(526), false);
+        assert!(!s.flip_timed_out(t0 + Duration::from_millis(1100)));
     }
 
     #[test]
