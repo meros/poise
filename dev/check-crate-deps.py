@@ -28,7 +28,7 @@ ENGINE = {
     "poise-backend",
 }
 WM = {"poise-wm", "poise-wm-i3"}
-LOOK = {"poise-look-fx"}
+LOOK = {"poise-look-fx", "poise-look-win31"}
 OTHER = {
     "poise-desktop",
     "poise-ai",
