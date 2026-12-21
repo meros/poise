@@ -26,6 +26,7 @@ ENGINE = {
     "poise-input",
     "poise-render",
     "poise-backend",
+    # Owns app connections across Poise restarts (docs/LIVE_SWITCH.md); no workspace dependencies.
     "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
