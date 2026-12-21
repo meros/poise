@@ -460,8 +460,23 @@ fn compare(
     have.sort_by_key(|row| (row.0, row.1));
     prop_assert_eq!(&have, &want, "slots, {}", context);
 
-    // The order things are drawn in: windows, and how many windows come before each slot.
+    // The order things are drawn in: windows, and how many windows come before each slot. Where
+    // a slot and a window are at the same height, the scene draws them in the order their nodes
+    // were made, which the desktop cannot know: either order is right then.
+    let height = |id| {
+        let mut node = scene.get(id);
+        let mut z = 0;
+        while let Some(n) = node {
+            z = n.z_index;
+            node = n
+                .parent
+                .and_then(|p| scene.get(p))
+                .filter(|p| p.parent.is_some());
+        }
+        z
+    };
     let mut drawn_windows = Vec::new();
+    let mut window_heights = Vec::new();
     let mut drawn_slots = Vec::new();
     for node in scene.collect_paint_order().iter() {
         match &node.kind {
@@ -470,22 +485,27 @@ fn compare(
             }
             | SceneNodeKind::CrossfadeSurface {
                 window: Some(w), ..
-            } => drawn_windows.push(*w),
+            } => {
+                drawn_windows.push(*w);
+                window_heights.push(height(node.id));
+            }
             SceneNodeKind::TabSlot {
                 container, child, ..
-            } => drawn_slots.push((*container, *child, drawn_windows.len())),
+            } => {
+                drawn_slots.push(((*container, *child), height(node.id)));
+            }
             _ => {}
         }
     }
     let mut listed_windows = Vec::new();
-    let mut listed_slots = Vec::new();
+    let mut listed_slots = BTreeMap::new();
     for item in desktop.items.iter().filter(|item| desktop.is_visible(item)) {
         match item {
             Item::Window(p) => listed_windows.push(p.window),
             Item::Group(g) => {
                 for s in &g.slots {
                     let child = child_node(wm, s.item);
-                    listed_slots.push((g.id.raw(), child, listed_windows.len()));
+                    listed_slots.insert((g.id.raw(), child), listed_windows.len());
                 }
             }
         }
@@ -496,14 +516,23 @@ fn compare(
         "drawing order, {}",
         context
     );
-    drawn_slots.sort_unstable();
-    listed_slots.sort_unstable();
-    prop_assert_eq!(
-        &listed_slots,
-        &drawn_slots,
-        "slots among windows, {}",
-        context
-    );
+    let drawn_keys: BTreeSet<_> = drawn_slots.iter().map(|(key, ..)| *key).collect();
+    let listed_keys: BTreeSet<_> = listed_slots.keys().copied().collect();
+    prop_assert_eq!(&listed_keys, &drawn_keys, "slots drawn, {}", context);
+    for &(key, z) in &drawn_slots {
+        let below = window_heights.iter().filter(|h| **h < z).count();
+        let at_or_below = window_heights.iter().filter(|h| **h <= z).count();
+        let listed = listed_slots[&key];
+        prop_assert!(
+            (below..=at_or_below).contains(&listed),
+            "slot {:?} after {} windows, drawn after {}..={}, {}",
+            key,
+            listed,
+            below,
+            at_or_below,
+            context
+        );
+    }
 
     for g in desktop.groups() {
         let node: NodeId = g.id.into();
