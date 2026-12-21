@@ -1536,9 +1536,7 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "poise-scene",
- "poise-testkit",
  "poise-types",
- "poise-wm",
  "serde",
 ]
 

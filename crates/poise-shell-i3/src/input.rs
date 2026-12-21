@@ -1,6 +1,6 @@
 //! Input through the shell's modes: keys, and pointer events that no part of the look took.
 
-use poise_input::Keymap;
+use poise_config::Keymap;
 use poise_scene::SceneGraph;
 use poise_wm::WmState;
 

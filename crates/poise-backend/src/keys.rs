@@ -9,9 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use poise_shell_i3::ai::EventTopic;
 use poise_config::PoiseConfig;
-use poise_input::{
-    InhibitRoute, InputAction, KeyReading, Keybinding, Keymap, Modifiers, keycode_key,
-};
+use poise_config::{InputAction, Keybinding, Keymap};
+use poise_input::{InhibitRoute, KeyReading, Modifiers, keycode_key};
 use poise_shell_i3::{InputEvent, ModeOutcome};
 use poise_wm::WmCommand;
 use serde_json::json;

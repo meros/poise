@@ -1,5 +1,5 @@
 //! How an agent peek is shown. The peek itself is a mode of the shell (`poise-shell-i3`); the
-//! style stays here because a key binding names it.
+//! style is here because a key binding names it.
 
 use serde::{Deserialize, Serialize};
 

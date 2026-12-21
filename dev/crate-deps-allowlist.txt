@@ -3,7 +3,6 @@
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 
 poise-backend -> poise-look-fx  # step 6a/6b/6d: whichever moves the last fx() caller
-poise-input -> poise-wm         # step 6a + 6d, whichever lands later: InputAction's WM arms and the modes move to the shell
 poise-backend -> poise-wm       # step 8: ids from poise-types, the WM behind trait Shell
 poise-backend -> poise-config   # step 8 (6a narrows it): an engine config in poise-shell, built by the shell
 poise-backend -> poise-ipc      # step 6b

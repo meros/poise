@@ -8,7 +8,6 @@ pub mod gesture;
 pub mod hit_test;
 pub mod inhibit;
 pub mod keymap;
-pub mod peek;
 
 pub use constraint::{RegionOp, confine_point, region_contains};
 pub use gesture::{
@@ -20,6 +19,5 @@ pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };
 pub use keymap::{
-    InputAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
+    BindingAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
 };
-pub use peek::AgentPeekStyle;

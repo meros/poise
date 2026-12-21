@@ -2,16 +2,19 @@
 //!
 //! Zero Wayland, Smithay, or GPU dependencies.
 
+pub mod bindings;
+mod peek;
 pub mod sway;
 mod sway_input;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use poise_input::{
-    GestureBinding, InputAction, KeyCombo, Keybinding, Keymap, Modifiers, ShortcutsInhibitorPolicy,
-    SwitchBinding,
+pub use bindings::{
+    AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
+    default_keymap,
 };
+use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
 use poise_math::{Oklch, SpringConfig};
 use poise_types::FontDescription;
 use poise_wm::{
@@ -975,7 +978,7 @@ impl PoiseConfig {
     #[must_use]
     pub fn build_keymap(&self) -> Keymap {
         if self.custom_keybindings.is_empty() {
-            let mut km = Keymap::default_sway_like(self.terminal.clone());
+            let mut km = default_keymap(self.terminal.clone());
             km.switch_bindings = self.switch_bindings.clone();
             return km;
         }

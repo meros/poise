@@ -16,9 +16,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use poise_config::InputConfig;
+use poise_config::{GestureOutcome, InputConfig};
 use poise_input::{
-    GestureKind, GestureOutcome, GestureTracker, InhibitRoute, InhibitorState, Modifiers, RegionOp,
+    GestureKind, GestureTracker, InhibitRoute, InhibitorState, Modifiers, RegionOp,
     ShortcutsInhibitorPolicy, confine_point, region_contains, route_key_for_inhibitor,
 };
 use poise_math::{Point, Rect};
@@ -595,10 +595,8 @@ impl PoiseState {
     }
 
     pub fn gesture_swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
-        let outcome = self.input_protocols.gestures.update(dx, dy, None, 0.0);
-        if outcome == GestureOutcome::Forward
-            && let Some(pointer) = self.seat.get_pointer()
-        {
+        let forward = self.input_protocols.gestures.update(dx, dy, None, 0.0);
+        if forward && let Some(pointer) = self.seat.get_pointer() {
             pointer.gesture_swipe_update(
                 self,
                 &GestureSwipeUpdateEvent {
@@ -645,13 +643,11 @@ impl PoiseState {
     }
 
     pub fn gesture_pinch_update(&mut self, dx: f64, dy: f64, scale: f64, rotation: f64, time: u32) {
-        let outcome = self
+        let forward = self
             .input_protocols
             .gestures
             .update(dx, dy, Some(scale), rotation);
-        if outcome == GestureOutcome::Forward
-            && let Some(pointer) = self.seat.get_pointer()
-        {
+        if forward && let Some(pointer) = self.seat.get_pointer() {
             pointer.gesture_pinch_update(
                 self,
                 &GesturePinchUpdateEvent {

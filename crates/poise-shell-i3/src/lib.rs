@@ -29,7 +29,7 @@ pub use mode::{
     tab_child_node,
 };
 pub use pointer::{DragEdges, Notice, ShellAction};
-pub use poise_input::AgentPeekStyle;
+pub use poise_config::AgentPeekStyle;
 pub use system_menu::{MenuCommand, OpenMenu};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

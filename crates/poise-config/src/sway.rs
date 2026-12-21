@@ -9,10 +9,8 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use poise_input::{
-    GestureBinding, InputAction, Keybinding, Modifiers, ShortcutsInhibitorPolicy, SwitchBinding,
-    parse_gesture_spec,
-};
+use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
+use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
 use poise_math::Srgba;
 use poise_wm::{
     FocusWrapping, HideEdgeBorders, LayoutMode, SmartBorders, SmartGaps, WorkspaceAssignment,

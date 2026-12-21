@@ -2,7 +2,7 @@
 //! peek, clone preview and the layout preview. Each returns what the engine should do, in
 //! order: draw again, then tell the AI clients that the mode changed.
 
-use poise_input::{AgentPeekStyle, InputAction};
+use poise_config::{AgentPeekStyle, InputAction};
 use poise_types::WindowId;
 use poise_wm::{WmEvent, WmState};
 use serde_json::json;

@@ -9,10 +9,8 @@ use poise_wm::{
 };
 use serde::{Deserialize, Serialize};
 
-use poise_input::{
-    AgentPeekStyle, HitResult, InputAction, Keymap, Modifiers, SceneHit, TabHit, hit_test,
-    hit_test_scene,
-};
+use poise_config::{AgentPeekStyle, InputAction, Keymap};
+use poise_input::{HitResult, Modifiers, SceneHit, TabHit, hit_test, hit_test_scene};
 
 /// The WM node that a tab slot stands for. The look names a window by its id and a group by its
 /// node, as an opaque number, and the shell turns them back.
@@ -3894,7 +3892,7 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         stack.toggle_overview();
         assert!(stack.is_overview_active());
 
@@ -3950,7 +3948,7 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         stack.set_agent_peek(Some("agent-1".to_string()), AgentPeekStyle::Pip);
         assert_eq!(stack.peek_workspace(), Some("agent-1"));
         assert_eq!(stack.peek_style(), Some(AgentPeekStyle::Pip));
@@ -4049,7 +4047,7 @@ mod tests {
 
         // Enter LayoutPreviewMode: WM state stays 100% unchanged!
         let mut stack = CompositionModeStack::new();
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         stack.enter_layout_preview(preview);
         assert!(stack.is_layout_preview_active());
         assert_eq!(stack.active_mode_name(), "layout_preview");
@@ -4164,7 +4162,7 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         // Mod+Shift+A keybinding maps to ToggleAgentHud.
         assert_eq!(
             keymap.lookup(Modifiers::SUPER_SHIFT, "a"),
@@ -4296,7 +4294,7 @@ mod tests {
         });
         reconciler.reconcile(&wm, &mut scene, 0);
 
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         assert_eq!(
             keymap.lookup(Modifiers::SUPER_SHIFT, "t"),
             Some(&InputAction::ToggleTimelineScrub)
@@ -4408,7 +4406,7 @@ mod tests {
         let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
         assert_eq!(
             keymap.lookup(Modifiers::SUPER, "p"),
             Some(&InputAction::ToggleCommandPalette)
@@ -4558,7 +4556,7 @@ mod tests {
         let mut scene = SceneGraph::new();
         let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 600);
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
 
         let mut stack = CompositionModeStack::new();
         stack.push(Box::new(
@@ -4649,7 +4647,7 @@ mod tests {
         let click_pos = tab0.rect.center();
 
         let mut stack = CompositionModeStack::new();
-        let keymap = Keymap::default_sway_like("foot");
+        let keymap = poise_config::default_keymap("foot");
 
         // Left press on tab 0 dispatches ActivateTab.
         let left = stack.handle_event(

@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keymap::{InputAction, Keymap, Modifiers};
+use crate::keymap::{BindingAction, Keymap, Modifiers};
 
 /// Sway `seat * shortcuts_inhibitor <enable|disable>`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,8 +103,8 @@ pub enum InhibitRoute {
 
 /// Decide how a key event is routed given the focused surface's inhibitor state.
 #[must_use]
-pub fn route_key_for_inhibitor(
-    keymap: &Keymap,
+pub fn route_key_for_inhibitor<A: BindingAction, C>(
+    keymap: &Keymap<A, C>,
     mode: &str,
     escape: &KeyCombo,
     inhibitor: InhibitorState,
@@ -123,9 +123,7 @@ pub fn route_key_for_inhibitor(
         return InhibitRoute::Normal;
     }
     match keymap.lookup_full(mode, modifiers, key, pressed, false, false) {
-        Some(b) if b.inhibited || matches!(b.action, InputAction::SwitchVt(_)) => {
-            InhibitRoute::Normal
-        }
+        Some(b) if b.inhibited || b.action.switch_vt().is_some() => InhibitRoute::Normal,
         _ => InhibitRoute::ForwardToClient,
     }
 }
@@ -134,15 +132,37 @@ pub fn route_key_for_inhibitor(
 mod tests {
     use super::*;
     use crate::keymap::Keybinding;
-    use poise_wm::WmCommand;
 
-    fn keymap() -> Keymap {
-        let mut km = Keymap::default_sway_like("foot");
-        let mut lock =
-            Keybinding::simple(Modifiers::SUPER, "l", InputAction::Spawn("swaylock".into()));
+    /// A binding's action as the shell's would be: a command, or a VT switch.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Act {
+        Run(&'static str),
+        Vt(i32),
+    }
+
+    impl BindingAction for Act {
+        fn switch_vt(&self) -> Option<i32> {
+            match self {
+                Self::Vt(vt) => Some(*vt),
+                Self::Run(_) => None,
+            }
+        }
+    }
+
+    fn keymap() -> Keymap<Act, ()> {
+        let mut lock = Keybinding::simple(Modifiers::SUPER, "l", Act::Run("swaylock"));
         lock.inhibited = true;
-        km.bindings.insert(0, lock);
-        km
+        let mut vt = Keybinding::simple(Modifiers::CTRL_ALT, "f2", Act::Vt(2));
+        vt.locked = true;
+        Keymap {
+            bindings: vec![
+                lock,
+                Keybinding::simple(Modifiers::SUPER, "q", Act::Run("kill")),
+                Keybinding::simple(Modifiers::SUPER, "return", Act::Run("foot")),
+                vt,
+            ],
+            switch_bindings: Vec::new(),
+        }
     }
 
     const ACTIVE: InhibitorState = InhibitorState {
@@ -189,10 +209,7 @@ mod tests {
     fn active_inhibitor_passes_bindings_to_client() {
         let km = keymap();
         let esc = KeyCombo::default_inhibit_escape();
-        assert!(matches!(
-            km.lookup(Modifiers::SUPER, "q"),
-            Some(InputAction::Wm(WmCommand::KillFocused))
-        ));
+        assert_eq!(km.lookup(Modifiers::SUPER, "q"), Some(&Act::Run("kill")));
         for (mods, key) in [
             (Modifiers::SUPER, "q"),
             (Modifiers::SUPER, "return"),

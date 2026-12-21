@@ -28,7 +28,7 @@ use poise_ai::{
     dhash_hamming_distance, diff_rgba_frames, dispatch_session_rpc_with_identity,
     dispatch_session_rpc_with_identity_line, format_dhash64,
 };
-use poise_input::AgentPeekStyle;
+use poise_config::AgentPeekStyle;
 use poise_presence::ProvenanceKind;
 
 use crate::mode::{AgentHudMode, LayoutPreviewMode};
