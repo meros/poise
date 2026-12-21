@@ -443,6 +443,7 @@ pub struct PoiseState {
 
     // Poise 4-plane state
     pub config: PoiseConfig,
+    /// What `GET_CONFIG` answers: the loaded file's text (see [`config_text`]).
     pub config_raw: String,
     pub wm: WmState,
     pub scene: SceneGraph,
@@ -508,6 +509,15 @@ pub struct PoiseState {
     pub xwayland: crate::xwayland::XwaylandState,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
+}
+
+/// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
+/// the main file it read (includes are not expanded). Clients parse it: swaypplet's held-Super sheet
+/// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
+/// session without a file (built-in defaults) gets the TOML dump.
+fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_else(|| config.to_toml_string())
 }
 
 impl PoiseState {
@@ -689,7 +699,7 @@ impl PoiseState {
         }
 
         let keymap = crate::keys::resolve_keymap(&config);
-        let config_raw = config.to_toml_string();
+        let config_raw = config_text(&config, config_path.as_deref());
         let wallpaper = config.wallpaper.wallpaper();
 
         let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
@@ -2452,7 +2462,7 @@ impl PoiseState {
                     self.set_wallpaper(wp);
                 }
 
-                self.config_raw = next.to_toml_string();
+                self.config_raw = config_text(&next, Some(path.as_path()));
                 let exec_always = next.startup_exec_always.clone();
                 self.config = next;
 
