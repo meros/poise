@@ -254,20 +254,23 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 4 change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
+Steps 1 to 3b change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
-| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
+| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check (`feat/v0.8-s0-baselines`, [PERFORMANCE.md](PERFORMANCE.md), `just baseline`) | — | Shipped |
 | L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame (`fix/v0.8-lock-holes`) | — | Shipped |
 | 1 | `poise-types` | — | Shipped |
 | 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Shipped |
-| 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
-| 4 | Windows 3.1 look as a test fixture | 3 | Queued |
-| M3 | `v0.7` M3: stateful layouts, snap-to-edge, live scaled windows, Exposé | 4 | Queued |
-| 5 | `World`, and window ids from the engine | 3, live switch phase 1 | Queued |
-| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (several branches) | 5 | Queued |
-| 7 | The new loop rules, one change each | 0, L, 6 | Queued |
+| 3a | `poise-desktop` and `Plan`; the WM builds a `Desktop` (`feat/v0.8-s3a-desktop`) | 2 | Shipped |
+| 3b | The look reads `Desktop`, not the WM (`feat/v0.8-s3b-look-reads-desktop`; workspace switch at 40 windows −62%) | 3a | Verified, card waiting |
+| 4 | Windows 3.1 look (`poise --look win31`) on the same contract; `Look` trait; brings in `feat/poise-host` (`feat/v0.8-s4-look-win31`) | 3b | Verified, card waiting |
+| R | Engine render capabilities: sharp rects, `SceneNode.clip_rect`, stricter goldens; then text families and pixel fonts (`feat/v0.8-render-capabilities`) | — | Parts 1–2 card waiting; part 3 next |
+| M3a | `v0.7` M3a: stateful layouts (master-stack, scrolling strip), snap-to-edge, live scaled windows (`feat/m3a-layouts`, [LAYOUTS.md](LAYOUTS.md)) | 4 | Verified, re-merging on step 4 |
+| M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
+| 5 | `World`, and window and output ids from the engine (`feat/v0.8-s5-world`) | 4, M3a | In progress |
+| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (four branches) | 5 | Queued |
+| 7 | The new loop rules, one change each; 7a: frame callbacks and idle wakeups | 0, L, 6 (7a: 3b) | 7a in progress |
 | 8 | `trait Shell` and a small fixture shell | 7 | Queued |
 
 ## Dogfood readiness
