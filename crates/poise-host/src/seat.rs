@@ -254,6 +254,12 @@ impl Seat {
         self.state == State::Active
     }
 
+    /// The host still has the devices: active, or asked to give them back and not yet done.
+    #[must_use]
+    pub fn holds_devices(&self) -> bool {
+        !matches!(self.state, State::Paused)
+    }
+
     pub fn poll_fd(&mut self) -> Option<RawFd> {
         self.backend.poll_fd()
     }
@@ -268,8 +274,11 @@ impl Seat {
             return Err("the session is not active".into());
         }
         if let Some(device) = self.devices.get(&path) {
-            // A card stays open for every Poise. An input device opened twice by one Poise is
-            // handed out again: libinput closes only what it opened.
+            // A card stays open for every Poise, which all share it. An input device is one
+            // Poise's and opened once: a second copy would be revoked with the first.
+            if device.kind == Kind::Input {
+                return Err("already open".into());
+            }
             return device.fd.try_clone().map_err(|e| e.to_string());
         }
         let kind = Kind::of(&path).ok_or("not a seat device")?;

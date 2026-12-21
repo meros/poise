@@ -282,9 +282,11 @@ the shared file, every kill would leak all of its GPU memory until logout. So:
   one: no master, no authentication. Otherwise (vkms) a private open of the card authenticated
   through D (`drmAuthMagic`). GBM, EGL, the renderer, swapchains and the GPU-memory helper live on F,
   and the kernel frees all of it when Poise dies.
-- **Framebuffers**: a buffer from F, a client's dmabuf (direct scanout) or the cursor goes to D as a
-  dmabuf; `AddFB2` on D; the GEM handle on D is closed at once, so the framebuffer holds the only
-  reference. Framebuffers stay cached per buffer.
+- **Framebuffers**: a buffer from F or a client's dmabuf (direct scanout) is imported into D with
+  PRIME, gets `AddFB2`, and the GEM handles on D are closed at once, so the framebuffer holds the
+  only reference. The cursor is a dumb buffer on D, closed the same way. No GBM device is ever made
+  on D: its driver screen (buffers, on xe a VM) would stay there after a kill. Explicit-sync
+  timelines of clients are imported into F. Framebuffers stay cached per buffer.
 - **Takeover**: a new Poise lists the framebuffers already on D when it starts (only D's own are
   listed, and the host makes none): the dead Poise's. Before it creates its DRM device it closes
   each with `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): the framebuffer leaves D's list but stays on the
@@ -330,7 +332,10 @@ by number (cannot reach the driver's contexts).
 - Until then the old cursor image stays where it was.
 - **No modeset**: a takeover creates the DRM device without turning outputs off; Smithay reads
   the kernel's mode as current, so the same mode gives a plain flip. Each output keeps the CRTC its
-  connector already uses (a free one only for a new connector). A changed mode (another config)
+  connector already uses (a free one only for a new connector).
+- **Screens the new Poise does not drive** (left off by a new config, or that it failed to enable)
+  are switched off once its outputs are set up, so the last Poise's frame never stays on one,
+  also under a lock. A changed mode (another config)
   sets it as usual. A `modesets` count per output is in the debug dump.
 - **Screens that are off stay off**: power-off disables the CRTC fully, so the kernel cannot tell
   it from an unused one. The WM snapshot carries the connector names that are off
@@ -366,8 +371,12 @@ kill and the next Poise drew the lock colour.
   desktop for the whole freeze, seconds with a fallback. The host takes every plane off with one
   atomic commit on D (`crates/poise-host/src/kms.rs`): no buffer, no drawing, no modeset; the CRTCs
   stay lit, and the next Poise draws the lock colour on them. No input reaches apps meanwhile.
-- **What can still be seen**: if that commit fails (a driver that refuses a lit CRTC without a
-  plane), the desktop of the frozen frame stays until the next Poise draws; the host logs it. If
+- The host waits for the killed Poise to have ended first, so a flip it had already started cannot
+  land after the commit. It blanks before giving the devices back when the session is just going
+  away (a VT switch at that moment).
+- **What can still be seen**: a driver that refuses a lit CRTC without a plane (amdgpu) gets its
+  CRTCs switched off instead: dark too, and the next Poise sets the mode again. If both commits
+  fail, the desktop of the frozen frame stays until the next Poise draws; the host logs it. If
   the host itself dies, the session ends, as a crash does today, and logind gives the VT back to
   the greeter.
 
