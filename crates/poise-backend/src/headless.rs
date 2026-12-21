@@ -354,9 +354,11 @@ pub(crate) fn debug_dump_json(
         "wayland_display": state.wayland_display_name,
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,
+        "keyboard_leds": state.keyboard_leds_json(),
         "tree": tree,
         "outputs": outputs,
         "workspaces": workspaces,
+        "idle_inhibit": state.idle_inhibit_json(),
         "backend": backend_debug.map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
     })
 }
