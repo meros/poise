@@ -4,11 +4,13 @@
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_config::sway::parse_sway_config;
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
+use poise_ipc::MessageType;
 use smithay::input::keyboard::xkb;
 use tempfile::TempDir;
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
@@ -154,12 +156,8 @@ impl Session {
     }
 }
 
-fn wait(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+fn wait(what: &str, done: impl FnMut() -> bool) {
+    wait::wait_for(what, done);
 }
 
 fn workspace_with(node: &serde_json::Value, title: &str, workspace: &str) -> Option<String> {
@@ -369,7 +367,7 @@ fn clients_see_the_release_of_every_key_they_saw_pressed() {
     let s = Session::start("bindsym --release Mod4+x exec echo released >> @LOG@");
     let mut win = s.window("keys");
     win.bind_keyboard();
-    win.wait_until(Duration::from_secs(2), |c| c.keyboard_focused);
+    win.wait_until(|c| c.keyboard_focused);
     s.press(&[SUPER, X]);
     s.wait_log("released");
     s.press(&[SUPER, K3]);
@@ -386,23 +384,54 @@ fn clients_see_the_release_of_every_key_they_saw_pressed() {
     assert_eq!(count(SUPER, true), 2);
 }
 
+/// Counted in compositor time: a `nop` binding shows up as an IPC `binding` event when the
+/// compositor runs it, and a `SEND_TICK` marks a moment on the same event stream. A stopped or
+/// slow test process can neither miss a repeat nor see one late.
 #[test]
 fn a_held_binding_repeats_unless_told_not_to() {
     let s = Session::start(
-        "bindsym Mod4+x exec echo again >> @LOG@\n\
-         bindsym --no-repeat Mod4+Shift+x exec echo once >> @LOG@",
+        "bindsym Mod4+x nop again\n\
+         bindsym --no-repeat Mod4+Shift+x nop once",
     );
-    let count = |line: &str| s.log().lines().filter(|l| *l == line).count();
+    let mut events = s.comp.ipc();
+    events.subscribe(&["binding", "tick"]).expect("subscribe");
+    // The next `nop` payload, or `tick:<payload>`.
+    let mut next = || {
+        let event = events.next_event().expect("ipc event");
+        let body: serde_json::Value = serde_json::from_slice(&event.payload).expect("json");
+        match body["binding"]["command"].as_str() {
+            Some(command) => command.trim_start_matches("nop ").to_string(),
+            None => format!("tick:{}", body["payload"].as_str().unwrap_or_default()),
+        }
+    };
     s.key(SUPER, true);
     s.key(X, true);
-    wait("three repeats", || count("again") >= 3);
+    let mut again = 0;
+    while again < 3 {
+        assert_eq!(next(), "again");
+        again += 1;
+    }
     s.key(X, false);
     s.key(SHIFT, true);
     s.key(X, true);
-    s.wait_log("once");
-    let again = count("again");
+    while next() != "once" {}
+    // Several repeat intervals (200 ms delay, 40 per second) of compositor time, then a mark.
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!((count("again"), count("once")), (again, 1));
+    let mut tick = s.comp.ipc();
+    tick.send(MessageType::SendTick, b"held")
+        .expect("send_tick");
+    let mut after = Vec::new();
+    loop {
+        let run = next();
+        if run == "tick:held" {
+            break;
+        }
+        after.push(run);
+    }
+    assert!(
+        after.is_empty(),
+        "ran while held after --no-repeat: {after:?}"
+    );
 }
 
 /// Ctrl+Alt+F1 leaves the session with all three keys down, and their releases never arrive.
@@ -487,7 +516,7 @@ fn virtual_keyboards_trigger_bindings() {
     let s = Session::start("");
     let mut win = s.window("typed-into");
     win.bind_keyboard();
-    win.wait_until(Duration::from_secs(2), |c| c.keyboard_focused);
+    win.wait_until(|c| c.keyboard_focused);
     let keymap = xkb::Keymap::new_from_names(
         &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
         "",

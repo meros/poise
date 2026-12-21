@@ -5,11 +5,11 @@
 //! (set by `nix flake check`), where a missing binary fails it.
 
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_backend::xwayland::find_satellite;
 use poise_config::{PoiseConfig, XwaylandMode};
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::IpcTreeNode;
 use poise_wm::WindowRule;
 use x11rb::connection::Connection;
@@ -62,13 +62,18 @@ fn x11_window(comp: &HeadlessCompositor, class: &str) -> Option<(IpcTreeNode, bo
     })
 }
 
+/// `timeout` of run time, scaled by `POISE_TEST_TIMEOUT_SCALE` (see `poise_harness::wait`).
+fn patience(timeout: Duration) -> wait::Patience {
+    wait::Patience::with_budget(timeout.mul_f64(wait::scale()))
+}
+
 fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + timeout;
+    let mut patience = patience(timeout);
     loop {
         if let Some(v) = f() {
             return v;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(!patience.exhausted(), "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -86,9 +91,8 @@ impl X11Client {
         std::thread::spawn(move || {
             let _ = tx.send(RustConnection::connect(Some(&target)).map_err(|e| e.to_string()));
         });
-        let (conn, screen) = rx
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap_or_else(|e| panic!("X11 connection to {display} timed out: {e}"))
+        let (conn, screen) = wait::try_recv(&rx)
+            .unwrap_or_else(|| panic!("X11 connection to {display} timed out"))
             .expect("X11 connect");
         Self { conn, screen }
     }
@@ -223,8 +227,8 @@ impl X11Client {
 
     /// Wait until the X server reports keyboard focus entering `win`.
     fn wait_focus_in(&self, win: Window, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        let mut patience = patience(timeout);
+        while !patience.exhausted() {
             while let Some(ev) = self.conn.poll_for_event().unwrap() {
                 if let Event::FocusIn(f) = ev
                     && f.event == win

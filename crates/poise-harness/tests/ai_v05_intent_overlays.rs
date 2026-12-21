@@ -1,8 +1,6 @@
 //! Tier 3 E2E tests for v0.5 M1-M2: deterministic natural-language spatial intent compiler,
 //! Liquid Glass Command Palette, spatial callouts, spotlight focus dimming, and walkthroughs.
 
-use std::time::Duration;
-
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_math::Rect;
 
@@ -35,18 +33,12 @@ fn tier3_v05_m1_intent_compiler_and_command_palette() {
     let mut c_term = WaylandTestClient::connect(&comp.wayland_socket);
     c_term.open_toplevel("terminal — zsh", "terminal");
     c_term.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [42, 198, 212, 255]));
-    assert_eq!(
-        c_term.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c_term.wait_for_size((1280, 720)), (1280, 720));
 
     let mut c_browser = WaylandTestClient::connect(&comp.wayland_socket);
     c_browser.open_toplevel("Poise Docs", "browser");
     c_browser.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [88, 126, 232, 255]));
-    assert_eq!(
-        c_browser.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(c_browser.wait_for_size((640, 720)), (640, 720));
 
     // Place `editor` on workspace 2 so workspace 1 has an exact 2-pane `terminal` + `browser`
     // testbed for exact 60%/40% geometry assertions while keeping all 3 live Wayland clients active!
@@ -57,10 +49,7 @@ fn tier3_v05_m1_intent_compiler_and_command_palette() {
     let mut c_editor = WaylandTestClient::connect(&comp.wayland_socket);
     c_editor.open_toplevel("main.rs", "editor");
     c_editor.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [132, 214, 146, 255]));
-    assert_eq!(
-        c_editor.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c_editor.wait_for_size((1280, 720)), (1280, 720));
     let _ = admin
         .run_commands("workspace 1", Some("return-ws-1"), false)
         .expect("return to workspace 1");
@@ -368,18 +357,12 @@ fn tier3_v05_m2_spatial_callouts_spotlight_and_walkthrough() {
     let mut c_term = WaylandTestClient::connect(&comp.wayland_socket);
     c_term.open_toplevel("terminal — zsh", "terminal");
     c_term.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [40, 196, 210, 255]));
-    assert_eq!(
-        c_term.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c_term.wait_for_size((1280, 720)), (1280, 720));
 
     let mut c_browser = WaylandTestClient::connect(&comp.wayland_socket);
     c_browser.open_toplevel("Poise Docs", "browser");
     c_browser.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [92, 134, 232, 255]));
-    assert_eq!(
-        c_browser.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(c_browser.wait_for_size((640, 720)), (640, 720));
 
     let mut admin = comp.ai();
     let _ = admin
@@ -409,10 +392,7 @@ fn tier3_v05_m2_spatial_callouts_spotlight_and_walkthrough() {
     let _ = admin
         .move_window_to_workspace(sandbox_win.id, "agent:guide")
         .expect("move agent-runner to agent:guide");
-    assert_eq!(
-        c_sandbox.wait_for_size((800, 600), Duration::from_secs(2)),
-        (800, 600)
-    );
+    assert_eq!(c_sandbox.wait_for_size((800, 600)), (800, 600));
 
     let snap = admin.get_desktop().expect("snapshot after move");
     let term_win = snap

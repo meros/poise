@@ -5,14 +5,13 @@
 //!   inside the window's unscaled layout rectangle.
 //! - Border insets + `Mat4` scaling compose cleanly with zero drift.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
 use serde_json::Value;
-
-const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn find_node(node: &Value, app_id: &str) -> Option<Value> {
     if node["app_id"] == app_id {
@@ -31,13 +30,13 @@ fn find_node(node: &Value, app_id: &str) -> Option<Value> {
 }
 
 fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut patience = wait::Patience::new();
     loop {
         let tree = serde_json::to_value(comp.get_tree()).expect("tree");
         if let Some(node) = find_node(&tree, app_id) {
             return node;
         }
-        assert!(Instant::now() < deadline, "{app_id} did not appear in tree");
+        assert!(!patience.exhausted(), "{app_id} did not appear in tree");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -78,7 +77,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     // 1) Enter inside scaled bounds at world (520, 240) -> local (200, 200).
     ptr.virtual_pointer_motion_absolute(520, 240, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| s.pointer_inside),
+        app.wait_until(|s| s.pointer_inside),
         "pointer inside scaled WindowGroup bounds must enter client surface"
     );
 
@@ -87,7 +86,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     //    v = (380 + 40 - 360) / 0.5 + 360  = 480.0
     ptr.virtual_pointer_motion_absolute(840, 380, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| {
+        app.wait_until(|s| {
             s.pointer_motions
                 .last()
                 .is_some_and(|&p| approx_point(p, (840.0, 480.0), 1.5))
@@ -101,7 +100,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     //    v = (170 + 40 - 360) / 0.5 + 360  = 60.0
     ptr.virtual_pointer_motion_absolute(460, 170, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| {
+        app.wait_until(|s| {
             s.pointer_motions
                 .last()
                 .is_some_and(|&p| approx_point(p, (80.0, 60.0), 1.5))
@@ -114,7 +113,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     //    Client must receive wl_pointer.leave!
     ptr.virtual_pointer_motion_absolute(50, 50, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| !s.pointer_inside),
+        app.wait_until(|s| !s.pointer_inside),
         "pointer outside scaled WindowGroup bounds must leave client surface"
     );
 
@@ -123,10 +122,10 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     let _ = comp.run_command("poise_inspect_visuals");
 
     ptr.virtual_pointer_motion_absolute(200, 150, 1280, 720);
-    assert!(app.wait_until(TIMEOUT, |s| s.pointer_inside));
+    assert!(app.wait_until(|s| s.pointer_inside));
     ptr.virtual_pointer_motion_absolute(310, 245, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| {
+        app.wait_until(|s| {
             s.pointer_motions
                 .last()
                 .is_some_and(|&p| approx_point(p, (310.0, 245.0), 1.5))
@@ -163,11 +162,11 @@ fn tier3_scaled_window_with_border_inset_delivers_exact_local_pos() {
     let _ = comp.run_command("poise_inspect_visuals");
 
     ptr.virtual_pointer_motion_absolute(640, 360, 1280, 720);
-    assert!(app.wait_until(TIMEOUT, |s| s.pointer_inside));
+    assert!(app.wait_until(|s| s.pointer_inside));
 
     ptr.virtual_pointer_motion_absolute(425, 235, 1280, 720);
     assert!(
-        app.wait_until(TIMEOUT, |s| {
+        app.wait_until(|s| {
             s.pointer_motions
                 .last()
                 .is_some_and(|&p| approx_point(p, (200.0, 100.0), 1.5))

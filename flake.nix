@@ -349,6 +349,10 @@
               # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
               POISE_REQUIRE_XWAYLAND = "1";
+              # The check shares the machine with other builds: stretch the harness's hang guards
+              # (crates/poise-harness/src/wait.rs). Tests wait for conditions, so this costs
+              # nothing unless something really hangs.
+              POISE_TEST_TIMEOUT_SCALE = "2";
               # The two loader variables below are for Poise only, not for Xwayland (child_env.rs).
               POISE_ORIG_LD_LIBRARY_PATH = "";
               POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";

@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use poise_harness::HeadlessCompositor;
+use poise_harness::{HeadlessCompositor, wait};
 
 #[test]
 fn exit_ends_the_session_and_disconnects_an_empty_subscription() {
@@ -26,6 +26,5 @@ fn exit_ends_the_session_and_disconnects_an_empty_subscription() {
 
     let reply = comp.run_command("exit");
     assert!(reply.contains("\"success\":true"), "{reply}");
-    rx.recv_timeout(Duration::from_secs(5))
-        .expect("the compositor must exit and close its IPC socket");
+    wait::try_recv(&rx).expect("the compositor must exit and close its IPC socket");
 }
