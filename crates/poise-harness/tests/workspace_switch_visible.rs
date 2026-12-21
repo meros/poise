@@ -104,21 +104,32 @@ fn unlock(locker: &mut WaylandTestClient) {
 
 #[test]
 fn a_workspace_the_switcher_faded_out_is_drawn_when_switched_to() {
+    switch_back(false);
+}
+
+#[test]
+fn a_workspace_the_switcher_faded_out_is_drawn_when_switched_to_after_an_unlock() {
+    switch_back(true);
+}
+
+fn switch_back(with_lock: bool) {
     let comp = desk();
     let dir = TempDir::new().unwrap();
     let mut term = open(&comp, "term", RED);
-    run(&comp, "workspace 2");
+    // DP-1 took workspace 2 when it came, and the switcher shows only the workspaces of its own
+    // output: workspace 5 is on the panel too.
+    run(&comp, "workspace 5");
     let mut spotify = open(&comp, "spotify", GREEN);
     run(&comp, "workspace 1");
     let px = middle(&comp, &dir, "start.png");
     assert!(is(px, RED), "workspace 1 at the start: {px:?}");
 
-    // swaypplet-jump on the panel: open the row, Tab to workspace 2, release Super.
+    // swaypplet-jump on the panel: open the row, Tab to workspace 5, release Super.
     for cmd in [
-        r#"workspace_transform "2" 0.8 0 1061 0"#,
-        r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-        r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
+        r#"workspace_transform "5" 0.8 0 1061 0"#,
+        r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "5" 0.8 0.85 1061 0"#,
+        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "5" 0.8 1 0 0"#,
+        r#"workspace_transform "1" 0.8 0 -1061 0; workspace 5; workspace_transform "5" 1 1 0 0"#,
     ] {
         run(&comp, cmd);
         for _ in 0..30 {
@@ -126,18 +137,20 @@ fn a_workspace_the_switcher_faded_out_is_drawn_when_switched_to() {
         }
     }
     let px = middle(&comp, &dir, "committed.png");
-    assert!(is(px, GREEN), "workspace 2 after the switcher: {px:?}");
+    assert!(is(px, GREEN), "workspace 5 after the switcher: {px:?}");
 
-    // Back with a binding's command over IPC, through a lock and an unlock.
-    let mut locker = lock(&comp);
-    unlock(&mut locker);
+    // Back with a binding's command over IPC, maybe through a lock and an unlock.
+    if with_lock {
+        let mut locker = lock(&comp);
+        unlock(&mut locker);
+    }
     run(&comp, "workspace 1");
     term.pump(Duration::from_millis(40));
     let px = middle(&comp, &dir, "back.png");
     assert!(is(px, RED), "workspace 1 after `workspace 1`: {px:?}");
 
-    run(&comp, "workspace 2");
+    run(&comp, "workspace 5");
     spotify.pump(Duration::from_millis(40));
     let px = middle(&comp, &dir, "again.png");
-    assert!(is(px, GREEN), "workspace 2 after `workspace 2`: {px:?}");
+    assert!(is(px, GREEN), "workspace 5 after `workspace 5`: {px:?}");
 }

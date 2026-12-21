@@ -209,3 +209,21 @@ fn a_switch_shows_a_workspace_that_a_transform_faded_out() {
     assert!(all_live(&mut cache, &wm, &[a, b]), "workspace 1 is drawn");
     assert!(!all_live(&mut cache, &wm, &[c]));
 }
+
+/// A workspace faded out while it stays shown, as when the focus went to another output after
+/// the fade, is shown again by `workspace N` for it.
+#[test]
+fn switching_to_a_shown_workspace_that_a_transform_faded_out_shows_it() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let mut cache = DesktopCache::default();
+    let opacity = |cache: &mut DesktopCache, wm: &WmState| {
+        let desktop = cache.desktop(wm, &metrics(wm), &BTreeMap::new());
+        let p = desktop.placement(a).expect("placed");
+        desktop.space(p.space.expect("on a space")).expect("space").view.opacity
+    };
+    wm.run_commands("workspace_transform current 0.8 0 -500 0");
+    assert_eq!(opacity(&mut cache, &wm), 0.0);
+    wm.run_commands("workspace 1");
+    assert_eq!(opacity(&mut cache, &wm), 1.0);
+}

@@ -79,8 +79,8 @@ impl WorkspaceTransform {
             && (self.dy - dy).abs() <= 1e-3
     }
 
-    /// The workspace has just become the shown one of its output, by a switch and not by this
-    /// command. A transform that faded it out is done with: the workspace is shown plainly, as in
+    /// The workspace is now the shown one of its output, by a switch to it and not by this
+    /// command (also when it was shown already). A transform that faded it out is done with: the workspace is shown plainly, as in
     /// sway. swaypplet's switcher leaves every workspace it did not pick faded out, the one it
     /// came from included, and a later `workspace N` from a binding must show its windows.
     /// A transform that still shows the workspace stays, so the switcher can grow the one it
