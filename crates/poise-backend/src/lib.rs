@@ -67,11 +67,8 @@ pub mod desktop_compat;
 pub mod dnd_icon;
 pub mod drm;
 pub mod headless;
-<<<<<<< HEAD
 pub mod host;
-=======
 pub mod idle_inhibit;
->>>>>>> main
 pub mod input_protocols;
 pub mod ipc;
 pub mod keyboard_leds;
