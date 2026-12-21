@@ -178,6 +178,7 @@ impl WmState {
             }
         }
         if node_before != target || window_before != self.focused_window() {
+            self.engine_focus_changed();
             events.push(WmEvent::FocusChanged {
                 window: self.focused_window(),
             });

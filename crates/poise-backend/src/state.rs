@@ -673,6 +673,7 @@ impl PoiseState {
         wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
         wm.floating_min_size = config.layout.floating_minimum_size;
         wm.floating_max_size = config.layout.floating_maximum_size;
+        wm.snap.enabled = config.layout.floating_snap;
         wm.border_width = config.appearance.border_width;
         wm.floating_border_width = config.appearance.floating_border_width;
         wm.smart_borders = config.appearance.smart_borders;
@@ -2487,6 +2488,7 @@ impl PoiseState {
                         next.layout.workspace_auto_back_and_forth;
                     self.wm.floating_min_size = next.layout.floating_minimum_size;
                     self.wm.floating_max_size = next.layout.floating_maximum_size;
+                    self.wm.snap.enabled = next.layout.floating_snap;
                 }
                 if diff.behavior_changed {
                     self.wm.focus_wrapping = next.focus_wrapping;

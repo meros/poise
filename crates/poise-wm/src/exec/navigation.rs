@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{CommandResult, Target};
 use crate::command::{CommandError, Direction, FocusLayer};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
+use crate::layout::FocusStep;
 use crate::state::{WmEvent, WmState};
 use crate::tree::FullscreenMode;
 
@@ -204,10 +205,16 @@ impl WmState {
         let ws = self.workspace_of(id)?;
         let into = |id: NodeId| self.focus_inactive_window(id).unwrap_or(id);
         let mut wrap_to = None;
-        if self.is_flat(ws) && !self.is_floating(id) {
+        let step = if self.is_floating(id) || !self.is_flat(ws) {
+            FocusStep::Tree
+        } else {
+            self.ask_engine(ws, |engine, view| engine.focus(view, id, dir))
+                .unwrap_or(FocusStep::Tree)
+        };
+        if step != FocusStep::Tree {
             match self.fullscreen_mode(id) {
                 FullscreenMode::None => {
-                    if let Some(next) = self.flat_neighbour(id, dir) {
+                    if let FocusStep::To(next) = step {
                         return Some(next);
                     }
                 }
