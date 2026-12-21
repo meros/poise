@@ -17,6 +17,7 @@ members = [
     "crates/poise-compositor",
     "crates/poisectl",
     "crates/poise-harness",
+    "crates/poise-testkit",
 ]
 
 [workspace.package]
@@ -53,6 +54,7 @@ poise-config = { path = "crates/poise-config" }
 poise-ai = { path = "crates/poise-ai" }
 poise-render = { path = "crates/poise-render" }
 poise-backend = { path = "crates/poise-backend" }
+poise-testkit = { path = "crates/poise-testkit" }
 
 # Lightweight pure-Rust dependencies
 serde = { version = "1", features = ["derive"] }

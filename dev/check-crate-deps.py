@@ -38,6 +38,7 @@ OTHER = {
     "poise-compositor",
     "poisectl",
     "poise-harness",
+    "poise-testkit",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
 
