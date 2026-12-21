@@ -1350,6 +1350,7 @@ impl Host {
             "poise_pid": p.map(|p| p.pid),
             "ready": p.is_some_and(|p| p.ready.is_some() && p.settled),
             "locked": self.lock_state() != Lock::Unlocked,
+            "lock": self.lock_state(),
             "switching": self.switch.is_some(),
             "command": self.current.command,
             "previous": self.previous.as_ref().map(|b| &b.command),

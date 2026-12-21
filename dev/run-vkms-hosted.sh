@@ -219,17 +219,29 @@ fi
 SWAYLOCK="$(command -v swaylock || true)"
 [[ -z "$SWAYLOCK" ]] && SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)/bin/swaylock"
 if [[ -x "$SWAYLOCK" ]]; then
-    kill -STOP "$POISE"
+    # The lock client talks to a running Poise (one that is stopped cannot hand out the globals),
+    # and Poise is killed the moment the host sees the request: a frame on vkms takes hundreds of
+    # ms, so the lock is normally still pending (not yet drawn).
     env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" "$SWAYLOCK" -c 336699 >>"$OUT/swaylock.log" 2>&1 &
     LOCKER=$!
     PIDS+=("$LOCKER")
-    for _ in $(seq 1 100); do [[ "$(status | jq -r .locked)" == true ]] && break; sleep 0.05; done
-    check "the host sees the lock request while Poise is stopped" "[[ \$(status | jq -r .locked) == true ]]"
+    lock=unlocked
+    for _ in $(seq 1 1000); do
+        lock="$(status | jq -r .lock)"
+        [[ "$lock" != unlocked ]] && break
+        sleep 0.005
+    done
     t="$(now_ms)"
     kill -9 "$POISE"
+    say "killed Poise with the lock $lock"
+    check "the host saw the lock request" "[[ $lock != unlocked ]]"
     POISE="$(wait_ready "$POISE")"
-    echo "kill-lock-pending $t $(now_ms)" >>"$OUT/events.txt"
-    check "the host took the planes off for the pending lock" "grep -q 'lock pending at the end of Poise: [1-9]' $OUT/host.log"
+    echo "kill-lock-$lock $t $(now_ms)" >>"$OUT/events.txt"
+    if [[ "$lock" == pending ]]; then
+        check "the host took the planes off for the pending lock" "grep -q 'lock pending at the end of Poise: [1-9]' $OUT/host.log"
+    else
+        say "the lock was drawn before the kill; the planes-off case was not hit this run"
+    fi
     sleep 2
     check "the next Poise starts locked and presents" \
         "status | jq -e '.locked == true' >/dev/null && dump | jq -e '$outputs | all(.stats.frames_presented > 0)' >/dev/null"
