@@ -308,6 +308,8 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// Snap-to-edge of dragged floating windows (`floating_snap`).
+    pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
     pub active_binding_trigger: Option<BindingEventInfo>,
     /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
@@ -386,6 +388,7 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
             seat_name: "seat0".to_string(),
@@ -958,6 +961,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         ws_id
@@ -1063,6 +1067,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         events.push(WmEvent::WorkspaceCreated {
@@ -1171,6 +1176,7 @@ impl WmState {
             transient_for: None,
             blur: None,
             shadows: None,
+            view_scale: 1.0,
         }
     }
 
@@ -1764,6 +1770,7 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
             seat_name: self.seat_name.clone(),
@@ -2484,8 +2491,17 @@ impl WmState {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
+                        // Nothing holds a strip that is not shown.
+                        ws.engine_state.scrolling.held = false;
                     }
                     self.mark_dirty(ws_id);
+                }
+            }
+            WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
+            WmCommand::SetFloatingSnap(on) => {
+                self.snap.enabled = on.unwrap_or(!self.snap.enabled);
+                if !self.snap.enabled {
+                    self.snap.preview = None;
                 }
             }
             WmCommand::FocusWorkspace(name) => {
@@ -2863,7 +2879,13 @@ impl WmState {
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
-        arrange_workspace(&ws, area, spacing, &mut self.containers);
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            arrange_workspace(ws, area, spacing, &mut self.containers);
+        }
+        // An engine that scrolls keeps the focused window in view, also right after it took over.
+        if self.focused_node.and_then(|id| self.workspace_of(id)) == Some(ws_id) {
+            self.engine_focus_changed();
+        }
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }
@@ -2878,14 +2900,21 @@ impl WmState {
         self.pending.dirty_layout.remove(&ws_id);
         self.layout_rev = self.layout_rev.wrapping_add(1);
 
+        // A configure carries a size, not a place. On a strip, windows that only move along when
+        // a column opens or closes next to them are not told anything.
+        let size_only = ws.layout_engine == LayoutEngineKind::Scrolling;
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
             if c.workspace == ws_id
                 && let ContainerKind::Leaf(meta) = &c.kind
             {
-                let changed = before
-                    .get(&meta.window)
-                    .is_none_or(|prev| !prev.approx_eq(c.rect, 0.5));
+                let changed = before.get(&meta.window).is_none_or(|prev| {
+                    if size_only && !c.floating {
+                        (prev.w - c.rect.w).abs() > 0.5 || (prev.h - c.rect.h).abs() > 0.5
+                    } else {
+                        !prev.approx_eq(c.rect, 0.5)
+                    }
+                });
                 if changed && !c.rect.is_empty() {
                     configures_to_emit.push((meta.window, c.rect));
                 }

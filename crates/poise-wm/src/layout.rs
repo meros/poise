@@ -3,8 +3,15 @@ use std::collections::BTreeMap;
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
+use crate::command::{Direction, ResizeEdge};
 use crate::id::{NodeId, WindowId};
 use crate::tree::{Container, ContainerKind, LayoutMode, Workspace};
+
+mod master_stack;
+mod scrolling;
+
+pub use master_stack::MasterStackLayout;
+pub use scrolling::{Column, ColumnWidth, ScrollingLayout};
 
 /// Generic recursive container tree specification (`SplitH`/`SplitV` branches and weighted leaves)
 /// materialized onto a workspace via [`crate::WmCommand::ApplyLayoutTree`].
@@ -111,23 +118,273 @@ pub enum LayoutEngineKind {
     ManualTree,
     /// Automatic master-stack layout (first leaf = master column, remainder stacked vertically).
     MasterStack,
+    /// Columns on a strip wider than the output, and a viewport onto it (niri, PaperWM).
+    Scrolling,
 }
 
-/// Pluggable per-workspace layout strategy.
+impl LayoutEngineKind {
+    /// Whether the engine places the tiled windows itself, in one flat order, instead of the
+    /// manual tree doing it.
+    #[must_use]
+    pub const fn is_automatic(self) -> bool {
+        !matches!(self, Self::ManualTree)
+    }
+}
+
+/// What an engine sees of its workspace when it answers a command or a question.
+#[derive(Debug, Clone, Copy)]
+pub struct EngineView<'a> {
+    pub workspace: &'a Workspace,
+    /// The tiled windows (leaf containers under the workspace root), in tree pre-order.
+    pub windows: &'a [NodeId],
+    /// The focused container, if it is a tiled window of this workspace.
+    pub focused: Option<NodeId>,
+    pub containers: &'a BTreeMap<NodeId, Container>,
+}
+
+impl EngineView<'_> {
+    /// The window that `id` is, or `None` when it is not a window.
+    #[must_use]
+    pub fn window_of(&self, id: NodeId) -> Option<WindowId> {
+        self.containers
+            .get(&id)
+            .and_then(Container::as_leaf)
+            .map(|m| m.window)
+    }
+
+    /// The tiled window before or after `id` in the flat order.
+    #[must_use]
+    pub fn flat_neighbour(&self, id: NodeId, forward: bool) -> Option<NodeId> {
+        let at = self.windows.iter().position(|n| *n == id)?;
+        if forward {
+            self.windows.get(at + 1).copied()
+        } else {
+            self.windows.get(at.checked_sub(1)?).copied()
+        }
+    }
+}
+
+/// Where `focus <direction>` goes from a tiled window, as an engine sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusStep {
+    /// To this window.
+    To(NodeId),
+    /// Out of the workspace: the WM goes on to the next output, as at the edge of a tree.
+    Edge,
+    /// The engine has no opinion: walk the manual tree.
+    Tree,
+}
+
+/// What `move <direction>` does to a tiled window, as an engine sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveStep {
+    /// Trade places in the tree with this window.
+    Swap(NodeId),
+    /// The engine changed its own order; nothing in the tree moves.
+    Moved,
+    /// Out of the workspace, to the next output.
+    Edge,
+    /// Move it in the manual tree.
+    Tree,
+}
+
+/// What `resize` does to a tiled window, as an engine sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeStep {
+    /// The engine changed its sizes; the workspace is laid out again.
+    Done,
+    /// Resize it in the manual tree.
+    Tree,
+    /// Not possible here, with the message for the user.
+    Refused(&'static str),
+}
+
+/// Set a number, or change it by an amount.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Adjust {
+    Set(f32),
+    By(f32),
+}
+
+impl Adjust {
+    #[must_use]
+    pub fn apply(self, now: f32) -> f32 {
+        match self {
+            Self::Set(v) => v,
+            Self::By(d) => now + d,
+        }
+    }
+}
+
+/// How `column_width` changes the focused column of the scrolling strip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidthChange {
+    /// To the next of a third, a half and two thirds of the output.
+    Cycle,
+    Set(ColumnWidth),
+    /// By percent of the output's width.
+    Grow(f32),
+}
+
+/// What moves the viewport of the scrolling strip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollCommand {
+    /// A key or a finger holds the viewport and moves it by this many pixels. It follows 1:1.
+    By(f32),
+    /// Let go: settle on the nearest column, which gets the focus when the focus scrolled away.
+    End,
+    /// Put the focused column in the middle.
+    Center,
+}
+
+/// A command for the engine of the focused workspace (`poise_layout ...`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineCommand {
+    /// How many windows the master column holds.
+    MasterCount(Adjust),
+    /// How wide the master column is, in percent.
+    MasterRatio(Adjust),
+    ColumnWidth(WidthChange),
+    Scroll(ScrollCommand),
+    /// The focused window joins the column to its left or right.
+    Consume(Direction),
+    /// The focused window leaves its column for a new one right of it.
+    Expel,
+}
+
+/// What the WM does after an engine took a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineOutcome {
+    /// Sizes or order changed: lay the workspace out again.
+    pub relayout: bool,
+    /// Focus this window.
+    pub focus: Option<NodeId>,
+}
+
+impl EngineOutcome {
+    #[must_use]
+    pub const fn relayout() -> Self {
+        Self {
+            relayout: true,
+            focus: None,
+        }
+    }
+}
+
+/// Where an engine's viewport is on its strip. The look scrolls the workspace's space by it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    /// How far the content is scrolled to the left, in logical pixels.
+    pub x: f32,
+    /// A key or a finger holds it: follow it 1:1, and settle when it is let go.
+    pub held: bool,
+}
+
+/// A pluggable per-workspace layout strategy, with its own state.
+///
+/// The state is a value in [`Workspace::engine_state`], so it is part of undo history and of the
+/// session that a live switch hands over. Windows always stay leaves of the workspace's tree, so
+/// everything that is not layout (IPC, marks, kill, criteria, focus history) works the same for
+/// every engine. An engine only decides where the tiled ones go, and how focus, move and resize
+/// go between them. Floating windows are never the engine's.
 pub trait LayoutEngine {
     fn name(&self) -> &'static str;
 
+    /// Set the `rect` of the workspace root and of every tiled container in it. The engine may
+    /// update its own state from what it finds (windows that came or went).
     fn arrange(
-        &self,
+        &mut self,
         workspace: &Workspace,
         area: Rect,
         spacing: Spacing,
         containers: &mut BTreeMap<NodeId, Container>,
     );
+
+    /// `focus <dir>` from the tiled window `from`.
+    fn focus(&self, _view: &EngineView<'_>, _from: NodeId, _dir: Direction) -> FocusStep {
+        FocusStep::Tree
+    }
+
+    /// `move <dir>` of the tiled window `id`.
+    fn move_window(&mut self, _view: &EngineView<'_>, _id: NodeId, _dir: Direction) -> MoveStep {
+        MoveStep::Tree
+    }
+
+    /// `resize grow|shrink <edge> <ppt>` of the tiled window `id`. `ppt` is negative to shrink.
+    fn resize(
+        &mut self,
+        _view: &EngineView<'_>,
+        _id: NodeId,
+        _edge: ResizeEdge,
+        _ppt: f32,
+    ) -> ResizeStep {
+        ResizeStep::Tree
+    }
+
+    /// The tiled window `focused` got the focus.
+    fn focus_changed(&mut self, _view: &EngineView<'_>, _focused: NodeId) {}
+
+    /// A command of this engine.
+    ///
+    /// # Errors
+    /// The engine has no such command, or it is not possible now.
+    fn command(
+        &mut self,
+        _view: &EngineView<'_>,
+        _cmd: &EngineCommand,
+    ) -> Result<EngineOutcome, String> {
+        Err(format!("The {} layout has no such command", self.name()))
+    }
+
+    /// Where the viewport is, for an engine whose strip can be wider than the output.
+    fn viewport(&self) -> Option<Viewport> {
+        None
+    }
 }
 
-/// Default i3/Sway recursive n-ary container tree layout.
-#[derive(Debug, Default, Clone, Copy)]
+/// The state of every engine of one workspace. Each engine keeps its own, so switching to another
+/// engine and back finds things as they were.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineState {
+    #[serde(skip)]
+    manual: ManualTreeLayout,
+    #[serde(skip_serializing_if = "MasterStackLayout::is_default")]
+    pub master_stack: MasterStackLayout,
+    #[serde(skip_serializing_if = "ScrollingLayout::is_default")]
+    pub scrolling: ScrollingLayout,
+}
+
+impl EngineState {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    #[must_use]
+    pub fn engine(&self, kind: LayoutEngineKind) -> &dyn LayoutEngine {
+        match kind {
+            LayoutEngineKind::ManualTree => &self.manual,
+            LayoutEngineKind::MasterStack => &self.master_stack,
+            LayoutEngineKind::Scrolling => &self.scrolling,
+        }
+    }
+
+    pub fn engine_mut(&mut self, kind: LayoutEngineKind) -> &mut dyn LayoutEngine {
+        match kind {
+            LayoutEngineKind::ManualTree => &mut self.manual,
+            LayoutEngineKind::MasterStack => &mut self.master_stack,
+            LayoutEngineKind::Scrolling => &mut self.scrolling,
+        }
+    }
+}
+
+/// Default i3/Sway recursive n-ary container tree layout. The tree is all of its state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ManualTreeLayout;
 
 impl LayoutEngine for ManualTreeLayout {
@@ -136,14 +393,13 @@ impl LayoutEngine for ManualTreeLayout {
     }
 
     fn arrange(
-        &self,
+        &mut self,
         workspace: &Workspace,
         area: Rect,
         spacing: Spacing,
         containers: &mut BTreeMap<NodeId, Container>,
     ) {
         layout_subtree(workspace.root, area, spacing, containers);
-        arrange_floating(workspace, spacing, containers);
     }
 }
 
@@ -261,76 +517,7 @@ fn normalize_fractions(
     normalized
 }
 
-/// Alternative pluggable engine: master column on the left, stack column on the right.
-#[derive(Debug, Clone, Copy)]
-pub struct MasterStackLayout {
-    pub master_ratio: f32,
-}
-
-impl Default for MasterStackLayout {
-    fn default() -> Self {
-        Self { master_ratio: 0.55 }
-    }
-}
-
-impl LayoutEngine for MasterStackLayout {
-    fn name(&self) -> &'static str {
-        "master-stack"
-    }
-
-    fn arrange(
-        &self,
-        workspace: &Workspace,
-        area: Rect,
-        spacing: Spacing,
-        containers: &mut BTreeMap<NodeId, Container>,
-    ) {
-        let gap = spacing.inner_gap;
-        if let Some(root) = containers.get_mut(&workspace.root) {
-            root.rect = area;
-        }
-        let mut leaves = Vec::new();
-        collect_leaves(workspace.root, containers, &mut leaves);
-
-        match leaves.len() {
-            0 => {}
-            1 => {
-                if let Some(leaf) = containers.get_mut(&leaves[0]) {
-                    leaf.rect = area;
-                }
-            }
-            n => {
-                let ratio = self.master_ratio.clamp(0.2, 0.8);
-                let usable_w = (area.w - gap).max(0.0);
-                let master_w = usable_w * ratio;
-                let stack_w = (usable_w - master_w).max(0.0);
-                if let Some(master) = containers.get_mut(&leaves[0]) {
-                    master.rect = Rect::new(area.x, area.y, master_w, area.h);
-                }
-                let stack_count = n - 1;
-                let stack_x = area.x + master_w + gap;
-                let total_gap_y = gap * (stack_count.saturating_sub(1) as f32);
-                let usable_h = (area.h - total_gap_y).max(0.0);
-                let cell_h = usable_h / (stack_count as f32);
-                let mut cursor_y = area.y;
-                for (i, leaf_id) in leaves[1..].iter().enumerate() {
-                    let h = if i + 1 == stack_count {
-                        (area.bottom() - cursor_y).max(0.0)
-                    } else {
-                        cell_h
-                    };
-                    if let Some(leaf) = containers.get_mut(leaf_id) {
-                        leaf.rect = Rect::new(stack_x, cursor_y, stack_w, h);
-                    }
-                    cursor_y += h + gap;
-                }
-            }
-        }
-        arrange_floating(workspace, spacing, containers);
-    }
-}
-
-fn collect_leaves(
+pub(crate) fn collect_leaves(
     node_id: NodeId,
     containers: &BTreeMap<NodeId, Container>,
     out: &mut Vec<NodeId>,
@@ -360,18 +547,18 @@ fn arrange_floating(
     }
 }
 
+/// Lay out a workspace with its engine, then its floating containers.
 pub fn arrange_workspace(
-    workspace: &Workspace,
+    workspace: &mut Workspace,
     area: Rect,
     spacing: Spacing,
     containers: &mut BTreeMap<NodeId, Container>,
 ) {
-    match workspace.layout_engine {
-        LayoutEngineKind::ManualTree => {
-            ManualTreeLayout.arrange(workspace, area, spacing, containers);
-        }
-        LayoutEngineKind::MasterStack => {
-            MasterStackLayout::default().arrange(workspace, area, spacing, containers);
-        }
-    }
+    let kind = workspace.layout_engine;
+    let mut state = std::mem::take(&mut workspace.engine_state);
+    state
+        .engine_mut(kind)
+        .arrange(workspace, area, spacing, containers);
+    workspace.engine_state = state;
+    arrange_floating(workspace, spacing, containers);
 }

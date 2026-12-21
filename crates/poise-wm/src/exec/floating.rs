@@ -67,6 +67,7 @@ impl WmState {
         }
         let rect = c.floating_rect;
         self.active_floating_drag = Some(top);
+        self.snap_begin(rect);
         Some(rect)
     }
 
@@ -96,6 +97,7 @@ impl WmState {
         if self.is_scratchpad_hidden(top) {
             return events;
         }
+        let rect = self.snap_update(top, rect);
         let ((min_w, min_h), (max_w, max_h)) = self.floating_limits();
         let clamped = Rect::new(
             rect.x,
@@ -184,6 +186,12 @@ impl WmState {
         if self.is_scratchpad_hidden(top) {
             return events;
         }
+        let snapped = self.snap_end(top, rect);
+        if snapped != rect {
+            // Tell the window its new size, as a drag that resizes it does.
+            events.extend(self.update_floating_drag(window, snapped));
+        }
+        let rect = snapped;
         self.place_floating(top, rect, &mut events);
         // Ensure a single LayoutChanged checkpoint is committed on drag end.
         self.pending.dirty_layout.remove(&ws);

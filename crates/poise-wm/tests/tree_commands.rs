@@ -886,7 +886,9 @@ fn master_stack_keeps_one_flat_order() {
     desk.run("move up; move up");
     assert_eq!(desk.tree(), "H[c* a b]");
     assert!(desk.rect("c").w > desk.rect("a").w);
-    desk.error("resize grow width 10 px");
+    // Width moves the edge between master and stack; heights are the engine's.
+    desk.run("resize grow width 10 px");
+    desk.error("resize grow height 10 px");
 }
 
 #[test]
