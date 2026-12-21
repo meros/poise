@@ -233,6 +233,41 @@ impl ShellI3 {
         now_ms: u64,
     ) {
         // The menu belongs to an active window; it closes when the window goes or loses focus.
+        self.prepare_menu(desktop);
+        let around = Surroundings {
+            frozen,
+            layer_effects,
+        };
+        self.look.draw(desktop, world, &around, scene, now_ms);
+    }
+
+    /// Like [`Self::draw`], but the look runs only when the desktop (its build count `builds`),
+    /// the world, the surroundings, its own state or a window's buffer presence changed, or
+    /// something moves (step 7a). `true` when it drew. The 3.1 look, which has the system menu,
+    /// always draws.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_if_changed(
+        &mut self,
+        builds: u64,
+        desktop: &Desktop,
+        world: &World,
+        frozen: &BTreeSet<WindowId>,
+        layer_effects: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        self.prepare_menu(desktop);
+        let around = Surroundings {
+            frozen,
+            layer_effects,
+        };
+        self.look
+            .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
+    }
+
+    /// Close the menu of a window that went or lost focus, and hand the 3.1 look the menu to
+    /// draw.
+    fn prepare_menu(&mut self, desktop: &Desktop) {
         if let Some(menu) = &self.system_menu
             && !desktop
                 .placement(menu.window)
@@ -244,11 +279,6 @@ impl ShellI3 {
         if let Some(win31) = self.look.as_any_mut().downcast_mut::<Win31Look>() {
             win31.menu = menu;
         }
-        let around = Surroundings {
-            frozen,
-            layer_effects,
-        };
-        self.look.draw(desktop, world, &around, scene, now_ms);
     }
 
     /// The FX look, when it is the one chosen: for its own settings and diagnostics.
@@ -316,8 +346,10 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => {
             let mut look =
                 Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width));

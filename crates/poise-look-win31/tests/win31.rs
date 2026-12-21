@@ -271,10 +271,10 @@ fn golden_floating_with_icons_and_system_menu() {
         )),
         white
     ));
-    // The notch is a line through the border; next to it is the grey face. The renderer feathers
-    // every edge of a solid rect by about 0.65 px, so a one-pixel line is not quite black.
+    // The notch is a line through the border; next to it is the grey face. Axis-aligned rects are
+    // drawn with exact coverage, so a one-pixel line on whole pixels is black.
     assert!(
-        at(notes_pts.notch)[..3].iter().all(|c| *c < 60),
+        at(notes_pts.notch)[..3].iter().all(|c| *c <= 8),
         "{:?}",
         at(notes_pts.notch)
     );

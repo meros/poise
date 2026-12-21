@@ -423,7 +423,16 @@ impl PoiseState {
 
     /// Forget an unplugged head (disabling its output first).
     pub fn unregister_head(&mut self, name: &str) {
+        let off = self.output_mgmt.heads.get(name).is_some_and(|h| {
+            h.output_id
+                .and_then(|id| self.wm.outputs.get(&id))
+                .is_some_and(|o| !o.power)
+        });
         self.disable_head(name);
+        if off {
+            // A monitor that drops its link in standby must not wake up from its own replug.
+            self.wm.output_powered_off.insert(name.to_string());
+        }
         self.output_mgmt.heads.remove(name);
         self.output_heads_changed();
     }
@@ -661,6 +670,8 @@ impl PoiseState {
         }
         self.output_mgmt.virtual_gamma.remove(&id);
         self.remove_managed_output(id);
+        // Enabling it again lights it (a lid that opens must show the panel).
+        self.wm.output_powered_off.remove(name);
         if let Some(h) = self.output_mgmt.heads.get_mut(name) {
             h.enabled = false;
             h.output_id = None;

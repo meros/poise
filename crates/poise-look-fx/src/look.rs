@@ -34,6 +34,34 @@ impl Look for SceneReconciler {
         self.reconcile(desktop, world, around, scene, now_ms);
     }
 
+    fn draw_if_changed(
+        &mut self,
+        desktop_rev: u64,
+        desktop: &Desktop,
+        world: &World,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        self.reconcile_if_changed(desktop_rev, desktop, world, around, scene, now_ms)
+    }
+
+    fn invalidate(&mut self) {
+        Self::invalidate(self);
+    }
+
+    fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        Self::surface_facts(self, scene)
+    }
+
+    fn is_settling(&self) -> bool {
+        Self::is_settling(self)
+    }
+
+    fn has_running_effects(&self, now_ms: u64) -> bool {
+        Self::has_running_effects(self, now_ms)
+    }
+
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         Self::bind_surface(self, window, surface);
     }

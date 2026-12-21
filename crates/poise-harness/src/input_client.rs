@@ -101,6 +101,7 @@ pub struct InputClientState {
     pub constraint_events: Vec<&'static str>,
     pub keyboard_focused: bool,
     pub keys: Vec<(u32, bool)>,
+    pub buttons: Vec<(u32, bool)>,
     pub swipe_begins: Vec<u32>,
 
     pub text_input_entered: bool,
@@ -828,7 +829,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputClientState {
                 surface_y,
                 ..
             } => state.pointer_motions.push((surface_x, surface_y)),
-            wl_pointer::Event::Button { serial, .. } => state.last_button_serial = Some(serial),
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state: pressed,
+                ..
+            } => {
+                state.last_button_serial = Some(serial);
+                state.buttons.push((
+                    button,
+                    pressed == WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ));
+            }
             _ => {}
         }
     }

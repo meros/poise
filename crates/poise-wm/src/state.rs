@@ -311,6 +311,8 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// Snap-to-edge of dragged floating windows (`floating_snap`).
+    pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
     pub active_binding_trigger: Option<BindingEventInfo>,
     /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
@@ -323,6 +325,9 @@ pub struct WmState {
     pub workspace_home: BTreeMap<WorkspaceId, String>,
     /// Workspace that was visible on an output name when it went away.
     pub output_last_active: BTreeMap<String, WorkspaceId>,
+    /// Names of outputs that were powered off when they went away. Many monitors drop their link
+    /// in standby: such an output comes back powered off, until a `power on` covers its name.
+    pub output_powered_off: BTreeSet<String>,
     /// Connected but disabled outputs (listed by `get_outputs` with `active: false`).
     pub disabled_outputs: Vec<crate::output::DisabledOutput>,
     /// Monotonic counter bumped whenever an incremental `resize grow|shrink` command runs.
@@ -389,12 +394,14 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
             seat_name: "seat0".to_string(),
             history: WmHistory::default(),
             workspace_home: BTreeMap::new(),
             output_last_active: BTreeMap::new(),
+            output_powered_off: BTreeSet::new(),
             disabled_outputs: Vec::new(),
             resize_command_seq: 0,
             last_resized_windows: BTreeSet::new(),
@@ -692,6 +699,7 @@ impl WmState {
             },
         };
 
+        let power = !self.output_powered_off.remove(&name);
         let output = Output {
             id: output_id,
             name: name.clone(),
@@ -702,7 +710,7 @@ impl WmState {
             usable_area: rect,
             scale: scale.clamp(0.25, 8.0),
             refresh_mhz,
-            power: true,
+            power,
             active_workspace: active_ws,
             mode_size: (
                 (rect.w * scale).round().max(1.0) as u32,
@@ -789,7 +797,7 @@ impl WmState {
             out.active_workspace = ws_id;
         }
         if let Some(t) = self.workspace_transforms.get_mut(&ws_id) {
-            t.staged = None;
+            t.on_shown();
         }
         self.relayout_workspace(ws_id, events);
     }
@@ -916,6 +924,9 @@ impl WmState {
             .or_else(|| self.outputs.keys().next().copied());
         self.output_last_active
             .insert(removed.name.clone(), removed.active_workspace);
+        if !removed.power {
+            self.output_powered_off.insert(removed.name.clone());
+        }
         let migrated: Vec<WorkspaceId> = self
             .workspaces
             .values()
@@ -973,6 +984,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         ws_id
@@ -1078,6 +1090,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         events.push(WmEvent::WorkspaceCreated {
@@ -1186,6 +1199,7 @@ impl WmState {
             transient_for: None,
             blur: None,
             shadows: None,
+            view_scale: 1.0,
         }
     }
 
@@ -1779,12 +1793,14 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
             seat_name: self.seat_name.clone(),
             history: WmHistory::new(self.history.capacity()),
             workspace_home: self.workspace_home.clone(),
             output_last_active: self.output_last_active.clone(),
+            output_powered_off: self.output_powered_off.clone(),
             disabled_outputs: self.disabled_outputs.clone(),
             resize_command_seq: self.resize_command_seq,
             last_resized_windows: self.last_resized_windows.clone(),
@@ -1820,7 +1836,15 @@ impl WmState {
         self.next_window_id = self.next_window_id.max(snapshot.next_window_id);
         self.next_focus_seq = self.next_focus_seq.max(snapshot.next_focus_seq);
 
+        // Undo is about the layout: it never turns a screen on or off.
+        let live_power: BTreeMap<OutputId, bool> =
+            self.outputs.iter().map(|(&id, o)| (id, o.power)).collect();
         self.outputs = snapshot.outputs;
+        for (id, out) in &mut self.outputs {
+            if let Some(&power) = live_power.get(id) {
+                out.power = power;
+            }
+        }
         self.workspaces = snapshot.workspaces;
         self.containers = snapshot.containers;
         self.window_to_node = snapshot.window_to_node;
@@ -2500,8 +2524,17 @@ impl WmState {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
+                        // Nothing holds a strip that is not shown.
+                        ws.engine_state.scrolling.held = false;
                     }
                     self.mark_dirty(ws_id);
+                }
+            }
+            WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
+            WmCommand::SetFloatingSnap(on) => {
+                self.snap.enabled = on.unwrap_or(!self.snap.enabled);
+                if !self.snap.enabled {
+                    self.snap.preview = None;
                 }
             }
             WmCommand::FocusWorkspace(name) => {
@@ -2538,6 +2571,11 @@ impl WmState {
                 self.focus_output(out_id, events);
             }
             WmCommand::OutputPower { target, action } => {
+                if action == OutputPowerAction::On {
+                    // Also for an output that is unplugged right now.
+                    self.output_powered_off
+                        .retain(|name| target != "*" && *name != target);
+                }
                 let target_ids: Vec<OutputId> = if target == "*" {
                     self.outputs.keys().copied().collect()
                 } else {
@@ -2820,6 +2858,13 @@ impl WmState {
             .is_some_and(|w| !w.kind.is_agent())
         {
             self.focus_workspace_by_id(ws_id, events);
+            // Focus that stays where it is does not show the workspace again, and `workspace N`
+            // asks to see it.
+            if self.is_workspace_shown(ws_id)
+                && let Some(t) = self.workspace_transforms.get_mut(&ws_id)
+            {
+                t.on_shown();
+            }
         }
     }
 
@@ -2879,7 +2924,13 @@ impl WmState {
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
-        arrange_workspace(&ws, area, spacing, &mut self.containers);
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            arrange_workspace(ws, area, spacing, &mut self.containers);
+        }
+        // An engine that scrolls keeps the focused window in view, also right after it took over.
+        if self.focused_node.and_then(|id| self.workspace_of(id)) == Some(ws_id) {
+            self.engine_focus_changed();
+        }
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }
@@ -2894,14 +2945,21 @@ impl WmState {
         self.pending.dirty_layout.remove(&ws_id);
         self.layout_rev = self.layout_rev.wrapping_add(1);
 
+        // A configure carries a size, not a place. On a strip, windows that only move along when
+        // a column opens or closes next to them are not told anything.
+        let size_only = ws.layout_engine == LayoutEngineKind::Scrolling;
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
             if c.workspace == ws_id
                 && let ContainerKind::Leaf(meta) = &c.kind
             {
-                let changed = before
-                    .get(&meta.window)
-                    .is_none_or(|prev| !prev.approx_eq(c.rect, 0.5));
+                let changed = before.get(&meta.window).is_none_or(|prev| {
+                    if size_only && !c.floating {
+                        (prev.w - c.rect.w).abs() > 0.5 || (prev.h - c.rect.h).abs() > 0.5
+                    } else {
+                        !prev.approx_eq(c.rect, 0.5)
+                    }
+                });
                 if changed && !c.rect.is_empty() {
                     configures_to_emit.push((meta.window, c.rect));
                 }
@@ -2925,6 +2983,65 @@ mod tests {
 
     use super::*;
     use crate::command::{Direction, SplitOrientation};
+
+    fn output_power(wm: &WmState, name: &str) -> bool {
+        let out = wm.outputs.values().find(|o| o.name == name);
+        out.expect("output exists").power
+    }
+
+    fn run(wm: &mut WmState, command: &str) {
+        let (commands, error) = crate::command::parse_command_list(command);
+        assert!(error.is_none(), "{command}: {error:?}");
+        wm.apply_transaction(command, commands);
+    }
+
+    #[test]
+    fn power_off_keeps_layout_and_survives_undo() {
+        let mut wm = WmState::new();
+        let (dp, _) = wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        wm.add_output("DP-2", Rect::new(1280.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("a", "app");
+        wm.open_window("b", "app");
+        let rect = wm.window_rect(w1);
+        let ws = wm.outputs[&dp].active_workspace;
+
+        // The checkpoint of this layout change was taken with DP-1 on.
+        run(&mut wm, "layout tabbed");
+        let depth = wm.history.undo_depth();
+        run(&mut wm, "output DP-1 power off");
+        assert_eq!(wm.history.undo_depth(), depth, "power makes no undo step");
+        assert!(!output_power(&wm, "DP-1"));
+        assert!(output_power(&wm, "DP-2"));
+        assert_eq!(wm.outputs[&dp].active_workspace, ws);
+
+        assert!(wm.undo().is_some());
+        assert!(!output_power(&wm, "DP-1"), "undo must not light a screen");
+        assert_eq!(wm.window_rect(w1), rect);
+        run(&mut wm, "output DP-1 dpms on");
+        assert!(wm.redo().is_some());
+        assert!(output_power(&wm, "DP-1"), "redo must not darken a screen");
+    }
+
+    #[test]
+    fn replugged_output_stays_off_until_power_on() {
+        let rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut wm = WmState::new();
+        let (id, _) = wm.add_output("DP-1", rect, 1.0);
+        run(&mut wm, "output * power off");
+        wm.remove_output(id);
+        let (id, _) = wm.add_output("DP-1", rect, 1.0);
+        assert!(!output_power(&wm, "DP-1"));
+
+        // `power on` while it is unplugged counts too.
+        for on in ["output * power on", "output DP-1 power on"] {
+            run(&mut wm, "output DP-1 power off");
+            let id = *wm.outputs.keys().next().unwrap_or(&id);
+            wm.remove_output(id);
+            run(&mut wm, on);
+            wm.add_output("DP-1", rect, 1.0);
+            assert!(output_power(&wm, "DP-1"), "{on}");
+        }
+    }
 
     #[test]
     fn splith_tiles_two_windows_side_by_side() {

@@ -2344,6 +2344,13 @@ fn golden_window_blur_and_shadows() {
     assert_eq!(stats.blur_passes, 1, "the tiled blur is kept");
     assert_eq!(again.diff(&frame, 0).unwrap().0.diff_ratio(), 0.0);
 
+    // A session that goes to the background frees these targets, and draws the same afterwards.
+    gpu.backend.release_rebuildable(&mut gpu.renderer).unwrap();
+    assert_eq!(gpu.backend.output_pool_count(), 0);
+    let (rebuilt, stats) = gpu.render_graph(&graph).expect("render after a release");
+    assert_eq!(stats.blur_passes, 2, "the tiled blur is made again");
+    assert_eq!(rebuilt.diff(&frame, 0).unwrap().0.diff_ratio(), 0.0);
+
     // Without blur, the stripes of the wallpaper show through the terminal's empty bottom.
     let r = wm.window_rect(left).unwrap();
     let contrast = |frame: &RgbaFrame| {
@@ -2384,4 +2391,145 @@ fn golden_window_blur_and_shadows() {
             MAX_DIFF_RATIO,
         )
         .expect("window blur and shadows golden match");
+}
+
+/// GPU memory of this process in KiB, from the DRM fdinfo of the kernel.
+fn gpu_memory_kib() -> u64 {
+    let mut most = 0;
+    for entry in std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        let total = text
+            .lines()
+            .filter(|l| l.starts_with("drm-total-") && l.ends_with("KiB"))
+            .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .sum();
+        most = most.max(total);
+    }
+    most
+}
+
+/// Not a check of pixels: prints how much of the GPU memory is effect targets. Run on a real GPU:
+/// `cargo test -p poise-render --test golden_frames -- --ignored --nocapture release_frees`
+#[test]
+#[ignore = "needs a GPU whose driver reports its memory"]
+fn release_frees_gpu_memory() {
+    let mut gpu = OffscreenGlesRenderer::new_auto().expect("EGL init");
+    let output = Rect::new(0.0, 0.0, 2880.0, 1800.0);
+    let mut wm = WmState::new();
+    wm.add_output("HEADLESS-1", output, 1.0);
+    let (win, _) = wm.open_window("term", "foot");
+    let mut scene = SceneGraph::new();
+    let mut reconciler = Fx::new(ReconcilerConfig {
+        animate_layout: false,
+        blur: WindowBlur {
+            enabled: true,
+            ..WindowBlur::default()
+        },
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+    let (w, h) = (1400, 900);
+    let rgba = make_translucent_terminal_buffer(w, h, [118, 206, 255]);
+    attach_window_buffer(&mut gpu, &mut scene, &reconciler, win, 2, w, h, &rgba);
+    let surface = reconciler.surface_for_window(win).unwrap();
+    let source = scene.surfaces.get_mut(surface).unwrap();
+    source.live_buffer.as_mut().unwrap().opaque = false;
+    source.frozen_snapshot = source.live_buffer;
+    let graph = RenderGraph::compile(&scene, output, vec![output]);
+
+    gpu.render_graph(&graph).expect("render");
+    let before = gpu_memory_kib();
+    let started = std::time::Instant::now();
+    gpu.backend.release_rebuildable(&mut gpu.renderer).unwrap();
+    let took = started.elapsed();
+    // Mesa keeps freed buffers for a second, and lets them go at a later free.
+    let at_once = gpu_memory_kib();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    gpu.renderer
+        .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
+        .unwrap();
+    let after = gpu_memory_kib();
+    let started = std::time::Instant::now();
+    gpu.render_graph(&graph).expect("render again");
+    println!(
+        "{}: {before} KiB, {at_once} after the release (took {took:?}), {after} after the trim; \
+         next frame {:?}",
+        gpu.gl_renderer_name(),
+        started.elapsed()
+    );
+    assert!(after < before);
+}
+
+/// A window scaled to 0.5 by a transform on its group (as a layout's `move_view` does) keeps its
+/// rounded corners and its border, both at half size; the unscaled window beside it is the
+/// reference.
+#[test]
+fn golden_window_scaled_to_half() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 2.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("terminal", "foot");
+    let (w2, _) = wm.open_window("editor", "helix");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = Fx::new(ReconcilerConfig {
+        border_width: 6.0,
+        corner_radius: 40.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        1,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_terminal_buffer(r1.w.round() as u32, r1.h.round() as u32, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        2,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_editor_buffer(r2.w.round() as u32, r2.h.round() as u32),
+    );
+
+    let center = poise_math::Point::new(r1.x + r1.w * 0.5, r1.y + r1.h * 0.5);
+    let group = reconciler.group_node_for_window(w1).expect("window group");
+    scene.get_mut(group).unwrap().transform = poise_math::Mat4::scale_around(0.5, 0.5, center);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, _) = gpu.render_graph(&graph).expect("render scaled window");
+
+    // The scaled window spans a quarter of its area around `center`. Its top-left corner pixel
+    // lies outside the 20 px corner arc and must show the background, not the window.
+    let sx = center.x - r1.w * 0.25;
+    let sy = center.y - r1.h * 0.25;
+    let corner = frame.pixel((sx + 3.0) as u32, (sy + 3.0) as u32);
+    let bg = frame.pixel(r1.x as u32 + 4, r1.y as u32 + 4);
+    let close = |a: [u8; 4], b: [u8; 4]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 6);
+    assert!(
+        close(corner, bg),
+        "scaled window corner must stay rounded: {corner:?} vs background {bg:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("window_scaled_to_half"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("scaled window golden match");
 }

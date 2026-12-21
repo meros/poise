@@ -75,10 +75,15 @@ impl IpcHost for EngineIpc<'_> {
 
     fn engine_debug(&mut self) -> Value {
         let state = &*self.state;
+        let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();
         json!({
             "xdg_ping": state.xdg_ping_json(),
             "wayland_display": state.wayland_display_name,
             "session_locked": state.is_session_locked(),
+            "keyboard_leds": state.keyboard_leds_json(),
+            "keyboard_focus": keyboard_focus,
+            "keyboard_grab": keyboard_grab,
+            "idle_inhibit": state.idle_inhibit_json(),
             "backend": self
                 .backend_debug
                 .map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),

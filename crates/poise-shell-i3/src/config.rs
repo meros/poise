@@ -154,6 +154,7 @@ fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
     wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
     wm.floating_min_size = config.layout.floating_minimum_size;
     wm.floating_max_size = config.layout.floating_maximum_size;
+    wm.snap.enabled = config.layout.floating_snap;
 }
 
 fn set_appearance(wm: &mut WmState, config: &PoiseConfig) {

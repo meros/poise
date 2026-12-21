@@ -10,6 +10,7 @@ layout(push_constant) uniform TextPush {
     vec4 u_uv_rect; // (u0, v0, u_span, v_span)
     vec4 u_color;   // linear RGBA in working primaries
     vec4 u_params;  // (opacity, output_w, output_h, 0.0)
+    vec4 u_clip;   // (x0, y0, x1, y1) physical pixels: draw only inside
 } pc;
 
 void main() {
@@ -17,7 +18,8 @@ void main() {
     ivec2 origin = ivec2(floor(pc.u_rect.xy));
     ivec2 px = origin + coord;
     ivec2 out_sz = ivec2(pc.u_params.yz);
-    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y
+            || any(lessThan(vec2(px) + 0.5, pc.u_clip.xy)) || any(greaterThanEqual(vec2(px) + 0.5, pc.u_clip.zw))) {
         return;
     }
 

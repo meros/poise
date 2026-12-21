@@ -67,6 +67,9 @@ pub struct KeyContext<'a> {
     pub locked: bool,
     /// The shortcuts inhibitor of the surface with keyboard focus.
     pub inhibitor: InhibitorState,
+    /// The session has gone away (a VT switch, suspend) and nobody sees where input goes: only
+    /// a VT switch runs.
+    pub input_held: bool,
     pub now_ms: u64,
 }
 
@@ -226,7 +229,14 @@ impl ShellI3 {
         }
 
         if !pressed {
+            // A client that saw the press always sees the release, or the key sticks there.
             let forward = !self.keys.intercepted.remove(&id);
+            if cx.input_held {
+                // Real keys were all let go when the hold began. One that comes up now went down
+                // while nobody could see where it goes.
+                decision.forward = forward && id.source != KeyId::SEAT;
+                return decision;
+            }
             let reading = match &self.keys.awaiting_release {
                 Some((key, reading)) if *key == id => {
                     let reading = reading.clone();
@@ -252,6 +262,20 @@ impl ShellI3 {
             }
             decision.forward = forward;
             decision.action = action;
+            return decision;
+        }
+
+        if cx.input_held {
+            self.keys.awaiting_release = None;
+            decision.action = [mode.as_str(), "default"]
+                .into_iter()
+                .find_map(|mode| {
+                    self.keymap
+                        .bound_reading(mode, &readings.binding, true, cx.locked)
+                })
+                .map(|(_, binding)| binding.action.clone())
+                .filter(|action| matches!(action, InputAction::SwitchVt(_)));
+            self.keys.intercepted.insert(id);
             return decision;
         }
 
@@ -538,6 +562,7 @@ mod tests {
                 scene: &self.scene,
                 locked: false,
                 inhibitor,
+                input_held: false,
                 now_ms,
             }
         }

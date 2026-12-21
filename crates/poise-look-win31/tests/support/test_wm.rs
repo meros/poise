@@ -292,6 +292,7 @@ impl TestWm {
             }],
             items,
             focus: self.focus.map_or(Focus::None, Focus::Window),
+            previews: Vec::new(),
         }
     }
 }

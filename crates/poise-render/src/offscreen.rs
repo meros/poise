@@ -1296,6 +1296,7 @@ mod tests {
                 text: "Poise HiDPI Typography 12345".to_string(),
                 color: LinearRgba::new(0.95, 0.98, 1.0, 1.0),
                 font_size: 24.0,
+                font: poise_scene::TextFont::default(),
             },
             Rect::new(20.0, 24.0, 440.0, 72.0),
         );
@@ -1666,6 +1667,627 @@ void main() {
         assert!(
             swapped[0] > 200 && swapped[1] < 30,
             "CustomPass shader must transform green bar into red bar, got {swapped:?}"
+        );
+    }
+
+    /// Axis-aligned, unrounded rects get exact box-filter coverage: an edge on a pixel boundary is
+    /// sharp, a fractional edge covers its pixel by the covered fraction in linear light, and a
+    /// scaled transform keeps both. A rotated rect stays antialiased (see the test above).
+    #[test]
+    fn llvmpipe_axis_aligned_rects_have_exact_pixel_coverage() {
+        let output = Rect::new(0.0, 0.0, 128.0, 48.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(128, 48).expect("llvmpipe");
+        let mut scene = SceneGraph::new();
+        let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
+        let white = LinearRgba::new(0.5, 0.5, 0.5, 1.0);
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect { color: black },
+            output,
+        );
+        let rect = |scene: &mut SceneGraph, r: Rect| {
+            let id = scene.add_node(scene.root, SceneNodeKind::SolidRect { color: white }, r);
+            scene.get_mut(id).unwrap().z_index = 1;
+            id
+        };
+        // Whole pixels: x 10..30, y 10..18.
+        rect(&mut scene, Rect::new(10.0, 10.0, 20.0, 8.0));
+        // A one-pixel line at x = 40.
+        rect(&mut scene, Rect::new(40.0, 4.0, 1.0, 30.0));
+        // Fractional edges: x 50.5..60.5, y 10.25..20.75.
+        rect(&mut scene, Rect::new(50.5, 10.25, 10.0, 10.5));
+        // A sharp clip changes nothing.
+        let clipped = rect(&mut scene, Rect::new(70.0, 30.0, 6.0, 6.0));
+        scene.get_mut(clipped).unwrap().clip = Some(Squircle::new(0.0, 2.0));
+        // Scaled by 2 around the origin, then moved: covers x 90..100, y 10..20.
+        let scaled = rect(&mut scene, Rect::new(0.0, 0.0, 5.0, 5.0));
+        scene.get_mut(scaled).unwrap().transform =
+            poise_math::Mat4::translation(90.0, 10.0, 0.0) * poise_math::Mat4::scale(2.0, 2.0, 1.0);
+
+        // An unrounded halo is a sharp ring: x 100..102 and 110..112, y 30..32 and 38..40.
+        let ring = scene.add_node(
+            scene.root,
+            SceneNodeKind::HaloOutline {
+                color: white,
+                thickness: 2.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(100.0, 30.0, 12.0, 10.0),
+        );
+        scene.get_mut(ring).unwrap().z_index = 1;
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, img) = offscreen.render_rgba(&graph, &HashMap::new()).unwrap();
+        // Coverage of a pixel in linear light, relative to a fully covered pixel of the rect.
+        let lin = |x: u32, y: u32| {
+            let c = f32::from(img.pixel(x, y)[0]) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let full = lin(20, 12);
+        assert!(full > 0.4, "a covered pixel is lit: {full}");
+        let cov = |x: u32, y: u32, want: f32| {
+            let got = lin(x, y) / full;
+            assert!(
+                (got - want).abs() <= 0.02,
+                "({x}, {y}): coverage {got}, want {want}"
+            );
+        };
+
+        for (x, y, want) in [
+            (9, 12, 0.0),
+            (10, 12, 1.0),
+            (29, 12, 1.0),
+            (30, 12, 0.0),
+            (20, 9, 0.0),
+            (20, 10, 1.0),
+            (20, 17, 1.0),
+            (20, 18, 0.0),
+            (39, 20, 0.0),
+            (40, 20, 1.0),
+            (41, 20, 0.0),
+            (69, 33, 0.0),
+            (70, 33, 1.0),
+            (75, 30, 1.0),
+            (76, 33, 0.0),
+            (89, 15, 0.0),
+            (90, 15, 1.0),
+            (99, 19, 1.0),
+            (100, 15, 0.0),
+            (95, 20, 0.0),
+            // Fractional edges.
+            (49, 15, 0.0),
+            (50, 15, 0.5),
+            (55, 15, 1.0),
+            (60, 15, 0.5),
+            (61, 15, 0.0),
+            (55, 10, 0.75),
+            (55, 20, 0.75),
+            (50, 10, 0.375),
+            (99, 35, 0.0),
+            (100, 35, 1.0),
+            (101, 35, 1.0),
+            (102, 35, 0.0),
+            (109, 35, 0.0),
+            (110, 35, 1.0),
+            (111, 35, 1.0),
+            (112, 35, 0.0),
+            (105, 30, 1.0),
+            (105, 31, 1.0),
+            (105, 32, 0.0),
+        ] {
+            cov(x, y, want);
+        }
+        // Outside the rects nothing is touched at all, not even a little.
+        for (x, y) in [
+            (9, 12),
+            (30, 12),
+            (39, 20),
+            (41, 20),
+            (49, 15),
+            (61, 15),
+            (100, 15),
+        ] {
+            assert_eq!(img.pixel(x, y)[..3], [0, 0, 0], "({x}, {y})");
+        }
+    }
+
+    /// A node's `clip_rect` cuts it and everything under it: solids, text, a window with a
+    /// subsurface (drawn through an offscreen group), and a backdrop blur, which also reads only
+    /// inside the clip. A popup at the root is not under the group and stays whole.
+    #[test]
+    fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
+        let output = Rect::new(0.0, 0.0, 200.0, 160.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(200, 160).expect("llvmpipe");
+        let mut textures = HashMap::new();
+
+        let build = |offscreen: &mut OffscreenGlesRenderer,
+                     textures: &mut HashMap<u64, ImportedTexture>,
+                     clipped: bool| {
+            let mut scene = SceneGraph::new();
+            let solid = |scene: &mut SceneGraph, parent, color, r: Rect, z: i32| {
+                let id = scene.add_node(parent, SceneNodeKind::SolidRect { color }, r);
+                scene.get_mut(id).unwrap().z_index = z;
+                id
+            };
+            let root = scene.root;
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+                output,
+                -10,
+            );
+            // A bright stripe just right of the clip, not under the group.
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                Rect::new(100.0, 0.0, 10.0, 100.0),
+                -5,
+            );
+            let group = scene.add_node(
+                root,
+                SceneNodeKind::Group {
+                    offscreen_required: false,
+                },
+                output,
+            );
+            if clipped {
+                scene.get_mut(group).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 100.0, 160.0));
+            }
+            solid(
+                &mut scene,
+                group,
+                LinearRgba::new(1.0, 0.0, 0.0, 1.0),
+                Rect::new(20.0, 10.0, 120.0, 10.0),
+                1,
+            );
+            let text = scene.add_node(
+                group,
+                SceneNodeKind::TextLabel {
+                    text: "WWWWWWWWWWWW".into(),
+                    color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
+                    font_size: 16.0,
+                    font: poise_scene::TextFont::default(),
+                },
+                Rect::new(60.0, 28.0, 120.0, 24.0),
+            );
+            scene.get_mut(text).unwrap().z_index = 1;
+            // A blur next to the stripe, inside the clip.
+            let glass_surf = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                glass_surf,
+                Some(BufferHandle {
+                    id: 70,
+                    generation: 1,
+                    width: 30,
+                    height: 30,
+                    opaque: false,
+                }),
+                Vec::new(),
+            );
+            let blur = scene.add_node(
+                group,
+                SceneNodeKind::BackdropBlur {
+                    surface: glass_surf,
+                    blur: poise_types::WindowBlur {
+                        enabled: true,
+                        noise: 0.0,
+                        brightness: 1.0,
+                        contrast: 1.0,
+                        saturation: 1.0,
+                        ..Default::default()
+                    },
+                    xray: false,
+                },
+                Rect::new(70.0, 60.0, 30.0, 30.0),
+            );
+            scene.get_mut(blur).unwrap().z_index = 2;
+            // A rounded window whose subsurface overflows the clip.
+            let parent_surf = scene.surfaces.create_surface();
+            let sub_surf = scene.surfaces.create_surface();
+            for (surf, id, rgba) in [
+                (parent_surf, 71u64, [20u8, 40, 120, 255]),
+                (sub_surf, 72, [255, 0, 0, 255]),
+            ] {
+                textures.entry(id).or_insert_with(|| {
+                    offscreen
+                        .import_texture(&rgba.repeat(60 * 40), 60, 40, true)
+                        .expect("import")
+                });
+                scene.surfaces.commit_buffer(
+                    surf,
+                    Some(BufferHandle {
+                        id,
+                        generation: 1,
+                        width: 60,
+                        height: 40,
+                        opaque: true,
+                    }),
+                    Vec::new(),
+                );
+            }
+            scene.surfaces.attach_subsurface(parent_surf, sub_surf);
+            let win = scene.add_node(
+                group,
+                SceneNodeKind::SurfaceInstance {
+                    surface: parent_surf,
+                    window: None,
+                    use_frozen_snapshot: false,
+                },
+                Rect::new(70.0, 110.0, 60.0, 40.0),
+            );
+            scene.get_mut(win).unwrap().clip = Some(Squircle::new(6.0, 3.2));
+            scene.get_mut(win).unwrap().z_index = 3;
+            let sub = scene.add_node(
+                win,
+                SceneNodeKind::SurfaceInstance {
+                    surface: sub_surf,
+                    window: None,
+                    use_frozen_snapshot: false,
+                },
+                Rect::new(70.0, 110.0, 60.0, 40.0),
+            );
+            scene.get_mut(sub).unwrap().z_index = 1;
+            // A popup at the root, across the clip edge.
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(0.0, 0.0, 1.0, 1.0),
+                Rect::new(90.0, 150.0, 40.0, 6.0),
+                5,
+            );
+            scene
+        };
+
+        let render = |offscreen: &mut OffscreenGlesRenderer,
+                      textures: &mut HashMap<u64, ImportedTexture>,
+                      clipped: bool| {
+            let scene = build(offscreen, textures, clipped);
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen.render_rgba(&graph, textures).unwrap()
+        };
+        let (stats, img) = render(&mut offscreen, &mut textures, true);
+        assert_eq!(stats.offscreen_group_passes, 1);
+        let (_, open) = render(&mut offscreen, &mut textures, false);
+
+        // The solid: red up to the clip, the stripe, then nothing.
+        assert!(
+            img.pixel(99, 15)[0] > 200 && img.pixel(99, 15)[2] < 20,
+            "{:?}",
+            img.pixel(99, 15)
+        );
+        assert!(
+            img.pixel(105, 15)[..3].iter().all(|&c| c > 240),
+            "{:?}",
+            img.pixel(105, 15)
+        );
+        assert_eq!(img.pixel(120, 15)[..3], [0, 0, 0]);
+        assert!(open.pixel(120, 15)[0] > 200, "unclipped the solid goes on");
+        // The text: some glyph ink left of the clip, none right of the stripe.
+        let ink = |img: &RgbaFrame, x0: u32, x1: u32| {
+            (x0..x1)
+                .flat_map(|x| (28..52).map(move |y| (x, y)))
+                .map(|(x, y)| img.pixel(x, y)[1])
+                .max()
+                .unwrap()
+        };
+        assert!(ink(&img, 60, 100) > 100, "text inside the clip is drawn");
+        assert_eq!(ink(&img, 111, 180), 0, "text outside the clip is not");
+        assert!(ink(&open, 111, 180) > 100, "unclipped the text goes on");
+        // The window and its subsurface: red inside, nothing past the clip.
+        assert!(img.pixel(90, 130)[0] > 200, "{:?}", img.pixel(90, 130));
+        assert_eq!(img.pixel(120, 130)[..3], [0, 0, 0]);
+        assert!(
+            open.pixel(120, 130)[0] > 200,
+            "unclipped the subsurface goes on"
+        );
+        // The blur reads only inside the clip: the stripe next to it does not bleed in.
+        let glow = |img: &RgbaFrame| img.pixel(97, 75)[0];
+        assert!(
+            glow(&open) > 20,
+            "unclipped the blur pulls in the stripe: {}",
+            glow(&open)
+        );
+        assert!(
+            glow(&img) < 8,
+            "clipped the blur reads only black: {}",
+            glow(&img)
+        );
+        // The popup is not under the group.
+        assert!(img.pixel(120, 152)[2] > 200, "{:?}", img.pixel(120, 152));
+    }
+
+    /// A window scaled to 0.5 by a transform above it keeps its rounded corners and its border
+    /// at half their size on screen: the scene already scales radius and thickness by the world
+    /// scale, so the transformed quad must not scale them a second time.
+    #[test]
+    fn llvmpipe_scaled_window_keeps_corner_radius_and_border_width() {
+        let output = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(400, 200).expect("llvmpipe");
+        let mut scene = SceneGraph::new();
+        let root = scene.root;
+        let bg = scene.add_node(
+            root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -1;
+        let scaled_group = |scene: &mut SceneGraph, center: poise_math::Point| {
+            let g = scene.add_node(
+                root,
+                SceneNodeKind::Group {
+                    offscreen_required: false,
+                },
+                output,
+            );
+            scene.get_mut(g).unwrap().transform = poise_math::Mat4::scale_around(0.5, 0.5, center);
+            g
+        };
+        // Left: a 160 px card with a 40 px circular corner -> 80 px with 20 px on screen.
+        let left = scaled_group(&mut scene, poise_math::Point::new(100.0, 100.0));
+        let card = scene.add_node(
+            left,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+            Rect::new(20.0, 20.0, 160.0, 160.0),
+        );
+        scene.get_mut(card).unwrap().clip = Some(Squircle::new(40.0, 2.0));
+        // Right: an 8 px border -> 4 px on screen, x 260..340.
+        let right = scaled_group(&mut scene, poise_math::Point::new(300.0, 100.0));
+        scene.add_node(
+            right,
+            SceneNodeKind::HaloOutline {
+                color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                thickness: 8.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(220.0, 20.0, 160.0, 160.0),
+        );
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, img) = offscreen.render_rgba(&graph, &HashMap::new()).unwrap();
+        let v = |x: u32, y: u32| img.pixel(x, y)[0];
+        // The card spans 60..140 on screen; its corner circle of radius 20 is centred at
+        // (80, 80), so (64, 64) lies outside it (a radius of 10 would cover it).
+        assert!(v(100, 100) > 200 && v(61, 100) > 200, "card drawn");
+        assert!(
+            v(64, 64) < 10,
+            "the corner is rounded with radius 20: {}",
+            v(64, 64)
+        );
+        assert!(v(70, 70) > 200, "inside the corner circle: {}", v(70, 70));
+        // The border: 4 px on each side.
+        for x in [260, 261, 262, 263] {
+            assert!(v(x, 100) > 200, "border at x {x}: {}", v(x, 100));
+        }
+        assert!(v(264, 100) < 10, "border is 4 px wide: {}", v(264, 100));
+        assert!(v(300, 100) < 10, "inside the border");
+    }
+
+    /// A label with [`poise_types::TextRender::Pixel`] draws every pixel fully or not at all;
+    /// the same label antialiased has partial pixels.
+    #[test]
+    fn llvmpipe_pixel_text_draws_hard_edged_glyphs() {
+        let output = Rect::new(0.0, 0.0, 320.0, 80.0);
+        let render = |font: poise_scene::TextFont| {
+            let mut offscreen =
+                OffscreenGlesRenderer::new_software_sized(320, 80).expect("llvmpipe");
+            let mut scene = SceneGraph::new();
+            let root = scene.root;
+            let bg = scene.add_node(
+                root,
+                SceneNodeKind::SolidRect {
+                    color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+                },
+                output,
+            );
+            scene.get_mut(bg).unwrap().z_index = -1;
+            scene.add_node(
+                root,
+                SceneNodeKind::TextLabel {
+                    text: "Program Manager 3.1".into(),
+                    color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                    font_size: 13.0,
+                    font,
+                },
+                Rect::new(10.0, 20.0, 300.0, 24.0),
+            );
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
+        };
+        let count = |img: &RgbaFrame| {
+            let (mut partial, mut full) = (0, 0);
+            for y in 20..44 {
+                for x in 10..310 {
+                    match img.pixel(x, y)[0] {
+                        0..=12 => {}
+                        236..=255 => full += 1,
+                        _ => partial += 1,
+                    }
+                }
+            }
+            (partial, full)
+        };
+        let pixel =
+            render(poise_scene::TextFont::default().with_render(poise_scene::TextRender::Pixel));
+        let (partial, full) = count(&pixel);
+        assert!(full > 50, "pixel text is drawn: {full}");
+        assert_eq!(partial, 0, "pixel text has no partial pixels");
+        let (partial, _) = count(&render(poise_scene::TextFont::default()));
+        assert!(
+            partial > 50,
+            "antialiased text has partial pixels: {partial}"
+        );
+    }
+
+    /// One pixel of `rgba` (`w` wide) on screen `img` at `(ox + x, oy + y)`, for every pixel: the
+    /// pixels that are not there 1:1.
+    fn off_grid(img: &RgbaFrame, rgba: &[u8], w: u32, h: u32, ox: u32, oy: u32) -> usize {
+        let mut off = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let got = img.pixel(ox + x, oy + y);
+                if (0..3).any(|c| got[c].abs_diff(rgba[i + c]) > 2) {
+                    off += 1;
+                }
+            }
+        }
+        off
+    }
+
+    /// Add a surface showing a one-pixel checkerboard `(bw, bh)` buffer at logical size `dst`.
+    fn add_checker_surface(
+        offscreen: &mut OffscreenGlesRenderer,
+        scene: &mut SceneGraph,
+        textures: &mut HashMap<u64, ImportedTexture>,
+        id: u64,
+        (bw, bh): (u32, u32),
+        dst: (f32, f32),
+    ) -> (poise_scene::SurfaceId, Vec<u8>) {
+        let rgba = make_checkerboard_rgba(bw, bh, 1);
+        textures.insert(
+            id,
+            offscreen
+                .import_texture(&rgba, bw, bh, true)
+                .expect("import checkerboard"),
+        );
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id,
+                generation: 1,
+                width: bw,
+                height: bh,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.set_viewport(surf, None, Some(dst));
+        (surf, rgba)
+    }
+
+    /// At a fractional output scale a surface whose logical origin maps between two physical
+    /// pixels (Chrome at `(5, 5)` on a 1.5 output lands at 7.5) is drawn on whole pixels, so a
+    /// buffer made at the output's scale reaches the screen 1:1 and stays sharp, as on wlroots.
+    /// Each popup and subsurface snaps on its own position, and a subsurface of a clipped window
+    /// (drawn through an offscreen group) is not stretched when it is composited.
+    #[test]
+    fn offscreen_fractional_scale_snaps_surfaces_to_whole_pixels() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(300, 300)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let mut scene = SceneGraph::new();
+        let mut textures = HashMap::new();
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 1.0, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -10;
+        let instance = |surface| SceneNodeKind::SurfaceInstance {
+            surface,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+
+        // A toplevel at (5, 5): 40x40 logical, a 60x60 buffer. 7.5 rounds to 8.
+        let (top, top_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            9,
+            (60, 60),
+            (40.0, 40.0),
+        );
+        let n = scene.add_node(scene.root, instance(top), Rect::new(5.0, 5.0, 40.0, 40.0));
+        scene.get_mut(n).unwrap().z_index = 10;
+
+        // A popup at (53, 7): 22x18 logical, 33x27 buffer. 79.5 and 10.5 round to 80 and 11.
+        let (popup, popup_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            10,
+            (33, 27),
+            (22.0, 18.0),
+        );
+        let n = scene.add_node(
+            scene.root,
+            instance(popup),
+            Rect::new(53.0, 7.0, 22.0, 18.0),
+        );
+        scene.get_mut(n).unwrap().z_index = 20;
+
+        // A rounded window at (5, 61), 61 logical wide (a 92 px buffer for 91.5), with a
+        // viewport-scaled subsurface at (14, 10) in it, as Chrome's delegated compositing makes:
+        // 22x14 logical, a 33x21 buffer, at 28.5, 106.5 on screen, so 29, 107.
+        let (parent, _) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            11,
+            (92, 60),
+            (61.0, 40.0),
+        );
+        let (sub, sub_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            12,
+            (33, 21),
+            (22.0, 14.0),
+        );
+        scene.surfaces.attach_subsurface(parent, sub);
+        let pn = scene.add_node(
+            scene.root,
+            instance(parent),
+            Rect::new(5.0, 61.0, 61.0, 40.0),
+        );
+        scene.get_mut(pn).unwrap().clip = Some(Squircle::new(4.0, 2.0));
+        scene.get_mut(pn).unwrap().z_index = 30;
+        let sn = scene.add_node(pn, instance(sub), Rect::new(14.0, 10.0, 22.0, 14.0));
+        scene.get_mut(sn).unwrap().z_index = 31;
+
+        let graph = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            crate::KmsCapabilities {
+                direct_scanout_enabled: false,
+                scale: 1.5,
+                ..crate::KmsCapabilities::default()
+            },
+            None,
+        );
+        let (stats, img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render at scale 1.5");
+        assert_eq!((img.width, img.height), (300, 300));
+        assert_eq!(
+            stats.offscreen_group_passes, 1,
+            "the subsurface goes through a group"
+        );
+
+        let off = [
+            ("toplevel", off_grid(&img, &top_rgba, 60, 60, 8, 8)),
+            ("popup", off_grid(&img, &popup_rgba, 33, 27, 80, 11)),
+            ("subsurface", off_grid(&img, &sub_rgba, 33, 21, 29, 107)),
+        ];
+        assert!(
+            off.iter().all(|(_, n)| *n == 0),
+            "buffer pixels not on screen 1:1: {off:?}"
         );
     }
 }

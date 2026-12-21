@@ -23,6 +23,7 @@ layout(set = 0, binding = 5, std140) uniform GlassParams {
     vec4 shape_rects[16];   // (x1, y1, x2, y2) top-left physical pixels
     vec4 shape_radii[16];   // (tl, tr, br, bl)
     vec4 shape_feathers[4]; // 16 floats packed into 4 vec4s
+    vec4 clip;            // (x0, y0, x1, y1) physical pixels: draw only inside
 } u;
 
 const vec3 LIGHT_DIR = vec3(-0.45, -0.65, 0.62);
@@ -52,6 +53,8 @@ float get_feather(int i) {
 }
 
 vec2 buffer_uv(vec2 p) {
+    // What is underneath is read only inside the clip.
+    p = clamp(p, u.clip.xy + 0.5, max(u.clip.zw - 0.5, u.clip.xy + 0.5));
     return clamp(p / max(u.output_size.xy, vec2(1.0)), vec2(0.0), vec2(1.0));
 }
 
@@ -210,7 +213,8 @@ void main() {
     ivec2 origin = ivec2(floor(u.bbox.xy));
     ivec2 px = origin + coord;
     ivec2 out_sz = ivec2(u.output_size.xy);
-    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y
+            || any(lessThan(vec2(px) + 0.5, u.clip.xy)) || any(greaterThanEqual(vec2(px) + 0.5, u.clip.zw))) {
         return;
     }
 

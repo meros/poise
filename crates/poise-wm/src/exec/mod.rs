@@ -170,6 +170,12 @@ impl WmState {
                 });
                 self.edit_window(target, |meta| meta.shadows = Some(on))
             }
+            WmCommand::SetWindowScale(adjust) => {
+                let (min, max) = crate::tree::VIEW_SCALE_RANGE;
+                self.edit_window(target, |meta| {
+                    meta.view_scale = adjust.apply(meta.view_scale).clamp(min, max);
+                })
+            }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
