@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub mod capture;
+pub mod wait;
 
 use poise_ai::AiClient;
 use poise_backend::HeadlessConfig;
@@ -183,9 +184,7 @@ impl HeadlessCompositor {
             }
         });
 
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("headless poise compositor did not become ready");
+        wait::recv(&ready_rx, "the headless poise compositor to become ready");
 
         Self {
             _tmp: tmp,
@@ -223,11 +222,36 @@ impl HeadlessCompositor {
     }
 
     pub fn ipc(&self) -> IpcClient {
-        IpcClient::connect(&self.ipc_socket).expect("connect SWAYSOCK")
+        IpcClient::connect_with_timeout(&self.ipc_socket, wait::ipc_timeout())
+            .expect("connect SWAYSOCK")
     }
 
     pub fn ai(&self) -> AiClient {
-        AiClient::connect(&self.ai_socket).expect("connect POISE_AI_SOCK")
+        AiClient::connect_with_timeout(&self.ai_socket, wait::ipc_timeout())
+            .expect("connect POISE_AI_SOCK")
+    }
+
+    /// Send the AI request `method` on a connection of its own and return the thread that reads
+    /// its reply. When this returns, the compositor has taken the request (a wait is armed), so
+    /// the test can go on without sleeping. The reply may take up to `reply_within` plus
+    /// [`wait::ipc_timeout`].
+    pub fn ai_call_armed(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        reply_within: Duration,
+    ) -> JoinHandle<Result<serde_json::Value, poise_ai::AiClientError>> {
+        let mut waiter = self.ai();
+        // A first call makes sure the compositor has accepted this connection.
+        waiter.get_desktop().expect("waiter get_desktop");
+        waiter
+            .set_read_timeout(Some(reply_within + wait::ipc_timeout()))
+            .expect("waiter read timeout");
+        waiter.send_request(method, params).expect("send request");
+        // The compositor reads every AI connection on each loop turn, so once another call has
+        // its reply the request above has been handled too.
+        self.ai().get_desktop().expect("sync get_desktop");
+        std::thread::spawn(move || waiter.read_reply())
     }
 
     pub fn run_command(&self, cmd: &str) -> String {
@@ -399,7 +423,7 @@ impl WaylandTestClient {
         self.state.xdg_surface = Some(xdg_surf);
         self.state.toplevel = Some(toplevel);
 
-        self.wait_for_configure(Duration::from_secs(2));
+        self.wait_for_configure();
         self.commit_solid_shm_buffer(0xFF33_66AA);
     }
 
@@ -703,9 +727,13 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Roundtrip for at least `duration` and at least [`wait::min_roundtrips`] times, acking
+    /// configures. The roundtrip floor keeps a loaded or stopped machine from cutting it short.
     pub fn pump(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
-        while Instant::now() < deadline {
+        let mut left = wait::min_roundtrips(duration);
+        while left > 0 || Instant::now() < deadline {
+            left = left.saturating_sub(1);
             let _ = self.queue.roundtrip(&mut self.state);
             if let Some(serial) = self.state.pending_configure_serial.take()
                 && let Some(xdg) = &self.state.xdg_surface
@@ -716,24 +744,47 @@ impl WaylandTestClient {
         }
     }
 
-    pub fn wait_for_configure(&mut self, timeout: Duration) -> (i32, i32) {
+    /// Roundtrip, acking configures, until `pred` holds; false once the hang guard runs out.
+    pub fn pump_until(&mut self, mut pred: impl FnMut(&ClientState) -> bool) -> bool {
+        let mut patience = wait::Patience::new();
+        loop {
+            let _ = self.queue.roundtrip(&mut self.state);
+            if let Some(serial) = self.state.pending_configure_serial.take()
+                && let Some(xdg) = &self.state.xdg_surface
+            {
+                xdg.ack_configure(serial);
+            }
+            if pred(&self.state) {
+                return true;
+            }
+            if patience.exhausted() {
+                return false;
+            }
+            std::thread::sleep(wait::POLL);
+        }
+    }
+
+    /// Wait for the next configure and return its size; after the hang guard, the last size.
+    pub fn wait_for_configure(&mut self) -> (i32, i32) {
         let start_count = self.state.configure_count;
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        let mut patience = wait::Patience::new();
+        while !patience.exhausted() {
             let _ = self.queue.roundtrip(&mut self.state);
             if self.state.configure_count > start_count
                 && let Some(sz) = self.state.last_configure_size
             {
                 return sz;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(wait::POLL);
         }
         self.state.last_configure_size.unwrap_or((0, 0))
     }
 
-    pub fn wait_for_size(&mut self, expected: (i32, i32), timeout: Duration) -> (i32, i32) {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+    /// Ack and commit configures until one has size `expected`; after the hang guard, return the
+    /// last size for the caller's assertion to show.
+    pub fn wait_for_size(&mut self, expected: (i32, i32)) -> (i32, i32) {
+        let mut patience = wait::Patience::new();
+        while !patience.exhausted() {
             let _ = self.queue.roundtrip(&mut self.state);
             if let Some(serial) = self.state.pending_configure_serial.take()
                 && let Some(xdg) = &self.state.xdg_surface

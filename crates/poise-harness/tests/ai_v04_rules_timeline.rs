@@ -1,9 +1,8 @@
 //! Tier 3 E2E tests for v0.4 M3-M4: semantic auto-routing rules, visual diff triggers,
 //! JSON/TOML config roundtrip, deterministic time-travel timeline, scrubbing, and telemetry.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use poise_ai::AiClient;
 use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 
 #[test]
@@ -147,22 +146,19 @@ fn tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip() {
     //    modified RGBA SHM buffer with a localized bright yellow rectangle, and assert
     //    immediate wakeup with accurate `dirty_regions`, updated `dhash64`, and
     //    `changed_pixel_ratio > 0.0`.
-    let ai_sock_path = comp.ai_socket.clone();
-    let initial_hash_for_waiter = initial_hash.clone();
-    let waiter_handle = std::thread::spawn(move || {
-        let mut waiter = AiClient::connect(&ai_sock_path).expect("connect waiter");
-        waiter
-            .wait_for_visual_change(
-                agent_win_id,
-                Some(&initial_hash_for_waiter),
-                Some(0.01),
-                Some(5_000),
-            )
-            .expect("wait_for_visual_change")
-    });
-
-    // Give the waiter thread a brief moment to register its trigger inside the compositor.
-    std::thread::sleep(Duration::from_millis(80));
+    // The wait is armed when `ai_call_armed` returns; its deadline only guards against a hang,
+    // and `timed_out` below tells a wake on the commit from one at the deadline.
+    let wait = poise_harness::wait::guard();
+    let waiter_handle = comp.ai_call_armed(
+        "ai.wait_for_visual_change",
+        serde_json::json!({
+            "window_id": agent_win_id,
+            "since_hash": initial_hash,
+            "min_change_ratio": 0.01,
+            "timeout_ms": wait.as_millis() as u64,
+        }),
+        wait,
+    );
 
     // Paint a 48x32 bright golden rectangle at (32, 24).
     let mut modified_rgba = base_rgba.clone();
@@ -172,17 +168,21 @@ fn tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip() {
             modified_rgba[idx..idx + 4].copy_from_slice(&[250, 215, 50, 255]);
         }
     }
-    let commit_started = Instant::now();
     agent_client.commit_rgba_shm_buffer(frame_w, frame_h, &modified_rgba);
     agent_client.pump(Duration::from_millis(40));
 
-    let visual_res = waiter_handle.join().expect("waiter thread joined");
-    assert!(
-        commit_started.elapsed() < Duration::from_secs(2),
-        "wait_for_visual_change should wake immediately on commit"
-    );
+    let visual_res: poise_ai::VisualChangeWaitResult = serde_json::from_value(
+        waiter_handle
+            .join()
+            .unwrap()
+            .expect("wait_for_visual_change"),
+    )
+    .expect("visual wait result");
     assert!(visual_res.changed);
-    assert!(!visual_res.timed_out);
+    assert!(
+        !visual_res.timed_out,
+        "wait_for_visual_change should wake on the commit"
+    );
     let updated_hash = visual_res
         .dhash64
         .as_deref()
@@ -380,18 +380,12 @@ fn tier3_v04_m4_timeline_time_travel_and_telemetry() {
     let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
     c1.open_toplevel("editor.rs - Helix", "helix");
     c1.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [48, 128, 224, 255]));
-    assert_eq!(
-        c1.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c1.wait_for_size((1280, 720)), (1280, 720));
 
     let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
     c2.open_toplevel("cargo nextest", "foot");
     c2.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, [52, 196, 152, 255]));
-    assert_eq!(
-        c2.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(c2.wait_for_size((640, 720)), (640, 720));
 
     let mut admin = comp.ai();
     let snap_splith = admin.get_desktop().expect("splith snapshot");
@@ -620,7 +614,9 @@ fn tier3_v04_m4_timeline_time_travel_and_telemetry() {
             Some(60_000),
         )
         .expect("mint scoped token");
-    let mut scoped_client = AiClient::connect(&comp.ai_socket).expect("scoped connect");
+    let mut scoped_client =
+        AiClient::connect_with_timeout(&comp.ai_socket, poise_harness::wait::ipc_timeout())
+            .expect("scoped connect");
     scoped_client.authenticate(&tok.token).expect("scoped auth");
     // Trigger a scoped denial so denied_calls increments cleanly!
     match scoped_client.timeline_restore(mark_splith.keyframe.seq, false, false) {

@@ -1,0 +1,13 @@
+[package]
+name = "poise-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-math = { workspace = true }
+poise-types = { workspace = true }

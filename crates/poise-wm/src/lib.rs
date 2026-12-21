@@ -4,6 +4,7 @@
 
 pub mod command;
 pub mod criteria;
+pub mod desktop;
 pub mod exec;
 mod focus;
 pub mod history;

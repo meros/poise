@@ -1,0 +1,98 @@
+# Performance baselines
+
+Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor costs today, so that later steps can show that they stay within 10%. The numbers are in [baselines/v0.8.json](baselines/v0.8.json). The tool is `crates/poise-harness/benches/baseline/`.
+
+## Running it
+
+```sh
+just baseline                 # 5 runs, about 20 minutes on a loaded laptop; fails when a gated metric is more than 10% worse
+just baseline --runs 3        # the smallest run that still gates
+cargo bench -p poise-harness --bench baseline -- --quick                 # one short run, a look and not a gate
+cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.8.json   # record new baselines
+```
+
+Other options: `--windows 1|10|40` measures one scene size, and `--blur` turns on blur (see Findings). The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+
+## What it measures
+
+The real headless compositor (`run_headless_with_ready`, the same loop and `PoiseState` that the DRM backend runs) runs on its own thread, pinned to one fast core, and serves real Wayland clients that the tool runs on another fast core. One client opens the windows and answers every configure with a buffer of the new size, as an application does. The other has a virtual pointer and a virtual keyboard. Headless does all the CPU work of a frame up to and including the render graph, but sends nothing to a GPU, so GPU time and driver overhead are not in these numbers.
+
+The scene is 1920x1080 with gaps, 2 px borders, rounded corners, shadows and animations, and the windows tiled in a grid on workspace 1: 1 window, 5x2, or 8x5. Workspace 2 holds one more window. The config is spelled out in the tool, so a new default does not move the baselines.
+
+Each scene repeats a step at a fixed rate and reads the compositor thread's counters after each step:
+
+| Scene | Step |
+| --- | --- |
+| `pointer_1000hz` | one pointer motion per millisecond, along a closed curve over all windows (focus follows the mouse) |
+| `tiled_resize_40hz` | `resize grow/shrink width 10 px` from a binding, at the rate of a held key; not with one window |
+| `workspace_switch` | Mod4+2 or Mod4+1, every 800 ms |
+| `client_commit_60hz` | one window draws a new buffer and asks for a frame callback |
+| `idle` | 30 s without input, all three sizes at once |
+
+For each step: instructions in user space (`perf_event_open`, on both kinds of cores), allocations (a counting global allocator, compositor thread only), scene rebuilds (`PoiseState::sync_scene`), frames drawn, configures the client got, and the thread's CPU time (median and p95 of the steps, and per frame). For idle: how often the thread woke up (its voluntary context switches), and its CPU time.
+
+Latencies are measured on a compositor at rest, from the moment the event is sent to the moment its result arrives: a motion or a key at the client, a configure after a resize binding, the next frame after a focus binding, and a key typed right after a focus binding at the newly focused window.
+
+Every value is the median of the runs. Spread is (highest run − lowest run) / median.
+
+## The gate
+
+Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, and idle wakeups. A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
+
+Checked: with a baseline whose `workspace_switch/10/instructions` was lowered by 20%, `--runs 3` fails on that metric and nothing else (+25%). The same 3 runs on step 2 (`poise-look-fx`, `7583983`) pass: no gated count got worse, the largest change is −10% (fewer scene rebuilds when a busy compositor takes two commits in one pass).
+
+Compare times only between runs on the same day and load, for example by running the tool on the old and the new commit one after the other.
+
+## Machine
+
+Intel Core Ultra 7 258V (Lunar Lake: 4 fast cores, 4 low-power cores), 8 threads, 30 GB, governor `performance`, Linux 7.3.8, NixOS, rustc 1.99.0. Recorded 2026-12-20 on commit `b92ad74` (step 1 on main, plus this tool), with the laptop busy with other builds.
+
+## Baselines
+
+Value (spread between runs). k = thousand, M = million.
+
+| Scene | Windows | Instructions / step | Allocations / step | Scene rebuilds / step | Frames / step | CPU µs / step, median | CPU µs / step, p95 | CPU µs / frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pointer_1000hz` | 1 | 45 k (9%) | 27.64 (4%) | 1.001 (0%) | 0 (0%) | 25.27 (281%) | 119.7 (85%) | — |
+| `pointer_1000hz` | 10 | 337 k (3%) | 184.7 (1%) | 1.11 (0%) | 0.044 (0%) | 91.86 (100%) | 254 (112%) | 2299 (82%) |
+| `pointer_1000hz` | 40 | 2.46 M (16%) | 986.3 (13%) | 1.238 (12%) | 0.095 (68%) | 176.7 (166%) | 970.7 (48%) | 3714 (165%) |
+| `tiled_resize_40hz` | 10 | 9.04 M (1%) | 5226 (2%) | 14.86 (1%) | 2.863 (7%) | 1700 (64%) | 1896 (61%) | 598.6 (63%) |
+| `tiled_resize_40hz` | 40 | 127.09 M (15%) | 55 k (16%) | 42.46 (15%) | 1.275 (142%) | 15 k (35%) | 22 k (76%) | 12 k (639%) |
+| `workspace_switch` | 1 | 584 k (0%) | 443.5 (0%) | 6 (0%) | 2 (0%) | 514.4 (21%) | 604.5 (299%) | 243.3 (65%) |
+| `workspace_switch` | 10 | 2.44 M (0%) | 1460 (0%) | 6 (0%) | 2 (0%) | 863.6 (21%) | 917.5 (34%) | 426 (30%) |
+| `workspace_switch` | 40 | 13.65 M (0%) | 5708 (0%) | 6 (0%) | 2 (0%) | 2383 (31%) | 2801 (34%) | 1131 (36%) |
+| `client_commit_60hz` | 1 | 202 k (0%) | 111.1 (1%) | 2 (0%) | 1 (1%) | 262.1 (84%) | 280.7 (65%) | 261 (82%) |
+| `client_commit_60hz` | 10 | 935 k (4%) | 469.1 (4%) | 2 (5%) | 1 (11%) | 412.3 (70%) | 449.3 (74%) | 414.5 (78%) |
+| `client_commit_60hz` | 40 | 4.98 M (3%) | 1921 (3%) | 1.992 (3%) | 0.992 (7%) | 1015 (28%) | 1098 (42%) | 1024 (36%) |
+
+| Latency | Windows | Median µs | p95 µs |
+| --- | ---: | ---: | ---: |
+| `motion_to_client` | 1 | 153 (111%) | 1368 (317%) |
+| `motion_to_client` | 10 | 208.1 (254%) | 2511 (303%) |
+| `motion_to_client` | 40 | 421.4 (181%) | 1572 (413%) |
+| `key_to_client` | 1 | 157.1 (389%) | 2870 (216%) |
+| `key_to_client` | 10 | 149.9 (79%) | 2661 (161%) |
+| `key_to_client` | 40 | 163.6 (69%) | 1656 (195%) |
+| `resize_key_to_configure` | 10 | 732.7 (197%) | 3566 (795%) |
+| `resize_key_to_configure` | 40 | 1951 (80%) | 5398 (532%) |
+| `focus_key_to_frame` | 10 | 529.7 (45%) | 2883 (1362%) |
+| `focus_key_to_frame` | 40 | 1591 (111%) | 7031 (188%) |
+| `focus_key_to_next_key` | 10 | 666.5 (111%) | 2865 (265%) |
+| `focus_key_to_next_key` | 40 | 2101 (55%) | 6179 (96%) |
+
+| Idle, 30 s | Windows | Wakeups | CPU µs |
+| --- | ---: | ---: | ---: |
+| `idle` | 1 | 0 (0%) | 0 (0%) |
+| `idle` | 10 | 0 (0%) | 0 (0%) |
+| `idle` | 40 | 0 (0%) | 0 (0%) |
+## Findings
+
+- **Blur damage grows exponentially with the number of blurred windows.** `expand_damage_for_region` (`crates/poise-render/src/graph.rs`) adds a grown copy of every damage rectangle for each blurred window, and keeps the originals. With blur on and 40 windows, one frame had about 540,000 damage rectangles, and the compositor could not keep up with a 1000 Hz pointer. With 10 windows, blur costs about 10% more. The DRM path uses the same damage list. Fixed on main in `d94ae51` (thread `t_e03a5e4a5ecebd3a`); these baselines were recorded before that, with blur off, and are re-recorded with blur next.
+- **Headless keeps every frame.** `RecordingBackend` pushes a clone of each render graph into `history` and headless never clears it, so the frame cost above includes that clone and a long headless session grows without bound. Also fixed in `d94ae51`: headless keeps no frames now, so per-frame counts drop when the baselines are re-recorded.
+- **A tiled resize rebuilds the scene once per window.** With 40 windows, one resize step costs 42 scene rebuilds, 127 M instructions and about 15 ms of CPU: every window's commit rebuilds the whole scene. That is the main cost that step 7 (the new loop rules) should remove.
+- **Idle is idle.** The headless loop does not wake up at all in 30 s, with 1, 10 or 40 windows. The DRM backend has other timers (flip watchdog, VBlank) that this does not cover.
+- **Motion costs a scene rebuild.** Every pointer motion runs `sync_scene` (1.0 to 1.24 rebuilds per motion), although the design wants plain motion to draw nothing.
+
+## Not covered
+
+GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland, layer-shell panels and blur. Steps that change those parts need their own measurement.

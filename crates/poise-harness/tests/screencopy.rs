@@ -41,8 +41,8 @@ fn two_tiles(comp: &HeadlessCompositor) -> (WaylandTestClient, WaylandTestClient
     left.open_toplevel("left", "capture.left");
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
     right.open_toplevel("right", "capture.right");
-    left.wait_for_size((W as i32 / 2, H as i32), Duration::from_secs(3));
-    right.wait_for_size((W as i32 / 2, H as i32), Duration::from_secs(3));
+    left.wait_for_size((W as i32 / 2, H as i32));
+    right.wait_for_size((W as i32 / 2, H as i32));
     left.commit_solid_shm_buffer(RED);
     right.commit_solid_shm_buffer(BLUE);
     left.pump(Duration::from_millis(80));
@@ -119,12 +119,12 @@ fn wlr_screencopy_region_and_copy_with_damage() {
     let target = cap.create_shm_target(w, h, wl_shm::Format::Xrgb8888);
     frame.copy_with_damage(&target.buffer);
     assert!(
-        !cap.wait_until(Duration::from_millis(250), |e| e.ready || e.failed),
+        !cap.holds_within(Duration::from_millis(250), |e| e.ready || e.failed),
         "copy_with_damage must wait for damage"
     );
     left.commit_solid_shm_buffer(BLUE);
     assert!(
-        cap.wait_until(Duration::from_secs(3), |e| e.ready || e.failed),
+        cap.wait_until(|e| e.ready || e.failed),
         "copy_with_damage must complete after a commit"
     );
     assert!(cap.state.events.ready, "frame failed");
