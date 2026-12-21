@@ -652,14 +652,26 @@ impl WaylandTestClient {
         let _ = self.queue.flush();
     }
 
-    /// Pump events until `frames_done` reaches `count`, or `timeout` passes. Returns it.
-    pub fn wait_for_frames(&mut self, count: usize, timeout: Duration) -> usize {
-        let deadline = Instant::now() + timeout;
-        while self.state.frames_done < count && Instant::now() < deadline {
+    /// Pump events until `frames_done` reaches `count`; after the hang guard, return what it is
+    /// for the caller's assertion to show.
+    pub fn wait_for_frames(&mut self, count: usize) -> usize {
+        let mut patience = wait::Patience::new();
+        while self.state.frames_done < count && !patience.exhausted() {
             let _ = self.queue.roundtrip(&mut self.state);
             if self.state.frames_done < count {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(wait::POLL);
             }
+        }
+        self.state.frames_done
+    }
+
+    /// Pump events for `period` and return `frames_done`: for asserting that a callback is NOT
+    /// answered, where there is no condition to wait for.
+    pub fn frames_after(&mut self, period: Duration) -> usize {
+        let deadline = Instant::now() + period;
+        while Instant::now() < deadline {
+            let _ = self.queue.roundtrip(&mut self.state);
+            std::thread::sleep(wait::POLL);
         }
         self.state.frames_done
     }

@@ -24,7 +24,7 @@ fn one_window() -> (HeadlessCompositor, WaylandTestClient) {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_toplevel("loop", "loop-rules");
-    client.wait_for_size((1280, 720), Duration::from_secs(2));
+    client.wait_for_size((1280, 720));
     client.commit_solid_shm_buffer(0xFF20_4080);
     rest(&mut client);
     (comp, client)
@@ -54,7 +54,7 @@ fn a_commit_that_only_asks_for_a_frame_draws_nothing_and_is_answered() {
     for n in 1..=20 {
         client.request_frame();
         assert_eq!(
-            client.wait_for_frames(n, Duration::from_secs(2)),
+            client.wait_for_frames(n),
             n,
             "frame callback {n} was not answered"
         );
@@ -153,7 +153,7 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
     let _ = comp.run_command("workspace 2");
     let mut shown = WaylandTestClient::connect(&comp.wayland_socket);
     shown.open_toplevel("shown", "loop-rules");
-    shown.wait_for_size((1280, 720), Duration::from_secs(2));
+    shown.wait_for_size((1280, 720));
     shown.commit_solid_shm_buffer(0xFF80_4020);
     rest(&mut client);
     shown.pump(Duration::from_millis(50));
@@ -166,14 +166,14 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
     assert_eq!(frames_after - frames, 0, "nothing of it is on screen");
     assert_eq!(syncs_after - syncs, 0, "nothing in the world changed");
     assert_eq!(
-        client.wait_for_frames(1, Duration::from_millis(300)),
+        client.frames_after(Duration::from_millis(300)),
         0,
         "frame callbacks go only to windows that are drawn"
     );
 
     // Shown again: drawn, and its callback is answered.
     let _ = comp.run_command("workspace 1");
-    assert_eq!(client.wait_for_frames(1, Duration::from_secs(2)), 1);
+    assert_eq!(client.wait_for_frames(1), 1);
     let (frames_shown, _) = counts();
     assert!(frames_shown > frames_after, "the switch is drawn");
 }
@@ -227,7 +227,7 @@ fn a_panel_that_draws_a_new_frame_keeps_its_place_without_a_rebuild() {
         40,
         40,
     );
-    client.wait_for_size((1280, 680), Duration::from_secs(2));
+    client.wait_for_size((1280, 680));
     client.commit_solid_shm_buffer(0xFF20_4080);
     bar.pump(Duration::from_millis(50));
     rest(&mut client);
