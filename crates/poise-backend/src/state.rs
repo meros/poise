@@ -2040,9 +2040,11 @@ impl PoiseState {
             return false;
         };
         self.wm.is_output_covered(output)
-            && self.wm.outputs.get(&output).is_some_and(|o| {
-                self.shell.space_at_rest(o.active_workspace, &self.scene)
-            })
+            && self
+                .wm
+                .outputs
+                .get(&output)
+                .is_some_and(|o| self.shell.space_at_rest(o.active_workspace, &self.scene))
     }
 
     fn sync_layer_visibility(&mut self) {
