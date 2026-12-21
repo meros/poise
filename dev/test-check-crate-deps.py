@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Tests for check-crate-deps.py: run this file."""
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("deps", Path(__file__).with_name("check-crate-deps.py"))
+deps = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(deps)
+
+
+def errors(crates, allowlist=""):
+    """crates: name -> dependencies, where `dev:x` and `build:x` set the kind."""
+    packages = []
+    for name, wanted in crates.items():
+        split = [d.rpartition(":") for d in wanted]
+        dependencies = [{"name": n, "kind": kind or None} for kind, _, n in split]
+        packages.append({"id": name, "name": name, "dependencies": dependencies})
+    metadata = {"workspace_members": list(crates), "packages": packages}
+    return deps.check(metadata, allowlist)[0]
+
+
+class CheckCrateDeps(unittest.TestCase):
+    def test_planted_violation_fails_until_it_is_allowed(self):
+        crates = {"poise-wm": [], "poise-scene": ["poise-wm"]}
+        self.assertEqual(len(errors(crates)), 1)
+        self.assertEqual(errors(crates, "poise-scene -> poise-wm # step 2"), [])
+
+    def test_stale_and_duplicate_entries_fail(self):
+        entry = "poise-scene -> poise-wm\n"
+        self.assertIn("no longer needed", errors({"poise-wm": [], "poise-scene": []}, entry)[0])
+        crates = {"poise-wm": [], "poise-scene": ["poise-wm"]}
+        self.assertIn("duplicate", errors(crates, entry * 2)[0])
+
+    def test_only_dev_dependencies_are_exempt(self):
+        self.assertEqual(errors({"poise-wm": [], "poise-render": ["dev:poise-wm"]}), [])
+        self.assertEqual(len(errors({"poise-wm": [], "poise-render": ["build:poise-wm"]})), 1)
+
+    def test_below_may_depend_on_above_and_engine_on_engine(self):
+        crates = {"poise-math": [], "poise-scene": ["poise-math"], "poise-wm": ["poise-scene", "poise-math"]}
+        self.assertEqual(errors(crates), [])
+
+    def test_wm_and_look_are_apart_in_both_directions_and_through_others(self):
+        for wm in ("poise-wm", "poise-wm-i3"):
+            self.assertEqual(len(errors({wm: ["poise-look-fx"], "poise-look-fx": []})), 1)
+            self.assertEqual(len(errors({wm: [], "poise-look-fx": [wm]})), 1)
+            via = errors({wm: [], "poise-config": [wm], "poise-look-fx": ["poise-config"]})
+            self.assertIn(f"poise-look-fx -> poise-config -> {wm}", via[0])
+
+    def test_planned_crates_are_known_and_others_are_not(self):
+        planned = ["poise-types", "poise-shell", "poise-desktop", "poise-look-fx", "poise-shell-i3"]
+        self.assertEqual(errors({name: [] for name in planned}), [])
+        self.assertIn("which side", errors({"poise-new": []})[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

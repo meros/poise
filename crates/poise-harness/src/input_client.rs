@@ -233,7 +233,7 @@ impl InputTestClient {
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);
         self.state.toplevel = Some(toplevel);
-        self.wait_until(Duration::from_secs(2), |s| s.configure_count > 0);
+        self.wait_until(|s| s.configure_count > 0);
         self.commit_buffer();
     }
 
@@ -632,22 +632,31 @@ impl InputTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
-    /// Pump events until `pred` holds or `timeout` elapses; returns whether it held.
-    pub fn wait_until(
-        &mut self,
-        timeout: Duration,
-        mut pred: impl FnMut(&InputClientState) -> bool,
-    ) -> bool {
-        let deadline = Instant::now() + timeout;
+    /// Pump events until `pred` holds; returns false only once the hang guard
+    /// ([`crate::wait::guard`]) runs out.
+    pub fn wait_until(&mut self, mut pred: impl FnMut(&InputClientState) -> bool) -> bool {
+        let mut patience = crate::wait::Patience::new();
         loop {
             self.roundtrip();
             if pred(&self.state) {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if patience.exhausted() {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(crate::wait::POLL);
+        }
+    }
+
+    /// Pump events for at least `duration` and [`crate::wait::min_roundtrips`] roundtrips, to
+    /// see that something does not happen. Load makes such a check weaker, never false.
+    pub fn pump_for(&mut self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        let mut left = crate::wait::min_roundtrips(duration);
+        while left > 0 || Instant::now() < deadline {
+            left = left.saturating_sub(1);
+            self.roundtrip();
+            std::thread::sleep(crate::wait::POLL);
         }
     }
 }
@@ -1074,8 +1083,6 @@ mod tests {
     use poise_input::{GestureBinding, InputAction, parse_gesture_spec};
     use poise_wm::WmCommand;
 
-    const T: Duration = Duration::from_secs(2);
-
     fn inspect(comp: &HeadlessCompositor) -> serde_json::Value {
         serde_json::from_str(&comp.run_command("poise_inspect_input")).expect("inspect json")
     }
@@ -1098,23 +1105,23 @@ mod tests {
         game.bind_pointer();
         game.bind_keyboard();
         game.bind_relative_pointer();
-        assert!(game.wait_until(T, |s| s.keyboard_focused));
+        assert!(game.wait_until(|s| s.keyboard_focused));
 
         // Unconstrained: relative motion moves the cursor and is reported raw.
         let _ = comp.run_command("poise_motion_abs 640 360");
-        assert!(game.wait_until(T, |s| s.pointer_inside));
+        assert!(game.wait_until(|s| s.pointer_inside));
         let _ = comp.run_command("poise_motion_rel 15 -5");
-        assert!(game.wait_until(T, |s| s.relative_motions.contains(&(15.0, -5.0))));
+        assert!(game.wait_until(|s| s.relative_motions.contains(&(15.0, -5.0))));
         let v = inspect(&comp);
         assert_eq!(v["pointer"]["x"].as_f64(), Some(655.0));
         assert!(v["constraint"].is_null());
 
         // Lock: activated immediately (pointer + keyboard focus), cursor frozen.
         game.lock_pointer();
-        assert!(game.wait_until(T, |s| s.constraint_events == ["locked"]));
+        assert!(game.wait_until(|s| s.constraint_events == ["locked"]));
         let before = inspect(&comp)["pointer"].clone();
         let _ = comp.run_command("poise_motion_rel 400 300");
-        assert!(game.wait_until(T, |s| s.relative_motions.contains(&(400.0, 300.0))));
+        assert!(game.wait_until(|s| s.relative_motions.contains(&(400.0, 300.0))));
         let v = inspect(&comp);
         assert_eq!(v["pointer"], before, "locked pointer must not move");
         assert_eq!(v["constraint"]["kind"], "locked");
@@ -1123,16 +1130,14 @@ mod tests {
         let mut other = InputTestClient::connect(&comp.wayland_socket);
         other.open_toplevel("terminal");
         other.bind_keyboard();
-        assert!(other.wait_until(T, |s| s.keyboard_focused));
-        assert!(game.wait_until(T, |s| s.constraint_events == ["locked", "unlocked"]));
+        assert!(other.wait_until(|s| s.keyboard_focused));
+        assert!(game.wait_until(|s| s.constraint_events == ["locked", "unlocked"]));
         assert!(inspect(&comp)["constraint"].is_null());
 
         // Focus returns (click on the game's tile): persistent lock is re-activated.
         let _ = comp.run_command("poise_click 100 360");
-        assert!(game.wait_until(T, |s| s.keyboard_focused));
-        assert!(game.wait_until(T, |s| {
-            s.constraint_events == ["locked", "unlocked", "locked"]
-        }));
+        assert!(game.wait_until(|s| s.keyboard_focused));
+        assert!(game.wait_until(|s| { s.constraint_events == ["locked", "unlocked", "locked"] }));
     }
 
     /// Chrome draws an invisible shadow margin around its window and declares the real window with
@@ -1144,7 +1149,7 @@ mod tests {
         let comp = HeadlessCompositor::start_with_gles(1280, 720, config, false);
         let mut chrome = InputTestClient::connect(&comp.wayland_socket);
         chrome.open_toplevel("chrome");
-        assert!(chrome.wait_until(T, |s| s.configure_size == Some((1280, 720))));
+        assert!(chrome.wait_until(|s| s.configure_size == Some((1280, 720))));
         chrome.redraw_with_shadow_margin(16);
         chrome.bind_pointer();
 
@@ -1159,10 +1164,10 @@ mod tests {
         }
 
         let _ = comp.run_command("poise_motion_abs 100 50");
-        assert!(chrome.wait_until(T, |s| s.pointer_inside));
+        assert!(chrome.wait_until(|s| s.pointer_inside));
         let _ = comp.run_command("poise_motion_abs 200 80");
         assert!(
-            chrome.wait_until(T, |s| s.pointer_motions.last() == Some(&(216.0, 96.0))),
+            chrome.wait_until(|s| s.pointer_motions.last() == Some(&(216.0, 96.0))),
             "{:?}",
             chrome.state.pointer_motions
         );
@@ -1184,12 +1189,12 @@ mod tests {
         };
         let mut chrome = InputTestClient::connect(&comp.wayland_socket);
         chrome.open_toplevel("chrome");
-        assert!(chrome.wait_until(T, |s| s.configure_size == Some((1280, 720))));
+        assert!(chrome.wait_until(|s| s.configure_size == Some((1280, 720))));
         chrome.redraw_with_shadow_margin(16);
-        assert!(chrome.wait_until(T, |_| translucent()));
+        assert!(chrome.wait_until(|_| translucent()));
         chrome.set_opaque_region(16, 16, 1280, 720);
         chrome.redraw_with_shadow_margin(16);
-        assert!(chrome.wait_until(T, |_| !translucent()));
+        assert!(chrome.wait_until(|_| !translucent()));
     }
 
     #[test]
@@ -1201,18 +1206,18 @@ mod tests {
         right.open_toplevel("vm-viewer");
         right.bind_pointer();
         right.bind_keyboard();
-        assert!(right.wait_until(T, |s| s.keyboard_focused));
+        assert!(right.wait_until(|s| s.keyboard_focused));
         let _ = comp.run_command("poise_motion_abs 900 360");
-        assert!(right.wait_until(T, |s| s.pointer_inside));
+        assert!(right.wait_until(|s| s.pointer_inside));
         right.confine_pointer();
-        assert!(right.wait_until(T, |s| s.constraint_events == ["confined"]));
+        assert!(right.wait_until(|s| s.constraint_events == ["confined"]));
 
         // Try to leave towards the left tile: clamped to the right tile's left edge (x = 640).
         let _ = comp.run_command("poise_motion_rel -800 0");
         let v = inspect(&comp);
         assert_eq!(v["constraint"]["kind"], "confined");
         assert_eq!(v["pointer"]["x"].as_f64(), Some(640.0));
-        assert!(right.wait_until(T, |s| s.pointer_inside));
+        assert!(right.wait_until(|s| s.pointer_inside));
     }
 
     #[test]
@@ -1224,19 +1229,19 @@ mod tests {
         let mut app = InputTestClient::connect(&comp.wayland_socket);
         app.open_toplevel("gtk-entry");
         app.bind_keyboard();
-        assert!(app.wait_until(T, |s| s.keyboard_focused));
+        assert!(app.wait_until(|s| s.keyboard_focused));
         app.create_text_input();
-        assert!(app.wait_until(T, |s| s.text_input_entered));
+        assert!(app.wait_until(|s| s.text_input_entered));
 
         app.enable_text_input();
-        assert!(ime.wait_until(T, |s| s.im_active && s.im_done > 0));
+        assert!(ime.wait_until(|s| s.im_active && s.im_done > 0));
         assert_eq!(
             ime.state.im_content_purpose,
             Some(u32::from(zwp_text_input_v3::ContentPurpose::Email))
         );
 
         ime.ime_commit_string("héllo 世界");
-        assert!(app.wait_until(T, |s| s.committed_text == ["héllo 世界"]));
+        assert!(app.wait_until(|s| s.committed_text == ["héllo 世界"]));
         assert!(app.state.text_input_done > 0);
     }
 
@@ -1249,12 +1254,12 @@ mod tests {
         let mut app = InputTestClient::connect(&comp.wayland_socket);
         app.open_toplevel("gtk-entry");
         app.bind_keyboard();
-        assert!(app.wait_until(T, |s| s.keyboard_focused));
+        assert!(app.wait_until(|s| s.keyboard_focused));
         app.create_text_input();
-        assert!(app.wait_until(T, |s| s.text_input_entered));
+        assert!(app.wait_until(|s| s.text_input_entered));
 
         app.enable_text_input();
-        assert!(ime.wait_until(T, |s| s.im_active && s.im_done > 0));
+        assert!(ime.wait_until(|s| s.im_active && s.im_done > 0));
         app.set_text_input_cursor_rect(100, 80, 2, 20);
 
         // IME creates a 200x120 candidate popup and commits an SHM buffer.
@@ -1273,9 +1278,7 @@ mod tests {
 
         // Move cursor near bottom-right corner: candidate popup flips above cursor and clamps left.
         app.set_text_input_cursor_rect(1180, 660, 2, 20);
-        assert!(ime.wait_until(T, |s| {
-            s.ime_popup_cursor_rects.contains(&(1180, 660, 2, 20))
-        }));
+        assert!(ime.wait_until(|s| { s.ime_popup_cursor_rects.contains(&(1180, 660, 2, 20)) }));
         let v = inspect(&comp);
         let rects = v["ime_popup_rects"].as_array().expect("ime_popup_rects");
         assert_eq!(rects[0]["visible"], true, "{v}");
@@ -1284,27 +1287,21 @@ mod tests {
 
         // Disabling text input dismisses the popup from the scene graph.
         app.disable_text_input();
-        assert!(ime.wait_until(T, |s| !s.im_active));
+        assert!(ime.wait_until(|s| !s.im_active));
         let v = inspect(&comp);
         assert_eq!(v["ime_popups"], 0, "{v}");
         assert_eq!(v["ime_popup_rects"].as_array().unwrap().len(), 0, "{v}");
 
         // Re-enabling text input restores the popup with its buffer intact.
         app.enable_text_input();
-        assert!(ime.wait_until(T, |s| s.im_active));
+        assert!(ime.wait_until(|s| s.im_active));
         let v = inspect(&comp);
         assert_eq!(v["ime_popups"], 1, "{v}");
         assert_eq!(v["ime_popup_rects"][0]["visible"], true, "{v}");
 
         // Dropping the IME client cleanly removes the scene node and surface bookkeeping.
         drop(ime);
-        let deadline = Instant::now() + T;
-        while Instant::now() < deadline {
-            if inspect(&comp)["ime_popups"] == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        crate::wait::poll_for(|| (inspect(&comp)["ime_popups"] == 0).then_some(()));
         let v = inspect(&comp);
         assert_eq!(v["ime_popups"], 0, "{v}");
         assert_eq!(v["ime_popup_rects"].as_array().unwrap().len(), 0, "{v}");
@@ -1316,9 +1313,9 @@ mod tests {
         let mut vm = InputTestClient::connect(&comp.wayland_socket);
         vm.open_toplevel("vm");
         vm.bind_keyboard();
-        assert!(vm.wait_until(T, |s| s.keyboard_focused));
+        assert!(vm.wait_until(|s| s.keyboard_focused));
         vm.inhibit_shortcuts();
-        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(true)));
+        assert!(vm.wait_until(|s| s.inhibitor_active == Some(true)));
 
         // Super+Return would spawn a terminal; inhibited, the client receives the Return key.
         const KEY_LEFTMETA: u32 = 125;
@@ -1330,13 +1327,13 @@ mod tests {
         press(KEY_LEFTMETA, true);
         press(KEY_ENTER, true);
         press(KEY_ENTER, false);
-        assert!(vm.wait_until(T, |s| s.keys.contains(&(KEY_ENTER, true))));
+        assert!(vm.wait_until(|s| s.keys.contains(&(KEY_ENTER, true))));
 
         // Super+Escape is never inhibited: it suspends the inhibitor, Escape is swallowed.
         press(KEY_ESC, true);
         press(KEY_ESC, false);
         press(KEY_LEFTMETA, false);
-        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(false)));
+        assert!(vm.wait_until(|s| s.inhibitor_active == Some(false)));
         assert!(!vm.state.keys.iter().any(|&(k, _)| k == KEY_ESC));
         assert_eq!(inspect(&comp)["shortcuts_inhibitor"]["active"], false);
 
@@ -1345,7 +1342,7 @@ mod tests {
         press(KEY_ESC, true);
         press(KEY_ESC, false);
         press(KEY_LEFTMETA, false);
-        assert!(vm.wait_until(T, |s| s.inhibitor_active == Some(true)));
+        assert!(vm.wait_until(|s| s.inhibitor_active == Some(true)));
     }
 
     #[test]
@@ -1356,9 +1353,9 @@ mod tests {
         let mut vm = InputTestClient::connect(&comp.wayland_socket);
         vm.open_toplevel("vm");
         vm.bind_keyboard();
-        assert!(vm.wait_until(T, |s| s.keyboard_focused));
+        assert!(vm.wait_until(|s| s.keyboard_focused));
         vm.inhibit_shortcuts();
-        vm.wait_until(Duration::from_millis(200), |s| s.inhibitor_active.is_some());
+        vm.pump_for(Duration::from_millis(200));
         assert_ne!(vm.state.inhibitor_active, Some(true));
         assert_eq!(inspect(&comp)["shortcuts_inhibitor"]["present"], false);
     }
@@ -1381,11 +1378,11 @@ mod tests {
         app.bind_pointer();
         app.bind_swipe_gestures();
         let _ = comp.run_command("poise_motion_abs 640 360");
-        assert!(app.wait_until(T, |s| s.pointer_inside));
+        assert!(app.wait_until(|s| s.pointer_inside));
 
         // 2-finger swipe is not bound: the client gets it.
         let _ = comp.run_command("poise_gesture swipe 2 -100 0");
-        assert!(app.wait_until(T, |s| s.swipe_begins == [2]));
+        assert!(app.wait_until(|s| s.swipe_begins == [2]));
 
         // 3-finger left swipe is bound: compositor switches workspace, client sees nothing.
         let _ = comp.run_command("poise_gesture swipe 3 -100 0");
@@ -1395,7 +1392,7 @@ mod tests {
             .find(|w| w.focused)
             .expect("focused workspace");
         assert_eq!(focused.name, "2");
-        app.wait_until(Duration::from_millis(100), |_| false);
+        app.pump_for(Duration::from_millis(100));
         assert_eq!(app.state.swipe_begins, [2]);
     }
 
@@ -1523,10 +1520,10 @@ mod tests {
         let mut vnc = InputTestClient::connect(&comp.wayland_socket);
         vnc.create_virtual_pointer();
         vnc.virtual_pointer_motion_absolute(320, 180, 1280, 720);
-        assert!(app.wait_until(T, |s| s.pointer_inside));
+        assert!(app.wait_until(|s| s.pointer_inside));
         assert_eq!(inspect(&comp)["pointer"]["x"].as_f64(), Some(320.0));
         vnc.virtual_pointer_motion(10.0, 20.0);
-        assert!(app.wait_until(T, |s| s.relative_motions.contains(&(10.0, 20.0))));
+        assert!(app.wait_until(|s| s.relative_motions.contains(&(10.0, 20.0))));
         let v = inspect(&comp);
         assert_eq!(v["pointer"]["x"].as_f64(), Some(330.0));
         assert_eq!(v["pointer"]["y"].as_f64(), Some(200.0));
@@ -1545,7 +1542,7 @@ mod tests {
         spotify.open_toplevel("spotify");
         let mut other = InputTestClient::connect(&comp.wayland_socket);
         other.open_toplevel("other");
-        assert!(spotify.wait_until(T, |s| s.configure_size == Some((640, 720))));
+        assert!(spotify.wait_until(|s| s.configure_size == Some((640, 720))));
 
         // Client ignores the 640x720 configure and commits 800x600 (wider than the 640px tile,
         // shorter than its 720px height): red fill, green vertical band at x=300..320, blue past
@@ -1590,10 +1587,10 @@ mod tests {
 
         // Pointer coordinates match the 1:1 rendered surface.
         let _ = comp.run_command("poise_motion_abs 100 50");
-        assert!(spotify.wait_until(T, |s| s.pointer_inside));
+        assert!(spotify.wait_until(|s| s.pointer_inside));
         let _ = comp.run_command("poise_motion_abs 305 100");
         assert!(
-            spotify.wait_until(T, |s| s.pointer_motions.last() == Some(&(305.0, 100.0))),
+            spotify.wait_until(|s| s.pointer_motions.last() == Some(&(305.0, 100.0))),
             "{:?}",
             spotify.state.pointer_motions
         );
@@ -1609,22 +1606,21 @@ mod tests {
         let mut app = InputTestClient::connect(&comp.wayland_socket);
         app.open_toplevel("app");
         assert!(
-            app.wait_until(T, |s| s.configure_size == Some((1272, 712))),
+            app.wait_until(|s| s.configure_size == Some((1272, 712))),
             "expected border-inset configure (1272, 712), got {:?}",
             app.state.configure_size
         );
 
         assert!(app.request(|t| t.set_fullscreen(None)) > 0);
         assert!(
-            app.wait_until(T, |s| s.fullscreen && s.configure_size == Some((1280, 720))),
+            app.wait_until(|s| s.fullscreen && s.configure_size == Some((1280, 720))),
             "expected full output on fullscreen, got {:?}",
             app.state.configure_size
         );
 
         assert!(app.request(|t| t.unset_fullscreen()) > 0);
         assert!(
-            app.wait_until(T, |s| !s.fullscreen
-                && s.configure_size == Some((1272, 712))),
+            app.wait_until(|s| !s.fullscreen && s.configure_size == Some((1272, 712))),
             "expected border-inset size after exiting fullscreen, got {:?}",
             app.state.configure_size
         );

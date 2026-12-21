@@ -1,0 +1,252 @@
+//! The WM's side of contract 2: the [`Desktop`] that a look draws and that the engine's plan is
+//! derived from. See `docs/ENGINE_AND_SHELL.md`.
+
+mod build;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use poise_desktop::{Desktop, GroupId, Item, LookMetrics, Motion, Space, SpaceId, StyleOverrides};
+use poise_math::Rect;
+use poise_types::{OutputId, WindowId};
+
+use crate::id::{NodeId, WorkspaceId};
+use crate::state::WmState;
+use crate::tree::{Container, HideEdgeBorders, SmartBorders, SmartGaps, Workspace};
+use crate::workspace_transform::WorkspaceTransform;
+
+impl From<WorkspaceId> for SpaceId {
+    fn from(id: WorkspaceId) -> Self {
+        Self(id.raw())
+    }
+}
+
+impl From<SpaceId> for WorkspaceId {
+    fn from(id: SpaceId) -> Self {
+        Self(id.raw())
+    }
+}
+
+impl From<NodeId> for GroupId {
+    fn from(id: NodeId) -> Self {
+        Self(id.raw())
+    }
+}
+
+impl From<GroupId> for NodeId {
+    fn from(id: GroupId) -> Self {
+        Self(id.raw())
+    }
+}
+
+/// Makes the [`Desktop`] of a [`WmState`], and keeps it until something in it changes.
+///
+/// `layout_rev` is not enough to tell: it stands still when focus moves between tiles, a title
+/// changes or a floating window is dragged, and the fields of `WmState` are public. So this keeps
+/// a copy of what the desktop is made from and compares. That allocates nothing while idle.
+#[derive(Debug, Clone, Default)]
+pub struct DesktopCache {
+    inputs: Inputs,
+    desktop: Desktop,
+    builds: u64,
+}
+
+impl DesktopCache {
+    /// `metrics` are those of the look for each output. `styles` are what the shell sets for
+    /// single windows; what the WM's own rules set is added to them, and the shell comes first.
+    pub fn desktop(
+        &mut self,
+        wm: &WmState,
+        metrics: &BTreeMap<OutputId, LookMetrics>,
+        styles: &BTreeMap<WindowId, StyleOverrides>,
+    ) -> &Desktop {
+        let first = self.builds == 0;
+        let resize_seq = self.inputs.resize_command_seq;
+        let held = self.inputs.active_floating_drag;
+        if self.inputs.update(wm, metrics, styles) || first {
+            let mut next = build::desktop(wm, metrics, styles);
+            let context = MotionContext {
+                wm,
+                resized: (!first && resize_seq != wm.resize_command_seq)
+                    .then_some(&wm.last_resized_windows),
+                released: held.filter(|top| {
+                    wm.active_floating_drag != Some(*top) && wm.is_floating_toplevel(*top)
+                }),
+            };
+            context.set_motions(&mut next, &self.desktop);
+            self.desktop = next;
+            self.builds += 1;
+        }
+        &self.desktop
+    }
+
+    /// How often the desktop was made anew, for tests and telemetry.
+    #[must_use]
+    pub const fn builds(&self) -> u64 {
+        self.builds
+    }
+}
+
+/// Everything of [`WmState`] and the arguments that `build::desktop` and [`MotionContext`] read.
+/// Windows and the tree are in `containers`.
+#[derive(Debug, Clone, Default)]
+struct Inputs {
+    /// Id, rect, usable area (what layer-shell panels leave) and the workspace shown.
+    outputs: Vec<(OutputId, Rect, Rect, WorkspaceId)>,
+    workspaces: BTreeMap<WorkspaceId, Workspace>,
+    containers: BTreeMap<NodeId, Container>,
+    scratchpad: Vec<NodeId>,
+    transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
+    settings: Settings,
+    active_floating_drag: Option<NodeId>,
+    resize_command_seq: u64,
+    metrics: BTreeMap<OutputId, LookMetrics>,
+    styles: BTreeMap<WindowId, StyleOverrides>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Settings {
+    focused_output: Option<OutputId>,
+    focused_node: Option<NodeId>,
+    inner_gap: f32,
+    outer_gap: f32,
+    smart_gaps: SmartGaps,
+    floating_border_width: Option<f32>,
+    smart_borders: SmartBorders,
+    hide_edge_borders: HideEdgeBorders,
+    tab_bar_height: f32,
+    hide_lone_tab: bool,
+}
+
+impl Inputs {
+    /// Take over what is new. Returns whether anything is.
+    fn update(
+        &mut self,
+        wm: &WmState,
+        metrics: &BTreeMap<OutputId, LookMetrics>,
+        styles: &BTreeMap<WindowId, StyleOverrides>,
+    ) -> bool {
+        fn take<T: Clone + PartialEq>(old: &mut T, new: &T) -> bool {
+            let changed = old != new;
+            if changed {
+                old.clone_from(new);
+            }
+            changed
+        }
+        let settings = Settings {
+            focused_output: wm.focused_output,
+            focused_node: wm.focused_node,
+            inner_gap: wm.inner_gap,
+            outer_gap: wm.outer_gap,
+            smart_gaps: wm.smart_gaps,
+            floating_border_width: wm.floating_border_width,
+            smart_borders: wm.smart_borders,
+            hide_edge_borders: wm.hide_edge_borders,
+            tab_bar_height: wm.tab_bar_height,
+            hide_lone_tab: wm.hide_lone_tab,
+        };
+        let outputs = || {
+            wm.outputs
+                .values()
+                .map(|o| (o.id, o.rect, o.usable_area, o.active_workspace))
+        };
+        let mut changed = !self.outputs.iter().copied().eq(outputs());
+        if changed {
+            self.outputs = outputs().collect();
+        }
+        // No short circuit: all of them have to be taken over.
+        changed |= take(&mut self.workspaces, &wm.workspaces);
+        changed |= take(&mut self.containers, &wm.containers);
+        changed |= take(&mut self.scratchpad, &wm.scratchpad);
+        changed |= take(&mut self.transforms, &wm.workspace_transforms);
+        changed |= take(&mut self.settings, &settings);
+        changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
+        changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
+        changed |= take(&mut self.metrics, metrics);
+        changed |= take(&mut self.styles, styles);
+        changed
+    }
+}
+
+/// Says how each change should feel. `Motion` belongs to the last change of a place, so it stays
+/// as it is until the place changes again.
+struct MotionContext<'a> {
+    wm: &'a WmState,
+    /// Windows that a resize key has changed since the last desktop.
+    resized: Option<&'a BTreeSet<WindowId>>,
+    /// The floating container that was held until now and still floats: it stays where it was let
+    /// go, so it has nowhere to settle to.
+    released: Option<NodeId>,
+}
+
+impl MotionContext<'_> {
+    fn set_motions(&self, next: &mut Desktop, last: &Desktop) {
+        for space in &mut next.spaces {
+            self.move_space(space, last);
+        }
+        let before: BTreeMap<_, _> = last
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Window(p) => (item.key(), (p.outer, p.motion)),
+                Item::Group(g) => (item.key(), (g.outer, g.motion)),
+            })
+            .collect();
+        for item in &mut next.items {
+            let before = before.get(&item.key()).copied();
+            match item {
+                Item::Window(p) => {
+                    if let Some(&node) = self.wm.window_to_node.get(&p.window) {
+                        p.motion = self.motion(node, p.outer, before);
+                    }
+                }
+                Item::Group(g) => g.motion = self.motion(g.id.into(), g.outer, before),
+            }
+        }
+    }
+
+    fn motion(&self, node: NodeId, outer: Rect, before: Option<(Rect, Motion)>) -> Motion {
+        let top = Some(self.wm.toplevel(node));
+        if self.wm.active_floating_drag.is_some() && top == self.wm.active_floating_drag {
+            return Motion::Follow;
+        }
+        let Some((last, motion)) = before else {
+            return Motion::Jump;
+        };
+        if self.released.is_some() && top == self.released {
+            return Motion::Jump;
+        }
+        if last == outer {
+            return motion;
+        }
+        let by_key = self
+            .resized
+            .is_some_and(|set| self.wm.windows_under(node).iter().any(|w| set.contains(w)));
+        if by_key {
+            Motion::SettleFast
+        } else {
+            Motion::Settle
+        }
+    }
+
+    /// Switching workspaces has no motion. Only what `workspace_transform` does has.
+    fn move_space(&self, space: &mut Space, last: &Desktop) {
+        let Some(before) = last.space(space.id).map(|s| s.view) else {
+            return;
+        };
+        let moved = |v: &poise_desktop::View| v.scale != 1.0 || v.offset != poise_math::Point::ZERO;
+        // At rest or plainly out of sight, with nothing in between.
+        let plain = |v: &poise_desktop::View| !moved(v) && (v.opacity == 1.0 || v.opacity == 0.0);
+        space.view.motion = if before.same_place(&space.view) {
+            before.motion
+        } else if (plain(&before) && plain(&space.view))
+            || (!before.is_visible() && !space.view.is_visible())
+        {
+            Motion::Jump
+        } else {
+            Motion::Settle
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests;

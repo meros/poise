@@ -72,7 +72,6 @@ fn every_sway_input_setting_without_support_warns_once() {
         "xkb_capslock enabled",
         "xkb_file /tmp/a.xkb",
         "xkb_model pc105",
-        "xkb_numlock enabled",
         "xkb_rules evdev",
         "xkb_switch_layout next",
     ] {
@@ -142,7 +141,7 @@ fn a_value_that_is_not_applied_as_written_warns() {
 fn applied_input_settings_are_silent() {
     assert_silent(
         "input type:keyboard {\nxkb_layout se\nxkb_variant nodeadkeys\nxkb_options caps:escape\n\
-         xkb_numlock disabled\nrepeat_delay 200\nrepeat_rate 40\n}\n\
+         xkb_numlock enabled\nrepeat_delay 200\nrepeat_rate 40\n}\n\
          input type:pointer {\naccel_profile adaptive\nnatural_scroll disabled\npointer_accel 0.3\n}\n\
          input type:touchpad {\naccel_profile flat\nclick_method clickfinger\ndwt enabled\n\
          middle_emulation enabled\nnatural_scroll enabled\npointer_accel 0.2\nscroll_factor 0.25\n\
@@ -176,7 +175,7 @@ fn dropped_seat_settings_warn() {
 #[test]
 fn other_dropped_directives_warn() {
     for src in [
-        "font pango:monospace 8",
+        "font pango:",
         "no_focus [app_id=\"a\"]",
         "client.urgent #cc241d #cc241d #ebdbb2",
         "bar {\nposition top\n}",
@@ -186,6 +185,8 @@ fn other_dropped_directives_warn() {
     ] {
         only(src);
     }
+    // Poise applies sway's font.
+    assert_silent("font pango:monospace 8\nfont pango:Sans Medium 10");
     // sway ignores these two as well.
     assert_silent("client.background #ffffff\nclient.placeholder #000000 #000000 #ffffff");
 }

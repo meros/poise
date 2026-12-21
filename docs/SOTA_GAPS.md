@@ -31,7 +31,7 @@ are in `crates/poise-backend/src/`.
 | # | Gap | What the owner notices | Proof | Size | Must wait for |
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
-| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Being fixed:** `fix/output-power-off` (`t_810a64ffcec574ad`) |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
 | 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | **Being investigated:** `t_92eff3989969e256`. A fix waits for #2 (same files) |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |

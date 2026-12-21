@@ -254,20 +254,23 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 4 change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
+Steps 1 to 3b change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
-| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
+| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check (`feat/v0.8-s0-baselines`, [PERFORMANCE.md](PERFORMANCE.md), `just baseline`) | — | Shipped |
 | L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame (`fix/v0.8-lock-holes`) | — | Shipped |
 | 1 | `poise-types` | — | Shipped |
 | 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Shipped |
-| 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
-| 4 | Windows 3.1 look as a test fixture | 3 | Queued |
-| M3 | `v0.7` M3: stateful layouts, snap-to-edge, live scaled windows, Exposé | 4 | Queued |
-| 5 | `World`, and window ids from the engine | 3, live switch phase 1 | Queued |
-| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (several branches) | 5 | Queued |
-| 7 | The new loop rules, one change each | 0, L, 6 | Queued |
+| 3a | `poise-desktop` and `Plan`; the WM builds a `Desktop` (`feat/v0.8-s3a-desktop`) | 2 | Shipped |
+| 3b | The look reads `Desktop`, not the WM (`feat/v0.8-s3b-look-reads-desktop`; workspace switch at 40 windows −62%) | 3a | Verified, card waiting |
+| 4 | Windows 3.1 look (`poise --look win31`) on the same contract; `Look` trait; brings in `feat/poise-host` (`feat/v0.8-s4-look-win31`) | 3b | Verified, card waiting |
+| R | Engine render capabilities: sharp rects, `SceneNode.clip_rect`, stricter goldens; then text families and pixel fonts (`feat/v0.8-render-capabilities`) | — | Parts 1–2 card waiting; part 3 next |
+| M3a | `v0.7` M3a: stateful layouts (master-stack, scrolling strip), snap-to-edge, live scaled windows (`feat/m3a-layouts`, [LAYOUTS.md](LAYOUTS.md)) | 4 | Verified, re-merging on step 4 |
+| M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
+| 5 | `World`, and window and output ids from the engine (`feat/v0.8-s5-world`) | 4, M3a | In progress |
+| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (four branches) | 5 | Queued |
+| 7 | The new loop rules, one change each; 7a: frame callbacks and idle wakeups | 0, L, 6 (7a: 3b) | 7a in progress |
 | 8 | `trait Shell` and a small fixture shell | 7 | Queued |
 
 ## Dogfood readiness
@@ -296,6 +299,7 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 - **Fullscreen over the bar, tree commands at every level** (`fix/fullscreen-bar-and-groups`): `bottom` and `top` layer surfaces are hidden on an output that something fullscreen covers (they drew above it), except a launcher with exclusive keyboard focus and while `workspace_transform` is active. `fullscreen`, `sticky`, `mark`, `swap` and `move <direction>` work on a whole workspace, `layout` on a floating split, and window settings on every window of a container, where sway ignores or refuses them ([SWAY_PARITY.md](SWAY_PARITY.md)). A fullscreen group keeps the focus across a workspace switch. Status: shipped; hardware confirmation pending.
 - **Sandbox global filter** (`fix/sandbox-capture-globals`, `main` `2f17bd4`): the capture globals and `zwlr_layer_shell_v1` are hidden from `wp_security_context_v1` (Flatpak) clients, which capture through xdg-desktop-portal instead. A Tier 3 test compares every global a sandboxed client sees with an explicit allowlist, so a new privileged global fails by default. Status: shipped.
 - **Desktop ecosystem compat** (`feat/dogfood-desktop-compat`, `main` `dd11e77`, `95ba8c3`): `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, window switchers), `wp_presentation`, `wp_tearing_control_v1`, `wp_content_type_v1`, `zwlr_data_control_v1` + `ext_data_control_v1` (cliphist, `wl-paste --watch`), `xdg_wm_dialog_v1` and `wp_security_context_v1` (Flatpak; privileged globals hidden from sandboxed clients). Sway IPC parity for waybar `sway/workspaces`/`sway/window`/`sway/mode`/`sway/language` and i3ipc clients: full `container`/`current` nodes in all window and workspace events, `window title` and `shutdown` events, real XKB layout names, subscribed sockets that keep sending requests. Bare-metal sessions export `WAYLAND_DISPLAY`/`SWAYSOCK`/... to systemd and D-Bus activation and start `poise-session.target` (binds `graphical-session.target`, shipped in the package), so waybar, mako and kanshi user services start. Status: shipped; real `wayland-info`/`wl-clipboard`/`swaymsg` run in the `desktop-compat-smoke` flake check.
+- **Screens really turn off** (`fix/output-power-off`): `output <name>|* power|dpms off` disables the CRTC and all its planes instead of only stopping to draw (an OLED stayed lit after the idle timeout), and `power on` brings back the same mode, position, VRR and gamma with a full redraw. Workspaces and windows stay where they are. Power off waits for the flip in flight; a refused power on is tried again with a growing wait, and IPC says the screen is off meanwhile; clients on a dark screen get one frame callback per second; a monitor that drops its link in standby comes back dark; undo no longer changes screen power. `swaypplet idle` uses `swaymsg output * power`, so `wlr-output-power-management` is not needed for it and is still missing. `dev/run-vkms.sh` checks the kernel's CRTC state, also under load and while locking. Status: verified on vkms; hardware confirmation pending.
 - **Virtual KMS harness** (`feat/vkms-harness`, `main` `4df82b3`): `dev/run-vkms.sh` runs the real `poise --drm` on a vkms card on its own udev seat (`nixosModules.vkms` or `dev/vkms-setup.sh`), using the new `--seat`, `--drm-device` and `--no-libinput`. It checks CRTC assignment, idle redraw after `seat - cursor move`, flip health and screenshots, so agents catch DRM regressions before a hand-off. Status: shipped; passes on vkms. With foot or alacritty on PATH it also runs busy clients and fails if a window is drawn before its texture is uploaded.
 - **Outputs & monitors** (`feat/dogfood-outputs`, `main` `b6c22a8`): `wlr-output-management-v1` v4 (kanshi, wlr-randr, way-displays: mode/custom mode, position, fractional scale, transform via KMS plane rotation, enable/disable, adaptive sync via `VRR_ENABLED`; headless/nested accept a subset), `zxdg-output-manager-v1`, `wlr-gamma-control-v1` (gammastep/wlsunset, CRTC gamma LUT), EDID make/model/serial identifiers, Sway `output` config directives and runtime commands (applied at startup and on `reload`), lid-switch `output eDP-1 disable` end to end, Sway-style workspace homing on unplug/replug, and `get_outputs` parity (physical modes, transform, `adaptive_sync_status`, disabled outputs). Status: shipped; the vkms harness passes with it, on-hardware kanshi/gammastep shakedown pending.
 - **Clean child environment** (`fix/child-env-sanitize`, `main` `a79f422`): apps launched by Poise no longer inherit its `LD_LIBRARY_PATH` / `__EGL_VENDOR_LIBRARY_FILENAMES` (crashed Xwayland, risked mismatched Mesa in browsers and games), nor the GBM/DRI paths set by `dev/run-tty.sh`. The wrapper, dev shell and launch scripts record the earlier values, `child_env::sanitize_child_env` restores them. Possible follow-up: replace the wrapper with RUNPATH. Status: shipped.

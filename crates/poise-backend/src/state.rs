@@ -384,6 +384,8 @@ pub struct PoiseState {
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
+    pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
@@ -400,6 +402,8 @@ pub struct PoiseState {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
+    /// Which inhibitors are visible (`idle_inhibit.rs`).
+    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
     pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -413,6 +417,8 @@ pub struct PoiseState {
     pub loop_handle: LoopHandle<'static, Self>,
     pub screencopy: ScreencopyState,
     pub seat: Seat<Self>,
+    /// Caps/Num/Scroll Lock lights (`keyboard_leds.rs`).
+    pub keyboard_leds: crate::keyboard_leds::KeyboardLeds,
 
     // Multi-output registry
     pub outputs: HashMap<OutputId, ManagedOutput>,
@@ -447,6 +453,8 @@ pub struct PoiseState {
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
+    /// The icon of a client drag in progress (`dnd_icon.rs`).
+    pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -600,6 +608,10 @@ impl PoiseState {
             let _ = seat.add_keyboard(Default::default(), 200, 35);
         }
         seat.add_pointer();
+        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
+            seat.get_keyboard().as_ref(),
+            config.input.xkb_numlock,
+        );
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
@@ -662,6 +674,7 @@ impl PoiseState {
             ai_socket_path,
             compositor_state,
             xdg_shell_state,
+            xdg_ping: crate::xdg_ping::XdgPing::default(),
             xdg_decoration_state,
             layer_shell_state,
             shm_state,
@@ -678,6 +691,7 @@ impl PoiseState {
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
+            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
             foreign_toplevel_list,
             seat_state,
             data_device_state,
@@ -691,6 +705,7 @@ impl PoiseState {
             loop_handle,
             screencopy,
             seat,
+            keyboard_leds,
             outputs: HashMap::new(),
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
@@ -713,6 +728,7 @@ impl PoiseState {
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1044,7 +1060,8 @@ impl PoiseState {
                     || self.popups.scene_node_for(obj_id).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
-                    || cursor_key.as_ref() == Some(obj_id);
+                    || cursor_key.as_ref() == Some(obj_id)
+                    || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
                     visible.insert(sid);
                 }
@@ -1082,6 +1099,38 @@ impl PoiseState {
                     cb.done(time_ms);
                 }
             });
+        }
+    }
+
+    /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
+    #[must_use]
+    pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
+        self.visible_surfaces_on_output(output_id)
+            .into_iter()
+            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
+            .filter(|wl_surf| wl_surf.is_alive())
+            .any(|wl_surf| {
+                with_states(wl_surf, |states| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    !attrs.current().frame_callbacks.is_empty()
+                })
+            })
+    }
+
+    /// Power state that IPC reports for an output.
+    #[must_use]
+    pub fn output_power(&self, output_id: OutputId) -> bool {
+        self.wm.outputs.get(&output_id).is_none_or(|o| o.power)
+    }
+
+    /// The hardware refused a power change, or took it after all: correct what IPC reports.
+    pub fn report_output_power(&mut self, output: OutputId, power: bool) {
+        if let Some(out) = self.wm.outputs.get_mut(&output)
+            && out.power != power
+        {
+            out.power = power;
+            self.queued_ipc_events
+                .push(WmEvent::OutputPowerChanged { output, power });
         }
     }
 
@@ -1162,6 +1211,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.forget_dnd_icon_surface(key);
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -1847,6 +1897,7 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        self.telemetry.record_scene_sync();
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
@@ -1904,6 +1955,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
@@ -2220,6 +2272,7 @@ impl PoiseState {
                     self.wm.focus_wrapping = next.focus_wrapping;
                 }
                 if diff.appearance_changed {
+                    crate::update_font_description(next.appearance.font.clone());
                     self.wm.border_width = next.appearance.border_width;
                     self.wm.floating_border_width = next.appearance.floating_border_width;
                     self.wm.smart_borders = next.appearance.smart_borders;
@@ -3120,6 +3173,7 @@ impl PoiseState {
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,
+                "drag_icon": self.dnd_icon_json(),
                 "dmabuf_enabled": self.dmabuf_global.is_some(),
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
@@ -3831,6 +3885,7 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
+        self.sync_dnd_icon();
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -4031,6 +4086,7 @@ impl PoiseState {
         }
         if pressed {
             self.dismiss_popups_on_outside_press();
+            self.ping_window_under_pointer();
         }
 
         if self.is_session_locked() {
@@ -4504,6 +4560,7 @@ impl CompositorHandler for PoiseState {
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
         }
+        self.dnd_icon_committed(surface);
 
         self.update_surface_output(surface);
 
@@ -4833,15 +4890,11 @@ impl IdleNotifierHandler for PoiseState {
 
 impl IdleInhibitHandler for PoiseState {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_added(&surface);
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_removed(&surface);
     }
 }
 
@@ -4925,6 +4978,10 @@ impl XdgDecorationHandler for PoiseState {
 impl XdgShellHandler for PoiseState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.xdg_client_pong(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -5198,6 +5255,14 @@ impl SeatHandler for PoiseState {
             self.update_surface_output(surface);
         }
     }
+
+    fn led_state_changed(
+        &mut self,
+        _seat: &Seat<Self>,
+        led_state: smithay::input::keyboard::LedState,
+    ) {
+        self.on_led_state_changed(led_state);
+    }
 }
 
 impl SelectionHandler for PoiseState {
@@ -5216,7 +5281,22 @@ impl PrimarySelectionHandler for PoiseState {
     }
 }
 
-impl ClientDndGrabHandler for PoiseState {}
+impl ClientDndGrabHandler for PoiseState {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(icon) = icon {
+            self.start_dnd_icon(icon);
+        }
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.end_dnd_icon();
+    }
+}
 impl ServerDndGrabHandler for PoiseState {}
 
 impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}

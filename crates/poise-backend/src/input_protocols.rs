@@ -449,6 +449,9 @@ impl PoiseState {
             self.input_protocols.suspended_inhibitors.remove(&prev.id());
         }
         self.input_protocols.keyboard_focus = focused.cloned();
+        if previous.as_ref() != focused {
+            self.ping_surface_window(focused, crate::xdg_ping::PingReason::Focus);
+        }
         self.refresh_shortcuts_inhibitors();
         self.refresh_pointer_constraint();
     }
@@ -744,6 +747,7 @@ impl PoiseState {
             if prev.repeat_rate != next.repeat_rate || prev.repeat_delay != next.repeat_delay {
                 keyboard.change_repeat_info(next.repeat_rate.max(1), next.repeat_delay.max(50));
             }
+            self.reapply_xkb_numlock(xkb_changed, prev.xkb_numlock);
         }
         self.refresh_shortcuts_inhibitors();
         info!(

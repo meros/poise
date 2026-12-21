@@ -14,6 +14,7 @@ pub mod edid;
 pub mod hdr;
 pub mod health;
 pub mod output;
+pub mod power;
 pub mod scanout;
 
 use std::cell::RefCell;
@@ -79,6 +80,9 @@ use poise_wm::{OutputModeInfo, OutputTransform};
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
 /// Conservative cursor bounding-box margin in logical pixels for multi-output cursor hit-testing.
 const CURSOR_HIT_MARGIN: f32 = 128.0;
+/// Clients on a dark output have no vblank to wait for. They get a frame callback this often, so
+/// none of them hangs waiting for one, and none draws at full speed for nobody.
+const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -169,10 +173,14 @@ struct DrmRuntime {
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<libinput_rs::Device>,
     applied_input_generation: u64,
+    /// `state.keyboard_leds` generation last set on the libinput keyboards.
+    applied_led_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    /// Last [`DARK_FRAME_INTERVAL`] tick.
+    last_dark_frame: Instant,
 }
 
 struct DrmHooks {
@@ -295,8 +303,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
         applied_input_generation: 0,
+        applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
+        last_dark_frame: Instant::now(),
     }));
 
     // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
@@ -476,6 +486,18 @@ fn drm_debug_snapshot(
             }
             let outputs: Vec<serde_json::Value> =
                 gpu.outputs.values().map(|p| p.debug_json()).collect();
+            // Read from the kernel, so a dump shows a screen that is lit against our own state.
+            let crtcs: Vec<serde_json::Value> = gpu
+                .drm
+                .crtcs()
+                .iter()
+                .map(|&c| {
+                    json!({
+                        "crtc": u32::from(c),
+                        "active": object_property(&gpu.drm, c, "ACTIVE").map(|v| v == 1),
+                    })
+                })
+                .collect();
             json!({
                 "dev_id": dev_id,
                 "node": gpu.node.dev_path().map(|p| p.display().to_string()),
@@ -488,6 +510,7 @@ fn drm_debug_snapshot(
                 "cursor_size": [gpu.drm.cursor_size().w, gpu.drm.cursor_size().h],
                 "renderer_dmabuf_formats": gpu.renderer_formats.len(),
                 "outputs": outputs,
+                "crtcs": crtcs,
                 "planes": planes,
             })
         })
@@ -758,6 +781,8 @@ impl DrmRuntime {
             if let Some(crtc_handle) = gpu.connector_to_crtc.remove(&conn)
                 && let Some(presenter) = gpu.outputs.remove(&crtc_handle)
             {
+                // It comes back as it was asked to be, not as dark as a failed power-on left it.
+                state.report_output_power(presenter.output_id, presenter.power.wanted());
                 let _ = presenter.surface.clear();
                 self.gamma_tables.remove(&presenter.output_id);
             }
@@ -1031,6 +1056,9 @@ impl DrmRuntime {
         }
         let output_id = state.enable_head(p).ok_or("head vanished while enabling")?;
         presenter.output_id = output_id;
+        if !state.output_power(output_id) {
+            presenter.power.set_wanted(false);
+        }
         if hdr_active {
             state.set_output_color_description(output_id, target_color);
         }
@@ -1063,12 +1091,102 @@ impl DrmRuntime {
                     self.gamma_tables.remove(&change.output);
                 }
             }
+            if self.defer_gamma_while_dark(change.output) {
+                continue;
+            }
             if let Err(err) = self.write_gamma(change.output) {
                 warn!(output = change.output.0, "gamma update failed: {err}");
                 if let Some(control) = state.output_mgmt.gamma_controls.remove(&change.output) {
                     control.failed();
                 }
             }
+        }
+    }
+
+    /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
+    fn defer_gamma_while_dark(&mut self, output: poise_wm::OutputId) -> bool {
+        self.presenters_mut()
+            .find(|p| p.output_id == output && !p.power.lit())
+            .is_some_and(|p| {
+                p.gamma_stale = true;
+                true
+            })
+    }
+
+    fn presenters_mut(&mut self) -> impl Iterator<Item = &mut KmsOutputPresenter> {
+        self.gpus.values_mut().flat_map(|g| g.outputs.values_mut())
+    }
+
+    fn presenters(&self) -> impl Iterator<Item = &KmsOutputPresenter> {
+        self.gpus.values().flat_map(|g| g.outputs.values())
+    }
+
+    /// Take over `output <name> power on|off` requests and disable the CRTCs that are due.
+    fn apply_output_power(&mut self, state: &mut PoiseState) {
+        for (oid, on) in std::mem::take(&mut state.pending_output_power) {
+            for p in self.presenters_mut().filter(|p| p.output_id == oid) {
+                p.power.set_wanted(on);
+            }
+        }
+        let mut went_dark = false;
+        for p in self.presenters_mut() {
+            match p.turn_off_if_due() {
+                Ok(false) => {}
+                Ok(true) => {
+                    info!(output = %p.name, "output powered off");
+                    went_dark = true;
+                }
+                Err(err) => {
+                    error!(output = %p.name, "power off failed, the screen stays on: {err}");
+                    state.report_output_power(p.output_id, true);
+                }
+            }
+        }
+        if went_dark {
+            // A pending lock may have waited for this screen only, and no vblank will follow.
+            self.try_confirm_lock(state);
+        }
+    }
+
+    /// An output that was dark got its first frame, or the commit failed.
+    fn after_power_on(&mut self, state: &mut PoiseState, dev_id: libc::dev_t, crtc: crtc::Handle) {
+        let Some(p) = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|g| g.outputs.get_mut(&crtc))
+        else {
+            return;
+        };
+        let (oid, lit) = (p.output_id, p.power.lit());
+        // IPC tells the truth, so whatever wakes the screens asks again for one that stayed dark.
+        state.report_output_power(oid, lit);
+        if !lit {
+            let wait = p.power.power_on_failed(Instant::now());
+            warn!(output = %p.name, retry_in_s = wait.as_secs(), "output did not light up");
+            return;
+        }
+        info!(output = %p.name, "output lit");
+        let stale = std::mem::take(&mut p.gamma_stale);
+        if (stale || self.gamma_tables.contains_key(&oid))
+            && let Err(err) = self.write_gamma(oid)
+        {
+            warn!(output = oid.0, "gamma after power on failed: {err}");
+        }
+    }
+
+    /// Keep clients on dark outputs going, slowly (see [`DARK_FRAME_INTERVAL`]).
+    fn tick_dark_outputs(&mut self, state: &PoiseState) {
+        if self.last_dark_frame.elapsed() < DARK_FRAME_INTERVAL {
+            return;
+        }
+        let time_ms = state.now_ms() as u32;
+        let mut ticked = false;
+        for p in self.presenters().filter(|p| !p.power.lit()) {
+            state.send_frame_callbacks_for_output(p.output_id, time_ms);
+            ticked = true;
+        }
+        if ticked {
+            self.last_dark_frame = Instant::now();
         }
     }
 
@@ -1147,6 +1265,7 @@ impl DrmRuntime {
             }
             self.scan_gpu_connectors(state, *dev_id);
         }
+        self.apply_output_power(state);
         let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
@@ -1379,6 +1498,10 @@ impl DrmRuntime {
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
                 configure_libinput_device(&mut device, &state.config.input);
+                crate::keyboard_leds::update_device_leds(
+                    std::slice::from_mut(&mut device),
+                    state.keyboard_leds.state(),
+                );
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
@@ -1481,13 +1604,11 @@ impl DrmRuntime {
 
     /// Confirm a pending session lock once no screen shows a frame from before it. Also called
     /// without a vblank: an output can go away or be dark, and then no flip will come.
-    fn try_confirm_lock(&mut self, state: &mut PoiseState) {
+    fn try_confirm_lock(&self, state: &mut PoiseState) {
         let since = state.session_locking_since();
         let mut shown = true;
-        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
-            let holds_back = since.is_some_and(|t| presenter.holds_back_lock(t));
-            presenter.lock_frame_due = holds_back && !presenter.powered;
-            shown &= !holds_back;
+        for presenter in self.presenters() {
+            shown &= !since.is_some_and(|t| presenter.holds_back_lock(t));
         }
         // While switched away another VT has the screens; coming back starts with a new frame.
         state.confirm_session_lock(shown || !self.session_active);
@@ -1501,23 +1622,7 @@ impl DrmRuntime {
         self.recover_lost_flips();
         self.log_health_periodically();
 
-        // Apply pending DPMS output power toggles from `output * power off|on`.
-        if !state.pending_output_power.is_empty() {
-            let changes = std::mem::take(&mut state.pending_output_power);
-            for (oid, power) in changes {
-                for gpu in self.gpus.values_mut() {
-                    for presenter in gpu.outputs.values_mut() {
-                        if presenter.output_id == oid {
-                            presenter.powered = power;
-                            if power {
-                                presenter.pending_damage.mark_full();
-                                presenter.needs_redraw = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.apply_output_power(state);
 
         // Re-apply libinput settings (tap, natural scroll, accel...) after a config reload.
         let generation = state.input_protocols.input_config_generation;
@@ -1529,6 +1634,14 @@ impl DrmRuntime {
             info!(
                 devices = self.input_devices.len(),
                 "libinput devices re-configured"
+            );
+        }
+        // Caps/Num/Scroll Lock lights on every keyboard, as sway does.
+        if state.keyboard_leds.generation() != self.applied_led_generation {
+            self.applied_led_generation = state.keyboard_leds.generation();
+            crate::keyboard_leds::update_device_leds(
+                &mut self.input_devices,
+                state.keyboard_leds.state(),
             );
         }
         if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
@@ -1575,6 +1688,7 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
+        self.tick_dark_outputs(state);
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -1600,13 +1714,25 @@ impl DrmRuntime {
             let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(since.elapsed());
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
+        // Only outputs that are dark need these: a failed power-on, or a client waiting there.
+        let now = Instant::now();
+        for p in self.presenters().filter(|p| !p.power.lit()) {
+            let tick = state
+                .has_frame_callbacks_waiting(p.output_id)
+                .then(|| DARK_FRAME_INTERVAL.saturating_sub(self.last_dark_frame.elapsed()));
+            wakeup = wakeup
+                .into_iter()
+                .chain(p.power.next_retry(now))
+                .chain(tick)
+                .min();
+        }
         wakeup
     }
 
     fn any_output_vblank_pending(&self) -> bool {
         self.gpus
             .values()
-            .any(|gpu| gpu.outputs.values().any(|p| p.vblank_pending && p.powered))
+            .any(|gpu| gpu.outputs.values().any(|p| p.vblank_pending))
     }
 
     fn any_output_needs_work(&self) -> bool {
@@ -1649,6 +1775,7 @@ impl DrmRuntime {
         if !presenter.needs_work() {
             return;
         }
+        let was_lit = presenter.power.lit();
         let started = Instant::now();
         let result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
         let elapsed = started.elapsed();
@@ -1671,6 +1798,9 @@ impl DrmRuntime {
                     );
                 }
             }
+        }
+        if !was_lit {
+            self.after_power_on(state, dev_id, crtc);
         }
     }
 
@@ -1771,9 +1901,13 @@ fn identity_gamma(size: usize) -> Vec<u16> {
     t
 }
 
-/// Read a connector property's raw value by name.
-fn connector_property(drm: &DrmDevice, conn: connector::Handle, name: &str) -> Option<u64> {
-    let props = drm.get_properties(conn).ok()?;
+/// Read a KMS object property's raw value by name.
+fn object_property(
+    drm: &DrmDevice,
+    object: impl smithay::reexports::drm::control::ResourceHandle,
+    name: &str,
+) -> Option<u64> {
+    let props = drm.get_properties(object).ok()?;
     let (handles, values) = props.as_props_and_values();
     handles.iter().zip(values).find_map(|(h, v)| {
         let info = drm.get_property(*h).ok()?;
@@ -1815,7 +1949,7 @@ fn describe_connector(
         f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
     });
 
-    let edid = connector_property(drm, conn, "EDID")
+    let edid = object_property(drm, conn, "EDID")
         .filter(|&blob| blob != 0)
         .and_then(|blob| drm.get_property_blob(blob).ok())
         .and_then(|bytes| edid::parse_edid(&bytes))
@@ -1843,7 +1977,7 @@ fn describe_connector(
         .first()
         .and_then(|c| drm.get_crtc(*c).ok())
         .map_or(0, |c| c.gamma_length());
-    let vrr_capable = connector_property(drm, conn, "vrr_capable") == Some(1);
+    let vrr_capable = object_property(drm, conn, "vrr_capable") == Some(1);
 
     HeadInfo {
         name: name.to_string(),
