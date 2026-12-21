@@ -73,6 +73,8 @@ fn main() {
     // Opening a card that has no master makes the opener master. Never keep it.
     let _ = card.release_master_lock();
     let _ = card.set_client_capability(ClientCapability::UniversalPlanes, true);
+    // A CRTC's ACTIVE is an atomic property: without this cap it reads as missing (inactive).
+    let _ = card.set_client_capability(ClientCapability::Atomic, true);
     let planes: Vec<plane::Handle> = card.plane_handles().unwrap_or_default();
     let kinds: HashMap<plane::Handle, &str> = planes
         .iter()
