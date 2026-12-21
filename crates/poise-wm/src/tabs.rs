@@ -1,6 +1,7 @@
 //! Title bars of tabbed and stacked containers: where they are, what they say, and what a click or
 //! the wheel on them does.
 
+use poise_desktop::{GroupKind, LookMetrics};
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,14 @@ pub struct TabBarLayout {
 }
 
 impl WmState {
+    /// Take over what layout must know about the look: so far the height of one row of titles,
+    /// the same on every output. The rest of [`LookMetrics`] is not read yet. Lays nothing out.
+    pub fn take_look_metrics(&mut self, metrics: &LookMetrics) {
+        if let Some(titles) = metrics.groups.get(&GroupKind::Tabs) {
+            self.tab_bar_height = titles.per_slot.max(0.0);
+        }
+    }
+
     /// Human-readable `(title, app_id)` label for a container shown in a tab or stacked header.
     #[must_use]
     pub fn container_tab_label(&self, node_id: NodeId) -> (String, String) {

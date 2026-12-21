@@ -70,6 +70,7 @@ pub mod headless;
 pub mod idle_inhibit;
 pub mod input_protocols;
 pub mod ipc;
+pub mod keyboard_leds;
 pub mod keys;
 pub mod nested;
 pub mod outputs;

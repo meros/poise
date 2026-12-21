@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use poise_ai::presence::ProvenanceKind;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
@@ -17,7 +18,7 @@ use poise_input::{
     AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode,
     TimelineScrubKeyframe, TimelineScrubMode,
 };
-use poise_look_fx::{ProvenanceKind, ReconcilerConfig, SceneReconciler};
+use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
@@ -25,6 +26,7 @@ use poise_scene::{
     BufferHandle, CalloutAccent, CalloutKind, EffectShape, SceneGraph, SceneNodeKind,
     SpatialCallout, SpotlightConfig, SurfaceEffectShapeState, WalkthroughGuide, WalkthroughStep,
 };
+use poise_testkit::Fx;
 use poise_wm::{
     AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WindowBlur, WindowShadow,
     WmCommand, WmSnapshot, WmState,
@@ -321,7 +323,7 @@ fn golden_tiled_layout_three_panes() {
     let (w3, _) = wm.open_window("telemetry", "btop");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -407,7 +409,7 @@ fn golden_oklch_focus_borders() {
     let unfocused_oklch = Oklch::new(0.36, 0.02, 240.0, 1.0);
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 4.0,
         corner_radius: 14.0,
         focused_border: focused_oklch,
@@ -496,7 +498,7 @@ fn golden_spring_mid_flight_split() {
     let (w1, _) = wm.open_window("master", "helix");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: true,
@@ -604,7 +606,7 @@ fn golden_overview_mode_live_clones() {
     let (w4, _) = wm.open_window("metrics-b", "glances");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -727,7 +729,7 @@ fn golden_wlrfx_liquid_glass_cards() {
     wm.layer_effects.insert("swaypplet-osd".to_string(), osd_fx);
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -942,7 +944,7 @@ fn golden_agent_halos_and_badges() {
     );
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.5,
         corner_radius: 11.0,
         animate_layout: false,
@@ -1096,7 +1098,7 @@ fn golden_ghost_layout_preview_mode() {
     let orig_r3 = wm.window_rect(w3).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -1282,7 +1284,7 @@ fn golden_agent_hud_command_deck() {
     let orig_h3 = wm.window_rect(h3).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -1460,7 +1462,7 @@ fn golden_timeline_scrub_overlay() {
     let live_r3 = wm.window_rect(w3).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -1604,7 +1606,7 @@ fn golden_command_palette_intent_preview() {
     let live_browser = wm.window_rect(w_browser).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -1750,7 +1752,7 @@ fn golden_spatial_callouts_and_spotlight() {
     let r_dash = wm.window_rect(w_dash).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -2000,7 +2002,7 @@ fn golden_approval_queue_hud_overlay() {
     let orig_h3 = wm.window_rect(h3).unwrap();
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -2163,13 +2165,13 @@ fn golden_tabbed_mode_tab_bar_and_titles() {
     let _ = w_browser;
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
         ..ReconcilerConfig::default()
     });
-    reconciler.set_hovered_tab(Some((bars[0].container_id, bars[0].tabs[1].child_id)));
+    reconciler.set_hovered_tab(Some(poise_testkit::slot_key(&bars[0].tabs[1])));
     reconciler.reconcile(&wm, &mut scene, 300);
 
     let r_editor = wm.window_rect(w_editor).unwrap();
@@ -2259,7 +2261,7 @@ fn golden_window_blur_and_shadows() {
     }
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 1.0,
         corner_radius: 14.0,
         corner_exponent: 2.0,
@@ -2456,4 +2458,78 @@ fn release_frees_gpu_memory() {
         started.elapsed()
     );
     assert!(after < before);
+}
+
+/// A window scaled to 0.5 by a transform on its group (as a layout's `move_view` does) keeps its
+/// rounded corners and its border, both at half size; the unscaled window beside it is the
+/// reference.
+#[test]
+fn golden_window_scaled_to_half() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 2.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("terminal", "foot");
+    let (w2, _) = wm.open_window("editor", "helix");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 6.0,
+        corner_radius: 40.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        1,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_terminal_buffer(r1.w.round() as u32, r1.h.round() as u32, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        2,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_editor_buffer(r2.w.round() as u32, r2.h.round() as u32),
+    );
+
+    let center = poise_math::Point::new(r1.x + r1.w * 0.5, r1.y + r1.h * 0.5);
+    let group = reconciler.group_node_for_window(w1).expect("window group");
+    scene.get_mut(group).unwrap().transform = poise_math::Mat4::scale_around(0.5, 0.5, center);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, _) = gpu.render_graph(&graph).expect("render scaled window");
+
+    // The scaled window spans a quarter of its area around `center`. Its top-left corner pixel
+    // lies outside the 20 px corner arc and must show the background, not the window.
+    let sx = center.x - r1.w * 0.25;
+    let sy = center.y - r1.h * 0.25;
+    let corner = frame.pixel((sx + 3.0) as u32, (sy + 3.0) as u32);
+    let bg = frame.pixel(r1.x as u32 + 4, r1.y as u32 + 4);
+    let close = |a: [u8; 4], b: [u8; 4]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 6);
+    assert!(
+        close(corner, bg),
+        "scaled window corner must stay rounded: {corner:?} vs background {bg:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("window_scaled_to_half"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("scaled window golden match");
 }

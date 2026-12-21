@@ -5,11 +5,11 @@
 //! with valid compositor serials and window-local coordinates, without ever moving the human's
 //! cursor, switching workspaces, or modifying `Seat` focus or selection state.
 
+use poise_ai::presence::ProvenanceKind;
 use poise_ai::{
     AiBackendError, EventTopic, KeyAction, KeyStroke, PointerAction, VirtualInputCommand,
     VirtualInputResult, VirtualPointerButton,
 };
-use poise_look_fx::ProvenanceKind;
 use poise_wm::WindowId;
 use serde_json::json;
 use smithay::reexports::wayland_server::Resource;
