@@ -1055,11 +1055,10 @@ impl SceneReconciler {
                 .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
             // A new window is drawn, frame and ring with it, once its client committed (or the
             // settle timeout passed) and nothing shown still covers its rect.
-            let visible = visible && {
-                let covered = self.settle.is_opening(win)
-                    && self.covers_shown_tiled(win, parent, target_rect, scene);
-                self.settle.reveal(win, covered)
-            };
+            // Decided also while hidden, so a window that opens on a hidden space stops settling.
+            let covered = self.settle.is_opening(win)
+                && self.covers_shown_tiled(win, parent, target_rect, scene);
+            let visible = self.settle.reveal(win, covered) && visible;
             let use_frozen = around.frozen.contains(&win);
             let is_focused = p.in_focus;
             let style = &p.frame.style;
@@ -3906,6 +3905,28 @@ mod tests {
         );
         assert!(group_of(&scene, &reconciler, w2).0, "its frame shows");
         assert!(!reconciler.is_settling());
+    }
+
+    #[test]
+    fn a_window_that_opens_on_a_hidden_space_stops_settling() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        wm.apply(WmCommand::FocusWorkspace("2".into()));
+        let (w2, _) = wm.open_window("two", "app");
+        wm.apply(WmCommand::FocusWorkspace("1".into()));
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), 16, 5);
+        assert!(reconciler.is_settling(), "waits for its buffer first");
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 2);
+        assert!(
+            !reconciler.is_settling(),
+            "a committed window on a hidden space must not keep the loop awake"
+        );
     }
 
     #[test]
