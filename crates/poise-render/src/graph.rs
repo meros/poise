@@ -1491,7 +1491,8 @@ fn collect_subsurface_group_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+    use poise_look_fx::ReconcilerConfig;
+    use poise_testkit::Fx;
     use poise_wm::WmState;
 
     /// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
@@ -1582,7 +1583,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });

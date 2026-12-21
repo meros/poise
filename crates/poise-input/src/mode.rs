@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use poise_look_fx::{AgentStatus, SceneReconciler};
+use poise_look_fx::SceneReconciler;
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride};
+use poise_wm::AgentStatus;
 use poise_wm::{
     GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
     WorkspaceKind,
@@ -325,12 +326,15 @@ impl CompositionMode for NormalMode {
                         return ModeOutcome::Consumed;
                     }
                     match button {
-                        PointerButton::Left => {
-                            ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
-                                container: tab.container_id,
-                                child: tab.child_id,
-                            }))
-                        }
+                        PointerButton::Left => match tab.child_node(wm) {
+                            Some(child) => {
+                                ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
+                                    container: tab.container_id,
+                                    child,
+                                }))
+                            }
+                            None => ModeOutcome::Consumed,
+                        },
                         PointerButton::Middle if tab.is_leaf => {
                             if let Some(win) = tab.window_id {
                                 ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(win)))
@@ -1646,7 +1650,7 @@ impl CompositionMode for AgentHudMode {
                 });
 
                 // Status-tinted frosted Liquid Glass card body.
-                let mut card_mat = card.status.badge_glass_material();
+                let mut card_mat = poise_look_fx::badge_glass_material(card.status.glass_fill());
                 card_mat.frost_radius = 10.0;
                 card_mat.frost = 0.48;
                 card_mat.fill_alpha = if is_selected { 0.48 } else { 0.38 };
@@ -3893,6 +3897,7 @@ impl CompositionModeStack {
 #[cfg(test)]
 mod tests {
     use poise_look_fx::ReconcilerConfig;
+    use poise_testkit::Fx;
 
     use super::*;
 
@@ -3905,7 +3910,7 @@ mod tests {
         assert_eq!(wm.focused_window(), Some(w2));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
@@ -3957,7 +3962,7 @@ mod tests {
         assert!(!wm.is_window_visible(a2));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
@@ -4037,7 +4042,7 @@ mod tests {
         let orig_r2 = wm.window_rect(w2).unwrap();
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -4157,7 +4162,7 @@ mod tests {
         );
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -4286,7 +4291,7 @@ mod tests {
         assert_ne!(r1_splith, r1_splitv);
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -4397,7 +4402,7 @@ mod tests {
         let orig_r2 = wm.window_rect(w2).unwrap();
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let keymap = Keymap::default_sway_like("foot");
@@ -4544,7 +4549,7 @@ mod tests {
         );
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig::default());
+        let mut reconciler = Fx::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 600);
         let keymap = Keymap::default_sway_like("foot");
 
@@ -4622,7 +4627,7 @@ mod tests {
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });

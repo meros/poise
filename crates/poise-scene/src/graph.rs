@@ -534,6 +534,42 @@ impl SceneGraph {
         id
     }
 
+    /// Move node `id`, with everything below it, under `parent`, as its last child. Rects stay
+    /// as they are; only the transforms, opacity and output of the ancestors change. Nothing
+    /// happens when `id` is the root, either node is missing, or `parent` lies below `id`.
+    pub fn reparent(&mut self, id: SceneNodeId, parent: SceneNodeId) {
+        if id == self.root || !self.nodes.contains_key(&parent) {
+            return;
+        }
+        let Some(old) = self.nodes.get(&id).map(|n| n.parent) else {
+            return;
+        };
+        if old == Some(parent) {
+            return;
+        }
+        let mut up = Some(parent);
+        while let Some(at) = up {
+            if at == id {
+                return;
+            }
+            up = self.nodes.get(&at).and_then(|n| n.parent);
+        }
+        let before = self.world_bounds(id);
+        if let Some(old) = old.and_then(|o| self.nodes.get_mut(&o)) {
+            old.children.retain(|c| *c != id);
+        }
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.push(id);
+        }
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.parent = Some(parent);
+        }
+        self.bump_generation();
+        for rect in [before, self.world_bounds(id)].into_iter().flatten() {
+            self.damage.add_rect(rect);
+        }
+    }
+
     /// Create a zero-copy `CloneNode` pointing to an existing `SurfaceSource`.
     pub fn add_clone(
         &mut self,

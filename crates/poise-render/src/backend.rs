@@ -561,7 +561,8 @@ mod tests {
 
     #[test]
     fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+        use poise_look_fx::ReconcilerConfig;
+        use poise_testkit::Fx;
         use poise_wm::{WindowBlur, WindowShadow, WmCommand, WmState};
 
         let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
@@ -582,7 +583,7 @@ mod tests {
         assert!(wm.window_rect(video).unwrap().approx_eq(left, 0.5));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: true,
@@ -682,7 +683,8 @@ mod tests {
 
     #[test]
     fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+        use poise_look_fx::ReconcilerConfig;
+        use poise_testkit::Fx;
         use poise_wm::{LayoutMode, WindowBlur, WindowShadow, WmCommand, WmState};
 
         let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -699,7 +701,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        let mut reconciler = Fx::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: false,
