@@ -13,6 +13,7 @@
 pub mod edid;
 pub mod hdr;
 pub mod health;
+pub mod host_session;
 pub mod output;
 pub mod scanout;
 
