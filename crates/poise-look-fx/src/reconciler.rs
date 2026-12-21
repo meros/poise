@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, GroupId, GroupInsets, GroupKind, Insets, Item, ItemKey,
-    LookMetrics, Motion, Placement, Shown, SpaceId, StyleOverrides, View,
+    LookMetrics, Motion, Placement, PreviewKind, Shown, SpaceId, StyleOverrides, View,
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
@@ -115,13 +115,35 @@ struct WindowNodes {
     badge_dot_node: Option<SceneNodeId>,
     badge_bar_node: Option<SceneNodeId>,
     pulse_node: Option<SceneNodeId>,
+    /// Between the space and the window group while `Placement.view` shows the window moved or
+    /// scaled: `move_view` runs on it, so the open scale on the group composes with it.
+    view_node: Option<SceneNodeId>,
 }
 
 impl WindowNodes {
     fn remove_all(self, scene: &mut SceneGraph) {
         // Removing the unified WindowGroup recursively removes all child visual & subsurface nodes.
         scene.remove_node(self.group_node);
+        if let Some(view) = self.view_node {
+            scene.remove_node(view);
+        }
     }
+
+    /// Put the window group back where its view node is, and drop the view node.
+    fn unwrap_view(&mut self, scene: &mut SceneGraph) {
+        if let Some(view) = self.view_node.take() {
+            let parent = scene.get(view).and_then(|n| n.parent).unwrap_or(scene.root);
+            scene.reparent(self.group_node, parent);
+            scene.remove_node(view);
+        }
+    }
+}
+
+/// A preview the look draws, and whether it is going away.
+#[derive(Debug, Clone, Copy)]
+struct PreviewNode {
+    node: SceneNodeId,
+    leaving: bool,
 }
 
 /// What the look drew of one space last time.
@@ -337,6 +359,8 @@ pub struct SceneReconciler {
     /// Spaces that show moved, scaled or faded, each with the group node their windows are in.
     space_groups: BTreeMap<SpaceId, SceneNodeId>,
     spaces_seen: BTreeMap<SpaceId, SpaceSeen>,
+    /// `Desktop.previews` as drawn, by space and kind.
+    previews: Vec<((Option<SpaceId>, PreviewKind), PreviewNode)>,
     /// Height of each item of the desktop drawn last, in its order. Kept to reuse the memory.
     heights: Vec<i32>,
     metrics: (f32, f32, LookMetrics),
@@ -364,6 +388,7 @@ impl SceneReconciler {
             closing_windows: Vec::new(),
             space_groups: BTreeMap::new(),
             spaces_seen: BTreeMap::new(),
+            previews: Vec::new(),
             heights: Vec::new(),
             metrics,
             output_metrics: BTreeMap::new(),
@@ -638,6 +663,105 @@ impl SceneReconciler {
             && self.space_visible(desktop, p.space, scene)
     }
 
+    /// Draw `Desktop.previews`: a translucent accent rect with the window corners, above the items
+    /// of its space, fading in and out.
+    fn reconcile_previews(&mut self, desktop: &Desktop, scene: &mut SceneGraph, now_ms: u64) {
+        let fade = Transition::Spring(SpringConfig::critically_damped(
+            (self.config.spring.stiffness * 2.0).max(1.0),
+        ));
+        let mut color = self.config.focused_border;
+        color.alpha = 0.28;
+        let color = color.to_linear_rgba();
+        let clip = (self.config.corner_radius > 0.0)
+            .then(|| self.config.window_corner(self.config.corner_radius));
+        for (_, drawn) in &mut self.previews {
+            drawn.leaving = true;
+        }
+        for preview in &desktop.previews {
+            let key = (preview.space, preview.kind);
+            let parent = preview
+                .space
+                .and_then(|s| self.space_groups.get(&s).copied())
+                .unwrap_or(scene.root);
+            // Above every item of its space.
+            let z = desktop
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.space() == preview.space)
+                .map(|(index, _)| self.heights[index])
+                .max()
+                .unwrap_or(Z_TILES.0)
+                + Z_STEP;
+            let node = match self.previews.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, drawn)) if scene.get(drawn.node).is_some() => {
+                    drawn.leaving = false;
+                    drawn.node
+                }
+                _ => {
+                    let node =
+                        scene.add_node(parent, SceneNodeKind::SolidRect { color }, preview.rect);
+                    scene.move_view(
+                        node,
+                        NodeView {
+                            opacity: 0.0,
+                            ..NodeView::REST
+                        },
+                        preview.rect.center(),
+                        Transition::Jump,
+                        now_ms,
+                    );
+                    self.previews.retain(|(k, _)| *k != key);
+                    self.previews.push((
+                        key,
+                        PreviewNode {
+                            node,
+                            leaving: false,
+                        },
+                    ));
+                    node
+                }
+            };
+            if scene.get(node).and_then(|n| n.parent) != Some(parent) {
+                scene.reparent(node, parent);
+            }
+            if let Some(n) = scene.get_mut(node)
+                && (n.local_rect != preview.rect || n.z_index != z || n.clip != clip)
+            {
+                n.local_rect = preview.rect;
+                n.z_index = z;
+                n.clip = clip;
+                n.visible = true;
+            }
+            scene.move_view(node, NodeView::REST, preview.rect.center(), fade, now_ms);
+        }
+        self.previews.retain(|(_, drawn)| {
+            if !drawn.leaving {
+                return true;
+            }
+            let center = scene.get(drawn.node).map(|n| n.local_rect.center());
+            let Some(center) = center else {
+                return false;
+            };
+            scene.move_view(
+                drawn.node,
+                NodeView {
+                    opacity: 0.0,
+                    ..NodeView::REST
+                },
+                center,
+                fade,
+                now_ms,
+            );
+            if scene.node_view_settled(drawn.node) {
+                scene.remove_node(drawn.node);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// Give a group node to each space that shows moved, scaled or faded, and move it with
     /// `move_view`. A space that is back at rest gives its windows back to the root.
     fn update_spaces(
@@ -886,7 +1010,9 @@ impl SceneReconciler {
             let prev_open = self.open_anims.remove(&win);
             self.resize_crossfades.remove(&win);
             let sid = self.window_surfaces.remove(&win);
-            if let Some(nodes) = self.window_nodes.remove(&win) {
+            if let Some(mut nodes) = self.window_nodes.remove(&win) {
+                // The close animation runs on the window group, at its layout place.
+                nodes.unwrap_view(scene);
                 let spawned_close = self.config.animate_layout
                     && self.config.animation_duration_ms > 0.0
                     && prev_vis.is_some_and(|v| v.last_visible && v.had_buffer)
@@ -1076,10 +1202,62 @@ impl SceneReconciler {
                     badge_dot_node: None,
                     badge_bar_node: None,
                     pulse_node: None,
+                    view_node: None,
                 }
             });
-            if scene.get(entry.group_node).and_then(|n| n.parent) != Some(parent) {
-                scene.reparent(entry.group_node, parent);
+            // Shown moved or scaled by the WM (`poise_window_scale`, an overview): a view node
+            // between the space and the window group. The client is not told; hits go through
+            // the drawn scene. Back at rest, the group goes back to its space.
+            if entry.view_node.is_some_and(|n| scene.get(n).is_none()) {
+                entry.view_node = None;
+            }
+            let view_at_rest = p.view.is_none_or(|v| {
+                v.scale == 1.0 && v.offset == poise_math::Point::ZERO && v.opacity == 1.0
+            });
+            if !view_at_rest && entry.view_node.is_none() {
+                let node = scene.add_node(
+                    parent,
+                    SceneNodeKind::Group {
+                        offscreen_required: false,
+                    },
+                    target_rect,
+                );
+                entry.view_node = Some(node);
+            }
+            if let Some(node) = entry.view_node {
+                if scene.get(node).and_then(|n| n.parent) != Some(parent) {
+                    scene.reparent(node, parent);
+                }
+                if let Some(n) = scene.get_mut(node)
+                    && (n.z_index != base_z || n.local_rect != target_rect)
+                {
+                    n.z_index = base_z;
+                    n.local_rect = target_rect;
+                }
+                let view = p.view.unwrap_or(View::REST);
+                let motion = if p.view.is_some() {
+                    view.motion
+                } else {
+                    Motion::Settle
+                };
+                scene.move_view(
+                    node,
+                    NodeView {
+                        offset: view.offset,
+                        scale: view.scale,
+                        opacity: view.opacity,
+                    },
+                    target_rect.center(),
+                    self.spring_for(motion),
+                    now_ms,
+                );
+                if view_at_rest && scene.node_view_settled(node) {
+                    entry.unwrap_view(scene);
+                }
+            }
+            let group_parent = entry.view_node.unwrap_or(parent);
+            if scene.get(entry.group_node).and_then(|n| n.parent) != Some(group_parent) {
+                scene.reparent(entry.group_node, group_parent);
             }
 
             // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
@@ -1377,6 +1555,7 @@ impl SceneReconciler {
 
         // Reconcile Tabbed / Stacked container header bars (each above its own windows).
         self.reconcile_tab_bars(desktop, around, scene);
+        self.reconcile_previews(desktop, scene, now_ms);
 
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
         // Where the windows that overlays point at are, while they are on screen.
@@ -3549,6 +3728,86 @@ mod tests {
             );
         }
         wm.end_floating_drag(f);
+    }
+
+    #[test]
+    fn a_window_scaled_by_the_wm_is_drawn_through_a_view_node() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("video", "mpv");
+        let mut scene = SceneGraph::new();
+        let mut fx = Fx::new(ReconcilerConfig::default());
+        fx.reconcile(&wm, &mut scene, 0);
+        let group = fx.look.group_node_for_window(w1).expect("group");
+        assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
+
+        wm.run_commands("poise_window_scale 0.5");
+        let mut now = 0;
+        for _ in 0..240 {
+            now += 16;
+            fx.reconcile(&wm, &mut scene, now);
+            scene.tick(1.0 / 60.0);
+        }
+        let view_node = scene.get(group).unwrap().parent.expect("a parent");
+        assert_ne!(view_node, scene.root);
+        let view = scene.node_view(view_node).expect("a view");
+        assert!((view.scale - 0.5).abs() < 0.01, "{view:?}");
+        // The surface is drawn at half size around the window's center.
+        let surface = fx.look.node_for_window(w1).expect("surface");
+        let world = scene.world_transform(surface).expect("transform");
+        let rect = wm.window_rect(w1).expect("rect");
+        let corner = world.transform_point_2d(poise_math::Point::new(rect.x, rect.y));
+        let center = rect.center();
+        assert!(
+            (corner.x - (center.x - rect.w / 4.0)).abs() < 2.0,
+            "{corner:?}"
+        );
+
+        // Back to 1: it settles back and the group returns to its space.
+        wm.run_commands("poise_window_scale reset");
+        for _ in 0..240 {
+            now += 16;
+            fx.reconcile(&wm, &mut scene, now);
+            scene.tick(1.0 / 60.0);
+        }
+        assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
+        assert!(scene.get(view_node).is_none());
+    }
+
+    #[test]
+    fn a_snap_preview_fades_in_above_its_space_and_out_again() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1000.0, 600.0), 1.0);
+        let (w1, _) = wm.open_window("a", "foot");
+        wm.run_commands("floating enable; floating_snap on");
+        let mut scene = SceneGraph::new();
+        let mut fx = Fx::new(ReconcilerConfig::default());
+        fx.reconcile(&wm, &mut scene, 0);
+        let start = wm.begin_floating_drag(w1).expect("floats");
+        wm.pointer = Some(poise_math::Point::new(2.0, 300.0));
+        wm.update_floating_drag(w1, Rect::new(-100.0, start.y, start.w, start.h));
+        let mut now = 0;
+        for _ in 0..60 {
+            now += 16;
+            fx.reconcile(&wm, &mut scene, now);
+            scene.tick(1.0 / 60.0);
+        }
+        let preview = fx.look.previews.first().expect("drawn").1.node;
+        let node = scene.get(preview).expect("node");
+        assert!(matches!(node.kind, SceneNodeKind::SolidRect { .. }));
+        assert_eq!(node.local_rect, wm.snap.preview.expect("preview").rect);
+        let group = fx.look.group_node_for_window(w1).expect("group");
+        assert!(node.z_index > scene.get(group).unwrap().z_index);
+        assert!(scene.node_view(preview).expect("view").opacity > 0.95);
+
+        wm.end_floating_drag(w1);
+        for _ in 0..120 {
+            now += 16;
+            fx.reconcile(&wm, &mut scene, now);
+            scene.tick(1.0 / 60.0);
+        }
+        assert!(fx.look.previews.is_empty());
+        assert!(scene.get(preview).is_none());
     }
 
     #[test]
