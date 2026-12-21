@@ -2,12 +2,12 @@
 # One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 
-poise-input -> poise-look-fx    # step 6
-poise-backend -> poise-look-fx  # step 6
-poise-backend -> poise-desktop  # step 6
-poise-input -> poise-wm         # step 6
-poise-backend -> poise-wm       # step 6
-poise-backend -> poise-ai       # step 6
-poise-backend -> poise-config   # step 6
-poise-backend -> poise-ipc      # step 6
+poise-input -> poise-look-fx    # step 6d: badge_glass_material
+poise-backend -> poise-look-fx  # step 6a/6b/6d: whichever moves the last fx() caller
+poise-backend -> poise-desktop  # step 6d: press_look_part, the draw call
+poise-input -> poise-wm         # step 6, no branch yet: structural (see Step 6)
+poise-backend -> poise-wm       # step 6, no branch yet: ids and output types in engine files
+poise-backend -> poise-ai       # step 6c
+poise-backend -> poise-config   # step 6a narrows it; engine files still read PoiseConfig
+poise-backend -> poise-ipc      # step 6b
 poise-backend -> poise-shell-i3 # step 8: the backend holds a ShellI3 until trait Shell
