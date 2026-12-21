@@ -80,6 +80,7 @@ pub mod runtime;
 pub mod safety;
 pub mod session_env;
 pub mod session_lock;
+pub mod software_render;
 pub mod state;
 pub mod toplevel_policy;
 #[cfg(feature = "ai")]

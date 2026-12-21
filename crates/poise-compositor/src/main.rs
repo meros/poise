@@ -37,6 +37,12 @@ fn main() {
         return;
     }
 
+    // Before any thread starts (logging and font loading start some): on a software renderer,
+    // ask llvmpipe for fewer rasterizer threads, which all wake on every frame.
+    let raster_threads = software_raster_plan(&raw_args);
+    // SAFETY: no other thread runs yet.
+    unsafe { poise_backend::software_render::apply(&raster_threads) };
+
     let sinks = logging::init(&state_dir);
     safety::install_signal_handlers();
     let on_vt = safety::remember_controlling_vt();
@@ -50,6 +56,8 @@ fn main() {
         on_vt,
         "poise starting"
     );
+
+    raster_threads.log();
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(raw_args)));
     match result {
@@ -67,6 +75,24 @@ fn main() {
             std::process::exit(101);
         }
     }
+}
+
+/// The `LP_NUM_THREADS` plan for the backend `raw_args` select, resolved as [`run`] does: DRM
+/// and nested sessions only, never headless or offscreen.
+fn software_raster_plan(raw_args: &[String]) -> poise_backend::software_render::ThreadPlan {
+    // Auto resolves to DRM or nested, both sessions.
+    let session = !raw_args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--offscreen" | "--offscreen-gles" | "--headless"
+        )
+    });
+    let devices: Vec<PathBuf> = raw_args
+        .windows(2)
+        .filter(|w| w[0] == "--drm-device")
+        .map(|w| PathBuf::from(&w[1]))
+        .collect();
+    poise_backend::software_render::plan(session, &devices)
 }
 
 fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
