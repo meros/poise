@@ -676,6 +676,18 @@ impl Host {
 
     fn on_message(&mut self, message: FromPoise) {
         let Some(p) = &mut self.poise else { return };
+        let seat_message = matches!(
+            message,
+            FromPoise::OpenDevice { .. }
+                | FromPoise::CloseDevice { .. }
+                | FromPoise::SwitchVt { .. }
+                | FromPoise::Paused
+                | FromPoise::TestSession { .. }
+        );
+        if seat_message && !p.welcomed {
+            log("Poise used the seat before saying hello; ignored");
+            return;
+        }
         match message {
             FromPoise::Hello(hello) => self.hello(hello),
             FromPoise::Ready => {
@@ -777,19 +789,29 @@ impl Host {
 
     /// Poise ended while a lock was asked for and not yet shown: the frame on the screen may show
     /// the desktop until the next Poise draws, which can take seconds. Take the planes off.
-    fn blank_for_lock(&self) {
+    /// `pid` was just killed: a flip it had already in the kernel must not land after ours.
+    fn blank_for_lock(&self, pid: libc::pid_t) {
         if self.lock_state() != Lock::Pending {
             return;
         }
-        let Some(seat) = self.seat.as_ref().filter(|s| s.active()) else {
+        // While pausing the host still holds the devices; only once paused they are gone.
+        let Some(seat) = self.seat.as_ref().filter(|s| s.holds_devices()) else {
             return;
         };
+        sys::wait_dead(pid, Duration::from_millis(500));
         for (path, fd) in seat.cards() {
             // SAFETY: the seat keeps `fd` open while it is borrowed here.
             let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
             match crate::kms::planes_off(fd) {
-                Ok(n) => log(&format!(
-                    "lock pending at the end of Poise: {n} planes of {} off",
+                Ok(dark) if dark.crtcs_off > 0 => log(&format!(
+                    "lock pending at the end of Poise: {} planes and {} screens of {} off (the driver refused the planes alone)",
+                    dark.planes,
+                    dark.crtcs_off,
+                    path.display()
+                )),
+                Ok(dark) => log(&format!(
+                    "lock pending at the end of Poise: {} planes of {} off",
+                    dark.planes,
                     path.display()
                 )),
                 Err(e) => log(&format!(
@@ -900,10 +922,11 @@ impl Host {
         }
         self.kill_poise();
         let Some(p) = self.poise.take() else { return };
+        // Before the seat lets go: while it is pausing the host still holds the cards.
+        self.blank_for_lock(p.pid);
         if let Some(seat) = &mut self.seat {
             seat.poise_gone();
         }
-        self.blank_for_lock();
         self.gone_at = Some(Instant::now());
         self.lost.clear();
         let now_ms = self.now_ms() as u32;

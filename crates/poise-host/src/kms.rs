@@ -3,7 +3,9 @@
 //! Used in one case only: Poise ended while an app had asked to lock the screen and the lock was not
 //! yet shown. The frame left on the screen may then show the desktop, and the next Poise can take
 //! seconds to start (or to fall back to the build before). No buffer is made, no mode is set: the
-//! CRTCs stay lit, so the next Poise takes over without a modeset and draws the lock colour.
+//! CRTCs stay lit, so the next Poise takes over without a modeset and draws the lock colour. A
+//! driver that refuses a lit CRTC without a plane (amdgpu) gets the CRTCs switched off instead;
+//! the next Poise then sets the mode again.
 
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -23,11 +25,33 @@ impl AsFd for Card<'_> {
 impl drm::Device for Card<'_> {}
 impl ControlDevice for Card<'_> {}
 
-/// Take every plane that shows something off its CRTC. Returns how many were turned off.
+/// What [`planes_off`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dark {
+    pub planes: usize,
+    /// CRTCs switched off because the driver refused the planes alone.
+    pub crtcs_off: usize,
+}
+
+fn prop_of<T: drm::control::ResourceHandle>(
+    card: &Card<'_>,
+    handle: T,
+    name: &[u8],
+) -> io::Result<Option<property::Handle>> {
+    for id in card.get_properties(handle)?.as_props_and_values().0 {
+        if card.get_property(*id)?.name().to_bytes() == name {
+            return Ok(Some(*id));
+        }
+    }
+    Ok(None)
+}
+
+/// Take every plane that shows something off its CRTC; if the driver refuses, switch the lit
+/// CRTCs off too.
 ///
 /// # Errors
-/// The card refused (not DRM master, no atomic support, or the driver needs a plane on a lit CRTC).
-pub fn planes_off(fd: BorrowedFd<'_>) -> io::Result<usize> {
+/// The card refused both (not DRM master, or no atomic support).
+pub fn planes_off(fd: BorrowedFd<'_>) -> io::Result<Dark> {
     let card = Card(fd);
     // Poise set both on this open file already; they are per file, so this changes nothing for it.
     card.set_client_capability(ClientCapability::UniversalPlanes, true)?;
@@ -53,9 +77,35 @@ pub fn planes_off(fd: BorrowedFd<'_>) -> io::Result<usize> {
             count += 1;
         }
     }
-    if count > 0 {
-        // Blocking and without ALLOW_MODESET: waits for a flip in flight, never sets a mode.
-        card.atomic_commit(AtomicCommitFlags::empty(), req)?;
+    if count == 0 {
+        return Ok(Dark {
+            planes: 0,
+            crtcs_off: 0,
+        });
     }
-    Ok(count)
+    // Blocking and without ALLOW_MODESET: waits for a flip in flight, never sets a mode.
+    let Err(refused) = card.atomic_commit(AtomicCommitFlags::empty(), req.clone()) else {
+        return Ok(Dark {
+            planes: count,
+            crtcs_off: 0,
+        });
+    };
+    let mut crtcs_off = 0;
+    for crtc in card.resource_handles()?.crtcs() {
+        if card.get_crtc(*crtc)?.mode().is_none() {
+            continue;
+        }
+        if let Some(active) = prop_of(&card, *crtc, b"ACTIVE")? {
+            req.add_property(*crtc, active, property::Value::Boolean(false));
+            crtcs_off += 1;
+        }
+    }
+    if crtcs_off == 0 {
+        return Err(refused);
+    }
+    card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req)?;
+    Ok(Dark {
+        planes: count,
+        crtcs_off,
+    })
 }
