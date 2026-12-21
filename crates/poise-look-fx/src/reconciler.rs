@@ -552,10 +552,16 @@ impl SceneReconciler {
         self.space_groups.get(&space).copied()
     }
 
-    /// Whether `space` is drawn where it is, neither moved nor on the way back.
+    /// Whether `space` is drawn where it is, neither moved nor on the way back. A space that is
+    /// only clipped (a strip whose viewport is at its start) is at rest.
     #[must_use]
-    pub fn space_at_rest(&self, space: SpaceId) -> bool {
-        !self.space_groups.contains_key(&space)
+    pub fn space_at_rest(&self, space: SpaceId, scene: &SceneGraph) -> bool {
+        self.space_groups.get(&space).is_none_or(|&group| {
+            scene.node_view_settled(group)
+                && scene
+                    .node_view(group)
+                    .is_none_or(|v| v == poise_scene::NodeView::REST)
+        })
     }
 
     /// Whether something the look started still runs: an open, close or resize animation, or an
@@ -634,7 +640,14 @@ impl SceneReconciler {
 
     /// Give a group node to each space that shows moved, scaled or faded, and move it with
     /// `move_view`. A space that is back at rest gives its windows back to the root.
-    fn update_spaces(&mut self, desktop: &Desktop, scene: &mut SceneGraph, now_ms: u64) {
+    fn update_spaces(
+        &mut self,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        let all_outputs = around.outputs.values().copied().reduce(Rect::union);
         // Spaces that are gone.
         let gone: Vec<SpaceId> = self
             .space_groups
@@ -653,7 +666,9 @@ impl SceneReconciler {
         for space in &desktop.spaces {
             let target = space.view;
             let at_place = target.offset == poise_math::Point::ZERO && target.scale == 1.0;
-            let moved = target.is_visible() && !(at_place && target.opacity == 1.0);
+            // Kept to part of the desktop at rest, as a strip whose viewport is at its start.
+            let clipped = target.is_visible() && all_outputs.is_some_and(|all| space.clip != all);
+            let moved = target.is_visible() && !(at_place && target.opacity == 1.0) || clipped;
             let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
@@ -850,7 +865,7 @@ impl SceneReconciler {
             bg.kind = bg_kind;
         }
 
-        self.update_spaces(desktop, scene, now_ms);
+        self.update_spaces(desktop, around, scene, now_ms);
         self.update_heights(desktop);
         self.look_metrics();
 
@@ -3029,6 +3044,56 @@ mod tests {
             .unwrap()
             .world_bounds;
         assert!(r_restored.approx_eq(out_rect, 0.5));
+    }
+
+    #[test]
+    fn a_space_clipped_at_rest_is_drawn_only_on_its_output_and_counts_as_at_rest() {
+        // A scrolling strip whose viewport is at its start: no view, but clipped to its output.
+        let mut wm = WmState::new();
+        let left = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        wm.add_output("O0", left, 1.0);
+        wm.add_output("O1", Rect::new(1000.0, 0.0, 800.0, 600.0), 1.0);
+        let (w, _) = wm.open_window("strip", "foot");
+        let mut scene = SceneGraph::new();
+        let mut fx = Fx::new(ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        });
+        let styles = BTreeMap::new();
+        let metrics = fx.look.output_metrics(wm.outputs.keys().copied()).clone();
+        let mut desktop = fx.cache.desktop(&wm, &metrics, &styles).clone();
+        let space: SpaceId = wm.containers[&wm.window_to_node[&w]].workspace.into();
+        desktop
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == space)
+            .expect("space")
+            .clip = left;
+        let outputs: BTreeMap<OutputId, Rect> =
+            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+        let frozen = BTreeSet::new();
+        let around = Surroundings {
+            outputs: &outputs,
+            focused_output: wm.focused_output,
+            frozen: &frozen,
+            layer_effects: &wm.layer_effects,
+        };
+        fx.look.reconcile(&desktop, &around, &mut scene, 0);
+        let group = fx
+            .look
+            .space_group(space)
+            .expect("a clipped space has a group");
+        assert_eq!(scene.get(group).unwrap().only_output, Some(left));
+        assert!(fx.look.space_at_rest(space, &scene));
+        let surface = fx.look.node_for_window(w).unwrap();
+        let drawn = scene.collect_paint_order();
+        let node = drawn.iter().find(|n| n.id == surface).expect("drawn");
+        assert_eq!(node.only_output, Some(left));
+
+        // Back to all outputs: the group gives the window back to the root.
+        let desktop = fx.cache.desktop(&wm, &metrics, &styles).clone();
+        fx.look.reconcile(&desktop, &around, &mut scene, 16);
+        assert!(fx.look.space_group(space).is_none());
     }
 
     #[test]

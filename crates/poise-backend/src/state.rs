@@ -2021,11 +2021,10 @@ impl PoiseState {
             return false;
         };
         self.wm.is_output_covered(output)
-            && self
-                .wm
-                .outputs
-                .get(&output)
-                .is_some_and(|o| self.reconciler.space_at_rest(o.active_workspace.into()))
+            && self.wm.outputs.get(&output).is_some_and(|o| {
+                self.reconciler
+                    .space_at_rest(o.active_workspace.into(), &self.scene)
+            })
     }
 
     fn sync_layer_visibility(&mut self) {
