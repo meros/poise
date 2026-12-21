@@ -374,6 +374,10 @@ pub struct ClientState {
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
     /// Every `xdg_popup.configure` `(x, y, width, height)`, in order, with the popup it came to.
     pub popup_configures: Vec<(xdg_popup::XdgPopup, (i32, i32, i32, i32))>,
+    /// Every `xdg_popup.popup_done`, in order.
+    pub popup_dones: Vec<xdg_popup::XdgPopup>,
+    /// Serial of the last `wl_pointer.button` press, for `xdg_popup.grab`.
+    pub last_button_press_serial: Option<u32>,
     /// Every `wl_pointer.enter`: the surface and the surface-local position.
     pub pointer_enters: Vec<(wl_surface::WlSurface, f64, f64)>,
     /// `wl_callback.done` events of frame callbacks asked for with
@@ -1047,10 +1051,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
                 });
             }
             wl_pointer::Event::Button {
+                serial,
                 button,
                 state: WEnum::Value(btn_state),
                 ..
             } => {
+                if btn_state == wl_pointer::ButtonState::Pressed {
+                    state.last_button_press_serial = Some(serial);
+                }
                 state.pointer_events.push(RecordedPointerEvent::Button {
                     button,
                     pressed: btn_state == wl_pointer::ButtonState::Pressed,
@@ -1367,16 +1375,17 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_popup::Event::Configure {
-            x,
-            y,
-            width,
-            height,
-        } = event
-        {
-            state
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => state
                 .popup_configures
-                .push((popup.clone(), (x, y, width, height)));
+                .push((popup.clone(), (x, y, width, height))),
+            xdg_popup::Event::PopupDone => state.popup_dones.push(popup.clone()),
+            _ => {}
         }
     }
 }
