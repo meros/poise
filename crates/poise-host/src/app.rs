@@ -23,6 +23,9 @@ use crate::wire::{Arg, Conn, FdCount, HeldFd, Link, WireError, decode};
 const SERVER_IDS: u32 = 0xff00_0000;
 /// Stop reading one side while this much waits for the other.
 const MAX_QUEUED: usize = 1024 * 1024;
+/// Events an app has not read: past this it is closed, as a compositor closes a client whose
+/// socket is full. Below it Poise is always read, or Poise would close the app itself.
+pub const MAX_BACKLOG: usize = 16 * 1024 * 1024;
 const MAX_CONFIGURES: usize = 4096;
 /// How often to ask again for a configure that a surface needs before its content.
 const CONFIGURE_TRIES: u32 = 500;
@@ -187,10 +190,16 @@ impl App {
             && self.up.as_ref().is_some_and(|u| u.queued() < MAX_QUEUED)
     }
 
-    /// Whether to read from Poise now.
+    /// Whether to read from Poise now: always, see [`MAX_BACKLOG`].
     #[must_use]
     pub fn wants_up(&self) -> bool {
-        self.up.is_some() && self.down.queued() < MAX_QUEUED
+        self.up.is_some()
+    }
+
+    /// The app has not read so much that it must be closed.
+    #[must_use]
+    pub fn backlogged(&self) -> bool {
+        self.down.queued() > MAX_BACKLOG
     }
 
     /// A lock object that was not refused: (holds the screen, waits for it).
