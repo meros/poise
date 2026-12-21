@@ -98,6 +98,31 @@ Check a config without starting anything: `poise --check-config [--config <path>
 It prints a warning, with file and line, for every setting Poise ignores or applies differently;
 warnings do not change the exit code. The same warnings go to the log at start and on reload.
 
+## Recipe: apps survive a Poise restart (`poise-host`, nested)
+
+Live switch phase 1 ([LIVE_SWITCH.md](LIVE_SWITCH.md)): Poise runs nested in sway under
+`poise-host`, which keeps the apps open when Poise is killed or replaced. Opt-in; the login session
+and `poise-try` do not change. Build into the checkout only while `poise-try` is not running:
+
+```sh
+cargo build --release -p poise-compositor -p poise-host
+dev/run-hosted.sh --exec alacritty
+```
+
+In the Alacritty in the nested window (`poise-host` is on its `PATH`; `H=poise-host` below):
+
+1. Start apps: `gnome-calculator &`, `google-chrome-stable --ozone-platform=wayland &`, an X11 app
+   (`google-chrome-stable --ozone-platform=x11 --user-data-dir=/tmp/x11 &`), `swaypplet &`; copy
+   some text; open a few workspaces and a floating window.
+2. `$H ctl status` shows Poise's pid and the apps. `kill -9 <poise_pid>`: the window freezes for a
+   moment (`last_freeze_ms` in `ctl status`), then every app is back in its place; paste still works;
+   swaypplet's bar and workspaces still update; typing works.
+3. `$H ctl switch` (the same build again) and `$H ctl back` behave the same.
+4. Lock with swaypplet, then `kill -9` Poise: the screen stays locked and shows no window; unlocking
+   works; `$H ctl switch` is refused while locked.
+5. Report anything that closed, flickered, lost its place or got stuck keys. The host logs to the
+   terminal it was started from; Poise logs as usual (`journalctl -t poise`).
+
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
 
 `dev/run-vkms.sh` runs the real `poise --drm` path (udev, libseat, DRM/KMS atomic commits, GBM,
