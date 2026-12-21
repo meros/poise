@@ -349,3 +349,4 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | Workspace switcher transform (`workspace_transform`) | `main` (`4bbacfb`) | Shipped |
 | 1:1 logical surface clipping & content configure size | `main` (`7e3236c`) | Shipped |
 | Live switch: `poise-host` phase 1, nested and offscreen ([LIVE_SWITCH.md](LIVE_SWITCH.md)) | `feat/poise-host` | Verified (`0278336`): apps, X11, swaypplet and clipboard survive `kill -9`; extra hop ~7–10 µs per event; nested and offscreen only, hardware is phase 2 |
+| Outside-in comparison with sway, niri and Hyprland: CPU, GPU, wakeups, missed frames, relative latency, battery power; 6 set-ups, pinned nixpkgs ([COMPARE.md](COMPARE.md)) | `feat/compare-tool` (`04684d0`) | Built and tried on vkms; the real-screen runs (about 5 h) wait for the owner |

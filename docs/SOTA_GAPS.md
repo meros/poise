@@ -162,6 +162,10 @@ latency or power.
 **What would mislead:** comparing glass against no glass; trusting `wp_presentation` alone, since each
 compositor reports its own time; the first run after a login; differences smaller than the spread.
 
+**Status:** the tool is built: `dev/compare/` and [COMPARE.md](COMPARE.md). On vkms Poise, sway and Hyprland start and run every scene. niri starts but draws nothing there: it needs a render-capable card. The pinned nixpkgs (`6dadaf43`) has Hyprland 0.57.1, which takes a Lua config. Workspace switching is not a scene; the internal baseline covers it for Poise.
+
+Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks costs Poise 0.6 to 2 CPU-seconds per second on llvmpipe, sway 0.02. A blinking cursor wakes Poise 111 times/s, sway 4 times/s.
+
 ## What we could not verify
 
 - The cause of the 13-second freeze (#3), and whether it can happen without sway on the other VT.
