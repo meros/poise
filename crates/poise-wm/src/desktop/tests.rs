@@ -220,7 +220,11 @@ fn switching_to_a_shown_workspace_that_a_transform_faded_out_shows_it() {
     let opacity = |cache: &mut DesktopCache, wm: &WmState| {
         let desktop = cache.desktop(wm, &metrics(wm), &BTreeMap::new());
         let p = desktop.placement(a).expect("placed");
-        desktop.space(p.space.expect("on a space")).expect("space").view.opacity
+        desktop
+            .space(p.space.expect("on a space"))
+            .expect("space")
+            .view
+            .opacity
     };
     wm.run_commands("workspace_transform current 0.8 0 -500 0");
     assert_eq!(opacity(&mut cache, &wm), 0.0);
