@@ -152,7 +152,10 @@ fn commit_waits_for_the_acquire_point() {
     assert_eq!(client.frames, 0, "commit applied before the GPU was done");
 
     device.syncobj_timeline_signal(&[syncobj], &[1]).unwrap();
-    pump(&mut client, &mut queue, 3000);
+    let mut patience = poise_harness::wait::Patience::new();
+    while client.frames == 0 && !patience.exhausted() {
+        pump(&mut client, &mut queue, 100);
+    }
     assert_eq!(
         client.frames, 1,
         "commit never applied after the GPU was done"

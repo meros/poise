@@ -243,7 +243,21 @@ impl WmSnapshot {
                 .iter()
                 .zip(other.containers.iter())
                 .all(|((k1, c1), (k2, c2))| k1 == k2 && c1.structural_eq(c2));
-        self.outputs == other.outputs
+        // Screen power is not part of the layout, so it makes no undo step (see `restore_snapshot`).
+        let outputs_eq = self.outputs.len() == other.outputs.len()
+            && self
+                .outputs
+                .iter()
+                .zip(other.outputs.iter())
+                .all(|((k1, o1), (k2, o2))| {
+                    k1 == k2
+                        && *o1
+                            == Output {
+                                power: o1.power,
+                                ..o2.clone()
+                            }
+                });
+        outputs_eq
             && self.workspaces == other.workspaces
             && containers_eq
             && self.window_to_node == other.window_to_node

@@ -385,6 +385,8 @@ pub struct PoiseState {
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
+    pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
@@ -691,6 +693,7 @@ impl PoiseState {
             ai_socket_path,
             compositor_state,
             xdg_shell_state,
+            xdg_ping: crate::xdg_ping::XdgPing::default(),
             xdg_decoration_state,
             layer_shell_state,
             shm_state,
@@ -1116,6 +1119,38 @@ impl PoiseState {
                     cb.done(time_ms);
                 }
             });
+        }
+    }
+
+    /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
+    #[must_use]
+    pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
+        self.visible_surfaces_on_output(output_id)
+            .into_iter()
+            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
+            .filter(|wl_surf| wl_surf.is_alive())
+            .any(|wl_surf| {
+                with_states(wl_surf, |states| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    !attrs.current().frame_callbacks.is_empty()
+                })
+            })
+    }
+
+    /// Power state that IPC reports for an output.
+    #[must_use]
+    pub fn output_power(&self, output_id: OutputId) -> bool {
+        self.wm.outputs.get(&output_id).is_none_or(|o| o.power)
+    }
+
+    /// The hardware refused a power change, or took it after all: correct what IPC reports.
+    pub fn report_output_power(&mut self, output: OutputId, power: bool) {
+        if let Some(out) = self.wm.outputs.get_mut(&output)
+            && out.power != power
+        {
+            out.power = power;
+            self.queued_ipc_events
+                .push(WmEvent::OutputPowerChanged { output, power });
         }
     }
 
@@ -2346,6 +2381,7 @@ impl PoiseState {
                     self.wm.focus_wrapping = next.focus_wrapping;
                 }
                 if diff.appearance_changed {
+                    crate::update_font_description(next.appearance.font.clone());
                     self.wm.border_width = next.appearance.border_width;
                     self.wm.floating_border_width = next.appearance.floating_border_width;
                     self.wm.smart_borders = next.appearance.smart_borders;
@@ -4187,6 +4223,7 @@ impl PoiseState {
         }
         if pressed {
             self.dismiss_popups_on_outside_press();
+            self.ping_window_under_pointer();
         }
 
         if self.is_session_locked() {
@@ -5122,6 +5159,10 @@ impl XdgDecorationHandler for PoiseState {
 impl XdgShellHandler for PoiseState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.xdg_client_pong(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {

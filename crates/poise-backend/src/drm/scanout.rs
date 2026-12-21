@@ -50,6 +50,7 @@ use tracing::{debug, trace, warn};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::mode_refresh_mhz;
+use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
@@ -148,9 +149,10 @@ pub struct KmsOutputPresenter {
     pub cursor_dirty: bool,
     /// Per-output accumulated scene damage (immune to multi-output damage clobber).
     pub pending_damage: DamageTracker,
-    pub powered: bool,
-    /// Draw although `powered` is off: the screen still shows a frame from before a pending lock.
-    pub lock_frame_due: bool,
+    /// Wanted power state and whether the CRTC is really on.
+    pub power: OutputPower,
+    /// The gamma ramp changed while the CRTC was off; write it once it is on.
+    pub gamma_stale: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -167,6 +169,11 @@ pub struct KmsOutputPresenter {
     last_vblank_at: Option<Instant>,
     /// When frame callbacks were last answered without a frame (step 7a pacing).
     idle_callbacks_at: Option<Instant>,
+}
+
+/// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
+fn crtc_is_lit(surface: &DrmSurface) -> bool {
+    surface.current_connectors().into_iter().next().is_some()
 }
 
 impl KmsOutputPresenter {
@@ -255,6 +262,7 @@ impl KmsOutputPresenter {
                 != 0
         };
 
+        let power = OutputPower::new(crtc_is_lit(&surface));
         Self {
             surface,
             crtc,
@@ -286,8 +294,8 @@ impl KmsOutputPresenter {
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
-            powered: true,
-            lock_frame_due: false,
+            power,
+            gamma_stale: false,
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -319,15 +327,15 @@ impl KmsOutputPresenter {
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
-        (self.powered || self.lock_frame_due)
-            && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+        (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+            && self.power.may_render(Instant::now())
     }
 
-    /// Whether the screen can show a frame. `powered` is only what was asked for: `power off`
-    /// leaves the CRTC on with its last frame.
+    /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
+    /// `power off` the last frame stays visible until the CRTC is disabled.
     #[must_use]
-    pub fn can_show_content(&self) -> bool {
-        self.powered || self.active_frame.is_some() || self.pending_frame.is_some()
+    pub const fn can_show_content(&self) -> bool {
+        self.power.lit()
     }
 
     /// Whether a lock requested at `since` must wait for this output.
@@ -335,6 +343,33 @@ impl KmsOutputPresenter {
     pub fn holds_back_lock(&self, since: Instant) -> bool {
         let on_screen = self.active_frame.as_ref().map(|f| f.rendered);
         crate::session_lock::holds_back_lock(since, self.can_show_content(), on_screen)
+    }
+
+    /// Disable the CRTC and all its planes if `power off` asked for it and no flip is in flight.
+    /// Mode, VRR and connector stay recorded in the surface, so the next frame restores them.
+    /// Returns `true` when the screen went dark. On an error it is still lit, and stays in use.
+    pub fn turn_off_if_due(&mut self) -> Result<bool, String> {
+        if !self.power.must_turn_off(self.vblank_pending) {
+            return Ok(false);
+        }
+        // A blocking commit: the kernel is done with our buffers when it returns.
+        let result = self.surface.clear();
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        self.cursor_dirty = true;
+        if let Err(err) = result {
+            self.power.set_wanted(true);
+            return Err(format!("disabling the CRTC failed: {err}"));
+        }
+        self.power.turned_off();
+        self.active_frame = None;
+        self.pending_frame = None;
+        self.last_direct_scanout = false;
+        self.last_hardware_cursor = false;
+        self.last_overlay_count = 0;
+        self.last_async_flip = false;
+        self.swapchain.reset_buffer_ages();
+        Ok(true)
     }
 
     /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
@@ -473,7 +508,8 @@ impl KmsOutputPresenter {
             "connector": u32::from(self.connector),
             "mode": format!("{w}x{h}@{:.3}", f64::from(mode_refresh_mhz(&self.mode)) / 1000.0),
             "scale": self.scale,
-            "powered": self.powered,
+            "powered": self.power.wanted(),
+            "lit": self.power.lit(),
             "atomic": !self.surface.is_legacy(),
             "direct_scanout_enabled": self.direct_scanout_enabled,
             "hardware_cursor_enabled": self.hardware_cursor_enabled,
@@ -511,6 +547,7 @@ impl KmsOutputPresenter {
         if let Err(err) = self.surface.reset_state() {
             warn!(output = %self.name, "drm reset_state failed after VT switch: {err}");
         }
+        self.power.kernel_state_reset(crtc_is_lit(&self.surface));
         self.vblank_pending = false;
         self.pending_frame = None;
         self.active_frame = None;
@@ -626,10 +663,7 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         gles_backend: &mut GlesRenderBackend,
     ) -> Result<PresentOutcome, String> {
-        if !self.powered && !self.lock_frame_due {
-            self.needs_redraw = false;
-            self.cursor_dirty = false;
-            self.pending_damage.clear();
+        if !self.power.may_render(Instant::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
         if self.vblank_pending {
@@ -801,6 +835,7 @@ impl KmsOutputPresenter {
                         });
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
+                        self.power.committed();
                         self.stats.record_submit(Instant::now(), true);
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
@@ -1129,6 +1164,7 @@ impl KmsOutputPresenter {
         });
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
+        self.power.committed();
         self.stats.record_submit(Instant::now(), false);
         self.needs_redraw = false;
         self.cursor_dirty = false;
