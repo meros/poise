@@ -6,9 +6,10 @@
 //! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
 //! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
 //! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
-//! 3.1 system menu ([`system_menu`]). Step 6a moved the config, the key and switch bindings
-//! ([`bindings`]) and what a reload changes ([`config`]). The WM itself is still in the backend,
-//! which passes it in; step 8 moves it here.
+//! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
+//! the routing of requests, the subscriptions and the queued events. Step 6a moved the config,
+//! the key and switch bindings ([`bindings`]) and what a reload changes ([`config`]). The WM
+//! itself is still in the backend, which passes it in; step 8 moves it here.
 
 #[cfg(feature = "ai")]
 pub mod ai;
@@ -18,6 +19,7 @@ pub mod ai;
 pub mod bindings;
 pub mod config;
 pub mod input;
+pub mod ipc;
 pub mod mode;
 pub mod mode_actions;
 pub mod palette;
@@ -83,6 +85,8 @@ pub struct ShellI3 {
     pointer: pointer::PointerState,
     /// The 3.1 system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
+    /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
+    pub ipc: ipc::ShellIpc,
     /// The config as last read. The engine still reads its own settings here (outputs, input
     /// devices, XWayland) until it has a config type of its own (step 8).
     pub config: PoiseConfig,
@@ -112,6 +116,7 @@ impl ShellI3 {
             no_overlays: OverlayState::default(),
             pointer: pointer::PointerState::default(),
             system_menu: None,
+            ipc: ipc::ShellIpc::default(),
             keymap: resolve_keymap(&config),
             config_raw: config.to_toml_string(),
             config,

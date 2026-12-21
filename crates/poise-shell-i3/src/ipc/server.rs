@@ -5,11 +5,9 @@ use std::path::{Path, PathBuf};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
-use poise_ipc::{EventType, IpcError, IpcMessage, IpcRouter};
+use poise_ipc::{DrawnFrames, EventType, IpcError, IpcMessage, IpcRouter};
 use poise_wm::{WmEvent, WmState};
 use tracing::{debug, warn};
-
-use crate::state::PoiseState;
 
 const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
 const IPC_HEADER_LEN: usize = 14;
@@ -169,13 +167,13 @@ impl IpcClient {
         Ok(Some(IpcMessage { msg_type, payload }))
     }
 
-    fn detach_loop(&mut self, handle: Option<&LoopHandle<'static, PoiseState>>) {
+    fn detach_loop<D: 'static>(&mut self, handle: Option<&LoopHandle<'static, D>>) {
         if let (Some(h), Some((tok, _))) = (handle, self.loop_token.take()) {
             h.remove(tok);
         }
     }
 
-    fn sync_loop_interest(&mut self, handle: &LoopHandle<'static, PoiseState>) {
+    fn sync_loop_interest<D: 'static>(&mut self, handle: &LoopHandle<'static, D>) {
         let want_write = self.has_pending_writes();
         if let Some((_, cur_write)) = self.loop_token
             && cur_write == want_write
@@ -202,15 +200,16 @@ impl IpcClient {
 }
 
 /// Event-driven non-blocking `SWAYSOCK` Unix socket server integrated with the main `calloop` loop.
-pub struct IpcServer {
+/// `D` is the loop's data, the engine's state.
+pub struct IpcServer<D: 'static> {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<IpcClient>,
-    loop_handle: Option<LoopHandle<'static, PoiseState>>,
+    loop_handle: Option<LoopHandle<'static, D>>,
     listener_token: Option<RegistrationToken>,
 }
 
-impl IpcServer {
+impl<D: 'static> IpcServer<D> {
     pub fn bind(path: impl AsRef<Path>) -> Result<Self, IpcError> {
         let socket_path = path.as_ref().to_path_buf();
         if socket_path.exists() {
@@ -232,7 +231,7 @@ impl IpcServer {
 
     /// Register the listener (and all future client sockets) on the shared `calloop::EventLoop`
     /// so the compositor sleeps with zero polling when idle and wakes immediately on IPC traffic.
-    pub fn attach_loop(&mut self, handle: LoopHandle<'static, PoiseState>) {
+    pub fn attach_loop(&mut self, handle: LoopHandle<'static, D>) {
         if let (Some(old_h), Some(tok)) = (self.loop_handle.as_ref(), self.listener_token.take()) {
             old_h.remove(tok);
         }
@@ -371,13 +370,27 @@ impl IpcServer {
             .count()
     }
 
+    /// Whether any client subscribed to an event.
+    #[must_use]
+    pub fn has_subscribers(&self) -> bool {
+        self.clients.iter().any(|c| !c.events.is_empty())
+    }
+
+    /// Whether [`Self::broadcast`] of `events` reports what is drawn to anyone: a client
+    /// subscribed, and an event carries a window or workspace node.
+    #[must_use]
+    pub fn needs_drawn(&self, events: &[WmEvent]) -> bool {
+        self.has_subscribers() && IpcRouter::events_carry_nodes(events)
+    }
+
     /// Broadcast `WmEvent`s to every client subscribed to their event type using each client's
     /// non-blocking outbound queue, dropping only peers whose socket errored or overflowed.
-    pub fn broadcast(&mut self, events: &[WmEvent], wm: &WmState) {
-        if events.is_empty() || !self.clients.iter().any(|c| !c.events.is_empty()) {
+    /// `drawn` is what the look draws ([`poise_ipc::IpcSessionInfo::drawn`]).
+    pub fn broadcast(&mut self, events: &[WmEvent], wm: &WmState, drawn: Option<&DrawnFrames>) {
+        if events.is_empty() || !self.has_subscribers() {
             return;
         }
-        let encoded: Vec<(EventType, Vec<u8>)> = IpcRouter::encode_wm_events(events, wm)
+        let encoded: Vec<(EventType, Vec<u8>)> = IpcRouter::encode_wm_events(events, wm, drawn)
             .into_iter()
             .map(|(ty, msg)| (ty, msg.encode()))
             .collect();
@@ -405,7 +418,7 @@ impl IpcServer {
     }
 }
 
-impl Drop for IpcServer {
+impl<D: 'static> Drop for IpcServer<D> {
     fn drop(&mut self) {
         let shutdown = IpcRouter::shutdown_event().encode();
         self.send_encoded(&[(EventType::Shutdown, shutdown)]);
