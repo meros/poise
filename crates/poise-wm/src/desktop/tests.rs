@@ -288,3 +288,81 @@ mod scrolling {
         assert_eq!(full.space, Some(super::super::still_space(ws)));
     }
 }
+
+mod window_scale {
+    use super::*;
+
+    #[test]
+    fn a_scaled_window_is_shown_smaller_without_a_configure() {
+        let mut wm = wm();
+        let (a, _) = wm.open_window("a", "foot");
+        let (b, _) = wm.open_window("b", "foot");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        let before = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .clone();
+        let (events, results) = wm.run_commands("poise_window_scale 0.5");
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, crate::state::WmEvent::ConfigureRequested { .. }))
+        );
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let p = desktop.placement(b).expect("b");
+        let view = p.view.expect("scaled");
+        assert_eq!(view.scale, 0.5);
+        assert_eq!(view.motion, Motion::Settle);
+        // Layout, plan and IPC keep the layout rect; the window stays live.
+        assert_eq!(p.outer, before.outer);
+        assert_eq!(p.plan, before.plan);
+        assert_eq!(wm.window_rect(b), Some(p.outer));
+        assert_eq!(desktop.placement(a).expect("a").view, None);
+
+        wm.run_commands("poise_window_scale +0.25");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .view;
+        assert_eq!(view.map(|v| v.scale), Some(0.75));
+        wm.run_commands("poise_window_scale reset");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .view;
+        assert_eq!(
+            view.map(|v| (v.scale, v.motion)),
+            Some((1.0, Motion::Settle))
+        );
+        wm.run_commands("[title=a] poise_window_scale 9");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(a)
+            .expect("a")
+            .view;
+        assert_eq!(view.map(|v| v.scale), Some(crate::tree::VIEW_SCALE_RANGE.1));
+    }
+
+    #[test]
+    fn the_scale_is_undone_with_the_rest() {
+        let mut wm = wm();
+        let (a, _) = wm.open_window("a", "foot");
+        let cmds = crate::command::parse_sway_commands("poise_window_scale 0.5").expect("parses");
+        wm.apply_transaction("small", cmds);
+        let scale = |wm: &WmState| {
+            wm.containers[&wm.window_to_node[&a]]
+                .as_leaf()
+                .expect("a window")
+                .view_scale
+        };
+        assert_eq!(scale(&wm), 0.5);
+        wm.undo().expect("a checkpoint");
+        assert_eq!(scale(&wm), 1.0);
+    }
+}

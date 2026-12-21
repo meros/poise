@@ -188,6 +188,23 @@ pub struct WindowMeta {
     /// Per-window drop shadow override (`None` inherits global `appearance.shadow.enabled`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    /// How much smaller or larger the window is shown than its layout rect, around the rect's
+    /// center (`poise_window_scale`). The client is not told: it keeps its size and its output's
+    /// scale, stays live, and Sway IPC reports the layout rect.
+    #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    pub view_scale: f32,
+}
+
+/// Bounds of [`WindowMeta::view_scale`].
+pub const VIEW_SCALE_RANGE: (f32, f32) = (0.1, 4.0);
+
+const fn unit_scale() -> f32 {
+    1.0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_unit_scale(scale: &f32) -> bool {
+    (*scale - 1.0).abs() < f32::EPSILON
 }
 
 impl WindowMeta {

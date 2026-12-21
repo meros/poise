@@ -90,12 +90,17 @@ before the mode stack and the overview. Nothing else in the repository defines i
    it through the inverse transform (M2a). The contract already has room for it: `Placement.view`
    (offset, scale, opacity) for single windows and `Space.view` for a whole space.
 
-Reading 3 is the one taken: the WM can show a window smaller or larger than its layout rect, live,
-without telling the client. It is the base that M3b's overview builds on. What it needs:
+Reading 3 is the one taken, confirmed by the coordinator: the WM can show a window smaller or larger
+than its layout rect, live, without telling the client. It is the base that M3b's overview builds on.
 
-- WM: a scale per window (and the point it scales around) as WM state, part of snapshots, set by a
-  command (`poise_window_scale <factor>|+d|-d|reset`); `Placement.view` carries it.
-- Look (after 3b): `Placement.view` offset and scale as a `move_view` on the window's group, with the
-  open scale composed on top. 3b applies only its opacity.
-- Engine: nothing new. Hits already go through the drawn scene, and the output scale told to the
-  client stays that of its output.
+- **WM (built):** `WindowMeta::view_scale`, around the center of the layout rect, between 0.1 and
+  4. It is part of snapshots, undo and the live-switch session. `poise_window_scale <factor>|+d|-d|reset`
+  sets it, also with criteria (`[app_id="mpv"] poise_window_scale 0.4`). It reaches the look as
+  `Placement.view.scale`, with `Settle` when it changes; back at 1 the view says so once, then is
+  `None`. There is no TOML default: a scale belongs to a window, not to a config.
+- **Rules:** the scale told to the client stays its output's; Sway IPC reports the layout rect; no
+  configure is sent, and the frozen-frame and resize paths ignore the scale; the window stays
+  `plan.live`; a window at a scale other than 1 is never direct scanout.
+- **Look (after 3b):** `Placement.view` offset and scale as a `move_view` on the window's group, with
+  the open scale composed on top. 3b applies only its opacity.
+- **Engine:** nothing new. Hits go through the drawn scene (M2a's inverse transform).

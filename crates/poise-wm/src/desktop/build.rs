@@ -294,7 +294,11 @@ impl Builder<'_> {
             outer,
             content,
             shown,
-            view: None,
+            // Around the center of `outer`. The look draws it so; nothing else changes.
+            view: (meta.view_scale != 1.0).then_some(View {
+                scale: meta.view_scale,
+                ..View::REST
+            }),
             motion: Motion::Jump,
             in_focus: wm
                 .focused_node

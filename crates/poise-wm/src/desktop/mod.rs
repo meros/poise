@@ -221,12 +221,36 @@ impl MotionContext<'_> {
                 Item::Group(g) => (item.key(), (g.outer, g.motion)),
             })
             .collect();
+        let views_before: BTreeMap<WindowId, poise_desktop::View> = last
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Window(p) => p.view.map(|v| (p.window, v)),
+                Item::Group(_) => None,
+            })
+            .collect();
         for item in &mut next.items {
             let before = before.get(&item.key()).copied();
             match item {
                 Item::Window(p) => {
                     if let Some(&node) = self.wm.window_to_node.get(&p.window) {
                         p.motion = self.motion(node, p.outer, before);
+                    }
+                    // Back to scale 1: say so once, so that it settles back instead of jumping.
+                    if p.view.is_none()
+                        && views_before.get(&p.window).is_some_and(|v| v.scale != 1.0)
+                    {
+                        p.view = Some(poise_desktop::View::REST);
+                    }
+                    // A window shown at another scale grows or shrinks there.
+                    if let Some(view) = p.view.as_mut() {
+                        let last = views_before.get(&p.window);
+                        view.motion = match last {
+                            Some(last) if last.same_place(view) => last.motion,
+                            Some(_) => Motion::Settle,
+                            None if before.is_some() => Motion::Settle,
+                            None => Motion::Jump,
+                        };
                     }
                 }
                 Item::Group(g) => g.motion = self.motion(g.id.into(), g.outer, before),

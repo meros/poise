@@ -1144,6 +1144,7 @@ impl WmState {
             transient_for: None,
             blur: None,
             shadows: None,
+            view_scale: 1.0,
         }
     }
 

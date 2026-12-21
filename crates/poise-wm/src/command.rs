@@ -255,6 +255,9 @@ pub enum WmCommand {
     SetWindowBlur(Option<bool>),
     /// Per-window drop shadow override (`shadows enable|disable|toggle`); `None` toggles.
     SetWindowShadows(Option<bool>),
+    /// `poise_window_scale <factor>|+d|-d|reset`: show the window at another scale than its
+    /// layout rect, live and without telling the client.
+    SetWindowScale(Adjust),
     /// Register a `for_window [criteria] <command>` rule at runtime.
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
@@ -936,6 +939,20 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 Ok(WmCommand::SetFloatingSnap(Some(false)))
             }
             Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
+            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+        },
+        "poise_window_scale" => match rest.as_slice() {
+            ["reset"] => Ok(WmCommand::SetWindowScale(Adjust::Set(1.0))),
+            [word] => {
+                let value = word.parse::<f32>().ok().filter(|v| v.is_finite());
+                match value {
+                    Some(d) if word.starts_with(['+', '-']) => {
+                        Ok(WmCommand::SetWindowScale(Adjust::By(d)))
+                    }
+                    Some(v) if v > 0.0 => Ok(WmCommand::SetWindowScale(Adjust::Set(v))),
+                    _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+                }
+            }
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
         "poise_layout" => parse_engine_command(&rest)
