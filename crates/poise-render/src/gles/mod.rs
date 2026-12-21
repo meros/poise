@@ -1814,6 +1814,13 @@ impl GlesPipeline {
         let scale_clip = |clip: Option<Squircle>| -> Option<Squircle> {
             clip.map(|c| Squircle::new(c.radius * scale, c.exponent))
         };
+        // Clip radius and border thickness in a DrawOp are world-scaled by the scene. A quad
+        // drawn through a general transform evaluates its SDF in local units, which the
+        // transform scales again; undo the scene's factor there so the shape is scaled once.
+        let quad_clip = |clip: Option<Squircle>, world_transform: &Mat4| -> Option<Squircle> {
+            let k = quad_local_units(world_transform);
+            clip.map(|c| Squircle::new(c.radius * scale * k, c.exponent))
+        };
         let map_ui_color = |c: LinearRgba| -> LinearRgba {
             let m = srgb_to_working.mul_vec3([c.r, c.g, c.b]);
             LinearRgba::new(m[0].max(0.0), m[1].max(0.0), m[2].max(0.0), c.a)
@@ -1848,7 +1855,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 let rim = if phys_clip.is_some_and(|c| !c.is_sharp()) {
                     0.06
                 } else {
@@ -1888,7 +1895,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 self.draw_solid_squircle(
                     gl,
                     xform,
@@ -1897,7 +1904,10 @@ impl GlesPipeline {
                     *opacity,
                     phys_clip,
                     *rim_highlight,
-                    (*thickness * scale).max(1.0),
+                    {
+                        let k = quad_local_units(world_transform);
+                        (*thickness * scale * k).max(k)
+                    },
                     out_w,
                     out_h,
                 );
@@ -1961,7 +1971,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(Some(*clip));
+                let phys_clip = quad_clip(Some(*clip), world_transform);
                 self.draw_linear_fbo_tex(
                     gl,
                     xform,
@@ -2006,7 +2016,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 let tex_old = textures.get(&old_buffer.id);
                 let tex_new = textures.get(&new_buffer.id);
                 let color_xform =
@@ -2118,7 +2128,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
                     if *mipmapped
@@ -2201,7 +2211,7 @@ impl GlesPipeline {
                     blur,
                     *xray,
                     *opacity,
-                    scale_clip(*clip),
+                    quad_clip(*clip, world_transform),
                     sample_box,
                     active_scissor,
                 );
@@ -3375,6 +3385,22 @@ fn quad_transform(
             * Mat4::translation(local_rect.x, local_rect.y, 0.0)
             * Mat4::scale(inv_scale, inv_scale, 1.0);
         (u_transform, qsize)
+    }
+}
+
+/// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
+/// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
+/// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).
+fn quad_local_units(world_transform: &Mat4) -> f32 {
+    if world_transform.is_pure_2d_translation() {
+        return 1.0;
+    }
+    let (sx, sy) = world_transform.approx_2d_scale();
+    let s = sx.min(sy).max(1e-4);
+    if (s - 1.0).abs() <= 1e-4 {
+        1.0
+    } else {
+        1.0 / s
     }
 }
 

@@ -1999,4 +1999,74 @@ void main() {
         // The popup is not under the group.
         assert!(img.pixel(120, 152)[2] > 200, "{:?}", img.pixel(120, 152));
     }
+
+    /// A window scaled to 0.5 by a transform above it keeps its rounded corners and its border
+    /// at half their size on screen: the scene already scales radius and thickness by the world
+    /// scale, so the transformed quad must not scale them a second time.
+    #[test]
+    fn llvmpipe_scaled_window_keeps_corner_radius_and_border_width() {
+        let output = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(400, 200).expect("llvmpipe");
+        let mut scene = SceneGraph::new();
+        let root = scene.root;
+        let bg = scene.add_node(
+            root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -1;
+        let scaled_group = |scene: &mut SceneGraph, center: poise_math::Point| {
+            let g = scene.add_node(
+                root,
+                SceneNodeKind::Group {
+                    offscreen_required: false,
+                },
+                output,
+            );
+            scene.get_mut(g).unwrap().transform = poise_math::Mat4::scale_around(0.5, 0.5, center);
+            g
+        };
+        // Left: a 160 px card with a 40 px circular corner -> 80 px with 20 px on screen.
+        let left = scaled_group(&mut scene, poise_math::Point::new(100.0, 100.0));
+        let card = scene.add_node(
+            left,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+            Rect::new(20.0, 20.0, 160.0, 160.0),
+        );
+        scene.get_mut(card).unwrap().clip = Some(Squircle::new(40.0, 2.0));
+        // Right: an 8 px border -> 4 px on screen, x 260..340.
+        let right = scaled_group(&mut scene, poise_math::Point::new(300.0, 100.0));
+        scene.add_node(
+            right,
+            SceneNodeKind::HaloOutline {
+                color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                thickness: 8.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(220.0, 20.0, 160.0, 160.0),
+        );
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, img) = offscreen.render_rgba(&graph, &HashMap::new()).unwrap();
+        let v = |x: u32, y: u32| img.pixel(x, y)[0];
+        // The card spans 60..140 on screen; its corner circle of radius 20 is centred at
+        // (80, 80), so (64, 64) lies outside it (a radius of 10 would cover it).
+        assert!(v(100, 100) > 200 && v(61, 100) > 200, "card drawn");
+        assert!(
+            v(64, 64) < 10,
+            "the corner is rounded with radius 20: {}",
+            v(64, 64)
+        );
+        assert!(v(70, 70) > 200, "inside the corner circle: {}", v(70, 70));
+        // The border: 4 px on each side.
+        for x in [260, 261, 262, 263] {
+            assert!(v(x, 100) > 200, "border at x {x}: {}", v(x, 100));
+        }
+        assert!(v(264, 100) < 10, "border is 4 px wide: {}", v(264, 100));
+        assert!(v(300, 100) < 10, "inside the border");
+    }
 }
