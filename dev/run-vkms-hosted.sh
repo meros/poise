@@ -132,6 +132,9 @@ for _ in $(seq 1 100); do
     sleep 0.2
 done
 check "hosted Poise presents on every output" "jq -e '$outputs | length > 0 and all(.stats.frames_presented > 0)' $OUT/dump.json >/dev/null"
+# Times the screen may go dark on purpose, "from to" in ms: the first Poise's own modeset, the VT
+# switch (coming back sets the mode again, as the other session may have changed it), power off.
+echo "0 $(now_ms)" >"$OUT/expected-dark.txt"
 check "the host holds the card, Poise renders on its own file" \
     "status | jq -e '.seat.cards == 1' >/dev/null && grep -q 'rendering on' $OUT/host.log"
 mapfile -t NAMES < <(jq -r "${outputs}[].name" "$OUT/dump.json")
@@ -189,6 +192,7 @@ for i in 1 2; do
 done
 
 # 7. A VT switch, played by the noop seat: Poise lets go and comes back.
+away_from="$(now_ms)"
 timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session away >/dev/null
 sleep 1
 check "session away: Poise paused" "dump | jq -e '.backend.state.session_active == false' >/dev/null"
@@ -196,6 +200,7 @@ timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session back >/dev/null
 sleep 2
 check "session back: Poise active and presenting" \
     "dump | jq -e '.backend.state.session_active == true and ([.backend.gpus[].outputs[].stats.frames_presented] | add > 0)' >/dev/null"
+echo "$away_from $(now_ms)" >>"$OUT/expected-dark.txt"
 
 # 8. An output powered off stays off through a kill.
 if ((${#NAMES[@]} > 1)); then
@@ -213,8 +218,7 @@ if ((${#NAMES[@]} > 1)); then
          dump | jq -e --arg n $last '.backend.gpus[0] as \$g | \$g.outputs[] | select(.name == \$n) | .lit == false' >/dev/null"
     ipc output "$last" power on
     sleep 1
-    # Its CRTC is inactive on purpose from power off to power on.
-    echo "$power_from $(now_ms)" >"$OUT/power-off.txt"
+    echo "$power_from $(now_ms)" >>"$OUT/expected-dark.txt"
 fi
 
 # 9. Lock. A pending lock (asked for while Poise is stopped) and a kill: the host takes the planes
@@ -261,19 +265,18 @@ fi
 
 # 10. What the card showed: dark moments and the freeze per event, from kms.jsonl.
 sleep 0.5
-touch "$OUT/power-off.txt"
-python3 - "$OUT/kms.jsonl" "$OUT/events.txt" "$OUT/power-off.txt" "$OUT/inactive.txt" >"$OUT/freeze.txt" <<'EOF'
+python3 - "$OUT/kms.jsonl" "$OUT/events.txt" "$OUT/expected-dark.txt" "$OUT/inactive.txt" >"$OUT/freeze.txt" <<'EOF'
 import json, sys
 samples = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 events = [l.split() for l in open(sys.argv[2]).read().splitlines()[1:]]
-power = [tuple(map(int, l.split())) for l in open(sys.argv[3]) if l.strip()]
-# CRTCs that went inactive after the first sample, outside the deliberate power-off.
-start = samples[0]["t_ms"] if samples else 0
+expected = [tuple(map(int, l.split())) for l in open(sys.argv[3]) if l.strip()]
+def meant(t):
+    return any(a <= t <= b for a, b in expected)
+# CRTCs that went inactive when nothing asked for it.
 with open(sys.argv[4], "w") as out:
     for s in samples:
-        if "crtc" in s and "active" in s and not s["active"] and s["t_ms"] > start:
-            if not any(a <= s["t_ms"] <= b for a, b in power):
-                print(json.dumps(s), file=out)
+        if "active" in s and not s["active"] and not meant(s["t_ms"]):
+            print(json.dumps(s), file=out)
 primary = {}  # plane -> (crtc, fb)
 active = {}
 dark = []  # (t, what)
@@ -295,7 +298,7 @@ for what, t_kill, t_ready in events:
     t_kill, t_ready = int(t_kill), int(t_ready)
     later = [c for c in changes if c[0] > t_kill and c[2] is not None]
     freeze = later[0][0] - t_kill if later else -1
-    window = [d for d in dark if t_kill <= d[0] <= t_ready + 3000]
+    window = [d for d in dark if t_kill <= d[0] <= t_ready + 3000 and not meant(d[0])]
     print(f"{what:18} {freeze:9} {t_ready - t_kill:9}  {len(window)}")
 EOF
 cat "$OUT/freeze.txt"
@@ -305,7 +308,7 @@ check "the screen never went dark at a kill or switch (except a pending lock)" "
 if grep -q '^kill-lock-pending' "$OUT/freeze.txt"; then
     check "the screen went dark for the pending lock" "awk '\$1 == \"kill-lock-pending\" && \$4 > 0' $OUT/freeze.txt | grep -q ."
 fi
-check "the CRTCs never went inactive but for the power-off (no modeset)" "[[ ! -s $OUT/inactive.txt ]]"
+check "the CRTCs never went inactive unasked (no modeset)" "[[ ! -s $OUT/inactive.txt ]]"
 
 say "output in $OUT"
 ((FAILS == 0)) && say "PASS" || die "$FAILS checks failed"
