@@ -4707,18 +4707,20 @@ impl CompositorHandler for PoiseState {
         // The DRM idle timer answers frame callbacks only while this is set. A synchronized
         // subsurface's callback becomes current with its parent's commit, so look at the tree.
         if !self.frame_callbacks_waiting {
-            let mut any = false;
+            let any = std::cell::Cell::new(false);
             with_surface_tree_downward(
                 surface,
                 (),
                 |_, _, ()| TraversalAction::DoChildren(()),
                 |_, states, ()| {
                     let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                    any |= !attrs.current().frame_callbacks.is_empty();
+                    if !attrs.current().frame_callbacks.is_empty() {
+                        any.set(true);
+                    }
                 },
-                |_, _, ()| !any,
+                |_, _, ()| !any.get(),
             );
-            self.frame_callbacks_waiting = any;
+            self.frame_callbacks_waiting = any.get();
         }
         let sid = self.ensure_surface_id(surface);
         // Step 7a: a commit that changes nothing in the world goes to the surface store and
