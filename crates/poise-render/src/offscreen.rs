@@ -870,7 +870,7 @@ mod tests {
         scene.remove_node(base_node);
 
         // Mid-shrink CrossfadeSurface at 240x200, blend = 0.5.
-        scene.add_node(
+        let node = scene.add_node(
             scene.root,
             SceneNodeKind::CrossfadeSurface {
                 surface: surf,
@@ -880,7 +880,6 @@ mod tests {
                     old_src_rect: None,
                     old_logical_size: (320.0, 200.0),
                     blend: 0.5,
-                    scale_both: false,
                     edge_fill_color: None,
                     edge_fill_alpha: 0.0,
                 }),
@@ -903,7 +902,19 @@ mod tests {
             );
         }
 
-        // 2. Shrinking overhang (x=200, outside new 160px width): MUST show crisp 1:1 green from old!
+        // 2. Shrinking overhang (x=200, outside new 160px width): before the fade starts it MUST
+        // show crisp 1:1 green from old!
+        if let Some(n) = scene.get_mut(node)
+            && let SceneNodeKind::CrossfadeSurface { ref mut params, .. } = n.kind
+        {
+            params.blend = 0.0;
+        }
+        let (_, img) = offscreen
+            .render_rgba(
+                &RenderGraph::compile(&scene, output, vec![output]),
+                &textures,
+            )
+            .expect("render shrink before the fade");
         let overhang_px = img.pixel(200, 100);
         assert!(
             overhang_px[1] > 190 && overhang_px[0] < 50 && overhang_px[2] < 100,
@@ -967,8 +978,8 @@ mod tests {
         };
         scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
-        // Grow mid-flight with `edge_fill_color: None` (forces GPU 32x32 edge sampling path!)
-        // and `edge_fill_alpha: 1.0`.
+        // Grow mid-flight before the new frame fades in, with `edge_fill_color: None` (forces GPU
+        // 32x32 edge sampling path!) and `edge_fill_alpha: 1.0`.
         let node = scene.add_node(
             scene.root,
             SceneNodeKind::CrossfadeSurface {
@@ -978,8 +989,7 @@ mod tests {
                     old_buffer: old_buf,
                     old_src_rect: None,
                     old_logical_size: (160.0, 200.0),
-                    blend: 0.75,
-                    scale_both: false,
+                    blend: 0.0,
                     edge_fill_color: None,
                     edge_fill_alpha: 1.0,
                 }),
@@ -1000,11 +1010,11 @@ mod tests {
             "grow overhang must be covered by GPU-sampled dark edge color, got {strip_px:?}"
         );
 
-        // Once 2nd frame commits (`edge_fill_alpha = 0.0`), the live new content shows through.
+        // Once the new frame has faded in (`blend = 1.0`), the live new content shows through.
         if let Some(n) = scene.get_mut(node)
             && let SceneNodeKind::CrossfadeSurface { ref mut params, .. } = n.kind
         {
-            params.edge_fill_alpha = 0.0;
+            params.blend = 1.0;
         }
         let (_, img_live) = offscreen
             .render_rgba(
@@ -1020,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_crossfade_mixed_sign_scales_both_covering_all_corners() {
+    fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
         let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 240)
             .expect("software EGL context available");
         let output = Rect::new(0.0, 0.0, 320.0, 240.0);
@@ -1037,8 +1047,12 @@ mod tests {
         );
         scene.get_mut(bg).unwrap().z_index = -10;
 
-        // Wide-short old (300x100) blue -> narrow-tall new (120x220) green in 210x160 box.
-        let old_rgba = [20u8, 80, 220, 255].repeat(300 * 100);
+        // Wide-short old (300x100) blue with a red column at x = 10 -> narrow-tall new (120x220)
+        // green, in a 210x160 clip at (20, 20).
+        let mut old_rgba = [20u8, 80, 220, 255].repeat(300 * 100);
+        for y in 0..100 {
+            old_rgba[(y * 300 + 10) * 4..(y * 300 + 11) * 4].copy_from_slice(&[230, 20, 20, 255]);
+        }
         let new_rgba = [20u8, 220, 80, 255].repeat(120 * 220);
         textures.insert(
             30,
@@ -1070,7 +1084,7 @@ mod tests {
         };
         scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
-        scene.add_node(
+        let node = scene.add_node(
             scene.root,
             SceneNodeKind::CrossfadeSurface {
                 surface: surf,
@@ -1079,28 +1093,54 @@ mod tests {
                     old_buffer: old_buf,
                     old_src_rect: None,
                     old_logical_size: (300.0, 100.0),
-                    blend: 0.5,
-                    scale_both: true,
-                    edge_fill_color: None,
-                    edge_fill_alpha: 0.0,
+                    blend: 0.0,
+                    edge_fill_color: Some(LinearRgba::new(0.2, 0.2, 0.2, 1.0)),
+                    edge_fill_alpha: 1.0,
                 }),
             },
             Rect::new(20.0, 20.0, 210.0, 160.0),
         );
+        let render = |offscreen: &mut OffscreenGlesRenderer, scene: &SceneGraph| {
+            offscreen
+                .render_rgba(
+                    &RenderGraph::compile(scene, output, vec![output]),
+                    &textures,
+                )
+                .expect("render mixed crossfade")
+                .1
+        };
 
-        let (_, img) = offscreen
-            .render_rgba(
-                &RenderGraph::compile(&scene, output, vec![output]),
-                &textures,
-            )
-            .expect("render mixed crossfade");
-
-        // Bottom-right corner inside the animated box (225, 175) would be uncovered under 1:1
-        // clipping, but MUST be cleanly blended blue+green (not magenta!) under scale_both=true.
+        // Before the fade: the old frame at 1:1, its red column exactly at x = 20 + 10, never
+        // scaled into the clip (that would put it at 20 + 7).
+        let img = render(&mut offscreen, &scene);
+        let red = img.pixel(30, 50);
+        let beside = img.pixel(31, 50);
+        assert!(
+            red[0] > 200 && red[1] < 60,
+            "old column at its own pixel: {red:?}"
+        );
+        assert!(beside[2] > 180, "old blue next to it: {beside:?}");
+        // Bottom-right corner of the clip: neither frame covers it, the edge colour does (no
+        // magenta, no stretched content).
         let br = img.pixel(225, 175);
         assert!(
-            br[0] < 60 && br[1] > 120 && br[2] > 120,
-            "mixed-sign resize must cover bottom-right corner without background bleed, got {br:?}"
+            br[0] < 140 && br[1] < 140 && br[0].abs_diff(br[2]) < 20,
+            "uncovered corner takes the edge colour, got {br:?}"
+        );
+
+        // After the fade: the new frame at 1:1, 120 px wide; right of it the edge colour.
+        if let Some(n) = scene.get_mut(node)
+            && let SceneNodeKind::CrossfadeSurface { ref mut params, .. } = n.kind
+        {
+            params.blend = 1.0;
+        }
+        let img = render(&mut offscreen, &scene);
+        let new_px = img.pixel(20 + 119, 150);
+        assert!(new_px[1] > 180 && new_px[0] < 60, "new frame: {new_px:?}");
+        let past = img.pixel(20 + 121, 150);
+        assert!(
+            past[1] < 140 && past[0].abs_diff(past[2]) < 20,
+            "past the new frame's width the edge colour, got {past:?}"
         );
     }
 

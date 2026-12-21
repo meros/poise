@@ -2081,7 +2081,6 @@ impl GlesPipeline {
                 world_transform,
                 world_bounds,
                 blend,
-                scale_both,
                 edge_fill_color,
                 edge_fill_alpha,
                 opacity,
@@ -2112,22 +2111,41 @@ impl GlesPipeline {
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
                         .unwrap_or(LinearRgba::new(0.012, 0.016, 0.025, 1.0)),
                 );
-                match (tex_old, tex_new) {
-                    (Some(old_t), Some(new_t)) => {
+                // A frame whose texture is gone stands in for itself on both sides: still 1:1,
+                // never stretched over the clip.
+                let old_size = (old_logical_size.0 * scale, old_logical_size.1 * scale);
+                let new_size = (new_logical_size.0 * scale, new_logical_size.1 * scale);
+                let pair = match (tex_old, tex_new) {
+                    (Some(o), Some(n)) => Some((
+                        (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size),
+                        (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size),
+                        *blend,
+                    )),
+                    (Some(o), None) => {
+                        let side = (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size);
+                        Some((side, side, 0.0))
+                    }
+                    (None, Some(n)) => {
+                        let side = (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size);
+                        Some((side, side, 1.0))
+                    }
+                    (None, None) => None,
+                };
+                match pair {
+                    Some((old, new, blend)) => {
                         self.draw_crossfade_surface(
                             gl,
                             xform,
                             qsize,
-                            old_t,
-                            old_t.opaque || old_buffer.opaque,
-                            *old_src_rect,
-                            (old_logical_size.0 * scale, old_logical_size.1 * scale),
-                            new_t,
-                            new_t.opaque || new_buffer.opaque,
-                            *new_src_rect,
-                            (new_logical_size.0 * scale, new_logical_size.1 * scale),
-                            *blend,
-                            *scale_both,
+                            old.0,
+                            old.1,
+                            old.2,
+                            old.3,
+                            new.0,
+                            new.1,
+                            new.2,
+                            new.3,
+                            blend,
                             resolved_edge_color,
                             *edge_fill_alpha,
                             *opacity,
@@ -2138,41 +2156,7 @@ impl GlesPipeline {
                             out_h,
                         );
                     }
-                    (Some(t), None) => {
-                        self.draw_surface(
-                            gl,
-                            xform,
-                            qsize,
-                            t,
-                            t.opaque || old_buffer.opaque,
-                            *old_src_rect,
-                            *opacity,
-                            phys_clip,
-                            None,
-                            *srgb_blend,
-                            &color_xform,
-                            out_w,
-                            out_h,
-                        );
-                    }
-                    (None, Some(t)) => {
-                        self.draw_surface(
-                            gl,
-                            xform,
-                            qsize,
-                            t,
-                            t.opaque || new_buffer.opaque,
-                            *new_src_rect,
-                            *opacity,
-                            phys_clip,
-                            None,
-                            *srgb_blend,
-                            &color_xform,
-                            out_w,
-                            out_h,
-                        );
-                    }
-                    (None, None) => {
+                    None => {
                         self.draw_solid_squircle(
                             gl,
                             xform,
@@ -2236,13 +2220,29 @@ impl GlesPipeline {
                         working_prim,
                         *rendering_intent,
                     );
+                    let src = if world_transform.is_pure_2d_translation() {
+                        let full = Rect::new(
+                            0.0,
+                            0.0,
+                            tex.texture.width() as f32,
+                            tex.texture.height() as f32,
+                        );
+                        Some(crate::graph::snapped_src(
+                            src_rect.unwrap_or(full),
+                            *world_bounds,
+                            scale,
+                            qsize,
+                        ))
+                    } else {
+                        *src_rect
+                    };
                     self.draw_surface(
                         gl,
                         xform,
                         qsize,
                         tex,
                         tex.opaque || buffer.opaque,
-                        *src_rect,
+                        src,
                         *opacity,
                         phys_clip,
                         *fill_key,
@@ -2696,7 +2696,6 @@ impl GlesPipeline {
         new_src_rect: Option<Rect>,
         new_size_px: (f32, f32),
         blend: f32,
-        scale_both: bool,
         edge_fill_color: LinearRgba,
         edge_fill_alpha: f32,
         opacity: f32,
@@ -2786,7 +2785,6 @@ impl GlesPipeline {
             );
 
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
-            gl.Uniform1i(prog.u_scale_both, i32::from(scale_both));
             gl.Uniform4f(
                 prog.u_edge_fill_color,
                 edge_fill_color.r,

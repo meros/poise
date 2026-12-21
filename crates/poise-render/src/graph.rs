@@ -281,7 +281,6 @@ pub enum DrawOp {
         world_transform: Mat4,
         world_bounds: Rect,
         blend: f32,
-        scale_both: bool,
         edge_fill_color: Option<LinearRgba>,
         edge_fill_alpha: f32,
         opacity: f32,
@@ -774,7 +773,6 @@ impl RenderGraph {
                         world_transform: node.world_transform,
                         world_bounds: node.world_bounds,
                         blend: params.blend,
-                        scale_both: params.scale_both,
                         edge_fill_color: params.edge_fill_color,
                         edge_fill_alpha: params.edge_fill_alpha,
                         opacity: if node.needs_offscreen_clip && node.clip.is_some() {
@@ -1502,6 +1500,27 @@ pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
     let p0 = (start * scale).round();
     let p1 = ((start + len) * scale).round();
     (p0, (p1 - p0).max(0.0))
+}
+
+/// The part of a buffer to sample into a quad that [`snap_span`] snapped to `snapped` physical
+/// pixels, so that the buffer keeps the texels-per-pixel it had at the logical `world` size.
+///
+/// A window narrower than its buffer is cropped to a fractional width while its clip moves; a
+/// crop of 689.6 texels drawn into the 690 pixels of the snapped quad would be stretched by a
+/// hair, which smears a 1 px pattern across the window. Growing the crop with the quad keeps
+/// every texel on its own pixel (docs/ENGINE_AND_SHELL.md, "Never stretch").
+#[must_use]
+pub fn snapped_src(src: Rect, world: Rect, scale: f32, snapped: (f32, f32)) -> Rect {
+    let (lw, lh) = (world.w * scale, world.h * scale);
+    if lw <= 0.0 || lh <= 0.0 {
+        return src;
+    }
+    Rect::new(
+        src.x,
+        src.y,
+        src.w * (snapped.0 / lw),
+        src.h * (snapped.1 / lh),
+    )
 }
 
 #[cfg(test)]
