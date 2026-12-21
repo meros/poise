@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
 use poise_ipc::IpcOutput;
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_output, wl_registry};
@@ -299,9 +300,9 @@ impl Client {
 
     /// Pump until `cond` holds (the compositor answers apply/test on its next loop turn).
     fn pump_until(&mut self, what: &str, mut cond: impl FnMut(&St) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut patience = wait::Patience::new();
         while !cond(&self.st) {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            assert!(!patience.exhausted(), "timed out waiting for {what}");
             self.roundtrip();
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -355,14 +356,14 @@ fn wait_outputs(
     what: &str,
     cond: impl Fn(&[IpcOutput]) -> bool,
 ) -> Vec<IpcOutput> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     loop {
         let outs = comp.get_outputs();
         if cond(&outs) {
             return outs;
         }
         assert!(
-            Instant::now() < deadline,
+            !patience.exhausted(),
             "timed out waiting for {what}: {outs:#?}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -384,10 +385,10 @@ fn ws_output(comp: &HeadlessCompositor, ws: &str) -> String {
 }
 
 fn wait_ws_output(comp: &HeadlessCompositor, ws: &str, expect: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     while ws_output(comp, ws) != expect {
         assert!(
-            Instant::now() < deadline,
+            !patience.exhausted(),
             "workspace {ws} not on {expect}: {:?}",
             comp.get_workspaces()
         );
@@ -628,7 +629,7 @@ fn gamma_control_accepts_ramps_and_rejects_second_client() {
     ctl.set_gamma(file.as_fd());
     c.roundtrip();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     loop {
         let v: serde_json::Value =
             serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("json");
@@ -638,7 +639,7 @@ fn gamma_control_accepts_ramps_and_rejects_second_client() {
             assert_eq!(head["gamma_ramp_red_last"].as_u64(), Some(0xffff));
             break;
         }
-        assert!(Instant::now() < deadline, "gamma ramp never applied: {v}");
+        assert!(!patience.exhausted(), "gamma ramp never applied: {v}");
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -650,14 +651,14 @@ fn gamma_control_accepts_ramps_and_rejects_second_client() {
     // Destroying the control restores the default ramp.
     ctl.destroy();
     c.roundtrip();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     loop {
         let v: serde_json::Value =
             serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("json");
         if v["heads"][0]["gamma_ramp_len"].is_null() {
             break;
         }
-        assert!(Instant::now() < deadline, "gamma ramp not reset: {v}");
+        assert!(!patience.exhausted(), "gamma ramp not reset: {v}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

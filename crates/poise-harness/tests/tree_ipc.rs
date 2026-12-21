@@ -1,10 +1,11 @@
 //! Tree commands through a real `SWAYSOCK`, with real windows: what a script sees in the replies,
 //! in `get_tree` and in the events.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
 use poise_ipc::{EventType, IpcClient};
 use serde_json::Value;
 
@@ -29,9 +30,9 @@ impl Session {
         let mut client = InputTestClient::connect(&self.comp.wayland_socket);
         client.open_toplevel(name);
         self.clients.push(client);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut patience = wait::Patience::new();
         while find(&self.tree(), name).is_none() {
-            assert!(Instant::now() < deadline, "{name} did not open");
+            assert!(!patience.exhausted(), "{name} did not open");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -244,9 +245,9 @@ fn a_dialog_opens_above_its_fullscreen_window() {
     s.ok("fullscreen enable");
     let client = s.clients.last_mut().expect("client");
     client.open_dialog("dialog");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     while find(&s.tree(), "dialog").is_none_or(|d| d["focused"] != true) {
-        assert!(Instant::now() < deadline, "{}", s.shape());
+        assert!(!patience.exhausted(), "{}", s.shape());
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(s.node("dialog")["visible"], true);

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 
@@ -16,19 +16,16 @@ fn desk() -> HeadlessCompositor {
     run(&comp, "poise_add_virtual_output DP-1 2560 1440");
     run(&comp, "output HEADLESS-1 scale 2 pos 0 0");
     run(&comp, "output DP-1 scale 1.25 pos 1280 0");
-    for _ in 0..100 {
+    wait::wait_for("the outputs to get their scales", || {
         let scales: Vec<f64> = comp
             .get_outputs()
             .iter()
             .map(|o| f64::from(o.scale))
             .collect();
-        if scales.contains(&2.0) && scales.contains(&1.25) {
-            run(&comp, "focus output HEADLESS-1");
-            return comp;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("outputs did not get their scales: {:?}", comp.get_outputs());
+        scales.contains(&2.0) && scales.contains(&1.25)
+    });
+    run(&comp, "focus output HEADLESS-1");
+    comp
 }
 
 fn run(comp: &HeadlessCompositor, command: &str) {

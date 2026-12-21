@@ -26,7 +26,6 @@ ENGINE = {
     "poise-input",
     "poise-render",
     "poise-backend",
-    # In front of Poise for live switch; depends on no other crate of the workspace.
     "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
@@ -41,6 +40,7 @@ OTHER = {
     "poisectl",
     "poise-harness",
     "poise-testkit",
+    "poise-compare",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
 

@@ -2,9 +2,10 @@
 //!
 //! Keep this the only test in the file: it edits the process environment.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
+use poise_harness::wait;
 
 #[test]
 fn exec_restores_library_environment() {
@@ -23,9 +24,9 @@ fn exec_restores_library_environment() {
         out.display()
     ));
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut patience = wait::Patience::new();
     while !out.exists() {
-        assert!(Instant::now() < deadline, "exec'd command never ran");
+        assert!(!patience.exhausted(), "exec'd command never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
     let env = std::fs::read_to_string(&out).expect("read env dump");
