@@ -25,8 +25,8 @@ use poise_render::RgbaFrame;
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
-    wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -376,6 +376,9 @@ pub struct ClientState {
     pub popup_configures: Vec<(xdg_popup::XdgPopup, (i32, i32, i32, i32))>,
     /// Every `wl_pointer.enter`: the surface and the surface-local position.
     pub pointer_enters: Vec<(wl_surface::WlSurface, f64, f64)>,
+    /// `wl_callback.done` events of frame callbacks asked for with
+    /// [`WaylandTestClient::request_frame`].
+    pub frames_done: usize,
 }
 
 impl WaylandTestClient {
@@ -641,6 +644,16 @@ impl WaylandTestClient {
         });
         let raw = (f64::from(alpha.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
         alpha_obj.set_multiplier(raw);
+    }
+
+    /// Ask for a frame callback and commit nothing else: no buffer, no damage.
+    pub fn request_frame(&mut self) {
+        let qh = self.queue.handle();
+        if let Some(surface) = &self.state.surface {
+            surface.frame(&qh, ());
+            surface.commit();
+        }
+        let _ = self.queue.flush();
     }
 
     pub fn commit_surface(&mut self) {
@@ -1254,6 +1267,21 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
         state
             .surface_outputs
             .push((surface.clone(), entered, output));
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frames_done += 1;
+        }
     }
 }
 
