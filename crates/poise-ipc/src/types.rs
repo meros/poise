@@ -592,7 +592,11 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.name = Some(title.clone());
             node.layout = "none".to_string();
             node.orientation = "none".to_string();
-            if !meta.border_none && context.border_width > 0 {
+            if meta.border_none {
+                // As sway: `border none` keeps the thickness the border had.
+                node.border = "none".to_string();
+                node.current_border_width = context.border_thickness;
+            } else if context.border_width > 0 {
                 node.border = "pixel".to_string();
                 node.current_border_width = context.border_width;
             } else {
@@ -816,10 +820,11 @@ pub fn apply_drawn(node: &mut IpcTreeNode, drawn: &DrawnFrames) {
         if frame.border_width > 0 {
             node.border = "pixel".to_string();
             node.current_border_width = frame.border_width;
-        } else {
+        } else if node.border != "none" {
             node.border = "none".to_string();
             node.current_border_width = 0;
         }
+        // A window with `border none` and nothing drawn keeps the thickness, as in sway.
         node.window_rect = frame.window_rect;
     }
     for child in node.nodes.iter_mut().chain(node.floating_nodes.iter_mut()) {
