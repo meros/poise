@@ -1226,8 +1226,17 @@ impl VulkanRenderBackend {
         let mut max_scene_peak_ref = graph.output_color.peak_in_ref_white_units().max(1.0);
 
         let out_origin = graph.output_rect;
-        // Whole physical pixels, as in the GLES path: see `crate::graph::snap_span`.
         let to_phys_rect = |r: Rect| -> [f32; 4] {
+            [
+                (r.x - out_origin.x) * scale,
+                (r.y - out_origin.y) * scale,
+                r.w * scale,
+                r.h * scale,
+            ]
+        };
+        // A quad that samples a texture lands on whole physical pixels, as in the GLES path
+        // (see `crate::graph::snap_span`), so a buffer at the output's scale is drawn 1:1.
+        let to_phys_texture_rect = |r: Rect| -> [f32; 4] {
             let (x, w) = crate::graph::snap_span(r.x - out_origin.x, r.w, scale);
             let (y, h) = crate::graph::snap_span(r.y - out_origin.y, r.h, scale);
             [x, y, w, h]
@@ -1412,7 +1421,7 @@ impl VulkanRenderBackend {
                                     let view = tex.image.view;
                                     let opaque = buffer.opaque || tex.opaque;
                                     self.record_surface_draw(
-                                        to_phys_rect(*world_bounds),
+                                        to_phys_texture_rect(*world_bounds),
                                         src_uv,
                                         cr,
                                         exp,
@@ -1490,7 +1499,7 @@ impl VulkanRenderBackend {
                                             0.0
                                         };
                                         self.record_crossfade_draw(
-                                            to_phys_rect(*world_bounds),
+                                            to_phys_texture_rect(*world_bounds),
                                             old_uv,
                                             new_uv,
                                             [
@@ -1523,7 +1532,7 @@ impl VulkanRenderBackend {
                                         let view = ot.image.view;
                                         let opaque = old_buffer.opaque || ot.opaque;
                                         self.record_surface_draw(
-                                            to_phys_rect(*world_bounds),
+                                            to_phys_texture_rect(*world_bounds),
                                             src_uv,
                                             cr,
                                             exp,
@@ -1543,7 +1552,7 @@ impl VulkanRenderBackend {
                                         let view = nt.image.view;
                                         let opaque = new_buffer.opaque || nt.opaque;
                                         self.record_surface_draw(
-                                            to_phys_rect(*world_bounds),
+                                            to_phys_texture_rect(*world_bounds),
                                             src_uv,
                                             cr,
                                             exp,
