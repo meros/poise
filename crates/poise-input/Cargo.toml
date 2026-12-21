@@ -10,9 +10,9 @@ workspace = true
 
 [dependencies]
 poise-math = { workspace = true }
+poise-types = { workspace = true }
 poise-wm = { workspace = true }
 poise-scene = { workspace = true }
-poise-look-fx = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

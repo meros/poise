@@ -4,41 +4,21 @@ use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
 use poise_wm::AgentStatus;
 use poise_wm::{
-    GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
+    GlassSurfaceKind, NodeId, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
     WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::hit_test::{HitResult, SceneHit, hit_test, hit_test_scene};
-use crate::keymap::{InputAction, Keymap, Modifiers};
+use poise_input::{AgentPeekStyle, HitResult, TabHit, InputAction, Keymap, Modifiers, SceneHit, hit_test, hit_test_scene};
 
-/// Presentation layout for non-destructive zero-copy Agent Peek overlays.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AgentPeekStyle {
-    /// Floating Picture-in-Picture mirror card in the upper-right corner.
-    #[default]
-    Pip,
-    /// Right-edge vertical split mirror panel.
-    Split,
-}
-
-impl AgentPeekStyle {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pip => "pip",
-            Self::Split => "split",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "pip" | "card" | "floating" => Some(Self::Pip),
-            "split" | "side" | "right" => Some(Self::Split),
-            _ => None,
-        }
+/// The WM node that a tab slot stands for. The look names a window by its id and a group by its
+/// node, as an opaque number, and the shell turns them back.
+#[must_use]
+pub fn tab_child_node(tab: &TabHit, wm: &WmState) -> Option<NodeId> {
+    if tab.is_leaf {
+        wm.window_to_node.get(&WindowId(tab.child)).copied()
+    } else {
+        Some(NodeId(tab.child))
     }
 }
 
@@ -328,10 +308,10 @@ impl CompositionMode for NormalMode {
                         return ModeOutcome::Consumed;
                     }
                     match button {
-                        PointerButton::Left => match tab.child_node(wm) {
+                        PointerButton::Left => match tab_child_node(&tab, wm) {
                             Some(child) => {
                                 ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
-                                    container: tab.container_id,
+                                    container: NodeId(tab.container),
                                     child,
                                 }))
                             }

@@ -1,7 +1,7 @@
 use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};
 use serde::{Deserialize, Serialize};
 
-use crate::mode::AgentPeekStyle;
+use crate::peek::AgentPeekStyle;
 
 /// Keyboard modifier bitflags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,16 +83,16 @@ pub enum InputAction {
     ToggleAgentHud,
     ToggleTimelineScrub,
     ToggleCommandPalette,
-    /// Commit a natural-language intent typed or selected inside [`crate::mode::CommandPaletteMode`].
+    /// Commit a natural-language intent typed or selected inside the shell's command palette.
     SubmitPaletteIntent {
         query: String,
     },
-    /// Approve a pending human-in-the-loop agent request from [`crate::mode::AgentHudMode`] (`a`).
+    /// Approve a pending human-in-the-loop agent request from the shell's agent HUD (`a`).
     ApprovePendingRequest {
         workspace: Option<String>,
         window: Option<WindowId>,
     },
-    /// Reject a pending human-in-the-loop agent request from [`crate::mode::AgentHudMode`] (`x`).
+    /// Reject a pending human-in-the-loop agent request from the shell's agent HUD (`x`).
     RejectPendingRequest {
         workspace: Option<String>,
         window: Option<WindowId>,

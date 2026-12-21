@@ -17,8 +17,18 @@ ai = []
 poise-ai = { workspace = true }
 poise-config = { workspace = true }
 poise-desktop = { workspace = true }
+poise-input = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-look-win31 = { workspace = true }
+poise-math = { workspace = true }
 poise-render = { workspace = true }
+poise-scene = { workspace = true }
 poise-shell = { workspace = true }
+poise-types = { workspace = true }
 poise-wm = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+poise-testkit = { workspace = true }
+poise-wm = { workspace = true, features = ["test-support"] }

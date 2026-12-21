@@ -1,5 +1,6 @@
 //! Tier 3: the i3 WM with the Windows 3.1 look (`appearance.look = "win31"`, `--look win31`).
-//! Configures leave room for the 3.1 title bar and border, and presses on its parts reach the WM.
+//! Configures leave room for the 3.1 title bar and border, presses on its parts reach the WM, and
+//! the shell's system menu opens from the box.
 
 use std::time::Duration;
 
@@ -74,7 +75,7 @@ fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
     comp.tick_ms(16.0);
     assert_eq!(find(&tree(&comp), "write").unwrap()["focused"], true);
 
-    // One click on the box does not close; two do, as in 3.1.
+    // One click on the box opens the system menu and does not close; two close, as in 3.1.
     let box_x = (BORDER + 9) as u32;
     click(&mut ptr, box_x, title_y);
     comp.tick_ms(16.0);
@@ -122,4 +123,85 @@ fn the_compositor_draws_31_title_bars() {
         "focused title {focused:?}"
     );
     assert!(other[..3].iter().all(|c| *c > 230), "other title {other:?}");
+}
+
+/// The system menu is the shell's (v0.8 step 6d). Of the 3.1 look at scale 1, it opens below the
+/// box at the content's top, one line inside its frame, with 18 px entries and an 8 px
+/// separator: Restore, Move, Size, Minimize, Maximize, a separator, Close.
+fn menu_entry_y(index: u32) -> u32 {
+    let top = (BORDER + TITLE + 1) as u32;
+    let separator_above = if index >= 6 { 8 - 18 } else { 0 };
+    (top as i32 + index as i32 * 18 + separator_above + 9) as u32
+}
+
+#[test]
+fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
+    let comp = win31();
+    let mut left = WaylandTestClient::connect(&comp.wayland_socket);
+    left.open_toplevel("Write", "write");
+    left.commit_solid_shm_buffer(0xffff_ffff);
+    let mut right = WaylandTestClient::connect(&comp.wayland_socket);
+    right.open_toplevel("Cardfile", "cardfile");
+    right.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let title_y = (BORDER + TITLE / 2) as u32;
+    let box_x = (BORDER + 9) as u32;
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    assert_eq!(
+        find(&tree(&comp), "write").unwrap()["focused"],
+        true,
+        "opening the menu focuses its window"
+    );
+
+    // i3 cannot minimise a window: the entry is drawn, greyed, and does nothing.
+    click(&mut ptr, 40, menu_entry_y(3));
+    comp.tick_ms(16.0);
+    left.pump(Duration::from_millis(50));
+    assert!(!left.state.close_requested);
+
+    // The menu is still open, and Close closes the window it belongs to.
+    click(&mut ptr, 40, menu_entry_y(6));
+    let closed = left.pump_until(|state| state.close_requested);
+    assert!(closed, "Close in the system menu did not close the window");
+    right.pump(Duration::from_millis(50));
+    assert!(!right.state.close_requested);
+}
+
+#[test]
+fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
+    let comp = win31();
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("Notepad", "notepad");
+    app.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let title_y = (BORDER + TITLE / 2) as u32;
+    let box_x = (BORDER + 9) as u32;
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    // A click on the title closes the menu, and does nothing else.
+    click(&mut ptr, W / 2, title_y);
+    comp.tick_ms(16.0);
+    // Where Close was is now the window's content.
+    click(&mut ptr, 40, menu_entry_y(6));
+    comp.tick_ms(16.0);
+    app.pump(Duration::from_millis(50));
+    assert!(!app.state.close_requested, "the menu stayed open");
+    assert_eq!(find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"], 0);
+
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    click(&mut ptr, 40, menu_entry_y(4));
+    comp.tick_ms(16.0);
+    assert_eq!(
+        find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"],
+        1,
+        "Maximize makes the i3 window fullscreen"
+    );
 }

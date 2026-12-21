@@ -328,7 +328,7 @@ pub(crate) fn debug_dump_json(
     state: &mut PoiseState,
     backend_debug: Option<&dyn Fn() -> serde_json::Value>,
 ) -> serde_json::Value {
-    let mode_name = state.mode_stack.active_mode_name().to_string();
+    let mode_name = state.shell.mode_stack.active_mode_name().to_string();
     let config_raw = state.config_raw.clone();
     let (xkb_layouts, xkb_active_layout) = state.xkb_layout_names();
     let session = IpcSessionInfo {
@@ -483,7 +483,7 @@ pub(crate) fn poll_ipc_full(
                 }
             }
 
-            let mode_name = state.mode_stack.active_mode_name().to_string();
+            let mode_name = state.shell.mode_stack.active_mode_name().to_string();
             let config_raw = state.config_raw.clone();
             let (xkb_layouts, xkb_active_layout) = state.xkb_layout_names();
             let session = IpcSessionInfo {

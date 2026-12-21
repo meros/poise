@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use crate::ai_bridge::EventTopic;
 use poise_config::PoiseConfig;
 use poise_input::{
-    InhibitRoute, InputAction, InputEvent, KeyReading, Keybinding, Keymap, ModeOutcome, Modifiers,
-    keycode_key,
+    InhibitRoute, InputAction, KeyReading, Keybinding, Keymap, Modifiers, keycode_key,
 };
+use poise_shell_i3::{InputEvent, ModeOutcome};
 use poise_wm::WmCommand;
 use serde_json::json;
 use smithay::backend::input::{KeyState, Keycode};
@@ -358,7 +358,7 @@ impl PoiseState {
                         self.keymap
                             .bound_reading("default", &readings.binding, true, locked)
                             .map(|(reading, _)| reading)
-                            .filter(|_| self.mode_stack.active_mode_name() != "normal")
+                            .filter(|_| self.shell.mode_stack.active_mode_name() != "normal")
                     })
                     .unwrap_or(&readings.text)
                     .clone()
@@ -454,19 +454,16 @@ impl PoiseState {
             InhibitRoute::ToggleInhibitor | InhibitRoute::Swallow => return (false, None),
         }
 
-        let prev_preview = self
-            .mode_stack
-            .active_layout_preview()
-            .map(|p| p.label.clone());
         let event = InputEvent::Key {
             modifiers: reading.modifiers,
             key: reading.key.clone(),
             pressed,
         };
-        let outcome = self
-            .mode_stack
-            .handle_event(&event, &self.wm, &self.scene, &self.keymap);
-        let (forward, action) = match outcome {
+        let routed = self
+            .shell
+            .route_input(&event, &self.wm, &self.scene, &self.keymap);
+        self.run_shell_actions(routed.actions);
+        let (forward, action) = match routed.outcome {
             ModeOutcome::Action(action) | ModeOutcome::PopAction(action) => (false, Some(action)),
             ModeOutcome::Consumed => (false, None),
             ModeOutcome::Pop { commit } => (false, commit.map(InputAction::Wm)),
@@ -476,9 +473,7 @@ impl PoiseState {
             ),
             ModeOutcome::ForwardToClient { .. } => (true, None),
         };
-        if let Some(label) = prev_preview
-            && !self.mode_stack.is_layout_preview_active()
-        {
+        if let Some(label) = routed.preview_closed {
             let change = if matches!(
                 action,
                 Some(
@@ -495,7 +490,7 @@ impl PoiseState {
                 "mode.changed",
                 json!({
                     "action": change,
-                    "composition_mode": self.mode_stack.active_mode_name(),
+                    "composition_mode": self.shell.mode_stack.active_mode_name(),
                     "preview_active": false,
                     "preview_label": label,
                 }),

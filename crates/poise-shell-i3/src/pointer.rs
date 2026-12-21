@@ -1,0 +1,315 @@
+//! The pointer, as the shell sees it before any client: presses on the parts the look drew
+//! (title bars, resize borders, tab slots, the system-menu box), the system menu, the hover of a
+//! tab slot, and the wheel over a tab bar.
+//!
+//! Hits use the scene as last drawn, which is what the user saw. The shell decides and returns
+//! [`ShellAction`]s; the engine runs them, because it still owns the WM and drags until step 8.
+
+use poise_desktop::{ItemKey, Part, ResizeEdge};
+use poise_input::SceneHit;
+use poise_look_fx::SceneReconciler;
+use poise_look_win31::Target;
+use poise_math::Point;
+use poise_scene::SceneGraph;
+use poise_types::WindowId;
+use poise_wm::{NodeId, WmCommand, WmState};
+
+use crate::ShellI3;
+use crate::system_menu::OpenMenu;
+
+/// Two presses on the same part within this long are a double click.
+const DOUBLE_CLICK_MS: u64 = 400;
+/// How far the wheel turns over a tab bar before the next tab is active.
+const TAB_SCROLL_THRESHOLD: f64 = 10.0;
+
+const BTN_LEFT: u32 = 0x110;
+const BTN_MIDDLE: u32 = 0x112;
+
+/// What the engine does for the shell after an input event or a mode change.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShellAction {
+    /// Apply a WM command and handle what it changed.
+    Wm(WmCommand),
+    /// Focus a window, then drag it when it floats: move it (`edge: None`) or resize it from an
+    /// edge. The drag follows the pointer until a button is released.
+    FocusAndDrag {
+        window: WindowId,
+        edge: Option<DragEdges>,
+    },
+    /// Draw again: something the look shows for the shell changed.
+    Redraw,
+    /// Tell the AI clients about a change of the shell's.
+    Notify(Notice),
+}
+
+/// An event for the AI clients.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub kind: &'static str,
+    pub payload: serde_json::Value,
+}
+
+impl Notice {
+    /// `mode.changed`.
+    #[must_use]
+    pub fn mode(payload: serde_json::Value) -> Self {
+        Self {
+            kind: "mode.changed",
+            payload,
+        }
+    }
+}
+
+/// Which sides of a window a resize moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragEdges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl From<ResizeEdge> for DragEdges {
+    fn from(edge: ResizeEdge) -> Self {
+        let (left, right, top, bottom) = match edge {
+            ResizeEdge::Left => (true, false, false, false),
+            ResizeEdge::Right => (false, true, false, false),
+            ResizeEdge::Top => (false, false, true, false),
+            ResizeEdge::Bottom => (false, false, false, true),
+            ResizeEdge::TopLeft => (true, false, true, false),
+            ResizeEdge::TopRight => (false, true, true, false),
+            ResizeEdge::BottomLeft => (true, false, false, true),
+            ResizeEdge::BottomRight => (false, true, false, true),
+        };
+        Self {
+            left,
+            right,
+            top,
+            bottom,
+        }
+    }
+}
+
+/// The shell's pointer state.
+#[derive(Debug, Default)]
+pub(crate) struct PointerState {
+    /// The shell took the last press, so it takes its release too.
+    captured: bool,
+    /// The last press on a part, for double clicks.
+    last_part_press: Option<(ItemKey, Part, u64)>,
+    /// The wheel over a tab bar, until it turns far enough.
+    tab_scroll: f64,
+}
+
+impl ShellI3 {
+    /// A button went down or up at `pos`. `Some` when the shell took it, with what the engine
+    /// should do; `None` when it goes on to layer surfaces, the modes and the client.
+    pub fn pointer_button(
+        &mut self,
+        wm: &WmState,
+        scene: &SceneGraph,
+        pos: Point,
+        button: u32,
+        pressed: bool,
+        now_ms: u64,
+    ) -> Option<Vec<ShellAction>> {
+        if !pressed {
+            if !std::mem::take(&mut self.pointer.captured) {
+                return None;
+            }
+            return Some(self.release_on_menu(scene, pos));
+        }
+        if self.mode_stack.active_mode_name() != "normal" {
+            self.system_menu = None;
+            return None;
+        }
+        let menu_hit = self
+            .system_menu
+            .as_ref()
+            .and_then(|_| self.win31()?.hit_at(scene, pos));
+        if let Some(menu) = &mut self.system_menu {
+            match menu_hit {
+                Some(Target::MenuEntry(i)) => {
+                    menu.pressed = Some(i);
+                    menu.highlighted = Some(i);
+                    self.pointer.captured = true;
+                    return Some(vec![ShellAction::Redraw]);
+                }
+                Some(Target::Menu) => {
+                    self.pointer.captured = true;
+                    return Some(Vec::new());
+                }
+                _ => {}
+            }
+        }
+
+        let at = self.look.part_at(scene, pos);
+        let double = at.is_some_and(|at| {
+            self.pointer.last_part_press.is_some_and(|(item, part, t)| {
+                item == at.item && part == at.part && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS
+            })
+        });
+        if let Some(at) = at {
+            self.pointer.last_part_press = (!double).then_some((at.item, at.part, now_ms));
+        }
+        let left = button == BTN_LEFT;
+        let middle = button == BTN_MIDDLE;
+
+        // A click outside an open menu closes it and does nothing else, unless it is the second
+        // click on the box.
+        if let Some(menu) = self.system_menu.take() {
+            self.pointer.captured = true;
+            let mut actions = vec![ShellAction::Redraw];
+            if let Some(at) = at
+                && at.item == ItemKey::Window(menu.window)
+                && matches!(at.part, Part::Menu | Part::Close)
+                && left
+                && double
+            {
+                actions.push(ShellAction::Wm(WmCommand::CloseWindow(menu.window)));
+            }
+            return Some(actions);
+        }
+
+        let at = at?;
+        let actions = match (at.item, at.part) {
+            (ItemKey::Window(win), Part::Menu | Part::Close) if left && double => {
+                vec![ShellAction::Wm(WmCommand::CloseWindow(win))]
+            }
+            (ItemKey::Window(win), Part::Menu) if left => {
+                self.system_menu = Some(OpenMenu::new(wm, win));
+                vec![
+                    ShellAction::Wm(WmCommand::FocusWindow(win)),
+                    ShellAction::Redraw,
+                ]
+            }
+            (ItemKey::Window(win), Part::Title | Part::Close) if left => {
+                vec![ShellAction::FocusAndDrag {
+                    window: win,
+                    edge: None,
+                }]
+            }
+            (ItemKey::Window(win), Part::Edge(edge)) if left => {
+                vec![ShellAction::FocusAndDrag {
+                    window: win,
+                    edge: Some(edge.into()),
+                }]
+            }
+            (ItemKey::Group(group), Part::Slot(slot)) => {
+                let container = NodeId::from(group);
+                let child = match slot {
+                    ItemKey::Window(w) => wm.window_to_node.get(&w).copied(),
+                    ItemKey::Group(g) => Some(NodeId::from(g)),
+                };
+                match (child, slot) {
+                    (_, ItemKey::Window(w)) if middle => {
+                        vec![ShellAction::Wm(WmCommand::CloseWindow(w))]
+                    }
+                    (Some(child), _) if left => {
+                        vec![ShellAction::Wm(WmCommand::ActivateTab { container, child })]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        self.pointer.captured = true;
+        Some(actions)
+    }
+
+    /// The engine ended a drag on a release, so no press of the shell's is held any more.
+    pub fn release_capture(&mut self) {
+        self.pointer.captured = false;
+    }
+
+    /// The release of a press the shell took: an entry of the menu acts when the button comes up
+    /// on the entry it went down on.
+    fn release_on_menu(&mut self, scene: &SceneGraph, pos: Point) -> Vec<ShellAction> {
+        let Some(pressed) = self.system_menu.as_mut().and_then(|m| m.pressed.take()) else {
+            return Vec::new();
+        };
+        let on = self.win31().and_then(|l| l.hit_at(scene, pos));
+        let Some(menu) = self.system_menu.as_ref() else {
+            return Vec::new();
+        };
+        match (on, menu.command(pressed)) {
+            (Some(Target::MenuEntry(i)), Some(command)) if i == pressed => {
+                let window = menu.window;
+                self.system_menu = None;
+                let mut actions = command.actions(window);
+                actions.push(ShellAction::Redraw);
+                actions
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pointer moved to `pos`: the tab slot under it, and the entry of an open menu. Returns
+    /// whether something the look shows changed.
+    pub fn pointer_motion(&mut self, scene: &SceneGraph, pos: Point) -> bool {
+        let hovered_tab = match poise_input::hit_test_scene(scene, pos) {
+            Some(SceneHit::Tab(tab)) => Some(SceneReconciler::slot_of(
+                tab.container,
+                tab.child,
+                tab.is_leaf,
+            )),
+            _ => None,
+        };
+        let mut changed = false;
+        if self.look.set_hovered_tab(hovered_tab) {
+            self.pointer.tab_scroll = 0.0;
+            changed = true;
+        }
+        if self.system_menu.is_some() {
+            let entry = match self.win31().and_then(|l| l.hit_at(scene, pos)) {
+                Some(Target::MenuEntry(i)) => Some(i),
+                _ => None,
+            };
+            if let Some(menu) = &mut self.system_menu
+                && menu.highlighted != entry
+            {
+                menu.highlighted = entry;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether the wheel may cycle tabs: only while no mode is up.
+    #[must_use]
+    pub fn takes_wheel(&self) -> bool {
+        self.mode_stack.active_mode_name() == "normal"
+    }
+
+    /// The wheel turned by `axis` (horizontal, vertical) at `pos`. Over a tab bar it cycles the
+    /// tabs and the client gets nothing: `Some` with what the engine should do.
+    pub fn pointer_axis(
+        &mut self,
+        scene: &SceneGraph,
+        pos: Point,
+        axis: (f64, f64),
+    ) -> Option<Vec<ShellAction>> {
+        let Some(SceneHit::Tab(tab)) = poise_input::hit_test_scene(scene, pos) else {
+            return None;
+        };
+        let (hx, vy) = axis;
+        let primary = if vy.abs() >= hx.abs() { vy } else { hx };
+        if primary.abs() > 0.0 {
+            self.pointer.tab_scroll += primary;
+            if self.pointer.tab_scroll.abs() >= TAB_SCROLL_THRESHOLD {
+                let delta = if self.pointer.tab_scroll > 0.0 { 1 } else { -1 };
+                self.pointer.tab_scroll = 0.0;
+                return Some(vec![ShellAction::Wm(WmCommand::CycleTab {
+                    container: NodeId(tab.container),
+                    delta,
+                })]);
+            }
+        }
+        Some(Vec::new())
+    }
+
+    /// Escape closes an open system menu. Returns whether it did.
+    pub fn close_system_menu(&mut self) -> bool {
+        self.system_menu.take().is_some()
+    }
+}

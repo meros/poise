@@ -23,9 +23,9 @@ use poise_ai::{
     compile_intent_with_profiles, compile_recipe, dry_run_solved_layout, solve_spatial_constraints,
     translate_wm_event,
 };
-use poise_input::{CommandPaletteMode, PaletteSuggestion};
+use poise_shell_i3::{CommandPaletteMode, PaletteSuggestion};
 #[cfg(feature = "ai")]
-use poise_input::{TimelineScrubKeyframe, TimelineScrubMode};
+use poise_shell_i3::{TimelineScrubKeyframe, TimelineScrubMode};
 use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmEvent, WmState};
 #[cfg(feature = "ai")]
 use serde_json::json;
@@ -547,19 +547,20 @@ impl PoiseState {
 
         let want_active = match enabled {
             Some(on) => on,
-            None => seq.is_some() || !self.mode_stack.is_timeline_scrub_active(),
+            None => seq.is_some() || !self.shell.mode_stack.is_timeline_scrub_active(),
         };
 
         if want_active {
             let mode = TimelineScrubMode::new(scrub_entries, seq);
-            self.mode_stack.enter_timeline_scrub(mode);
+            self.shell.mode_stack.enter_timeline_scrub(mode);
         } else {
-            self.mode_stack.exit_timeline_scrub();
+            self.shell.mode_stack.exit_timeline_scrub();
         }
         self.sync_scene(0.0);
 
-        let active = self.mode_stack.is_timeline_scrub_active();
+        let active = self.shell.mode_stack.is_timeline_scrub_active();
         let selected_index = self
+            .shell
             .mode_stack
             .active_timeline_scrub()
             .map_or(0, |m| m.selected_index)
@@ -567,7 +568,7 @@ impl PoiseState {
         let selected_keyframe = keyframes.get(selected_index).cloned();
         let res = TimelineScrubResult {
             active,
-            composition_mode: self.mode_stack.active_mode_name().to_string(),
+            composition_mode: self.shell.mode_stack.active_mode_name().to_string(),
             keyframe_count: keyframes.len(),
             selected_index,
             selected_keyframe: selected_keyframe.clone(),
@@ -731,6 +732,7 @@ impl PoiseState {
     /// Refresh the live spatial ghost layout preview attached to an active [`CommandPaletteMode`].
     pub fn refresh_command_palette_preview(&mut self) {
         let Some(query) = self
+            .shell
             .mode_stack
             .active_command_palette()
             .map(|p| p.query.clone())
@@ -738,7 +740,7 @@ impl PoiseState {
             return;
         };
         let preview = self.compute_palette_spatial_preview(&query);
-        if let Some(palette) = self.mode_stack.active_command_palette_mut() {
+        if let Some(palette) = self.shell.mode_stack.active_command_palette_mut() {
             match preview {
                 Some((diff, summary, conf)) => {
                     palette.set_spatial_preview(Some(diff), Some(summary), Some(conf));
@@ -759,9 +761,9 @@ impl PoiseState {
     ) -> CommandPaletteResult {
         self.set_command_palette_mode(enabled, initial_query);
 
-        let active = self.mode_stack.is_command_palette_active();
+        let active = self.shell.mode_stack.is_command_palette_active();
         let (query, suggestion_count, selected_index, has_spatial_preview, preview_summary) =
-            if let Some(pal) = self.mode_stack.active_command_palette() {
+            if let Some(pal) = self.shell.mode_stack.active_command_palette() {
                 (
                     pal.query.clone(),
                     pal.suggestions.len(),
@@ -775,7 +777,7 @@ impl PoiseState {
 
         let res = CommandPaletteResult {
             active,
-            composition_mode: self.mode_stack.active_mode_name().to_string(),
+            composition_mode: self.shell.mode_stack.active_mode_name().to_string(),
             query,
             suggestion_count,
             selected_index,
@@ -802,7 +804,7 @@ impl PoiseState {
     ) {
         let want_active = match enabled {
             Some(on) => on,
-            None => initial_query.is_some() || !self.mode_stack.is_command_palette_active(),
+            None => initial_query.is_some() || !self.shell.mode_stack.is_command_palette_active(),
         };
 
         if want_active {
@@ -811,10 +813,10 @@ impl PoiseState {
             if let Some(q) = initial_query {
                 mode = mode.with_query(q);
             }
-            self.mode_stack.enter_command_palette(mode);
+            self.shell.mode_stack.enter_command_palette(mode);
             self.refresh_command_palette_preview();
         } else {
-            self.mode_stack.exit_command_palette();
+            self.shell.mode_stack.exit_command_palette();
         }
         self.sync_scene(0.0);
     }

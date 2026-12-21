@@ -14,7 +14,7 @@ use poise_ai::presence::ProvenanceKind;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
-use poise_input::{
+use poise_shell_i3::{
     AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode,
     TimelineScrubKeyframe, TimelineScrubMode,
 };

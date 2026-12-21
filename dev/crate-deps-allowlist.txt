@@ -2,9 +2,7 @@
 # One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 
-poise-input -> poise-look-fx    # step 6d: badge_glass_material
 poise-backend -> poise-look-fx  # step 6a/6b/6d: whichever moves the last fx() caller
-poise-backend -> poise-desktop  # step 6d: press_look_part, the draw call
 poise-input -> poise-wm         # step 6a + 6d, whichever lands later: InputAction's WM arms and the modes move to the shell
 poise-backend -> poise-wm       # step 8: ids from poise-types, the WM behind trait Shell
 poise-backend -> poise-ai       # step 6c

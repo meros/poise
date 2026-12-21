@@ -1418,7 +1418,6 @@ dependencies = [
  "libc",
  "poise-ai",
  "poise-config",
- "poise-desktop",
  "poise-host",
  "poise-input",
  "poise-ipc",
@@ -1536,10 +1535,10 @@ dependencies = [
 name = "poise-input"
 version = "0.1.0"
 dependencies = [
- "poise-look-fx",
  "poise-math",
  "poise-scene",
  "poise-testkit",
+ "poise-types",
  "poise-wm",
  "serde",
 ]
@@ -1600,10 +1599,10 @@ dependencies = [
  "image",
  "libc",
  "poise-ai",
- "poise-input",
  "poise-look-fx",
  "poise-math",
  "poise-scene",
+ "poise-shell-i3",
  "poise-testkit",
  "poise-types",
  "poise-wm",
@@ -1638,11 +1637,18 @@ dependencies = [
  "poise-ai",
  "poise-config",
  "poise-desktop",
+ "poise-input",
  "poise-look-fx",
  "poise-look-win31",
+ "poise-math",
  "poise-render",
+ "poise-scene",
  "poise-shell",
+ "poise-testkit",
+ "poise-types",
  "poise-wm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
