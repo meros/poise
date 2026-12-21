@@ -4,11 +4,10 @@
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
-use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::{HeadlessCompositor, wait};
 use poise_render::RgbaFrame;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -26,7 +25,6 @@ const H: u32 = 180;
 const RED: u32 = 0xFFD0_3020;
 const GRAY: u32 = 0xFF80_8080;
 const BTN_LEFT: u32 = 0x110;
-const TIMEOUT: Duration = Duration::from_secs(3);
 
 fn flat_config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
@@ -50,15 +48,12 @@ fn drag_icon(comp: &HeadlessCompositor) -> Value {
     v["drag_icon"].clone()
 }
 
-fn wait_icon(comp: &HeadlessCompositor, done: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+/// Wait until the drag icon state satisfies `done` (see `poise_harness::wait`).
+fn wait_icon(comp: &HeadlessCompositor, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    wait::wait_for_some(what, || {
         let v = drag_icon(comp);
-        if done(&v) || Instant::now() >= deadline {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        done(&v).then_some(v)
+    })
 }
 
 fn capture(comp: &HeadlessCompositor, dir: &TempDir, name: &str) -> RgbaFrame {
@@ -74,9 +69,9 @@ fn start_drag(comp: &HeadlessCompositor) -> (DragClient, InputTestClient) {
     let mut ptr = InputTestClient::connect(&comp.wayland_socket);
     ptr.create_virtual_pointer();
     ptr.virtual_pointer_motion_absolute(100, 90, W, H);
-    assert!(app.wait_until(|s| s.pointer_inside));
+    app.wait_until("the pointer over the toplevel", |s| s.pointer_inside);
     ptr.virtual_pointer_button(BTN_LEFT, true);
-    assert!(app.wait_until(|s| s.last_button_serial.is_some()));
+    app.wait_until("the button press", |s| s.last_button_serial.is_some());
     app.start_drag_with_icon(16, 16, RED);
     (app, ptr)
 }
@@ -88,21 +83,24 @@ fn drag_icon_follows_the_pointer_and_goes_away_on_drop() {
     let (mut app, mut ptr) = start_drag(&comp);
 
     ptr.virtual_pointer_motion_absolute(200, 60, W, H);
-    let icon = wait_icon(&comp, |v| v["rect"]["x"].as_f64() == Some(200.0));
+    let icon = wait_icon(&comp, "the icon at the pointer", |v| {
+        v["rect"]["x"].as_f64() == Some(200.0)
+    });
     assert_eq!(icon["rect"]["x"].as_f64(), Some(200.0), "{icon}");
     assert_eq!(icon["rect"]["y"].as_f64(), Some(60.0), "{icon}");
     assert_eq!(icon["rect"]["width"].as_f64(), Some(16.0), "{icon}");
     // The drop target is the window under the pointer, never the icon on top of it.
     let toplevel = app.state.surface.clone();
-    assert!(
-        app.wait_until(|s| s.dnd_over.is_some() && s.dnd_over == toplevel),
-        "the drag is over the toplevel, not over its own icon"
-    );
+    app.wait_until("the drag over the toplevel, not over its own icon", |s| {
+        s.dnd_over.is_some() && s.dnd_over == toplevel
+    });
     // Few captures: under load each llvmpipe frame risks the harness's 5 s IPC timeout.
 
     // `wl_surface.offset` moves the icon relative to the pointer, and offsets add up.
     app.commit_drag_icon(16, 16, RED, (-10, -10));
-    let icon = wait_icon(&comp, |v| v["rect"]["x"].as_f64() == Some(190.0));
+    let icon = wait_icon(&comp, "the icon moved by its offset", |v| {
+        v["rect"]["x"].as_f64() == Some(190.0)
+    });
     assert_eq!(icon["rect"]["x"].as_f64(), Some(190.0), "{icon}");
     assert_eq!(icon["rect"]["y"].as_f64(), Some(50.0), "{icon}");
     let frame = capture(&comp, &tmp, "offset.png");
@@ -115,7 +113,7 @@ fn drag_icon_follows_the_pointer_and_goes_away_on_drop() {
 
     ptr.virtual_pointer_button(BTN_LEFT, false);
     app.roundtrip();
-    let icon = wait_icon(&comp, Value::is_null);
+    let icon = wait_icon(&comp, "the icon gone", Value::is_null);
     assert!(icon.is_null(), "icon gone after the drop: {icon}");
     let frame = capture(&comp, &tmp, "dropped.png");
     assert!(!is_red(&frame, 194, 54), "icon gone from the screen");
@@ -126,11 +124,13 @@ fn drag_icon_goes_away_when_the_client_dies() {
     let comp = HeadlessCompositor::start_with_config(W, H, flat_config());
     let (app, mut ptr) = start_drag(&comp);
     ptr.virtual_pointer_motion_absolute(150, 40, W, H);
-    let icon = wait_icon(&comp, |v| v["rect"]["x"].as_f64() == Some(150.0));
+    let icon = wait_icon(&comp, "the icon at the pointer", |v| {
+        v["rect"]["x"].as_f64() == Some(150.0)
+    });
     assert!(!icon.is_null(), "icon shown during the drag");
 
     drop(app);
-    let icon = wait_icon(&comp, Value::is_null);
+    let icon = wait_icon(&comp, "the icon gone", Value::is_null);
     assert!(icon.is_null(), "icon gone with its client: {icon}");
     // The seat still works: the pointer moves and a later press is not stuck in a grab.
     ptr.virtual_pointer_button(BTN_LEFT, false);
@@ -186,18 +186,12 @@ impl DragClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
-    fn wait_until(&mut self, mut pred: impl FnMut(&DragState) -> bool) -> bool {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
+    /// Pump events until `pred` holds (see `poise_harness::wait`).
+    fn wait_until(&mut self, what: &str, mut pred: impl FnMut(&DragState) -> bool) {
+        wait::wait_for(what, || {
             self.roundtrip();
-            if pred(&self.state) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            pred(&self.state)
+        });
     }
 
     fn buffer(&mut self, w: i32, h: i32, argb: u32) -> wl_buffer::WlBuffer {
@@ -240,7 +234,7 @@ impl DragClient {
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);
         self.state.toplevel = Some(toplevel);
-        assert!(self.wait_until(|s| s.configure.is_some()), "configured");
+        self.wait_until("the first configure", |s| s.configure.is_some());
         let (serial, w, h) = self.state.configure.expect("configure");
         let (w, h) = (if w > 0 { w } else { 200 }, if h > 0 { h } else { 200 });
         let buffer = self.buffer(w, h, GRAY);
