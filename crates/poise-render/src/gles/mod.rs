@@ -28,7 +28,7 @@ use poise_math::{
     gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
-use poise_types::{GlassSurfaceKind, LayerEffects, Wallpaper, WindowBlur};
+use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -128,6 +128,36 @@ pub struct CaptureParams {
     pub transform: Transform,
     pub clear_color: LinearRgba,
     pub draw_wallpaper: bool,
+}
+
+/// Make Mesa give freed buffers back to the kernel. It keeps them for a second to use them again,
+/// and only looks at them when another buffer is freed (a real one, not a piece of a shared slab,
+/// so the texture here is not tiny). Nothing is submitted to the GPU, so this
+/// does not bring back memory that was pushed out.
+///
+/// # Safety
+///
+/// The context of `gl` must be current on this thread.
+pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
+    let mut tex = 0;
+    // SAFETY: the caller keeps the context current.
+    unsafe {
+        gl.GenTextures(1, &mut tex);
+        gl.BindTexture(ffi::TEXTURE_2D, tex);
+        gl.TexImage2D(
+            ffi::TEXTURE_2D,
+            0,
+            ffi::RGBA8 as GLint,
+            1024,
+            1024,
+            0,
+            ffi::RGBA,
+            ffi::UNSIGNED_BYTE,
+            ptr::null(),
+        );
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        gl.DeleteTextures(1, &tex);
+    }
 }
 
 struct GlesPipeline {
@@ -261,6 +291,30 @@ impl GlesRenderBackend {
     /// frames on the next GL pass (cleanly freeing GL textures/FBOs for unplugged monitors).
     pub fn schedule_output_eviction(&mut self, max_idle_frames: u64) {
         self.pending_evict_idle_frames = Some(max_idle_frames);
+    }
+
+    /// Free the GPU memory that the next frame can make again: effect targets, downscaled copies
+    /// and group targets of every output. For a session in the background, where it would only be
+    /// pushed out to the swap disk and read back.
+    pub fn release_rebuildable(&mut self, renderer: &mut GlesRenderer) -> Result<(), RenderError> {
+        let Some(pipe) = self.pipeline.as_mut() else {
+            return Ok(());
+        };
+        renderer
+            .with_context(|gl| {
+                for (_, pool) in pipe.output_pools.drain() {
+                    pool.destroy(gl);
+                }
+                for fbo in pipe.offscreen_group_fbos.drain(..) {
+                    fbo.destroy(gl);
+                }
+                for (_, pyramid) in pipe.mipmap_cache.drain() {
+                    pyramid.destroy(gl);
+                }
+                // Deleted textures are freed once the GPU is done with them.
+                unsafe { gl.Finish() };
+            })
+            .map_err(|e| RenderError::Backend(format!("releasing effect memory failed: {e}")))
     }
 
     /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
@@ -1934,6 +1988,7 @@ impl GlesPipeline {
                 text,
                 color,
                 font_size,
+                font,
                 opacity,
             } => {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || text.is_empty() {
@@ -1947,18 +2002,22 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                // Sway's `font … <size>` wins over the label's own size, kept inside the bar.
-                let phys_size = self
-                    .glyph_atlas
-                    .configured_size_px()
-                    .map_or(*font_size * scale, |px| {
-                        (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
-                    });
+                // Sway's `font … <size>` wins over the size of a label in the configured font,
+                // kept inside the bar.
+                let configured = if font.family == FontFamily::Configured {
+                    self.glyph_atlas.configured_size_px()
+                } else {
+                    None
+                };
+                let phys_size = configured.map_or(*font_size * scale, |px| {
+                    (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
+                });
                 if self.draw_text(
                     gl,
                     xform,
                     qsize,
                     text,
+                    font,
                     map_ui_color(*color),
                     phys_size,
                     *opacity,
@@ -2758,6 +2817,7 @@ impl GlesPipeline {
         transform: Mat4,
         quad_size: (f32, f32),
         text: &str,
+        font: &TextFont,
         color: LinearRgba,
         phys_font_size: f32,
         opacity: f32,
@@ -2767,7 +2827,7 @@ impl GlesPipeline {
         let clamped_size = phys_font_size.clamp(6.0, quad_size.1.max(6.0));
         let (glyphs, _total_w, line_h) =
             self.glyph_atlas
-                .layout_text_line(text, quad_size.0, clamped_size);
+                .layout_text_line(text, font, quad_size.0, clamped_size);
         if glyphs.is_empty() {
             return false;
         }
