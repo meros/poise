@@ -714,7 +714,7 @@ impl Host {
             }
             FromPoise::Paused => {
                 if let Some(seat) = &mut self.seat {
-                    seat.paused();
+                    seat.poise_paused();
                 }
             }
             FromPoise::TestSession { active } => {

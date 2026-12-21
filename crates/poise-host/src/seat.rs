@@ -353,6 +353,14 @@ impl Seat {
         tell
     }
 
+    /// Poise says it has stopped using the devices. Counts only while the host waits for that:
+    /// a `Paused` at any other time must not give the seat away.
+    pub fn poise_paused(&mut self) {
+        if matches!(self.state, State::Pausing(_)) {
+            self.paused();
+        }
+    }
+
     /// Poise has stopped using the devices, or did not answer in time: let the session go.
     pub fn paused(&mut self) {
         if self.state == State::Paused {
@@ -620,6 +628,14 @@ mod tests {
         log.borrow_mut().events.push(Event::Enable);
         assert_eq!(seat.dispatch(true, now), vec![Tell::Activate]);
         assert!(seat.active());
+    }
+
+    #[test]
+    fn a_stray_paused_does_not_give_the_seat_away() {
+        let (mut seat, log) = seat();
+        seat.poise_paused();
+        assert!(seat.active());
+        assert_eq!(log.borrow().disabled, 0);
     }
 
     #[test]
