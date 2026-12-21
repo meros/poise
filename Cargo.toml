@@ -92,6 +92,7 @@ swayipc-types = "2"
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
 libseat = { version = "0.2", default-features = false }
+drm = "0.14"
 
 [profile.dev]
 opt-level = 0

@@ -771,6 +771,31 @@ impl Host {
         }
     }
 
+    /// Poise ended while a lock was asked for and not yet shown: the frame on the screen may show
+    /// the desktop until the next Poise draws, which can take seconds. Take the planes off.
+    fn blank_for_lock(&self) {
+        if self.lock_state() != Lock::Pending {
+            return;
+        }
+        let Some(seat) = self.seat.as_ref().filter(|s| s.active()) else {
+            return;
+        };
+        for (path, fd) in seat.cards() {
+            // SAFETY: the seat keeps `fd` open while it is borrowed here.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+            match crate::kms::planes_off(fd) {
+                Ok(n) => log(&format!(
+                    "lock pending at the end of Poise: {n} planes of {} off",
+                    path.display()
+                )),
+                Err(e) => log(&format!(
+                    "lock pending at the end of Poise: cannot take the planes of {} off: {e}",
+                    path.display()
+                )),
+            }
+        }
+    }
+
     /// Poise may run: without a seat always, with one while the session has the devices.
     fn seat_active(&self) -> bool {
         self.seat.as_ref().is_none_or(Seat::active)
@@ -874,6 +899,7 @@ impl Host {
         if let Some(seat) = &mut self.seat {
             seat.poise_gone();
         }
+        self.blank_for_lock();
         self.gone_at = Some(Instant::now());
         self.lost.clear();
         let now_ms = self.now_ms() as u32;
