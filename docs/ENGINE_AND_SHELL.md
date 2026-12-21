@@ -410,7 +410,7 @@ Line numbers below are from the 6.0 head and move with every merge; the function
 - Files: `keys.rs` (`resolve_keymap`, `route_key`, `dispatch_key`; its virtual-keyboard `Dispatch` is protocol code and stays). In `input_protocols.rs`: `route_key_through_inhibitor` (the keymap part), `apply_input_config`, `handle_input_ipc_command`.
 - Fields: `config_path`, `config`, `config_raw`, `keymap`, `keys` (mixed: key state is engine).
 - state.rs: startup commands and `spawn_command` (~1004-1045); `build_wm_input_devices`; `reload_config` (with its `fx_mut()` call); the `Wm`, `WmSequence`, `Spawn`, `SwitchVt`, `ReloadConfig` and `Quit` arms of `execute_input_action`; `handle_switch_trigger`; the `ReloadRequested` arm of `process_wm_events`.
-- Edges: narrows `backend -> poise-config`, does not remove it. With (d), removes the backend's use of `poise-input`.
+- Edges: narrows `backend -> poise-config` (step 8 removes it). Moves `InputAction`'s WM arms out of `poise-input`; with (d), removes `poise-input -> poise-wm` and the backend's use of `poise-input`.
 
 **(b) Sway IPC.**
 - Files: `ipc.rs`; in `headless.rs`, `poll_ipc_with_state_and_gles`, `debug_dump_json`, `poll_ipc_full`; `runtime.rs` `poll_ipc` and the `queued_ipc_events` broadcast. Helpers it calls: `desktop_compat.rs` `xkb_layout_names`, `xwayland.rs` `xwayland_ipc_status`.
@@ -432,7 +432,7 @@ Line numbers below are from the 6.0 head and move with every merge; the function
 - state.rs: `look_overlays()` / `look_overlays_mut()`; the mode toggles in `process_wm_events`; layout preview (`enter_`, `commit_`, `cancel_layout_preview`); `dispatch_input_event`; the mode arms of `execute_input_action` (palette, timeline, overview, HUD, peek, clone); tab hover in `forward_pointer_motion_unconstrained` (`SceneReconciler::slot_of`, `set_hovered_tab`); `press_look_part` and `part_at`; `look_press` in `forward_pointer_button`; mode routing and tab scroll in `forward_pointer_axis`; `mode_stack` reads in `keys.rs` and `headless.rs`.
 - Inside other steps' code: `mode_stack` in `sync_scene` (7a).
 - The system menu is new work: the backend has none; the 3.1 look draws a `SystemMenu` its caller passes (`crates/poise-look-win31/src/lib.rs`). Its state, entries and actions go into the shell.
-- Edges: `backend -> poise-desktop` (`ItemKey`, `Part` in `press_look_part`; `Surroundings` goes with the draw call), `poise-input -> poise-look-fx`, and with (a) the backend's `poise-input`.
+- Edges: `backend -> poise-desktop` (`ItemKey`, `Part` in `press_look_part`; `Surroundings` goes with the draw call), `poise-input -> poise-look-fx`, and with (a) `poise-input -> poise-wm` and the backend's `poise-input`.
 
 ## Second opinion
 
