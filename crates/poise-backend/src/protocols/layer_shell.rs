@@ -12,6 +12,7 @@ use poise_wm::{
 };
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::compositor::with_states;
+use wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_shell_v1::{
     self as shell, ZwlrLayerShellV1,
 };
@@ -140,6 +141,10 @@ pub trait PoiseLayerShellHandler: Sized {
         namespace: String,
     );
 
+    /// `zwlr_layer_surface_v1.get_popup`: `popup` (made with a null parent) gets the layer
+    /// surface `parent` as its parent. GTK4 with gtk4-layer-shell opens every popover this way.
+    fn new_layer_popup(&mut self, parent: WlSurface, popup: &XdgPopup);
+
     /// The role object is gone, by request or because its client died. Its `wl_surface` may be
     /// dead already. Can be called more than once for the same object.
     fn layer_destroyed(&mut self, shell_surface: &ZwlrLayerSurfaceV1);
@@ -162,15 +167,18 @@ fn ensure_slot(surface: &WlSurface) -> Arc<LayerSurfaceSlot> {
 ///
 /// Returns `Some(config)` if the surface currently has an active layer-shell role,
 /// or `None` if it is not an active layer surface (or its role was already destroyed).
-pub fn commit_layer_surface_state(surface: &WlSurface) -> Option<LayerSurfaceConfig> {
+/// Apply the pending state of a layer surface on commit. Returns whether anything is new for
+/// the layout: the state changed, or the surface has not been configured yet.
+pub fn commit_layer_surface_state(surface: &WlSurface) -> Option<bool> {
     with_states(surface, |states| {
         let slot = states.data_map.get::<Arc<LayerSurfaceSlot>>()?;
         let mut guard = slot.0.lock().ok()?;
         if !guard.active {
             return None;
         }
+        let changed = guard.current != guard.pending || !guard.initial_configure_sent;
         guard.current = guard.pending;
-        Some(guard.current)
+        Some(changed)
     })
 }
 
@@ -319,7 +327,7 @@ pub fn handle_layer_surface_request<D>(
             guard.pending.layer = plane;
         }
         surface_proto::Request::AckConfigure { .. } => {}
-        surface_proto::Request::GetPopup { .. } => {}
+        surface_proto::Request::GetPopup { popup } => state.new_layer_popup(surface, &popup),
         surface_proto::Request::Destroy => {
             {
                 let mut guard = slot.0.lock().expect("layer slot lock");

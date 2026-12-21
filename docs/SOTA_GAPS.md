@@ -10,7 +10,7 @@ what happens when the screen turns off, when you come back to it, when a second 
 scale, and when you touch the laptop's own touchscreen.
 
 1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Find the 13-second freeze on return. **Being investigated.** It is the likeliest way to lose a session.
+2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
 5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
@@ -31,17 +31,17 @@ are in `crates/poise-backend/src/`.
 | # | Gap | What the owner notices | Proof | Size | Must wait for |
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
-| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Being fixed:** `fix/output-power-off` (`t_810a64ffcec574ad`) |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Seen, cause open | M | **Being investigated:** `t_92eff3989969e256`. A fix waits for #2 (same files) |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
-| 7 | Tab titles know one font | No glyphs for the 🎵 and 📧 in the owner's titles; `font` is ignored | Code | S–M | Nothing |
+| 7 | ~~Tab titles know one font~~ Closed on `feat/system-fonts`, except bar height | Bar height does not yet follow the font | Code | S | v0.8 step 3b |
 | 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | Live switch; then M for GPU reset |
 | 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7 |
 | 10 | Swipes act only when the fingers lift | Workspace changes do not follow the hand | Code | M | Step 3 and M3 |
-| 11 | No picture under the pointer when dragging | A dragged file or tab is invisible | Code | S–M | #1 (same file) |
-| 12 | Small everyday gaps: key lights, frozen apps, hidden idle inhibitors | Caps Lock light stays dark; no "not responding"; a hidden tab keeps the screen awake | Code | S each | #1 (same file) |
+| 11 | No picture under the pointer when dragging | A dragged file or tab is invisible | Code | S–M | **Fixed:** `fix/dnd-icon` (`dnd_icon.rs`); hardware check pending |
+| 12 | Small everyday gaps: key lights, frozen apps, hidden idle inhibitors | Caps Lock light stays dark; no "not responding"; a hidden tab keeps the screen awake | Code | S each | **Fixed:** key lights and `xkb_numlock` in `fix/keyboard-leds` (`keyboard_leds.rs`); hidden idle inhibitors in `fix/idle-inhibit-visible` (`idle_inhibit.rs`); frozen apps reported in `fix/xdg-ping` (`xdg_ping.rs`), log and debug dump only, ping on close after step 3b. Hardware checks pending |
 
 "Same file" is about merge conflicts, not design. Those gaps need no v0.8 step, but should land
 before step 6 moves the input and config code.
@@ -52,11 +52,11 @@ before step 6 moves the input and config code.
 |---|---|---|
 | 1 | `state.rs:4471` sends the *focused* output's scale on every commit. The right lookup (`state.rs:1660`) runs only when outputs change. A window that stayed on a scale-2 screen was told 2.0, 1.25, 2.0 as focus moved. After `move container to output`, the client also got no leave or enter. No test has two scales | wlroots uses the [largest scale of the outputs a surface is on](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.0/types/scene/surface.c) |
 | 2 | `drm/mod.rs:1491` sets a flag and `drm/scanout.rs:589` then skips drawing. Nothing disables the CRTC. The kernel still said `On` and `enabled` while IPC said `power: false` | sway [disables the output](https://github.com/swaywm/sway/blob/1.12/sway/config/output.c); niri [clears the surface](https://github.com/niri-wm/niri/blob/v26.04/src/backend/tty.rs). sway and Hyprland also let tools do it over a Wayland protocol |
-| 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card | Not compared: no other compositor was tried through the same switch |
+| 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card. Found later: no kernel or flip timeout; Poise was in D state while about 530 MB came back from swap. A GL test program reproduced it, 14 s in one glFlush after 45 min in the background; the `EBUSY` is routine for sway | Not compared: no other compositor was tried through the same switch |
 | 4 | `state.rs:4457` treats every commit as a new buffer, and `state.rs:3604` treats "no damage" as "all of it". The client asked only for frame callbacks: about 60 redraws/s, against 0 when idle | niri [answers such callbacks from a timer](https://github.com/niri-wm/niri/blob/v26.04/src/niri.rs) and does not draw |
 | 5 | The seat gets only a keyboard and a pointer (`state.rs:592`). Touch and tablet events end in `_ => {}` (`drm/mod.rs:1389`) | sway, niri, Hyprland and COSMIC support touch and tablets; sway can [map a device to a screen](https://github.com/swaywm/sway/blob/1.12/sway/sway-input.5.scd) |
-| 6 | Was: `apply_input_directive` dropped unknown keys in `_ => {}`. Now `poise-config/src/sway_input.rs` warns, with file and line, about every input setting it does not apply as written: a sway setting Poise lacks, an unknown one, a value it changes or cannot read, and a selector it cannot honour. `--check-config` prints the warnings (exit code still 0) and so does the log at start and reload. On the owner's config: `xkb_numlock`, the four `map_to_output` lines, `seat xcursor_theme`, `font` and three title settings. One setting still applies to all devices (`drm/mod.rs:1714`). What is still dropped without a word is listed below the table | sway applies settings per device |
-| 7 | `poise-render/src/font.rs:518` loads the built-in Inter font and nothing else. No emoji, no Chinese, Japanese or Korean | sway draws titles with Pango and the system fonts |
+| 6 | Was: `apply_input_directive` dropped unknown keys in `_ => {}`. Now `poise-config/src/sway_input.rs` warns, with file and line, about every input setting it does not apply as written: a sway setting Poise lacks, an unknown one, a value it changes or cannot read, and a selector it cannot honour. `--check-config` prints the warnings (exit code still 0) and so does the log at start and reload. On the owner's config: the four `map_to_output` lines, `seat xcursor_theme` and three title settings (`font` is applied since `feat/system-fonts`). One setting still applies to all devices (`drm/mod.rs:1714`). What is still dropped without a word is listed below the table | sway applies settings per device |
+| 7 | **Closed (`feat/system-fonts`).** Before: `poise-render/src/font.rs` loaded only the built-in Inter. Now Poise loads the fonts fontconfig's configuration lists (fontdb, no libfontconfig) on a helper thread at startup, keeps Inter as the last resort, and falls back per glyph to colour emoji (drawn in colour by the GLES text shader; Vulkan still draws them in the text colour) and to CJK fonts. sway's `font pango:<families> [style] <size>` sets the family list, weight, style and size of titles and tabs, and a reload applies it. Tests and goldens keep the embedded font. Cost on the owner's laptop: 9–14 ms to load 401 faces, off the main thread; 8–50 ms once, the first time a title needs the emoji or CJK font; about 2 MiB RSS for the database and 7.6 MiB after the first such title, mostly mapped font pages. **Left:** the tab bar's height does not follow the font's metrics as sway's does (sway: font height plus `titlebar_padding`); a large size is capped at 72 % of the bar. That change is in the reconciler, frozen until step 3b | sway draws titles with Pango and the system fonts |
 | 8 | Nothing in the backend or renderer checks for a lost GL context. The flip watchdog redraws on the same context. [LIVE_SWITCH.md](LIVE_SWITCH.md) is the answer for crashes | sway [creates the renderer again](https://github.com/swaywm/sway/blob/1.12/sway/server.c) after a reset |
 | 9 | `drm/mod.rs:1222` sends callbacks and draws at once, so a client's answer waits for the next frame. `max_render_time` is accepted and ignored (`poise-wm/src/command.rs:938`). A cursor-only flip also uses up the frame | KWin [predicts the draw time and starts late](https://invent.kde.org/plasma/kwin/-/blob/v6.8.4/src/core/renderloop.cpp); so does [COSMIC](https://github.com/pop-os/cosmic-comp/blob/epoch-1.12.0/src/backend/kms/surface/timings.rs). [GNOME 51](https://release.gnome.org/51/) reports better scheduling too. sway's default and niri do *not* start late |
 | 10 | `bindgesture` fires at the end (`input_protocols.rs:577`). The inertia and rubber-band code in `poise-math` has no callers | [niri](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Gestures.md), Hyprland, COSMIC, GNOME and KDE follow the fingers |
@@ -162,9 +162,13 @@ latency or power.
 **What would mislead:** comparing glass against no glass; trusting `wp_presentation` alone, since each
 compositor reports its own time; the first run after a login; differences smaller than the spread.
 
+**Status:** the tool is built: `dev/compare/` and [COMPARE.md](COMPARE.md). On vkms Poise, sway and Hyprland start and run every scene. niri starts but draws nothing there: it needs a render-capable card. The pinned nixpkgs (`6dadaf43`) has Hyprland 0.57.1, which takes a Lua config. Workspace switching is not a scene; the internal baseline covers it for Poise.
+
+Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks costs Poise 0.6 to 2 CPU-seconds per second on llvmpipe, sway 0.02. A blinking cursor wakes Poise 111 times/s, sway 4 times/s.
+
 ## What we could not verify
 
-- The cause of the 13-second freeze (#3), and whether it can happen without sway on the other VT.
+- The 13-second freeze (#3) itself was not reproduced in Poise; its cause was reproduced in a GL test program. It does not need sway: any time in the background under memory pressure will do.
 - Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.

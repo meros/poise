@@ -6,7 +6,7 @@ use poise_math::{
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_types::{FillKey, LayerEffects, WindowBlur};
+use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
@@ -83,6 +83,8 @@ pub enum ScanoutDemotionReason {
     GlassEffectActive,
     FractionalOpacity,
     RoundedClip,
+    /// A scene `clip_rect` cuts the candidate.
+    ClipRectCuts,
     NonAxisAlignedTransform,
     BoundsMismatch,
     NonOpaqueBuffer,
@@ -209,6 +211,10 @@ pub struct CustomPassSpec {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
+    /// Draw the ops that follow only inside `rect` (global logical coordinates, snapped to whole
+    /// physical pixels by the backend), until the next `Clip`. `None` lifts the clip. Backdrop
+    /// materials under a clip also sample only inside it. Emitted from scene `clip_rect`s.
+    Clip { rect: Option<Rect> },
     SolidRect {
         rect: Rect,
         local_rect: Rect,
@@ -234,6 +240,7 @@ pub enum DrawOp {
         text: String,
         color: LinearRgba,
         font_size: f32,
+        font: TextFont,
         opacity: f32,
     },
     Surface {
@@ -550,6 +557,7 @@ impl RenderGraph {
                 _ => None,
             });
 
+        let mut current_clip: Option<Rect> = None;
         for (node_idx, node) in paint_list.iter().enumerate() {
             if culled[node_idx]
                 || overlay_node_indices.contains(&node_idx)
@@ -557,6 +565,10 @@ impl RenderGraph {
                 || !node_visible_on_output(node, output_rect)
             {
                 continue;
+            }
+            if node.clip_rect != current_clip {
+                current_clip = node.clip_rect;
+                ops.push(DrawOp::Clip { rect: current_clip });
             }
             let of_window = matches!(
                 node.kind,
@@ -655,6 +667,7 @@ impl RenderGraph {
                     text,
                     color,
                     font_size,
+                    font,
                 } => {
                     if !text.is_empty() {
                         ops.push(DrawOp::Text {
@@ -664,6 +677,7 @@ impl RenderGraph {
                             text: text.clone(),
                             color: *color,
                             font_size: *font_size,
+                            font: font.clone(),
                             opacity: node.opacity,
                         });
                     }
@@ -920,6 +934,9 @@ impl RenderGraph {
                 SceneNodeKind::Root | SceneNodeKind::Group { .. } => {}
             }
         }
+        if current_clip.is_some() {
+            ops.push(DrawOp::Clip { rect: None });
+        }
 
         let main_id = PassId(passes.len());
         passes.push(RenderPass {
@@ -943,6 +960,11 @@ impl RenderGraph {
 
 fn node_visible_on_output(node: &ResolvedNode, output_rect: Rect) -> bool {
     if !node.world_bounds.intersects(output_rect) {
+        return false;
+    }
+    if node.clip_rect.is_some_and(|c| {
+        !c.intersects(output_rect) || !c.intersects(node.world_bounds.union(node.surface_bounds))
+    }) {
         return false;
     }
     if let Some(only) = node.only_output {
@@ -1061,6 +1083,9 @@ fn analyze_direct_scanout(
     if candidate.clip.is_some_and(|c| !c.is_sharp()) {
         return Err(ScanoutDemotionReason::RoundedClip);
     }
+    if clip_rect_cuts(candidate) {
+        return Err(ScanoutDemotionReason::ClipRectCuts);
+    }
     if !candidate.world_transform.is_pure_2d_translation() {
         return Err(ScanoutDemotionReason::NonAxisAlignedTransform);
     }
@@ -1099,6 +1124,12 @@ fn analyze_direct_scanout(
 /// Most damage rectangles a frame keeps before they are merged into their bounding box, as
 /// `DamageTracker::add_rect` does.
 const MAX_EXPANDED_DAMAGE_RECTS: usize = 64;
+
+/// True when the node's scene `clip_rect` hides some of what it draws (half a pixel of slack).
+fn clip_rect_cuts(node: &ResolvedNode) -> bool {
+    node.clip_rect
+        .is_some_and(|c| !rect_covers(c.expand(0.5), node.world_bounds.union(node.surface_bounds)))
+}
 
 fn rect_covers(outer: Rect, inner: Rect) -> bool {
     outer.x <= inner.x
@@ -1221,6 +1252,12 @@ fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect) -> Option<Rect> 
         }
         _ => None,
     }
+    .and_then(|r| match node.clip_rect {
+        // The clip is snapped to whole pixels when drawn: only what stays inside its inner
+        // whole-pixel box surely hides what is below.
+        Some(c) => r.intersection(c.inset(1.0)),
+        None => Some(r),
+    })
 }
 
 /// Front-to-back opaque occlusion culling over `paint_list`.
@@ -1342,6 +1379,7 @@ fn plan_overlay_planes(
             && promoted.len() < caps.overlay_planes_available
             && node.opacity >= 0.999
             && node.clip.is_none_or(|c| c.is_sharp())
+            && !clip_rect_cuts(node)
             && node.world_transform.is_pure_2d_translation()
             && node.glass.is_none()
             && node.fill_key.is_none()
@@ -1453,12 +1491,98 @@ fn collect_subsurface_group_ops(
     }
 }
 
+/// The physical start and length of the logical span `[start, start + len)` at `scale`, with
+/// both edges rounded to whole pixels (wlroots' `scale_box`), so neighbours still meet exactly.
+///
+/// At a fractional scale a logical origin can land between two pixels (5 at 1.5 is 7.5); a
+/// buffer drawn at the output's scale and sampled linearly there would be smeared across two
+/// pixels in each axis.
+#[must_use]
+pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
+    let p0 = (start * scale).round();
+    let p1 = ((start + len) * scale).round();
+    (p0, (p1 - p0).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use poise_look_fx::ReconcilerConfig;
     use poise_testkit::Fx;
     use poise_wm::WmState;
+
+    /// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
+    /// out when its space's clip covers the output, and does not when the clip cuts it.
+    #[test]
+    fn clip_rect_emits_clip_ops_and_gates_direct_scanout() {
+        let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 9,
+                width: 640,
+                height: 360,
+                opaque: true,
+                generation: 1,
+            }),
+            vec![],
+        );
+        let space = scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            output,
+        );
+        scene.get_mut(space).unwrap().clip_rect = Some(output);
+        scene.add_node(
+            space,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            output,
+        );
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        assert!(graph.direct_scanout, "{:?}", graph.kms_plan.primary);
+
+        scene.get_mut(space).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 320.0, 360.0));
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        assert!(!graph.direct_scanout);
+        assert_eq!(
+            graph.kms_plan.primary,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::ClipRectCuts
+            }
+        );
+        let ops = graph
+            .passes
+            .iter()
+            .find_map(|p| match &p.kind {
+                PassKind::MainComposite { ops } => Some(ops),
+                _ => None,
+            })
+            .expect("main composite");
+        let kinds: Vec<&str> = ops
+            .iter()
+            .map(|op| match op {
+                DrawOp::Clip { rect: Some(_) } => "clip",
+                DrawOp::Clip { rect: None } => "unclip",
+                DrawOp::Surface { .. } => "surface",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["clip", "surface", "unclip"]);
+        assert_eq!(
+            ops[0],
+            DrawOp::Clip {
+                rect: Some(Rect::new(0.0, 0.0, 320.0, 360.0))
+            }
+        );
+    }
 
     #[test]
     fn workspace_transform_clips_to_own_output_on_multi_output() {

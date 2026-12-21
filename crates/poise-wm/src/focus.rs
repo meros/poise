@@ -178,6 +178,7 @@ impl WmState {
             }
         }
         if node_before != target || window_before != self.focused_window() {
+            self.engine_focus_changed();
             events.push(WmEvent::FocusChanged {
                 window: self.focused_window(),
             });
@@ -206,8 +207,9 @@ impl WmState {
             return;
         };
         let last = std::mem::replace(&mut out.active_workspace, ws);
+        // Also when it was shown already: `workspace N` asks to see it.
         if let Some(t) = self.workspace_transforms.get_mut(&ws) {
-            t.staged = None;
+            t.on_shown();
         }
         if last == ws {
             return;

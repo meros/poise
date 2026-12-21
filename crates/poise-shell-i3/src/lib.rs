@@ -104,8 +104,10 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => Box::new(
             Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
         ),

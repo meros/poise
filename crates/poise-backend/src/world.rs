@@ -188,14 +188,16 @@ impl PoiseState {
     }
 
     /// A later commit of a window: what changed in `World` goes to the shell, and the foreign
-    /// toplevel handles hear of a new title or app id.
+    /// toplevel handles hear of a new title or app id. True when anything changed that the
+    /// look or the clients see, for step 7a's `world_changed`.
     pub(crate) fn toplevel_committed(
         &mut self,
         window_id: WindowId,
         surface: &WlSurface,
         sid: SurfaceId,
-    ) {
+    ) -> bool {
         let says = client_says(surface);
+        let mut world_changed = false;
         if let Some(handle) = self.window_foreign_handles.get(&window_id) {
             let mut changed = false;
             if let Some(ref t) = says.title
@@ -212,6 +214,7 @@ impl PoiseState {
             }
             if changed {
                 handle.send_done();
+                world_changed = true;
             }
         }
         let has_content = self
@@ -232,6 +235,7 @@ impl PoiseState {
             },
         );
         if changes.any() {
+            world_changed = true;
             let events = self.deliver(&Event::WindowChanged {
                 window: window_id,
                 changes,
@@ -244,7 +248,9 @@ impl PoiseState {
             && let Some(rect) = self.wm.window_rect(window_id)
         {
             self.send_toplevel_configure(window_id, rect);
+            world_changed = true;
         }
+        world_changed
     }
 
     /// `xdg_toplevel.set_parent` after the window opened.

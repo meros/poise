@@ -276,19 +276,24 @@ fn many_objects_are_moved_in_time() {
         app.call(w.surface, "attach", vec![A::O(buffer), A::I(0), A::I(0)]);
         app.call(w.surface, "frame", vec![]);
         app.call(w.surface, "commit", vec![]);
-        if i % 100 == 0 {
+        // Read the replies as an app does; one that never reads is closed by Poise (as by any
+        // libwayland compositor) once the socket is full.
+        if i % 10 == 0 {
             app.pump(Duration::ZERO);
         }
         if i % 2 == 0 {
             app.call(buffer, "destroy", vec![]);
         }
     }
-    app.roundtrip();
+    // Creating them through two debug builds is slow on a busy machine; that is not what is timed.
+    let alive = (0..3).any(|_| app.try_roundtrip());
+    assert!(alive, "{:?} before the kill\n{}", app.error, desk.log());
     let start = Instant::now();
     let status = desk.kill_and_wait();
     println!("{} ms", status["last_freeze_ms"]);
     assert!(start.elapsed() < Duration::from_secs(12));
-    app.roundtrip();
+    let alive = app.try_roundtrip();
+    assert!(alive, "{:?} after the kill\n{}", app.error, desk.log());
 }
 
 #[test]

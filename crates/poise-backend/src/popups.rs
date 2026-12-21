@@ -18,12 +18,17 @@ use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, SurfaceCachedState};
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, SurfaceCachedState, XdgPopupSurfaceData,
+};
 
 use crate::state::PoiseState;
 
 /// Above windows and `top` layer surfaces (600), below `overlay` (800).
 const POPUP_BASE_Z: i32 = 700;
+/// Popups of a layer surface stack this far above its layer, so a dropdown of an `overlay`
+/// panel (800) is drawn, and hit, above that panel.
+const LAYER_POPUP_Z_OFFSET: i32 = 100;
 
 /// One tracked `xdg_popup`.
 pub struct TrackedPopup {
@@ -34,6 +39,8 @@ pub struct TrackedPopup {
     pub window: Option<WindowId>,
     /// Nesting depth (1 for a popup of a toplevel), used for stacking.
     pub depth: i32,
+    /// Z index of the chain's first popup less one: above its root's layer.
+    pub base_z: i32,
     /// The client asked for an explicit grab (`xdg_popup.grab`): dismiss on outside clicks.
     pub grabbed: bool,
 }
@@ -172,17 +179,7 @@ impl PoiseState {
         let _ = surface.send_configure();
 
         let wl_surface = surface.wl_surface().clone();
-        let parent = surface.get_parent_surface();
-        let (window, depth) = parent.as_ref().map_or((None, 1), |p| {
-            let key = p.id();
-            if let Some(&w) = self.surface_to_window.get(&key) {
-                (Some(w), 1)
-            } else if let Some(pp) = self.popups.popups.get(&key) {
-                (pp.window, pp.depth + 1)
-            } else {
-                (None, 1)
-            }
-        });
+        let (window, depth, base_z) = self.popup_stacking(surface.get_parent_surface().as_ref());
         let sid = self.ensure_surface_id(&wl_surface);
         let scene_node = self.scene.add_node(
             self.scene.root,
@@ -194,7 +191,7 @@ impl PoiseState {
             Rect::ZERO,
         );
         if let Some(n) = self.scene.get_mut(scene_node) {
-            n.z_index = POPUP_BASE_Z + depth;
+            n.z_index = base_z + depth;
             n.visible = false;
         }
         self.popups.popups.insert(
@@ -205,10 +202,62 @@ impl PoiseState {
                 scene_node,
                 window,
                 depth,
+                base_z,
                 grabbed: false,
             },
         );
         self.update_surface_output(&wl_surface);
+    }
+
+    /// Root window, nesting depth and base z of a popup whose parent is `parent`.
+    fn popup_stacking(&self, parent: Option<&WlSurface>) -> (Option<WindowId>, i32, i32) {
+        let Some(key) = parent.map(Resource::id) else {
+            return (None, 1, POPUP_BASE_Z);
+        };
+        if let Some(&w) = self.surface_to_window.get(&key) {
+            (Some(w), 1, POPUP_BASE_Z)
+        } else if let Some(pp) = self.popups.popups.get(&key) {
+            (pp.window, pp.depth + 1, pp.base_z)
+        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            let layer_z = self
+                .scene
+                .get(layer.scene_node)
+                .map_or(layer.layer.base_z_index(), |n| n.z_index);
+            (None, 1, POPUP_BASE_Z.max(layer_z + LAYER_POPUP_Z_OFFSET))
+        } else {
+            (None, 1, POPUP_BASE_Z)
+        }
+    }
+
+    /// `zwlr_layer_surface_v1.get_popup`: give a popup made with a null parent its layer
+    /// surface as parent, then place, stack and configure it again against that parent.
+    pub(crate) fn adopt_layer_popup(&mut self, parent: WlSurface, surface: &PopupSurface) {
+        if surface.get_parent_surface().is_some() {
+            // The protocol requires a null parent; keep the one the client gave.
+            return;
+        }
+        with_states(surface.wl_surface(), |states| {
+            if let Some(data) = states.data_map.get::<XdgPopupSurfaceData>() {
+                data.lock().expect("popup data lock").parent = Some(parent.clone());
+            }
+        });
+        let (window, depth, base_z) = self.popup_stacking(Some(&parent));
+        let key = surface.wl_surface().id();
+        let Some(p) = self.popups.popups.get_mut(&key) else {
+            return;
+        };
+        p.window = window;
+        p.depth = depth;
+        p.base_z = base_z;
+        let scene_node = p.scene_node;
+        if let Some(n) = self.scene.get_mut(scene_node) {
+            n.z_index = base_z + depth;
+        }
+        let positioner = surface.with_pending_state(|s| s.positioner);
+        self.place_popup(surface, positioner);
+        let _ = surface.send_configure();
+        self.update_surface_output(surface.wl_surface());
+        self.sync_popup_rects();
     }
 
     /// `XdgShellHandler::reposition_request`.
