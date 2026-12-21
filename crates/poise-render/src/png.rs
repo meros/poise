@@ -41,9 +41,20 @@ pub struct RgbaFrame {
 pub struct GoldenDiff {
     pub total_pixels: usize,
     pub differing_pixels: usize,
+    /// Pixels off by more than [`GOLDEN_GROSS_DELTA`] in some channel: not rasteriser noise.
+    pub gross_pixels: usize,
     pub max_channel_delta: u8,
     pub mean_abs_delta: f32,
 }
+
+/// A channel off by more than this is a change in what is drawn, never llvmpipe rounding.
+pub const GOLDEN_GROSS_DELTA: u8 = 32;
+/// At most this share of pixels may be off grossly (at least [`GOLDEN_GROSS_MIN`] pixels),
+/// whatever ratio a test allows for small differences: a missing line or border a few pixels
+/// wide stays under a loose ratio but is far over this.
+pub const GOLDEN_GROSS_RATIO: f32 = 0.0001;
+/// The gross-pixel allowance never drops below this many pixels.
+pub const GOLDEN_GROSS_MIN: usize = 8;
 
 impl GoldenDiff {
     #[must_use]
@@ -51,9 +62,16 @@ impl GoldenDiff {
         Self {
             total_pixels,
             differing_pixels: 0,
+            gross_pixels: 0,
             max_channel_delta: 0,
             mean_abs_delta: 0.0,
         }
+    }
+
+    /// How many pixels may be off grossly in a frame of this size.
+    #[must_use]
+    pub fn gross_allowance(&self) -> usize {
+        ((self.total_pixels as f32 * GOLDEN_GROSS_RATIO) as usize).max(GOLDEN_GROSS_MIN)
     }
 
     #[must_use]
@@ -281,6 +299,7 @@ impl RgbaFrame {
         }
         let total_pixels = (self.width as usize) * (self.height as usize);
         let mut differing_pixels = 0usize;
+        let mut gross_pixels = 0usize;
         let mut max_channel_delta = 0u8;
         let mut delta_sum = 0u64;
         let mut diff_img = Self::new(self.width, self.height);
@@ -297,6 +316,9 @@ impl RgbaFrame {
             max_channel_delta = max_channel_delta.max(px_max);
             delta_sum += u64::from(dr) + u64::from(dg) + u64::from(db) + u64::from(da);
 
+            if px_max > GOLDEN_GROSS_DELTA {
+                gross_pixels += 1;
+            }
             if px_max > channel_tolerance {
                 differing_pixels += 1;
                 let boost = px_max.saturating_mul(4).max(160);
@@ -322,6 +344,7 @@ impl RgbaFrame {
             GoldenDiff {
                 total_pixels,
                 differing_pixels,
+                gross_pixels,
                 max_channel_delta,
                 mean_abs_delta,
             },
@@ -348,7 +371,7 @@ impl RgbaFrame {
 
         let expected = Self::load_png(path)?;
         let (stats, diff_img) = self.diff(&expected, channel_tolerance)?;
-        if stats.diff_ratio() > max_diff_ratio {
+        if stats.diff_ratio() > max_diff_ratio || stats.gross_pixels > stats.gross_allowance() {
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -359,13 +382,16 @@ impl RgbaFrame {
             let _ = self.save_png(&actual_out);
             let _ = diff_img.save_png(&diff_out);
             return Err(PngError::GoldenMismatch(format!(
-                "{}: {}/{} pixels ({:.4}%) exceeded tolerance ±{} (max delta {}, mean delta {:.3}); \
-                 saved actual to {} and diff to {}",
+                "{}: {}/{} pixels ({:.4}%) exceeded tolerance ±{}, {} off by more than {} \
+                 (allowed {}; max delta {}, mean delta {:.3}); saved actual to {} and diff to {}",
                 path.display(),
                 stats.differing_pixels,
                 stats.total_pixels,
                 stats.diff_ratio() * 100.0,
                 channel_tolerance,
+                stats.gross_pixels,
+                GOLDEN_GROSS_DELTA,
+                stats.gross_allowance(),
                 stats.max_channel_delta,
                 stats.mean_abs_delta,
                 actual_out.display(),
@@ -1111,7 +1137,44 @@ mod tests {
         let (diff, _vis) = b.diff(&a, 2).unwrap();
         assert_eq!(diff.total_pixels, 256);
         assert_eq!(diff.differing_pixels, 1);
+        assert_eq!(diff.gross_pixels, 1);
         assert_eq!(diff.max_channel_delta, 160);
+    }
+
+    /// A border a few pixels wide that goes missing stays under a loose ratio, as
+    /// `spring_mid_flight_split` did while stale; the gross-pixel limit fails it. Faint noise
+    /// over as many pixels still passes.
+    #[test]
+    fn golden_fails_a_missing_line_under_a_loose_ratio() {
+        let dir = std::env::temp_dir().join(format!("poise-gross-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("frame.png");
+        let mut golden = RgbaFrame::new(1000, 1000);
+        for y in 0..1000 {
+            for x in 0..1000 {
+                golden.set_pixel(x, y, [30, 35, 49, 255]);
+            }
+        }
+        golden.save_png(&path).unwrap();
+
+        let mut noisy = golden.clone();
+        for i in 0..1500 {
+            noisy.set_pixel(i % 1000, i / 1000 * 7, [36, 35, 49, 255]);
+        }
+        assert!(noisy.assert_matches_golden(&path, 2, 0.002).is_ok());
+
+        let mut missing = golden.clone();
+        for y in 0..300 {
+            for x in 600..603 {
+                missing.set_pixel(x, y, [60, 185, 246, 255]);
+            }
+        }
+        let err = missing.assert_matches_golden(&path, 2, 0.002).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("900 off by more than 32"),
+            "{err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

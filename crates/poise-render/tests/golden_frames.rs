@@ -2385,3 +2385,77 @@ fn golden_window_blur_and_shadows() {
         )
         .expect("window blur and shadows golden match");
 }
+
+/// A window scaled to 0.5 by a transform on its group (as a layout's `move_view` does) keeps its
+/// rounded corners and its border, both at half size; the unscaled window beside it is the
+/// reference.
+#[test]
+fn golden_window_scaled_to_half() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wm = WmState::new();
+    wm.inner_gap = 8.0;
+    wm.outer_gap = 2.0;
+    wm.add_output("HEADLESS-1", OUTPUT, 1.0);
+
+    let (w1, _) = wm.open_window("terminal", "foot");
+    let (w2, _) = wm.open_window("editor", "helix");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+        border_width: 6.0,
+        corner_radius: 40.0,
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let r1 = wm.window_rect(w1).unwrap();
+    let r2 = wm.window_rect(w2).unwrap();
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w1,
+        1,
+        r1.w.round() as u32,
+        r1.h.round() as u32,
+        &make_terminal_buffer(r1.w.round() as u32, r1.h.round() as u32, [118, 206, 255]),
+    );
+    attach_window_buffer(
+        &mut gpu,
+        &mut scene,
+        &reconciler,
+        w2,
+        2,
+        r2.w.round() as u32,
+        r2.h.round() as u32,
+        &make_editor_buffer(r2.w.round() as u32, r2.h.round() as u32),
+    );
+
+    let center = poise_math::Point::new(r1.x + r1.w * 0.5, r1.y + r1.h * 0.5);
+    let group = reconciler.group_node_for_window(w1).expect("window group");
+    scene.get_mut(group).unwrap().transform = poise_math::Mat4::scale_around(0.5, 0.5, center);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, _) = gpu.render_graph(&graph).expect("render scaled window");
+
+    // The scaled window spans a quarter of its area around `center`. Its top-left corner pixel
+    // lies outside the 20 px corner arc and must show the background, not the window.
+    let sx = center.x - r1.w * 0.25;
+    let sy = center.y - r1.h * 0.25;
+    let corner = frame.pixel((sx + 3.0) as u32, (sy + 3.0) as u32);
+    let bg = frame.pixel(r1.x as u32 + 4, r1.y as u32 + 4);
+    let close = |a: [u8; 4], b: [u8; 4]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 6);
+    assert!(
+        close(corner, bg),
+        "scaled window corner must stay rounded: {corner:?} vs background {bg:?}"
+    );
+
+    frame
+        .assert_matches_golden(
+            golden_path("window_scaled_to_half"),
+            CHANNEL_TOL,
+            MAX_DIFF_RATIO,
+        )
+        .expect("scaled window golden match");
+}
