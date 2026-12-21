@@ -24,7 +24,7 @@ fn one_window() -> (HeadlessCompositor, WaylandTestClient) {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_toplevel("loop", "loop-rules");
-    client.wait_for_size((1280, 720), Duration::from_secs(2));
+    client.wait_for_size((1280, 720));
     client.commit_solid_shm_buffer(0xFF20_4080);
     rest(&mut client);
     (comp, client)
@@ -153,7 +153,7 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
     let _ = comp.run_command("workspace 2");
     let mut shown = WaylandTestClient::connect(&comp.wayland_socket);
     shown.open_toplevel("shown", "loop-rules");
-    shown.wait_for_size((1280, 720), Duration::from_secs(2));
+    shown.wait_for_size((1280, 720));
     shown.commit_solid_shm_buffer(0xFF80_4020);
     rest(&mut client);
     shown.pump(Duration::from_millis(50));
@@ -227,7 +227,7 @@ fn a_panel_that_draws_a_new_frame_keeps_its_place_without_a_rebuild() {
         40,
         40,
     );
-    client.wait_for_size((1280, 680), Duration::from_secs(2));
+    client.wait_for_size((1280, 680));
     client.commit_solid_shm_buffer(0xFF20_4080);
     bar.pump(Duration::from_millis(50));
     rest(&mut client);
