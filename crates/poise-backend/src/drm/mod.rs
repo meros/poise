@@ -186,10 +186,6 @@ struct DrmRuntime {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
-    /// When frame callbacks wait for an output that draws nothing: the next time to answer them.
-    idle_callbacks_due: Option<Instant>,
-    /// Last [`DARK_FRAME_INTERVAL`] tick.
-    last_dark_frame: Instant,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -336,7 +332,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: loop_handle.clone(),
         session_active: true,
         last_tick: Instant::now(),
-        idle_callbacks_due: None,
         emergency: EmergencyChord::default(),
         paused_at: None,
         session_pauses: 0,
@@ -348,7 +343,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
-        last_dark_frame: Instant::now(),
         gpu_restore: None,
         test_session_switches: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
     }));
@@ -1271,20 +1265,38 @@ impl DrmRuntime {
         }
     }
 
-    /// Keep clients on dark outputs going, slowly (see [`DARK_FRAME_INTERVAL`]).
-    fn tick_dark_outputs(&mut self, state: &PoiseState) {
-        if self.last_dark_frame.elapsed() < DARK_FRAME_INTERVAL {
+    /// Frame callbacks for outputs that have no flip coming: a client that asks for a frame
+    /// without new content gets one when the next vblank would have been (once a second on a dark
+    /// output), instead of the output redrawing to make a vblank.
+    ///
+    /// Since step 7a a commit that only asks for a frame draws nothing, so this is also how such a
+    /// client is paced on a lit output. `state.frame_callbacks_waiting` (set by a commit that adds
+    /// a callback) keeps the walk over visible surfaces out of every dispatch: once no output owes
+    /// an answer it is cleared, and a callback of a surface no output draws (a hidden workspace)
+    /// waits for the frame that shows it without keeping a timer running.
+    fn send_idle_frame_callbacks(&mut self, state: &mut PoiseState) {
+        if !state.frame_callbacks_waiting {
             return;
         }
+        let now = Instant::now();
         let time_ms = state.now_ms() as u32;
-        let mut ticked = false;
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            state.send_frame_callbacks_for_output(p.output_id, time_ms);
-            ticked = true;
+        let mut owed = false;
+        for p in self.presenters_mut() {
+            let Some(interval) = p.idle_frame_interval(DARK_FRAME_INTERVAL) else {
+                // A flip is coming: its vblank answers them.
+                continue;
+            };
+            if !state.has_frame_callbacks_waiting(p.output_id) {
+                continue;
+            }
+            if now.saturating_duration_since(p.frame_done_at) >= interval {
+                state.send_frame_callbacks_for_output(p.output_id, time_ms);
+                p.frame_done_at = now;
+            } else {
+                owed = true;
+            }
         }
-        if ticked {
-            self.last_dark_frame = Instant::now();
-        }
+        state.frame_callbacks_waiting = owed;
     }
 
     fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
@@ -1793,8 +1805,12 @@ impl DrmRuntime {
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
         if state.is_session_locked() {
-            self.mark_all_outputs_full_redraw();
-            state.scene.damage.clear();
+            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
+            // but only when something changed (the lock surface, an output), not every turn.
+            if state.scene.damage.is_dirty() {
+                self.mark_all_outputs_full_redraw();
+                state.scene.damage.clear();
+            }
             return;
         }
         if !state.scene.damage.is_dirty() {
@@ -1916,7 +1932,7 @@ impl DrmRuntime {
 
         if self.gpu_restoring() {
             // No GL on this thread until the helper is done: it would block behind it.
-            self.tick_dark_outputs(state);
+            self.send_idle_frame_callbacks(state);
             return;
         }
         self.upload_pending_shm_textures(state);
@@ -1933,46 +1949,7 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
-        self.pace_idle_frame_callbacks(state);
-        self.tick_dark_outputs(state);
-    }
-
-    /// Answer frame callbacks on outputs that draw nothing, at most once per refresh period
-    /// (step 7a). An output with a flip in flight answers them at its vblank, as before. A commit
-    /// that only asks for a frame no longer composites, so without this its client would wait
-    /// for the next frame something else causes. Only surfaces drawn on that output are
-    /// answered (`send_frame_callbacks_for_output`); a hidden window's callbacks wait until it
-    /// is drawn, and do not keep the timer running.
-    fn pace_idle_frame_callbacks(&mut self, state: &mut PoiseState) {
-        self.idle_callbacks_due = None;
-        if !state.frame_callbacks_waiting || !self.session_active {
-            return;
-        }
-        let now = Instant::now();
-        let mut due: Option<Instant> = None;
-        let mut answered = Vec::new();
-        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
-            if !presenter.power.lit() || presenter.vblank_pending || presenter.needs_work() {
-                continue;
-            }
-            let slot = presenter.idle_callback_slot(now);
-            if slot <= now {
-                presenter.record_idle_callbacks(now);
-                answered.push(presenter.output_id);
-            } else {
-                due = Some(due.map_or(slot, |d: Instant| d.min(slot)));
-            }
-        }
-        if !answered.is_empty() {
-            let time_ms = crate::desktop_compat::monotonic_now().as_millis() as u32;
-            for output_id in answered {
-                state.send_frame_callbacks_for_output(output_id, time_ms);
-            }
-        }
-        // Waiting stays set only while an output still owes an answer; a callback of a surface
-        // that no output draws waits for a frame that shows it.
-        state.frame_callbacks_waiting = due.is_some();
-        self.idle_callbacks_due = due;
+        self.send_idle_frame_callbacks(state);
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -1980,15 +1957,11 @@ impl DrmRuntime {
             return None;
         }
         let any_vblank_pending = self.any_output_vblank_pending();
-        let mut wakeup: Option<Duration> = self
-            .idle_callbacks_due
-            .map(|due| due.saturating_duration_since(Instant::now()));
+        let mut wakeup: Option<Duration> = None;
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
         if state.scene.has_active_animations() && !any_vblank_pending {
-            wakeup = Some(wakeup.map_or(ANIMATION_TICK_INTERVAL, |cur| {
-                cur.min(ANIMATION_TICK_INTERVAL)
-            }));
+            wakeup = Some(ANIMATION_TICK_INTERVAL);
         }
         // Arm the flip watchdog ONLY while a page-flip is in flight.
         if any_vblank_pending {
@@ -2006,11 +1979,14 @@ impl DrmRuntime {
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }
-        // Only outputs that are dark need these: a failed power-on, or a client waiting there.
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            let tick = state
-                .has_frame_callbacks_waiting(p.output_id)
-                .then(|| DARK_FRAME_INTERVAL.saturating_sub(self.last_dark_frame.elapsed()));
+        // A failed power-on, and clients waiting for a frame on an output with no flip coming.
+        for p in self.presenters() {
+            let tick = p
+                .idle_frame_interval(DARK_FRAME_INTERVAL)
+                .filter(|_| {
+                    state.frame_callbacks_waiting && state.has_frame_callbacks_waiting(p.output_id)
+                })
+                .map(|i| i.saturating_sub(now.saturating_duration_since(p.frame_done_at)));
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))

@@ -372,6 +372,10 @@ pub struct ClientState {
     pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
+    /// Every `xdg_popup.configure` `(x, y, width, height)`, in order, with the popup it came to.
+    pub popup_configures: Vec<(xdg_popup::XdgPopup, (i32, i32, i32, i32))>,
+    /// Every `wl_pointer.enter`: the surface and the surface-local position.
+    pub pointer_enters: Vec<(wl_surface::WlSurface, f64, f64)>,
     /// `wl_callback.done` events of frame callbacks asked for with
     /// [`WaylandTestClient::request_frame`].
     pub frames_done: usize,
@@ -747,6 +751,55 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Commit to `surface` a buffer like Chrome's: an opaque `argb` window of logical size
+    /// `(w, h)` inside a see-through `margin`, drawn at integer `scale`, and declare the window
+    /// with `xdg_surface.set_window_geometry` on `xdg`. Acks a pending configure of `xdg`.
+    pub fn commit_framed_buffer(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        xdg: &xdg_surface::XdgSurface,
+        (w, h): (i32, i32),
+        margin: i32,
+        scale: i32,
+        argb: u32,
+    ) {
+        let (bw, bh) = ((w + 2 * margin) * scale, (h + 2 * margin) * scale);
+        let stride = bw * 4;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let inside = argb.to_ne_bytes();
+        for y in 0..bh {
+            let row: Vec<u8> = (0..bw)
+                .flat_map(|x| {
+                    let m = margin * scale;
+                    if (m..bw - m).contains(&x) && (m..bh - m).contains(&y) {
+                        inside
+                    } else {
+                        [0; 4]
+                    }
+                })
+                .collect();
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.queue.handle();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), stride * bh, &qh, ());
+        let buffer = pool.create_buffer(0, bw, bh, stride, wl_shm::Format::Argb8888, &qh, ());
+        if self.state.xdg_surface.as_ref() == Some(xdg)
+            && let Some(serial) = self.state.pending_configure_serial.take()
+        {
+            xdg.ack_configure(serial);
+        }
+        xdg.set_window_geometry(margin, margin, w, h);
+        surface.set_buffer_scale(scale);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, bw, bh);
+        surface.commit();
+        pool.destroy();
+        self._shm_files.push(file);
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
     /// Commit a top-down RGBA8 buffer (`rgba.len() == width * height * 4`) over `wl_shm` ARGB8888.
     pub fn commit_rgba_shm_buffer(&mut self, width: u32, height: u32, rgba: &[u8]) {
         assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
@@ -969,10 +1022,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                surface,
                 surface_x,
                 surface_y,
                 ..
             } => {
+                state.pointer_enters.push((surface, surface_x, surface_y));
                 state.pointer_events.push(RecordedPointerEvent::Enter {
                     x: surface_x,
                     y: surface_y,
@@ -1302,7 +1357,29 @@ delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
-delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        popup: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::Configure {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            state
+                .popup_configures
+                .push((popup.clone(), (x, y, width, height)));
+        }
+    }
+}
 delegate_noop!(ClientState: ignore ZxdgDecorationManagerV1);
 delegate_noop!(ClientState: ignore WpViewporter);
 delegate_noop!(ClientState: ignore WpViewport);
