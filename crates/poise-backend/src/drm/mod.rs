@@ -430,16 +430,18 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let session_weak = Rc::downgrade(&drm_rt);
     let session_token = session_notifier
         .map(|notifier| {
-            loop_handle.insert_source(notifier, move |event, _, state| {
-                if let Some(rt) = session_weak.upgrade() {
-                    match event {
-                        SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
-                        SessionEvent::ActivateSession => {
-                            rt.borrow_mut().on_activate_session(state);
+            loop_handle
+                .insert_source(notifier, move |event, _, state| {
+                    if let Some(rt) = session_weak.upgrade() {
+                        match event {
+                            SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
+                            SessionEvent::ActivateSession => {
+                                rt.borrow_mut().on_activate_session(state);
+                            }
                         }
                     }
-                }
-            })
+                })
+                .map_err(|e| e.error)
         })
         .transpose()?;
 

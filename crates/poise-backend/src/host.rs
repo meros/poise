@@ -475,6 +475,11 @@ impl PoiseState {
         if host.settled || host.gone {
             return None;
         }
+        // Locked, only the lock colour or lock surfaces show: draw at once, so the frame left by
+        // the last Poise (or the dark screen the host left) is covered as soon as possible.
+        if matches!(self.session_lock, SessionLockStatus::Locked { .. }) {
+            return None;
+        }
         HOLD_LIMIT
             .checked_sub(host.since.elapsed())
             .filter(|d| !d.is_zero())

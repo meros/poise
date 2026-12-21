@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# Live switch phase 2 on the virtual KMS card: poise-host owns the seat and the vkms card, Poise
+# runs `--drm` under it and is killed (kill -9) and replaced while real clients run. The screen must
+# keep its last frame (never dark), the apps must stay, a takeover must not modeset. Prints the
+# freeze per kill. See docs/LIVE_SWITCH.md, phase 2.
+#
+#   dev/run-vkms-hosted.sh [--kills N]      (default 10)
+#
+# Same safety as dev/run-vkms.sh: only the vkms card on udev seat $VKMS_SEAT (never card0), given
+# to the host as its only --allow-device and to Poise as its only --drm-device, the host limited to
+# --udev-seat $VKMS_SEAT; LIBSEAT_BACKEND=noop (no VT, no logind session, no master taken from
+# anyone); --no-libinput; a private XDG_RUNTIME_DIR and config; no systemd session.
+#
+# Environment: POISE_PROFILE (debug|release, default release), VKMS_SEAT, VKMS_OUT, VKMS_TIMEOUT.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SEAT="${VKMS_SEAT:-seat-vkms}"
+PROFILE="${POISE_PROFILE:-release}"
+LIMIT="${VKMS_TIMEOUT:-900}"
+KILLS=10
+while (($#)); do
+    case "$1" in
+        --kills) KILLS="$2"; shift ;;
+        *) echo "run-vkms-hosted: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+say() { echo "run-vkms-hosted: $*"; }
+die() { echo "run-vkms-hosted: FAIL: $*" >&2; exit 1; }
+
+# 1. The card: a faux/vkms node on our seat. Never anything on seat0.
+CARD=""
+for c in /sys/class/drm/card*; do
+    [[ "$(basename "$c")" =~ ^card[0-9]+$ ]] || continue
+    realpath "$c/device" | grep -qE '/faux/|vkms' || continue
+    node="/dev/dri/$(basename "$c")"
+    seat="$(udevadm info --query=property --property=ID_SEAT --value "$node" 2>/dev/null || true)"
+    [[ "$seat" == "$SEAT" ]] && { CARD="$node"; break; }
+done
+[[ -n "$CARD" ]] || { echo "run-vkms-hosted: no vkms card on $SEAT; run dev/vkms-setup.sh as root" >&2; exit 3; }
+[[ -r "$CARD" && -w "$CARD" ]] || die "$CARD is not read/writable by $(id -un)"
+say "card $CARD"
+
+# 2. Binaries.
+say "building poise, poisectl, poise-host, kms-watch ($PROFILE)..."
+flags=(); [[ "$PROFILE" == release ]] && flags=(--release)
+(cd "$ROOT" && cargo build "${flags[@]}" --bin poise --bin poisectl --bin poise-host --bin kms-watch)
+T="$ROOT/target/$PROFILE"
+BIN="$T/poise" CTL="$T/poisectl" HOST="$T/poise-host" WATCH="$T/kms-watch"
+
+# 3. A private world.
+OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms-hosted.XXXXXX)}"
+mkdir -p "$OUT"
+RUNTIME="$(mktemp -d -t poise-vkms-run.XXXXXX)"
+chmod 700 "$RUNTIME"
+CONFIG="$OUT/config.toml"
+[[ -e "$CONFIG" ]] || : >"$CONFIG"
+IPC_SOCK="$RUNTIME/sway-ipc.sock"
+AI_SOCK="$RUNTIME/poise-ai.sock"
+SOCKET="$RUNTIME/wayland-vkms"
+ADMIN="$RUNTIME/wayland-vkms.host"
+export XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$OUT/state" XDG_SESSION_TYPE=wayland
+export LIBSEAT_BACKEND=noop POISE_SYSTEMD_SESSION=0 POISE_LOG_JOURNAL=0
+export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK I3SOCK POISE_AI_SOCK
+if [[ -d /run/opengl-driver/lib ]]; then
+    source "$ROOT/dev/mark-gl-env.sh"
+    GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
+    if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
+        export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    else
+        export LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    vendor=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
+    [[ -e "$vendor" ]] && export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
+    [[ -d /run/opengl-driver/lib/gbm ]] && export GBM_BACKENDS_PATH=/run/opengl-driver/lib/gbm
+    [[ -d /run/opengl-driver/lib/dri ]] && export LIBGL_DRIVERS_PATH=/run/opengl-driver/lib/dri
+fi
+
+PIDS=()
+cleanup() {
+    for p in "${PIDS[@]}"; do kill -TERM "$p" 2>/dev/null || true; done
+    sleep 1
+    for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null || true; done
+    rm -rf "$RUNTIME"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# 4. Watch the card from outside, then start the host with Poise under it.
+"$WATCH" "$CARD" >"$OUT/kms.jsonl" 2>"$OUT/kms-watch.log" &
+PIDS+=($!)
+say "starting poise-host and poise on $CARD (logs: $OUT/host.log)"
+setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
+    --socket "$SOCKET" -- "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
+    --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" \
+    >"$OUT/host.log" 2>&1 </dev/null &
+HOST_PID=$!
+PIDS+=("$HOST_PID")
+
+status() { timeout 5 "$HOST" --admin-socket "$ADMIN" ctl status 2>/dev/null || echo '{}'; }
+dump() { timeout 5 "$CTL" -s "$IPC_SOCK" debug dump; }
+ipc() { timeout 5 "$CTL" -s "$IPC_SOCK" "$@" >/dev/null; }
+now_ms() { date +%s%3N; }
+wait_ready() { # wait_ready <old poise pid>: until a new Poise is ready with all apps; echoes its pid
+    local s pid
+    for _ in $(seq 1 600); do
+        kill -0 "$HOST_PID" 2>/dev/null || { tail -n 40 "$OUT/host.log" >&2; die "poise-host ended"; }
+        s="$(status)"
+        pid="$(jq -r '.poise_pid // empty' <<<"$s")"
+        if [[ -n "$pid" && "$pid" != "$1" && "$(jq -r .ready <<<"$s")" == true ]]; then
+            echo "$pid"
+            return
+        fi
+        sleep 0.05
+    done
+    die "no new Poise became ready"
+}
+FAILS=0
+ok() { say "ok   $1"; }
+fail() { say "FAIL $1"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else fail "$1"; fi; }
+
+POISE="$(wait_ready none)"
+WAYLAND_NAME="$SOCKET"
+outputs='[.backend.gpus[].outputs[]]'
+for _ in $(seq 1 100); do
+    dump >"$OUT/dump.json" 2>/dev/null && jq -e "$outputs | length > 0 and all(.stats.frames_presented > 0)" \
+        "$OUT/dump.json" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+check "hosted Poise presents on every output" "jq -e '$outputs | length > 0 and all(.stats.frames_presented > 0)' $OUT/dump.json >/dev/null"
+check "the host holds the card, Poise renders on its own file" \
+    "status | jq -e '.seat.cards == 1' >/dev/null && grep -q 'rendering on' $OUT/host.log"
+mapfile -t NAMES < <(jq -r "${outputs}[].name" "$OUT/dump.json")
+
+# 5. Real clients.
+APPS=()
+TERM_BIN="$(command -v foot || command -v alacritty || true)"
+if [[ -n "$TERM_BIN" ]]; then
+    for _ in 1 2; do
+        env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" "$TERM_BIN" \
+            -e sh -c 'while sleep 0.1; do date +%T.%N; done' >>"$OUT/clients.log" 2>&1 &
+        APPS+=($!)
+        PIDS+=($!)
+    done
+fi
+GTK_BIN="$(command -v gnome-calculator || command -v gnome-text-editor || true)"
+if [[ -n "$GTK_BIN" ]]; then
+    env -u LD_LIBRARY_PATH GSK_RENDERER=cairo WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland \
+        "$GTK_BIN" >>"$OUT/clients.log" 2>&1 &
+    APPS+=($!)
+    PIDS+=($!)
+fi
+sleep 4
+windows() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
+WINDOWS="$(windows)"
+say "${#APPS[@]} apps, $WINDOWS windows (terminal: ${TERM_BIN:-none}, GTK: ${GTK_BIN:-none})"
+
+# 6. Kills and switches. Each: the screen keeps a frame, apps and windows stay, no modeset.
+echo "what t_kill_ms t_ready_ms" >"$OUT/events.txt"
+after_takeover() { # after_takeover <label>
+    sleep 1
+    dump >"$OUT/dump-$1.json"
+    check "$1: no modeset in the takeover" "jq -e '$outputs | all(.modesets == 0)' $OUT/dump-$1.json >/dev/null"
+    check "$1: every output presents" "jq -e '$outputs | length == ${#NAMES[@]} and all(.stats.frames_presented > 0)' $OUT/dump-$1.json >/dev/null"
+    local alive=0
+    for a in "${APPS[@]}"; do kill -0 "$a" 2>/dev/null && alive=$((alive + 1)); done
+    check "$1: all ${#APPS[@]} apps alive" "((alive == ${#APPS[@]}))"
+    check "$1: all $WINDOWS windows back" "(($(windows) == WINDOWS))"
+}
+for i in $(seq 1 "$KILLS"); do
+    t="$(now_ms)"
+    kill -9 "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "kill-$i $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "kill-$i"
+done
+for i in 1 2; do
+    old="$POISE"
+    t="$(now_ms)"
+    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/switch-$i.json" || fail "switch $i answered"
+    POISE="$(wait_ready "$old")"
+    echo "switch-$i $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "switch-$i"
+done
+
+# 7. A VT switch, played by the noop seat: Poise lets go and comes back.
+timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session away >/dev/null
+sleep 1
+check "session away: Poise paused" "dump | jq -e '.backend.state.session_active == false' >/dev/null"
+timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session back >/dev/null
+sleep 2
+check "session back: Poise active and presenting" \
+    "dump | jq -e '.backend.state.session_active == true and ([.backend.gpus[].outputs[].stats.frames_presented] | add > 0)' >/dev/null"
+
+# 8. An output powered off stays off through a kill.
+if ((${#NAMES[@]} > 1)); then
+    last="${NAMES[-1]}"
+    ipc output "$last" power off
+    sleep 1
+    t="$(now_ms)"
+    kill -9 "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "kill-power-off $t $(now_ms)" >>"$OUT/events.txt"
+    sleep 1.5
+    check "a powered-off output stays off after a kill" \
+        "timeout 5 $CTL -s $IPC_SOCK -r -t get_outputs | jq -e --arg n $last '.[] | select(.name == \$n) | .power == false' >/dev/null &&
+         dump | jq -e --arg n $last '.backend.gpus[0] as \$g | \$g.outputs[] | select(.name == \$n) | .lit == false' >/dev/null"
+    ipc output "$last" power on
+    sleep 1
+fi
+
+# 9. Lock. A pending lock (asked for while Poise is stopped) and a kill: the host takes the planes
+# off, the next Poise starts locked and draws. Then a confirmed lock and a kill.
+SWAYLOCK="$(command -v swaylock || true)"
+[[ -z "$SWAYLOCK" ]] && SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)/bin/swaylock"
+if [[ -x "$SWAYLOCK" ]]; then
+    kill -STOP "$POISE"
+    env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" "$SWAYLOCK" -c 336699 >>"$OUT/swaylock.log" 2>&1 &
+    LOCKER=$!
+    PIDS+=("$LOCKER")
+    for _ in $(seq 1 100); do [[ "$(status | jq -r .locked)" == true ]] && break; sleep 0.05; done
+    check "the host sees the lock request while Poise is stopped" "[[ \$(status | jq -r .locked) == true ]]"
+    t="$(now_ms)"
+    kill -9 "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "kill-lock-pending $t $(now_ms)" >>"$OUT/events.txt"
+    check "the host took the planes off for the pending lock" "grep -q 'lock pending at the end of Poise: [1-9]' $OUT/host.log"
+    sleep 2
+    check "the next Poise starts locked and presents" \
+        "status | jq -e '.locked == true' >/dev/null && dump | jq -e '$outputs | all(.stats.frames_presented > 0)' >/dev/null"
+    t="$(now_ms)"
+    kill -9 "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "kill-locked $t $(now_ms)" >>"$OUT/events.txt"
+    sleep 1
+    check "after a kill while locked it is still locked" "status | jq -e '.locked == true' >/dev/null"
+    check "the lock client is still alive" "kill -0 $LOCKER"
+else
+    say "skip lock: no swaylock"
+fi
+
+# 10. What the card showed: dark moments and the freeze per event, from kms.jsonl.
+sleep 0.5
+python3 - "$OUT/kms.jsonl" "$OUT/events.txt" >"$OUT/freeze.txt" <<'EOF'
+import json, sys
+samples = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+events = [l.split() for l in open(sys.argv[2]).read().splitlines()[1:]]
+primary = {}  # plane -> (crtc, fb)
+active = {}
+dark = []  # (t, what)
+changes = []  # (t, plane, fb)
+for s in samples:
+    if "plane" in s:
+        if s["type"] != "primary":
+            continue
+        primary[s["plane"]] = (s["crtc"], s["fb"])
+        changes.append((s["t_ms"], s["plane"], s["fb"]))
+        if s["fb"] is None and s["crtc"] is None and any(active.values()):
+            dark.append((s["t_ms"], f"primary plane {s['plane']} off"))
+    else:
+        if active.get(s["crtc"]) and not s["active"]:
+            dark.append((s["t_ms"], f"CRTC {s['crtc']} inactive"))
+        active[s["crtc"]] = s["active"]
+print("event               freeze_ms  ready_ms  dark")
+for what, t_kill, t_ready in events:
+    t_kill, t_ready = int(t_kill), int(t_ready)
+    later = [c for c in changes if c[0] > t_kill and c[2] is not None]
+    freeze = later[0][0] - t_kill if later else -1
+    window = [d for d in dark if t_kill <= d[0] <= t_ready + 3000]
+    print(f"{what:18} {freeze:9} {t_ready - t_kill:9}  {len(window)}")
+EOF
+cat "$OUT/freeze.txt"
+dark_unexpected="$(awk 'NR > 1 && $1 != "kill-lock-pending" && $4 > 0' "$OUT/freeze.txt" | wc -l)"
+check "the screen never went dark at a kill or switch (except a pending lock)" "((dark_unexpected == 0))"
+if grep -q '^kill-lock-pending' "$OUT/freeze.txt"; then
+    check "the screen went dark for the pending lock" "awk '\$1 == \"kill-lock-pending\" && \$4 > 0' $OUT/freeze.txt | grep -q ."
+fi
+check "the CRTCs never went inactive (no modeset)" "! grep -q '\"active\":false' <(tail -n +3 $OUT/kms.jsonl)"
+
+say "output in $OUT"
+((FAILS == 0)) && say "PASS" || die "$FAILS checks failed"
