@@ -50,10 +50,7 @@ fn a_lone_window_is_told_the_size_inside_the_31_frame() {
     let comp = win31();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("Notepad", "notepad");
-    let size = app.wait_for_size(
-        (W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE),
-        Duration::from_secs(5),
-    );
+    let size = app.wait_for_size((W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
     assert_eq!(size, (W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
 }
 
@@ -87,14 +84,7 @@ fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
     std::thread::sleep(Duration::from_millis(450));
     click(&mut ptr, box_x, title_y);
     click(&mut ptr, box_x, title_y);
-    let mut closed = false;
-    for _ in 0..100 {
-        left.pump(Duration::from_millis(10));
-        if left.state.close_requested {
-            closed = true;
-            break;
-        }
-    }
+    let closed = left.pump_until(|state| state.close_requested);
     assert!(
         closed,
         "a double click on the box did not ask the window to close"
