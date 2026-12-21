@@ -5,6 +5,11 @@
 //! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
 //! that names a look, and the downcast to the FX look). The WM itself, bindings, IPC, the AI
 //! tools and the modes are still in the backend; the step 6 branches move them here.
+//!
+//! Step 6b moved Sway IPC here ([`ipc`]): the socket server, the routing of requests, the
+//! subscriptions and the queued events.
+
+pub mod ipc;
 
 use poise_config::{LookKind, PoiseConfig};
 use poise_desktop::Look;
@@ -26,6 +31,8 @@ pub struct ShellI3 {
     /// opened window or a new title or app id.
     #[cfg(feature = "ai")]
     pub semantic_rules: SemanticRuleEngine,
+    /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
+    pub ipc: ipc::ShellIpc,
 }
 
 impl ShellI3 {
@@ -36,6 +43,7 @@ impl ShellI3 {
             look: make_look(config, animate_layout),
             #[cfg(feature = "ai")]
             semantic_rules: SemanticRuleEngine::new(),
+            ipc: ipc::ShellIpc::default(),
         }
     }
 

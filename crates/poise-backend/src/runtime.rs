@@ -24,9 +24,8 @@ use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
-use crate::headless::poll_ipc_full;
 use crate::host::{HostConnection, Pretend};
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
 
@@ -72,7 +71,7 @@ pub trait BackendLoopHooks {
     /// Drain pending Sway IPC requests, optionally supplying an offscreen GLES3 renderer or a
     /// lazy backend debug snapshot closure for `poisectl debug dump`.
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc_full(ipc_server, state, None, None);
+        poll_ipc(ipc_server, state, None, None);
     }
 
     /// Runs once before the main loop enters `epoll_wait` (e.g. initial output render).
@@ -320,10 +319,7 @@ impl SharedRuntime {
             poll_ai_ipc(&mut self.ai_server, state);
 
             // Broadcast queued Sway IPC events non-blockingly.
-            if !state.queued_ipc_events.is_empty() {
-                let queued = std::mem::take(&mut state.queued_ipc_events);
-                self.ipc_server.broadcast(&queued, &state.wm);
-            }
+            state.flush_ipc_events(&mut self.ipc_server);
 
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
             if started {
@@ -334,10 +330,7 @@ impl SharedRuntime {
             }
 
             // Flush any events generated during `post_dispatch` (e.g. output reconcile / captures).
-            if !state.queued_ipc_events.is_empty() {
-                let queued = std::mem::take(&mut state.queued_ipc_events);
-                self.ipc_server.broadcast(&queued, &state.wm);
-            }
+            state.flush_ipc_events(&mut self.ipc_server);
             if state.ai.has_pending_work() {
                 poll_ai_ipc(&mut self.ai_server, state);
             }

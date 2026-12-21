@@ -1421,7 +1421,6 @@ dependencies = [
  "poise-desktop",
  "poise-host",
  "poise-input",
- "poise-ipc",
  "poise-look-fx",
  "poise-math",
  "poise-render",
@@ -1635,14 +1634,22 @@ dependencies = [
 name = "poise-shell-i3"
 version = "0.1.0"
 dependencies = [
+ "calloop 0.14.4",
  "poise-ai",
  "poise-config",
  "poise-desktop",
+ "poise-ipc",
  "poise-look-fx",
  "poise-look-win31",
+ "poise-math",
  "poise-render",
+ "poise-scene",
  "poise-shell",
+ "poise-testkit",
  "poise-wm",
+ "serde_json",
+ "swayipc-types",
+ "tracing",
 ]
 
 [[package]]

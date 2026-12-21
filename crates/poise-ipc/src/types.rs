@@ -794,3 +794,35 @@ pub fn closed_window_node(last: &ClosedWindow) -> IpcTreeNode {
 pub fn closed_workspace_node(last: &ClosedWorkspace) -> IpcTreeNode {
     describe_workspace(&last.workspace, last.layout, last.area, last.output.clone())
 }
+
+/// What the look draws for one window, as Sway reports it: the border and where the client draws
+/// inside of the container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnFrame {
+    /// Width of the drawn border in whole pixels; 0 when there is none.
+    pub border_width: i32,
+    /// Where the client draws, relative to the container's `rect`, as Sway's `window_rect`.
+    pub window_rect: IpcRect,
+}
+
+/// What is drawn for each window, by [`poise_wm::WindowId::raw`]. Where it has an entry, a tree
+/// node reports it in place of the WM's own values: a rule or a status can widen the border that
+/// the WM set, and the frame takes room inside of the container.
+pub type DrawnFrames = std::collections::HashMap<u64, DrawnFrame>;
+
+/// Put what is drawn into every window node of `node` and below it.
+pub fn apply_drawn(node: &mut IpcTreeNode, drawn: &DrawnFrames) {
+    if let Some(frame) = node.window_id.and_then(|id| drawn.get(&id)) {
+        if frame.border_width > 0 {
+            node.border = "pixel".to_string();
+            node.current_border_width = frame.border_width;
+        } else {
+            node.border = "none".to_string();
+            node.current_border_width = 0;
+        }
+        node.window_rect = frame.window_rect;
+    }
+    for child in node.nodes.iter_mut().chain(node.floating_nodes.iter_mut()) {
+        apply_drawn(child, drawn);
+    }
+}

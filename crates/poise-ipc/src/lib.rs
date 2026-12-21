@@ -11,6 +11,6 @@ pub use client::IpcClient;
 pub use protocol::{EventType, IPC_MAGIC, IpcError, IpcMessage, MessageType};
 pub use server::{IpcCommandOutcome, IpcRouter, IpcSessionInfo};
 pub use types::{
-    CommandReply, IpcInput, IpcOutput, IpcOutputMode, IpcRect, IpcSeat, IpcTreeNode, IpcVersion,
-    IpcWindowProperties, IpcWorkspace, SubscribeReply,
+    CommandReply, DrawnFrame, DrawnFrames, IpcInput, IpcOutput, IpcOutputMode, IpcRect, IpcSeat, IpcTreeNode, IpcVersion,
+    IpcWindowProperties, IpcWorkspace, SubscribeReply, apply_drawn,
 };
