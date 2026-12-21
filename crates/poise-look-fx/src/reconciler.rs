@@ -592,6 +592,17 @@ impl SceneReconciler {
         })
     }
 
+    /// Whether a timed effect of the look still runs: an open, close or resize animation, or a
+    /// callout that animates or expires (a still spotlight is not one). The loop keeps drawing while it does (step 7a). Springs of nodes and views
+    /// are the scene's (`SceneGraph::has_active_animations`).
+    #[must_use]
+    pub fn has_running_effects(&self, now_ms: u64) -> bool {
+        !self.open_anims.is_empty()
+            || !self.closing_windows.is_empty()
+            || !self.resize_crossfades.is_empty()
+            || self.overlays.has_animated_or_expiring_callouts(now_ms)
+    }
+
     /// Whether something the look started still runs: an open, close or resize animation, or an
     /// animated callout or one waiting to expire on a window that is on screen. Springs of nodes
     /// and views are the scene's (`SceneGraph::has_active_animations`).

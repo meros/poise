@@ -2857,9 +2857,14 @@ impl PoiseState {
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        // Hits use the scene as last drawn. A motion that changes nothing draws nothing (step
-        // 7a); a key or a button settles the scene first, as before.
-        if !matches!(event, InputEvent::PointerMotion { .. }) {
+        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
+        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
+        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
+        // frames are drawn then anyway, and the pointer must find what is there now.
+        if !matches!(event, InputEvent::PointerMotion { .. })
+            || self.scene.has_active_animations()
+            || self.look_animating()
+        {
             self.sync_scene(0.0);
         }
         let prev_preview = self
@@ -4176,6 +4181,13 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.reconciler.has_running_effects(self.now_ms())
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
