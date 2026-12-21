@@ -184,14 +184,9 @@ fn a_new_window_that_commits_at_once_never_rings_over_the_old_one() {
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
     new.commit_solid_shm_buffer(GREEN);
-    let _ = watch(
-        &comp,
-        &dir,
-        "fast",
-        Duration::from_millis(300),
-        24,
-        |_| old.pump(Duration::from_millis(1)),
-    );
+    let _ = watch(&comp, &dir, "fast", Duration::from_millis(300), 24, |_| {
+        old.pump(Duration::from_millis(1))
+    });
     // The old client acks its new size and commits it.
     old.commit_solid_shm_buffer(RED);
     let _ = watch(&comp, &dir, "fast-acked", Duration::ZERO, 12, |_| {});
@@ -204,14 +199,9 @@ fn a_new_window_that_commits_late_never_rings_over_the_old_one() {
     let dir = TempDir::new().unwrap();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
-    let _ = watch(
-        &comp,
-        &dir,
-        "slow",
-        Duration::from_millis(120),
-        6,
-        |_| old.pump(Duration::from_millis(1)),
-    );
+    let _ = watch(&comp, &dir, "slow", Duration::from_millis(120), 6, |_| {
+        old.pump(Duration::from_millis(1))
+    });
     new.commit_solid_shm_buffer(GREEN);
     let _ = watch(&comp, &dir, "slow-committed", Duration::ZERO, 24, |_| {});
     assert_applied(&comp, &dir, "slow", true);
@@ -223,13 +213,8 @@ fn a_new_window_that_never_commits_still_appears_after_the_timeout() {
     let dir = TempDir::new().unwrap();
     let mut old = first(&comp);
     let _new = second_without_buffer(&comp);
-    let _ = watch(
-        &comp,
-        &dir,
-        "dead",
-        Duration::from_millis(500),
-        24,
-        |_| old.pump(Duration::from_millis(1)),
-    );
+    let _ = watch(&comp, &dir, "dead", Duration::from_millis(500), 24, |_| {
+        old.pump(Duration::from_millis(1))
+    });
     assert_applied(&comp, &dir, "dead", false);
 }
