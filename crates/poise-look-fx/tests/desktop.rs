@@ -126,7 +126,9 @@ impl World {
     fn open(&mut self, options: OpenWindowOptions) -> WindowId {
         let name = format!("w{}", self.names);
         self.names += 1;
-        let (window, _) = self.wm.open_window_with_options(&name, "app", options);
+        let window = self.wm.fresh_window_id();
+        self.wm
+            .open_window_with_options(window, &name, "app", options);
         self.windows.push(window);
         window
     }

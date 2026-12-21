@@ -19,6 +19,7 @@ poise-math = { workspace = true }
 poise-wm = { workspace = true }
 poise-host = { workspace = true }
 poise-scene = { workspace = true }
+poise-shell = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
@@ -38,4 +39,5 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+poise-wm = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

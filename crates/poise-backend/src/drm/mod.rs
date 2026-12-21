@@ -1395,10 +1395,12 @@ impl DrmRuntime {
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
                 configure_libinput_device(&mut device, &state.config.input);
+                state.world_device_added(&device);
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
+                state.world_device_removed(&device);
                 self.input_devices.retain(|d| *d != device);
             }
             _ => {}

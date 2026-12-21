@@ -19,6 +19,7 @@ pub mod tree;
 mod tree_ops;
 pub mod workspace_ops;
 pub mod workspace_transform;
+mod world_events;
 
 // These types live in `poise-types`; the old paths keep working.
 pub use poise_types::{glass, layer, output, wallpaper, window_effects};

@@ -189,7 +189,9 @@ the config's `exec` lines get the host's `WAYLAND_DISPLAY`, `DISPLAY` and `SWAYS
   new Poise's first; Poise sends fresh ones after `settled`.
 - **WM snapshot**: `poise_wm::WmSession`, `SESSION_FORMAT = 1`, sent at most every 16 ms (every 250 ms
   when only the pointer moved) and at a clean exit. Windows keep their `WindowId`, so workspaces,
-  tree, floating, marks, scratchpad and focus come back. An unknown format gives the default layout.
+  tree, floating, marks, scratchpad and focus come back. The engine gives the ids out
+  (`poise_shell::World`); its counter travels in `next_window_id`, so a new window never takes the
+  id of one that is gone. An unknown format gives the default layout.
   Outputs are matched by name.
 - **Supervision.** Poise is restarted when it exits, crashes or stops answering pings for
   `--hang-limit`. A deliberate switch (`ctl switch`) must be ready within `--switch-limit` and live

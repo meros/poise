@@ -9,7 +9,7 @@ use poise_scene::{
     BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
     SceneNodeKind, SurfaceId, Transition,
 };
-use poise_shell::Edges;
+use poise_shell::{Edges, World};
 use poise_types::{GlassSurfaceKind, LayerEffects, OutputId, WindowBlur, WindowId, WindowShadow};
 
 use crate::overlays::OverlayNodes;
@@ -87,13 +87,10 @@ impl ReconcilerConfig {
     }
 }
 
-/// What the look reads beside the [`Desktop`] until `World` (step 5) and the shell's config
-/// (step 6) carry it.
+/// What the look reads beside the [`Desktop`] and the engine's `World` until configures move
+/// into the engine (step 7) and the shell's config carries materials (step 6).
 #[derive(Debug, Clone, Copy)]
 pub struct Surroundings<'a> {
-    pub outputs: &'a BTreeMap<OutputId, Rect>,
-    /// Where the background and the overlays go.
-    pub focused_output: Option<OutputId>,
     /// Windows that show their frozen frame while a resize is unanswered. Engine state.
     pub frozen: &'a BTreeSet<WindowId>,
     /// Materials for layer-shell namespaces, straight from the config, and `tab-strip` for the
@@ -643,11 +640,11 @@ impl SceneReconciler {
     fn update_spaces(
         &mut self,
         desktop: &Desktop,
-        around: &Surroundings<'_>,
+        world: &World,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
-        let all_outputs = around.outputs.values().copied().reduce(Rect::union);
+        let all_outputs = world.outputs().map(|(_, o)| o.rect).reduce(Rect::union);
         // Spaces that are gone.
         let gone: Vec<SpaceId> = self
             .space_groups
@@ -819,6 +816,7 @@ impl SceneReconciler {
     pub fn reconcile(
         &mut self,
         desktop: &Desktop,
+        world: &World,
         around: &Surroundings<'_>,
         scene: &mut SceneGraph,
         now_ms: u64,
@@ -827,10 +825,11 @@ impl SceneReconciler {
         self.overlays.prune_expired(now_ms);
 
         // Background and root cover the output where the user is.
-        let output_rect = around
+        let output_rect = world
+            .seat()
             .focused_output
-            .and_then(|o| around.outputs.get(&o))
-            .copied()
+            .and_then(|o| world.output(o))
+            .map(|o| o.rect)
             .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
 
         if scene
@@ -865,7 +864,7 @@ impl SceneReconciler {
             bg.kind = bg_kind;
         }
 
-        self.update_spaces(desktop, around, scene, now_ms);
+        self.update_spaces(desktop, world, scene, now_ms);
         self.update_heights(desktop);
         self.look_metrics();
 
@@ -2374,8 +2373,7 @@ mod tests {
                 .styles(wm, &self.look.overlays().spotlight, now_ms);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
-            let outputs: BTreeMap<OutputId, Rect> =
-                wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+            let world = poise_testkit::world_of(wm);
             let frozen: BTreeSet<WindowId> = wm
                 .window_to_node
                 .keys()
@@ -2383,12 +2381,10 @@ mod tests {
                 .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
                 .collect();
             let around = Surroundings {
-                outputs: &outputs,
-                focused_output: wm.focused_output,
                 frozen: &frozen,
                 layer_effects: &wm.layer_effects,
             };
-            self.look.reconcile(desktop, &around, scene, now_ms);
+            self.look.reconcile(desktop, &world, &around, scene, now_ms);
         }
 
         /// Where the client of `window` draws, as the backend configures it.
@@ -3069,16 +3065,13 @@ mod tests {
             .find(|s| s.id == space)
             .expect("space")
             .clip = left;
-        let outputs: BTreeMap<OutputId, Rect> =
-            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+        let world = poise_testkit::world_of(&wm);
         let frozen = BTreeSet::new();
         let around = Surroundings {
-            outputs: &outputs,
-            focused_output: wm.focused_output,
             frozen: &frozen,
             layer_effects: &wm.layer_effects,
         };
-        fx.look.reconcile(&desktop, &around, &mut scene, 0);
+        fx.look.reconcile(&desktop, &world, &around, &mut scene, 0);
         let group = fx
             .look
             .space_group(space)
@@ -3092,7 +3085,7 @@ mod tests {
 
         // Back to all outputs: the group gives the window back to the root.
         let desktop = fx.cache.desktop(&wm, &metrics, &styles).clone();
-        fx.look.reconcile(&desktop, &around, &mut scene, 16);
+        fx.look.reconcile(&desktop, &world, &around, &mut scene, 16);
         assert!(fx.look.space_group(space).is_none());
     }
 

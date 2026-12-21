@@ -1,11 +1,12 @@
 //! Poise is killed, hung and replaced under running apps (see `docs/LIVE_SWITCH.md`).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use poise_harness::WaylandTestClient;
 use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::input_client::InputTestClient;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -50,6 +51,77 @@ fn windows_keep_their_places_over_a_crash() {
     }
     let reply = desk.command("[con_mark=two] kill");
     assert!(reply.contains("true"), "the mark is gone: {reply}");
+}
+
+/// The engine's `WindowId` of each window, by title.
+fn window_ids(desk: &HostedDesk) -> BTreeMap<String, u64> {
+    fn walk(node: &Value, found: &mut BTreeMap<String, u64>) {
+        if let (Some(id), Some(name)) = (node["window_id"].as_u64(), node["name"].as_str()) {
+            found.insert(name.to_owned(), id);
+        }
+        for list in ["nodes", "floating_nodes"] {
+            for child in node[list].as_array().into_iter().flatten() {
+                walk(child, found);
+            }
+        }
+    }
+    let json = desk.ipc().get_tree_json().expect("get_tree");
+    let mut found = BTreeMap::new();
+    walk(&serde_json::from_str(&json).expect("tree json"), &mut found);
+    found
+}
+
+/// Ids come from the engine and live in the session: they survive a kill, and a window opened
+/// after it never takes the id of one that has gone. Outputs are matched by name and keep the ids
+/// IPC showed.
+#[test]
+fn window_ids_survive_a_crash_and_are_never_given_twice() {
+    let desk = HostedDesk::start();
+    let outputs = |desk: &HostedDesk| {
+        let json = desk.ipc().get_outputs_json().expect("get_outputs");
+        let list: Value = serde_json::from_str(&json).expect("outputs json");
+        let list = list.as_array().cloned().unwrap_or_default();
+        list.iter()
+            .map(|o| (o["id"].as_u64(), o["name"].as_str().map(str::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    let mut apps = Vec::new();
+    for name in ["a", "b", "c"] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        apps.push(app);
+    }
+    let before = window_ids(&desk);
+    let screens = outputs(&desk);
+    assert_eq!(before.len(), 3, "{before:?}");
+    // The newest window goes, so its id is the highest one that nobody has now.
+    drop(apps.pop());
+    let until = Instant::now() + T;
+    while window_ids(&desk).len() != 2 {
+        assert!(Instant::now() < until, "c did not close");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+
+    desk.kill_and_wait();
+    for app in &mut apps {
+        app.roundtrip();
+    }
+    let mut kept = before.clone();
+    kept.remove("c");
+    assert_eq!(window_ids(&desk), kept);
+    assert_eq!(outputs(&desk), screens);
+
+    let mut d = InputTestClient::connect(&desk.wayland_socket);
+    d.open_toplevel("d");
+    d.roundtrip();
+    let d_id = window_ids(&desk)["d"];
+    assert!(
+        before.values().all(|&id| id < d_id),
+        "d got {d_id}, an id of {before:?} or below"
+    );
 }
 
 #[test]

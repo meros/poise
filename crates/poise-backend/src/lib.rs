@@ -86,6 +86,7 @@ pub mod virtual_input;
 pub mod virtual_input {
     //! Zero-cost stub when the `ai` Cargo feature is disabled.
 }
+pub mod world;
 pub mod xcursor;
 pub mod xwayland;
 

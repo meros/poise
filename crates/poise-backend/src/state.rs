@@ -122,7 +122,6 @@ use smithay::wayland::session_lock::{
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::single_pixel_buffer::{SinglePixelBufferState, get_single_pixel_buffer};
@@ -453,8 +452,9 @@ pub struct PoiseState {
     pub desktop_cache: poise_wm::desktop::DesktopCache,
     /// Agent pulses, and the styles that agents and the spotlight give windows.
     pub presence: Presence,
-    /// The outputs as the look reads them, until `World` (step 5).
-    look_outputs: BTreeMap<OutputId, Rect>,
+    /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
+    /// and the look read it; only the protocol handlers change it (`world.rs`).
+    pub world: poise_shell::World,
     pub mode_stack: CompositionModeStack,
     pub keymap: Keymap,
 
@@ -544,6 +544,7 @@ impl PoiseState {
         // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
+        state.add_virtual_devices();
         let output_id = state.add_managed_output(
             output_name,
             width,
@@ -673,20 +674,17 @@ impl PoiseState {
         // Layout takes the height of titles from the look.
         wm.take_look_metrics(&reconciler.config.metrics());
         let mut desktop_cache = poise_wm::desktop::DesktopCache::default();
-        let look_outputs: BTreeMap<OutputId, Rect> =
-            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+        let world = poise_shell::World::new();
         let presence = Presence::default();
         {
             let styles = presence.styles(&wm, &reconciler.overlays().spotlight, 0);
             let metrics = reconciler.output_metrics(wm.outputs.keys().copied());
             let desktop = desktop_cache.desktop(&wm, metrics, &styles);
             let around = Surroundings {
-                outputs: &look_outputs,
-                focused_output: wm.focused_output,
                 frozen: &std::collections::BTreeSet::new(),
                 layer_effects: &wm.layer_effects,
             };
-            reconciler.reconcile(desktop, &around, &mut scene, 0);
+            reconciler.reconcile(desktop, &world, &around, &mut scene, 0);
         }
 
         let keymap = crate::keys::resolve_keymap(&config);
@@ -749,7 +747,7 @@ impl PoiseState {
             reconciler,
             desktop_cache,
             presence,
-            look_outputs,
+            world,
             mode_stack: CompositionModeStack::new(),
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
@@ -1359,6 +1357,7 @@ impl PoiseState {
                 owner: Some(owner.clone()),
                 surfaces: std::mem::take(surfaces),
             };
+            self.sync_world_lock();
         }
     }
 
@@ -1407,15 +1406,15 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let (output_id, events) = self.wm.add_output_detailed(
-            name,
-            make,
-            model,
-            "",
-            output_rect,
+        let (output_id, events) = self.world_output_added(poise_shell::OutputInfo {
+            name: name.to_string(),
+            make: make.to_string(),
+            model: model.to_string(),
+            serial: String::new(),
+            rect: output_rect,
             scale,
-            refresh_mhz.max(1_000),
-        );
+            refresh_mhz: refresh_mhz.max(1_000),
+        });
         if self.primary_output_id.is_none() {
             self.primary_output_id = Some(output_id);
         }
@@ -1478,7 +1477,7 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.wm.configure_output(output_id, new_rect, scale);
+        let events = self.world_output_changed(output_id, new_rect, scale);
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -1526,7 +1525,7 @@ impl PoiseState {
         {
             self.scene.surfaces.remove(removed.surface_id);
         }
-        let events = self.wm.remove_output(output_id);
+        let events = self.world_output_removed(output_id);
         if self.primary_output_id == Some(output_id) {
             self.primary_output_id = self
                 .wm
@@ -1967,15 +1966,7 @@ impl PoiseState {
         let styles = self
             .presence
             .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
-        let outputs = || self.wm.outputs.values().map(|o| (o.id, o.rect));
-        if !self
-            .look_outputs
-            .iter()
-            .map(|(&k, &v)| (k, v))
-            .eq(outputs())
-        {
-            self.look_outputs = outputs().collect();
-        }
+        self.sync_world_seat();
         let frozen: std::collections::BTreeSet<WindowId> = self
             .wm
             .window_to_node
@@ -1988,13 +1979,11 @@ impl PoiseState {
             .output_metrics(self.wm.outputs.keys().copied());
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let around = Surroundings {
-            outputs: &self.look_outputs,
-            focused_output: self.wm.focused_output,
             frozen: &frozen,
             layer_effects: &self.wm.layer_effects,
         };
         self.reconciler
-            .reconcile(desktop, &around, &mut self.scene, now);
+            .reconcile(desktop, &self.world, &around, &mut self.scene, now);
     }
 
     /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
@@ -2423,7 +2412,7 @@ impl PoiseState {
         }
     }
 
-    fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
+    pub(crate) fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
         if !self.window_toplevels.contains_key(&window) {
             return;
         }
@@ -4654,61 +4643,7 @@ impl CompositorHandler for PoiseState {
         // theft.
         let mut just_materialized = false;
         if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
-            let (raw_title, raw_app_id) = with_states(surface, |states| {
-                let guard = states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .and_then(|d| d.lock().ok());
-                guard.map_or((None, None), |g| (g.title.clone(), g.app_id.clone()))
-            });
-            let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
-            let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
-
-            let pid = self.client_pid(surface);
-            let returned = self.take_returning_window(surface);
-            let (window_id, mut events) = match returned {
-                Some(window) => {
-                    let (title, app_id) = (title.clone(), app_id.clone());
-                    let events = self.wm.return_window(window, title, app_id, pid);
-                    (window, events)
-                }
-                None => self
-                    .ai
-                    .open_window(&mut self.wm, title.clone(), app_id.clone()),
-            };
-            if pid.is_some() {
-                self.wm.set_window_pid(window_id, pid);
-            }
-
-            let foreign = self
-                .foreign_toplevel_list
-                .new_toplevel::<Self>(&title, &app_id);
-            self.window_foreign_handles.insert(window_id, foreign);
-
-            self.reconciler.bind_surface(window_id, sid);
-            self.surface_to_window.insert(surface.id(), window_id);
-            self.window_toplevels.insert(window_id, toplevel);
-            if returned.is_some() {
-                self.toplevel_policy.returned(window_id, &surface.id());
-            } else {
-                events.extend(self.place_new_toplevel(window_id, surface));
-            }
-            self.process_wm_events(events);
-            if returned.is_some()
-                && self.wm.focused_window() == returned
-                && !self.is_session_locked()
-            {
-                self.refresh_keyboard_focus();
-            }
-
-            if self
-                .window_toplevels
-                .get(&window_id)
-                .is_some_and(|t| !t.is_initial_configure_sent())
-                && let Some(rect) = self.wm.window_rect(window_id)
-            {
-                self.send_toplevel_configure(window_id, rect);
-            }
+            self.open_toplevel(surface, toplevel, sid);
             just_materialized = true;
         }
 
@@ -4719,42 +4654,7 @@ impl CompositorHandler for PoiseState {
                 .surfaces
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
             if !just_materialized {
-                let (title, app_id, initial_sent) = with_states(surface, |states| {
-                    let guard = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .and_then(|d| d.lock().ok());
-                    guard.map_or((None, None, true), |g| {
-                        (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
-                    })
-                });
-                if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-                    let mut changed = false;
-                    if let Some(ref t) = title
-                        && handle.title() != *t
-                    {
-                        handle.send_title(t);
-                        changed = true;
-                    }
-                    if let Some(ref a) = app_id
-                        && handle.app_id() != *a
-                    {
-                        handle.send_app_id(a);
-                        changed = true;
-                    }
-                    if changed {
-                        handle.send_done();
-                    }
-                }
-                let rule_events =
-                    self.ai
-                        .update_window_metadata(&mut self.wm, window_id, title, app_id);
-                if !rule_events.is_empty() {
-                    self.process_wm_events(rule_events);
-                }
-                if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
-                    self.send_toplevel_configure(window_id, rect);
-                }
+                self.toplevel_committed(window_id, surface, sid);
             }
             if self
                 .scene
@@ -4897,6 +4797,7 @@ impl SessionLockHandler for PoiseState {
                 since: Instant::now(),
             }
         };
+        self.sync_world_lock();
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
@@ -4906,6 +4807,7 @@ impl SessionLockHandler for PoiseState {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
         self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
+        self.sync_world_lock();
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
         self.sync_scene(0.0);
@@ -5068,7 +4970,12 @@ impl XdgDecorationHandler for PoiseState {
         }
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        let wish = match mode {
+            DecorationMode::ClientSide => poise_shell::Decoration::Client,
+            _ => poise_shell::Decoration::Server,
+        };
+        self.wished_decoration(&toplevel, Some(wish));
         // Poise tiles with server-side Oklch squircle borders.
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -5079,6 +4986,7 @@ impl XdgDecorationHandler for PoiseState {
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.wished_decoration(&toplevel, None);
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
@@ -5112,14 +5020,11 @@ impl XdgShellHandler for PoiseState {
                 self.floating_drag = None;
             }
             self.window_toplevels.remove(&window_id);
-            self.ai.on_window_closed(window_id);
-            self.toplevel_policy.forget(window_id);
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
             }
             self.remove_wlr_foreign_toplevel(window_id);
-            let events = self.wm.close_window(window_id);
-            self.process_wm_events(events);
+            self.close_toplevel(window_id);
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
             self.surface_id_to_wl.remove(&sid);
@@ -5155,7 +5060,7 @@ impl XdgShellHandler for PoiseState {
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         if let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) {
-            self.toplevel_parent_changed(window, surface.parent().is_some());
+            self.toplevel_parent_changed(window, &surface);
         }
     }
 
@@ -5209,15 +5114,15 @@ impl XdgShellHandler for PoiseState {
 
     // As in sway, windows are never maximized or minimized: the answer is what they have now.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Maximise);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Unmaximise);
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Minimise);
     }
 }
 
@@ -5468,7 +5373,7 @@ impl PoiseState {
     }
 
     /// The process behind a surface, also when `poise-host` is in between.
-    fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
+    pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
         let client = surface.client()?;
         if let Some(info) = crate::host::host_info(&client) {
             return Some(info.pid);

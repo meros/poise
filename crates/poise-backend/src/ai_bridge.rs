@@ -26,6 +26,9 @@ use poise_ai::{
 use poise_input::{CommandPaletteMode, PaletteSuggestion};
 #[cfg(feature = "ai")]
 use poise_input::{TimelineScrubKeyframe, TimelineScrubMode};
+#[cfg(feature = "ai")]
+use poise_shell::WindowChanges;
+use poise_shell::{Event, World};
 use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmEvent, WmState};
 #[cfg(feature = "ai")]
 use serde_json::json;
@@ -275,24 +278,39 @@ impl AiRuntimeBridge {
         }
     }
 
-    pub fn open_window(
-        &self,
-        wm: &mut WmState,
-        title: String,
-        app_id: String,
-    ) -> (WindowId, Vec<WmEvent>) {
-        self.semantic_rules.open_window(wm, title, app_id)
-    }
-
-    pub fn update_window_metadata(
-        &self,
-        wm: &mut WmState,
-        window: WindowId,
-        title: Option<String>,
-        app_id: Option<String>,
-    ) -> Vec<WmEvent> {
-        self.semantic_rules
-            .update_window_metadata(wm, window, title, app_id)
+    /// One event of the engine, for the semantic rules and then the WM: rules route a new window
+    /// and run again when its title or app id changes.
+    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
+        match event {
+            Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
+            Event::WindowChanged { window, changes } if changes.title || changes.app_id => {
+                let info = world.window(*window);
+                let mut events = self.semantic_rules.update_window_metadata(
+                    wm,
+                    *window,
+                    info.filter(|_| changes.title).map(|w| w.title.clone()),
+                    info.filter(|_| changes.app_id).map(|w| w.app_id.clone()),
+                );
+                let rest = WindowChanges {
+                    title: false,
+                    app_id: false,
+                    ..*changes
+                };
+                events.extend(wm.event(
+                    world,
+                    &Event::WindowChanged {
+                        window: *window,
+                        changes: rest,
+                    },
+                ));
+                events
+            }
+            Event::WindowClosed { window, .. } => {
+                self.on_window_closed(*window);
+                wm.event(world, event)
+            }
+            _ => wm.event(world, event),
+        }
     }
 }
 
@@ -351,24 +369,8 @@ impl AiRuntimeBridge {
     }
 
     #[inline]
-    pub fn open_window(
-        &self,
-        wm: &mut WmState,
-        title: String,
-        app_id: String,
-    ) -> (WindowId, Vec<WmEvent>) {
-        wm.open_window(title, app_id)
-    }
-
-    #[inline]
-    pub fn update_window_metadata(
-        &self,
-        wm: &mut WmState,
-        window: WindowId,
-        title: Option<String>,
-        app_id: Option<String>,
-    ) -> Vec<WmEvent> {
-        wm.update_window_metadata(window, title, app_id)
+    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
+        wm.event(world, event)
     }
 }
 

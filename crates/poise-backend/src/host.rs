@@ -238,6 +238,7 @@ impl PoiseState {
                 owner: None,
                 surfaces: HashMap::new(),
             };
+            self.sync_world_lock();
         }
         let now = Instant::now();
         let mut link = HostLink {
@@ -289,6 +290,8 @@ impl PoiseState {
     }
 
     fn restore(&mut self, snapshot: Snapshot) -> HashMap<(u64, u32), WindowId> {
+        // Ids of the last Poise are never given to a new window, also when the tree is lost.
+        self.world.raise_window_ids(snapshot.wm.next_window_id);
         let events = match self.wm.restore_session(snapshot.wm) {
             Ok(events) => events,
             Err(err) => {
@@ -456,7 +459,8 @@ impl PoiseState {
         let pending = std::mem::take(&mut host.lock_pending);
         let animate = host.animate;
         let took = host.since.elapsed();
-        // Also windows that the snapshot had without an app.
+        // Also windows that the snapshot had without an app. They were never in `World`, so the WM
+        // hears of them directly.
         let mut lost: HashSet<WindowId> = lost.into_iter().collect();
         lost.extend(
             self.wm
@@ -481,6 +485,7 @@ impl PoiseState {
         {
             // The app that wanted the lock has gone before it held.
             self.session_lock = SessionLockStatus::Unlocked;
+            self.sync_world_lock();
         }
         if !self.is_session_locked() {
             self.refresh_keyboard_focus();
@@ -559,8 +564,11 @@ impl PoiseState {
             return;
         }
         let config = &self.config.layer_effects;
+        let mut wm = self.wm.session();
+        // The engine gives the window ids out; the next Poise goes on from its counter.
+        wm.next_window_id = wm.next_window_id.max(self.world.next_window_id());
         let mut snapshot = Snapshot {
-            wm: self.wm.session(),
+            wm,
             windows: self
                 .window_toplevels
                 .iter()

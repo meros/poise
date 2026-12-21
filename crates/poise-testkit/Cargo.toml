@@ -16,5 +16,6 @@ poise-desktop = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-math = { workspace = true }
 poise-scene = { workspace = true }
+poise-shell = { workspace = true }
 poise-types = { workspace = true }
 poise-wm = { workspace = true }

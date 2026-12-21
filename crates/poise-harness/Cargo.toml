@@ -32,6 +32,7 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+poise-wm = { workspace = true, features = ["test-support"] }
 x11rb = { workspace = true }
 libc = { workspace = true }
 

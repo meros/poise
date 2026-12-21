@@ -12,6 +12,7 @@ workspace = true
 poise-desktop = { workspace = true }
 poise-math = { workspace = true }
 poise-scene = { workspace = true }
+poise-shell = { workspace = true }
 poise-wm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -20,4 +21,5 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+poise-wm = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
