@@ -53,6 +53,46 @@ pub trait Look: Any {
         now_ms: u64,
     );
 
+    /// [`Look::draw`], but only when it could change something; returns whether it drew.
+    /// `desktop_rev` changes whenever the desktop was made anew. A look that keeps no record of
+    /// what it drew last draws every time.
+    fn draw_if_changed(
+        &mut self,
+        desktop_rev: u64,
+        desktop: &Desktop,
+        world: &World,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let _ = desktop_rev;
+        self.draw(desktop, world, around, scene, now_ms);
+        true
+    }
+
+    /// Forget what was drawn last, so that the next [`Look::draw_if_changed`] draws.
+    fn invalidate(&mut self) {}
+
+    /// What the look reads of the windows' surfaces, folded into one number that changes when
+    /// that does. 0 for a look that does not tell.
+    fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        let _ = scene;
+        0
+    }
+
+    /// Whether the look waits for a new window to settle (its first buffer or a timeout): the
+    /// engine keeps making frames meanwhile, though nothing moves. A look that jumps never waits.
+    fn is_settling(&self) -> bool {
+        false
+    }
+
+    /// Whether the look runs a timed effect of its own (an open, close or resize animation, an
+    /// animated callout): the engine keeps drawing until it ends. A look without effects has none.
+    fn has_running_effects(&self, now_ms: u64) -> bool {
+        let _ = now_ms;
+        false
+    }
+
     /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
     fn unbind_surface(&mut self, window: WindowId);

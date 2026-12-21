@@ -495,6 +495,12 @@ pub struct PoiseState {
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
+    /// A surface asked for a frame callback since callbacks were last answered without a
+    /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
+    pub frame_callbacks_waiting: bool,
+    /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
+    /// windows' surface facts and how many toplevels there are.
+    foreign_toplevels_key: Option<(u64, u64, usize)>,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
@@ -790,6 +796,8 @@ impl PoiseState {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,
+            frame_callbacks_waiting: false,
+            foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             window_foreign_handles: HashMap::new(),
@@ -1410,7 +1418,7 @@ impl PoiseState {
     /// the loop wakes for frames meanwhile, though nothing moves.
     #[must_use]
     pub fn look_settling(&self) -> bool {
-        self.fx().is_some_and(SceneReconciler::is_settling)
+        self.look.is_settling()
     }
 
     #[must_use]
@@ -1981,7 +1989,6 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
-        self.telemetry.record_scene_sync();
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
@@ -1997,7 +2004,17 @@ impl PoiseState {
         }
         self.sync_layer_visibility();
         self.sync_subsurface_rects();
-        self.sync_wlr_foreign_toplevels();
+        // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
+        // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
+        let foreign_key = (
+            self.desktop_cache.builds(),
+            self.look.surface_facts(&self.scene),
+            self.window_toplevels.len(),
+        );
+        if self.foreign_toplevels_key != Some(foreign_key) {
+            self.foreign_toplevels_key = Some(foreign_key);
+            self.sync_wlr_foreign_toplevels();
+        }
         self.sync_popup_rects();
         self.sync_ime_popup_rects();
 
@@ -2062,13 +2079,21 @@ impl PoiseState {
             .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
             .collect();
         let metrics = self.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let (desktop, builds) = self
+            .desktop_cache
+            .desktop_with_builds(&self.wm, metrics, &styles);
         let around = Surroundings {
             frozen: &frozen,
             layer_effects: &self.wm.layer_effects,
         };
-        self.look
-            .draw(desktop, &self.world, &around, &mut self.scene, now);
+        // The look runs only when the desktop (its build count), the world, the surroundings, its
+        // own state or a window's buffer presence changed, or something moves (step 7a).
+        if self
+            .look
+            .draw_if_changed(builds, desktop, &self.world, &around, &mut self.scene, now)
+        {
+            self.telemetry.record_scene_sync();
+        }
     }
 
     /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
@@ -2430,6 +2455,8 @@ impl PoiseState {
 
     /// Live-reload config from `self.config_path`, applying only changed sections via `ConfigDiff`.
     pub fn reload_config(&mut self) {
+        // What the look reads of the config is compared, but a reload is rare: draw anew.
+        self.look.invalidate();
         let Some(path) = self.config_path.clone() else {
             self.reload_outputs();
             return;
@@ -2905,7 +2932,17 @@ impl PoiseState {
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        self.sync_scene(0.0);
+        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
+        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
+        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
+        // frames are drawn then anyway, and the pointer must find what is there now.
+        if !matches!(event, InputEvent::PointerMotion { .. })
+            || self.scene.has_active_animations()
+            || self.look_animating()
+            || self.look_settling()
+        {
+            self.sync_scene(0.0);
+        }
         let prev_preview = self
             .mode_stack
             .active_layout_preview()
@@ -3916,18 +3953,34 @@ impl PoiseState {
         }
 
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
+        // A surface whose node exists but is not in the paint order is not drawn (a window on a
+        // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
         };
         let key = wl_surf.id();
+        let projected =
+            |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
+            if projected(self.look.anchor_node(win)) {
+                return;
+            }
             self.wm.window_rect(win)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            if projected(Some(layer.scene_node)) {
+                return;
+            }
             Some(layer.rect)
         } else if let Some(sub) = self.subsurfaces.get(&surface_id) {
+            if projected(Some(sub.scene_node)) {
+                return;
+            }
             self.scene.world_bounds(sub.scene_node)
         } else if let Some(node_id) = self.popups.scene_node_for(&key) {
+            if projected(Some(node_id)) {
+                return;
+            }
             self.scene.world_bounds(node_id)
         } else {
             None
@@ -4198,6 +4251,13 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.look.has_running_effects(self.now_ms())
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -4798,22 +4858,46 @@ impl CompositorHandler for PoiseState {
     fn commit(&mut self, surface: &WlSurface) {
         // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
         // BEFORE `on_commit_buffer_handler` consumes them.
-        let (acquire_point, buffer_removed) = with_states(surface, |states| {
+        let (acquire_point, buffer_removed, new_buffer) = with_states(surface, |states| {
             let acquire = {
                 let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                 cached.current().acquire_point.clone()
             };
-            let removed = {
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                matches!(attrs.current().buffer, Some(BufferAssignment::Removed))
-            };
-            (acquire, removed)
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            let buffer = &attrs.current().buffer;
+            let removed = matches!(buffer, Some(BufferAssignment::Removed));
+            let new = matches!(buffer, Some(BufferAssignment::NewBuffer(_)));
+            (acquire, removed, new)
         });
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
+        // The DRM idle timer answers frame callbacks only while this is set. A synchronized
+        // subsurface's callback becomes current with its parent's commit, so look at the tree.
+        if !self.frame_callbacks_waiting {
+            let any = std::cell::Cell::new(false);
+            with_surface_tree_downward(
+                surface,
+                (),
+                |_, _, ()| TraversalAction::DoChildren(()),
+                |_, states, ()| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    if !attrs.current().frame_callbacks.is_empty() {
+                        any.set(true);
+                    }
+                },
+                |_, _, ()| !any.get(),
+            );
+            self.frame_callbacks_waiting = any.get();
+        }
         let sid = self.ensure_surface_id(surface);
+        // Step 7a: a commit that changes nothing in the world goes to the surface store and
+        // damage only. Whatever else it changes asks for the full pass at the end.
+        let scene_gen = self.scene.generation();
+        let surfaces_gen = self.scene.surfaces.generation();
         self.sync_surface_attributes(surface, sid);
+        let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
+        let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
 
         if buffer_removed {
             let damaged: Vec<Rect> = self
@@ -4833,8 +4917,17 @@ impl CompositorHandler for PoiseState {
             } else {
                 self.scene.damage.add_rects(damaged);
             }
-        } else {
+        } else if new_buffer {
+            // A commit without a new buffer (only a frame callback, say) leaves the content as
+            // it is: no upload and no damage.
             self.record_committed_buffer(surface, sid, acquire_point);
+            let now_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
+            let same_shape = |a: BufferHandle, b: BufferHandle| {
+                a.width == b.width && a.height == b.height && a.opaque == b.opaque
+            };
+            if !matches!((had_buffer, now_buffer), (Some(a), Some(b)) if same_shape(a, b)) {
+                world_changed = true;
+            }
         }
 
         // Resolve root surface if this commit came from a subsurface and sync subsurface tree.
@@ -4845,6 +4938,10 @@ impl CompositorHandler for PoiseState {
         self.sync_subsurface_tree(&root_surface);
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
+            world_changed = true;
+        }
+        if self.popups.scene_node_for(&surface.id()).is_some() {
+            world_changed = true;
         }
         self.dnd_icon_committed(surface);
 
@@ -4863,17 +4960,20 @@ impl CompositorHandler for PoiseState {
         let mut just_materialized = false;
         if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
             self.open_toplevel(surface, toplevel, sid);
+            world_changed = true;
             just_materialized = true;
         }
 
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+            let geometry_gen = self.scene.surfaces.generation();
             self.scene
                 .surfaces
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
+            world_changed |= self.scene.surfaces.generation() != geometry_gen;
             if !just_materialized {
-                self.toplevel_committed(window_id, surface, sid);
+                world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
             if self
                 .scene
@@ -4884,6 +4984,7 @@ impl CompositorHandler for PoiseState {
             {
                 if let Some(pending) = self.wm.configures.pending_for(window_id) {
                     self.wm.configures.ack_commit(window_id, pending.serial);
+                    world_changed = true;
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
@@ -4894,7 +4995,8 @@ impl CompositorHandler for PoiseState {
 
         // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
         // and re-run the exclusive-zone solver.
-        if commit_layer_surface_state(surface).is_some()
+        // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
+        if let Some(state_changed) = commit_layer_surface_state(surface)
             && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
         {
             let has_buf = self
@@ -4903,11 +5005,19 @@ impl CompositorHandler for PoiseState {
                 .get(sid)
                 .and_then(|s| s.live_buffer)
                 .is_some();
-            layer_entry.mapped = has_buf;
-            self.arrange_layer_surfaces();
+            if state_changed || layer_entry.mapped != has_buf {
+                layer_entry.mapped = has_buf;
+                self.arrange_layer_surfaces();
+                world_changed = true;
+            }
         }
 
-        self.sync_scene(0.0);
+        // A new buffer of the same size, or no buffer at all, is damage only: the scene, the
+        // look and the WM have nothing to do (step 7a). Anything that moved a scene node, a role
+        // or a window's state takes the full pass, as before.
+        if world_changed || self.scene.generation() != scene_gen {
+            self.sync_scene(0.0);
+        }
     }
 }
 
@@ -5837,6 +5947,7 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => Box::new(
             Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
         ),

@@ -100,7 +100,9 @@ impl HeadlessHooks {
         self.force_tick
             || state.scene.damage.is_dirty()
             || (!self.manual_clock
-                && (state.scene.has_active_animations() || state.look_settling()))
+                && (state.scene.has_active_animations()
+                    || state.look_animating()
+                    || state.look_settling()))
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
@@ -127,9 +129,23 @@ impl BackendLoopHooks for HeadlessHooks {
         if !self.force_tick && elapsed < HEADLESS_FRAME_INTERVAL && !state.scene.damage.is_dirty() {
             return;
         }
+        let only_callbacks = !self.force_tick
+            && !state.scene.damage.is_dirty()
+            && !state.scene.has_active_animations()
+            && !state.look_animating()
+            && !state.look_settling()
+            && state.screencopy.pending_count() == 0
+            && !state.is_session_locked();
         self.force_tick = false;
         let dt = elapsed.as_secs_f32();
         self.last_tick = Instant::now();
+        if only_callbacks {
+            // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
+            // the scene (step 7a).
+            state.send_frame_callbacks();
+            state.send_presentation_feedback();
+            return;
+        }
         let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
         state.sync_scene(tick_dt);
         match self.offscreen_gles.as_mut() {
