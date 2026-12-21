@@ -1397,6 +1397,7 @@ dependencies = [
 name = "poise-ai"
 version = "0.1.0"
 dependencies = [
+ "poise-desktop",
  "poise-math",
  "poise-scene",
  "poise-wm",
@@ -1520,6 +1521,7 @@ dependencies = [
  "poise-look-fx",
  "poise-math",
  "poise-scene",
+ "poise-testkit",
  "poise-wm",
  "serde",
 ]
@@ -1540,14 +1542,15 @@ dependencies = [
 name = "poise-look-fx"
 version = "0.1.0"
 dependencies = [
+ "poise-ai",
  "poise-desktop",
  "poise-math",
  "poise-scene",
  "poise-shell",
+ "poise-testkit",
  "poise-types",
  "poise-wm",
  "proptest",
- "serde",
 ]
 
 [[package]]
@@ -1570,6 +1573,7 @@ dependencies = [
  "poise-look-fx",
  "poise-math",
  "poise-scene",
+ "poise-testkit",
  "poise-types",
  "poise-wm",
  "serde",
@@ -1594,6 +1598,19 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "poise-types",
+]
+
+[[package]]
+name = "poise-testkit"
+version = "0.1.0"
+dependencies = [
+ "poise-ai",
+ "poise-desktop",
+ "poise-look-fx",
+ "poise-math",
+ "poise-scene",
+ "poise-types",
+ "poise-wm",
 ]
 
 [[package]]
