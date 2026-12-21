@@ -28,6 +28,12 @@ impl ToplevelPolicy {
         self.placed.remove(&window);
     }
 
+    /// `window` comes back with `surface` and keeps the place it had.
+    pub fn returned(&mut self, window: WindowId, surface: &ObjectId) {
+        self.placed.insert(window);
+        self.early_fullscreen.remove(surface);
+    }
+
     pub fn forget_surface(&mut self, surface: &ObjectId) {
         self.early_fullscreen.remove(surface);
     }

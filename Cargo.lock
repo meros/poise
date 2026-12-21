@@ -1408,6 +1408,7 @@ dependencies = [
  "poise-ai",
  "poise-config",
  "poise-desktop",
+ "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-look-fx",
@@ -1476,6 +1477,7 @@ dependencies = [
  "poise-ai",
  "poise-backend",
  "poise-config",
+ "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-math",
@@ -1492,6 +1494,17 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "x11rb",
+]
+
+[[package]]
+name = "poise-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1624,6 +1637,7 @@ dependencies = [
  "proptest",
  "regex",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

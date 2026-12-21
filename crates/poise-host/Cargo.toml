@@ -1,0 +1,27 @@
+[package]
+name = "poise-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Owns the client connections of a Poise session, so that Poise can restart under running apps"
+
+[lints]
+workspace = true
+
+[lib]
+name = "poise_host"
+
+[[bin]]
+name = "poise-host"
+path = "src/main.rs"
+
+# Keep this list short: a crash in this process ends the session.
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

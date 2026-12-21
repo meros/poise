@@ -26,6 +26,7 @@ ENGINE = {
     "poise-input",
     "poise-render",
     "poise-backend",
+    "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
 LOOK = {"poise-look-fx", "poise-look-win31"}

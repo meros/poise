@@ -87,9 +87,10 @@ pub struct DesktopCompatState {
 /// from sandboxed (Flatpak) clients.
 #[must_use]
 pub fn is_unsandboxed(client: &Client) -> bool {
-    client
-        .get_data::<PoiseClientState>()
-        .is_none_or(|data| data.security_context.is_none())
+    client.get_data::<PoiseClientState>().is_none_or(|data| {
+        let host = data.host.as_ref();
+        data.security_context.is_none() && host.is_none_or(|h| h.sandbox.is_none())
+    })
 }
 
 impl DesktopCompatState {
