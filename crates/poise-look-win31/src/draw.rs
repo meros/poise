@@ -112,6 +112,42 @@ pub(crate) fn wants(
                 Item::Group(g) => p.group(g),
             }
         }
+
+        // Previews, above the items of their space: 3.1 shows where a window goes as an outline
+        // with no fill. With no XOR in the scene it is two lines, black outside and white inside,
+        // which shows on any background. Nothing animates.
+        let u = unit(scale);
+        let line = |v: f32| (v * scale).round() / scale;
+        for (i, preview) in desktop
+            .previews
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.space == Some(space.id))
+        {
+            let r = preview.rect;
+            let (x0, y0, x1, y1) = (line(r.x), line(r.y), line(r.right()), line(r.bottom()));
+            let (w, h) = (x1 - x0, y1 - y0);
+            if w < 4.0 * u || h < 4.0 * u {
+                continue;
+            }
+            let mut n = 0u16;
+            let mut edge = |rect: Rect, color: Rgb| {
+                out.push(Want::new(
+                    Key::Preview(i as u16, n),
+                    Some(Key::Space(space.id)),
+                    solid(color),
+                    rect,
+                ));
+                n += 1;
+            };
+            for (inset, color) in [(0.0, theme.line), (u, theme.highlight)] {
+                let (x, y, w, h) = (x0 + inset, y0 + inset, w - 2.0 * inset, h - 2.0 * inset);
+                edge(Rect::new(x, y, w, u), color);
+                edge(Rect::new(x, y + h - u, w, u), color);
+                edge(Rect::new(x, y + u, u, h - 2.0 * u), color);
+                edge(Rect::new(x + w - u, y + u, u, h - 2.0 * u), color);
+            }
+        }
     }
 
     if let Some(menu) = input.menu {

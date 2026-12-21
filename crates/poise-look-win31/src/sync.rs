@@ -16,6 +16,8 @@ pub(crate) enum Key {
     Item(ItemKey),
     /// A piece of an item, numbered in the order it is drawn.
     Piece(ItemKey, u16),
+    /// A line of the outline of `Desktop.previews[i]`, numbered.
+    Preview(u16, u16),
     Menu(u16),
 }
 

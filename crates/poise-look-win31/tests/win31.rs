@@ -549,6 +549,56 @@ fn space_offset_and_clip_are_honoured() {
     );
 }
 
+/// `Desktop.previews` (M3a): a 3.1 outline with no fill, black outside and white inside, above the
+/// items of its space. It takes no clicks.
+#[test]
+fn previews_are_outlines_that_take_no_clicks() {
+    let mut look = look();
+    let (wm, clock, ..) = floating_desktop();
+    let mut desktop = wm.desktop(&look.metrics(1.0));
+    let c = desktop.placement(clock).unwrap().clone();
+    // Where the clock would snap: across its content, so the inside shows what is under it.
+    let r = Rect::new(c.content.x + 10.0, c.content.y + 10.0, 120.0, 80.0);
+    desktop.previews.push(poise_desktop::Preview {
+        space: desktop.spaces.first().map(|s| s.id),
+        rect: r,
+        kind: poise_desktop::PreviewKind::Snap,
+    });
+    let mut engine = Engine::new();
+    engine.draw(&mut look, &desktop, &outputs(wm.output), None);
+    let (frame, _) = engine.render();
+    let at = |x: f32, y: f32| frame.pixel(x as u32, y as u32);
+    let mid_y = r.y + r.h / 2.0;
+    assert!(
+        at(r.x, mid_y)[..3].iter().all(|v| *v <= 8),
+        "outer line {:?}",
+        at(r.x, mid_y)
+    );
+    assert!(
+        at(r.x + 1.0, mid_y)[..3].iter().all(|v| *v >= 240),
+        "inner line {:?}",
+        at(r.x + 1.0, mid_y)
+    );
+    assert!(at(r.right() - 1.0, mid_y)[..3].iter().all(|v| *v <= 8));
+    assert!(at(r.x + 30.0, r.y)[..3].iter().all(|v| *v <= 8));
+    // No fill: inside, the clock's page shows (white, with its lines of "text" further in).
+    assert!(at(r.x + 4.0, r.y + 4.0)[..3].iter().all(|v| *v >= 240));
+    // A press on the outline reaches the clock under it.
+    assert_eq!(
+        look.hit_at(&engine.scene, Point::new(r.x + 0.5, mid_y)),
+        Some(Target::Client(clock))
+    );
+    // Gone when the desktop has none.
+    desktop.previews.clear();
+    engine.draw(&mut look, &desktop, &outputs(wm.output), None);
+    let (frame, _) = engine.render();
+    assert!(
+        frame.pixel(r.x as u32, mid_y as u32)[..3]
+            .iter()
+            .all(|v| *v >= 240)
+    );
+}
+
 /// The i3 WM, unchanged, with the 3.1 look: tiles, a tabbed group and a floating window.
 fn i3_desktop(look: &Win31Look) -> (WmState, Desktop, OutputId) {
     let mut wm = WmState::new();
