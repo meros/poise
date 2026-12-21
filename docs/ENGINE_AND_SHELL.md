@@ -51,6 +51,7 @@ poise-backend      Smithay, DRM, devices, sockets, lock: "the engine"
 poise-desktop      contract 2: Desktop, Part, LookMetrics
 poise-wm-i3        today's poise-wm, without vocabulary and effect types
 poise-look-fx      the look half of today's reconciler
+poise-look-win31   a Windows 3.1 look, the second look on contract 2 (step 4)
 poise-ai           control plane; uses contract 1 and wm-i3
 poise-config, poise-ipc    sway config and wire formats
 poise-shell-i3     combines all of these
@@ -279,6 +280,33 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 8. The reconciler treats a transform within 0.5 px of the identity as none; the WM's test is 0.001 px. `Desktop` follows the WM.
 9. While a workspace transform settles back to the identity, a fullscreen window is drawn among the tiles (height 10) and the space is clipped to its output; `Desktop` already says fullscreen and all outputs. The look keeps the old layer and clip until its view has settled.
 10. `shadows enable` on a tile without gaps still draws no shadow.
+
+## Step 4: the Windows 3.1 look
+
+`crates/poise-look-win31` depends on `poise-desktop`, `poise-scene`, `poise-types` and `poise-math`, and on no WM or other look. It makes `LookMetrics` for each scale (4 px resize border, 18 px title bar and a line, 19 px slots, a 72×52 minimised size, all rounded to whole physical pixels) and turns a `&Desktop` into keyed scene nodes: grey frames with resize borders and corner notches, a blue title bar from `plan.states.activated`, a system-menu box, minimise and maximise only when `Frame.parts` has them, a maximised window without side borders, minimised windows as labelled icons where the WM put them, tabs and stacks as rows of buttons, a plain desktop colour. `Motion` is ignored. An unchanged desktop writes no node. Every piece carries a tag, and `Win31Look::hit_at` turns a position on the last drawn scene into `Target::Part { item, part, rect }`, from which `Target::hit` makes the `Hit`.
+
+The tests in `crates/poise-look-win31/tests/win31.rs` draw the i3 WM's `Desktop` (tiles, a tabbed group, a floating window) and that of a small test WM with minimise, restore, maximise, close and a system menu. They compare golden frames from the offscreen renderer and map a pixel in every part back to its `Hit`, and drive the test WM through those hits: menu, minimise, restore from the icon, maximise, restore, close.
+
+**Additions to `poise-desktop`, `poise-scene` and `poise-render`: none.** No edit to the i3 WM either. Decisions the look made inside the contract:
+
+- The system-menu box is `Part::Menu` when the WM has `Menu`, and `Part::Close` when it has only `Close`, as i3 does: a double click there closes in 3.1.
+- Windows inside a tabbed group keep their own title bar below the row of slots, because `content` comes from the frame's metrics and the WM picks the frame kind. A look that wants another frame for grouped windows needs the WM to pick another `FrameKind`.
+- The test WM places icons with `LookMetrics.minimised`. The i3 WM still takes the slot height from `tab_bar_height`; the test sets it from `LookMetrics.groups`, as 3b proposes for the backend.
+
+**Findings: what the 3.1 look could not get, and what it would take.** None of these stopped it.
+
+| Wanted | Today | Would need |
+| --- | --- | --- |
+| Crisp one-pixel lines | The solid-rect shader feathers every edge by about 0.65 px, also with no clip and on whole pixels. A notch comes out at 37 instead of 0, the 2 px face at 189 instead of 192 | Box-filter coverage for sharp, axis-aligned rects (`clamp(0.5 - dist / grad, 0, 1)` in place of the smoothstep). It moves the edges of existing goldens a little, so it is its own change |
+| A bitmap system font, bold titles | One embedded vector font (Inter), antialiased; `TextLabel` has no family or weight | A family and weight on `TextLabel` and a pixel font rasterised without antialiasing: the known gap "nearest-neighbour fonts" |
+| `Space.clip` | The renderer works out `ancestor_clips` for a group and does not use them | A clip rectangle for a group in the renderer. Until then the look cuts its own rects and draws windows and text whole or not at all; a scrolling WM will need it |
+| A hit tag on each node | Only `TabSlot` carries numbers | The look keeps its own node-to-tag table and hit-tests the paint order. When hits move to the engine (step 7), nodes need the opaque hit tag contract 1 describes |
+| Measuring titles | No measure outside `poise-render` | The look takes a measure function from the caller until `World` (step 5) has one |
+| Outputs and their scale | Not in `Desktop` | Passed next to it, as 3b proposes |
+
+**The system menu moves later.** In the design it is a shell overlay (step 6). Until then the look draws a `SystemMenu { window, entries, highlighted }` that its caller passes, above everything, below the box or above the icon, and hits its entries as `Target::MenuEntry(i)`. In step 6 the menu's state, its entries and what each one does move to the shell; the look keeps only its style.
+
+Not measured: whether one scene for all outputs costs too much (see Second opinion). This look writes nodes only when the desktop changes, so it gives no new evidence either way.
 
 ## Second opinion
 

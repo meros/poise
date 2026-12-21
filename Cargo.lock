@@ -1527,6 +1527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-look-win31"
+version = "0.1.0"
+dependencies = [
+ "poise-desktop",
+ "poise-math",
+ "poise-render",
+ "poise-scene",
+ "poise-shell",
+ "poise-types",
+ "poise-wm",
+]
+
+[[package]]
 name = "poise-math"
 version = "0.1.0"
 dependencies = [
