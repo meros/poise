@@ -200,6 +200,7 @@ check "session back: Poise active and presenting" \
 # 8. An output powered off stays off through a kill.
 if ((${#NAMES[@]} > 1)); then
     last="${NAMES[-1]}"
+    power_from="$(now_ms)"
     ipc output "$last" power off
     sleep 1
     t="$(now_ms)"
@@ -212,6 +213,8 @@ if ((${#NAMES[@]} > 1)); then
          dump | jq -e --arg n $last '.backend.gpus[0] as \$g | \$g.outputs[] | select(.name == \$n) | .lit == false' >/dev/null"
     ipc output "$last" power on
     sleep 1
+    # Its CRTC is inactive on purpose from power off to power on.
+    echo "$power_from $(now_ms)" >"$OUT/power-off.txt"
 fi
 
 # 9. Lock. A pending lock (asked for while Poise is stopped) and a kill: the host takes the planes
@@ -258,10 +261,19 @@ fi
 
 # 10. What the card showed: dark moments and the freeze per event, from kms.jsonl.
 sleep 0.5
-python3 - "$OUT/kms.jsonl" "$OUT/events.txt" >"$OUT/freeze.txt" <<'EOF'
+touch "$OUT/power-off.txt"
+python3 - "$OUT/kms.jsonl" "$OUT/events.txt" "$OUT/power-off.txt" "$OUT/inactive.txt" >"$OUT/freeze.txt" <<'EOF'
 import json, sys
 samples = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 events = [l.split() for l in open(sys.argv[2]).read().splitlines()[1:]]
+power = [tuple(map(int, l.split())) for l in open(sys.argv[3]) if l.strip()]
+# CRTCs that went inactive after the first sample, outside the deliberate power-off.
+start = samples[0]["t_ms"] if samples else 0
+with open(sys.argv[4], "w") as out:
+    for s in samples:
+        if "crtc" in s and "active" in s and not s["active"] and s["t_ms"] > start:
+            if not any(a <= s["t_ms"] <= b for a, b in power):
+                print(json.dumps(s), file=out)
 primary = {}  # plane -> (crtc, fb)
 active = {}
 dark = []  # (t, what)
@@ -293,7 +305,7 @@ check "the screen never went dark at a kill or switch (except a pending lock)" "
 if grep -q '^kill-lock-pending' "$OUT/freeze.txt"; then
     check "the screen went dark for the pending lock" "awk '\$1 == \"kill-lock-pending\" && \$4 > 0' $OUT/freeze.txt | grep -q ."
 fi
-check "the CRTCs never went inactive (no modeset)" "! grep -q '\"active\":false' <(tail -n +3 $OUT/kms.jsonl)"
+check "the CRTCs never went inactive but for the power-off (no modeset)" "[[ ! -s $OUT/inactive.txt ]]"
 
 say "output in $OUT"
 ((FAILS == 0)) && say "PASS" || die "$FAILS checks failed"
