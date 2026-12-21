@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::{EventType, MessageType};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{
@@ -93,26 +93,21 @@ impl DesktopClient {
 
     fn pump(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
-        while Instant::now() < deadline {
+        let mut left = wait::min_roundtrips(duration);
+        while left > 0 || Instant::now() < deadline {
+            left = left.saturating_sub(1);
             self.queue.roundtrip(&mut self.state).expect("roundtrip");
             std::thread::sleep(Duration::from_millis(8));
         }
     }
 
-    fn pump_until(
-        &mut self,
-        timeout: Duration,
-        mut done: impl FnMut(&DesktopState) -> bool,
-    ) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+    /// Roundtrip until `done` holds; false once the hang guard runs out.
+    fn pump_until(&mut self, mut done: impl FnMut(&DesktopState) -> bool) -> bool {
+        wait::poll_for(|| {
             self.queue.roundtrip(&mut self.state).expect("roundtrip");
-            if done(&self.state) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(8));
-        }
-        false
+            done(&self.state).then_some(())
+        })
+        .is_some()
     }
 
     fn toplevel_by_title(&self, title: &str) -> Option<(ZwlrForeignToplevelHandleV1, Toplevel)> {
@@ -384,9 +379,7 @@ fn wlr_foreign_toplevel_taskbar_lists_activates_and_sees_close() {
     beta.open_toplevel("Beta", "org.poise.beta");
 
     assert!(
-        bar.pump_until(Duration::from_secs(2), |s| {
-            s.toplevels.values().filter(|t| t.done > 0).count() == 2
-        }),
+        bar.pump_until(|s| { s.toplevels.values().filter(|t| t.done > 0).count() == 2 }),
         "taskbar must see both toplevels: {:?}",
         bar.state.toplevels
     );
@@ -407,7 +400,7 @@ fn wlr_foreign_toplevel_taskbar_lists_activates_and_sees_close() {
     // Click Alpha in the taskbar.
     alpha_handle.activate(bar.state.seat.as_ref().expect("wl_seat"));
     assert!(
-        bar.pump_until(Duration::from_secs(2), |s| {
+        bar.pump_until(|s| {
             s.toplevels
                 .values()
                 .any(|t| t.title == "Alpha" && t.activated)
@@ -432,9 +425,7 @@ fn wlr_foreign_toplevel_taskbar_lists_activates_and_sees_close() {
     // The client goes away: the taskbar sees `closed`.
     drop(beta);
     assert!(
-        bar.pump_until(Duration::from_secs(2), |s| {
-            s.toplevels.values().any(|t| t.title == "Beta" && t.closed)
-        }),
+        bar.pump_until(|s| { s.toplevels.values().any(|t| t.title == "Beta" && t.closed) }),
         "taskbar must see Beta closed"
     );
     alpha.pump(Duration::from_millis(20));
@@ -469,9 +460,7 @@ fn wlr_data_control_clipboard_manager_watches_and_reads_selection() {
     copier.pump(Duration::from_millis(30));
 
     assert!(
-        watcher.pump_until(Duration::from_secs(2), |s| {
-            s.selection_events > initial_events && s.selection.is_some()
-        }),
+        watcher.pump_until(|s| { s.selection_events > initial_events && s.selection.is_some() }),
         "watcher must be told about the new selection"
     );
     let offer = watcher.state.selection.clone().expect("selection offer");
@@ -492,11 +481,11 @@ fn wlr_data_control_clipboard_manager_watches_and_reads_selection() {
     watcher.conn.flush().expect("flush");
     drop(write_end);
     assert!(
-        copier.pump_until(Duration::from_secs(2), |s| s.source_sends > 0),
+        copier.pump_until(|s| s.source_sends > 0),
         "source must be asked to send"
     );
     read_end
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(wait::guard()))
         .expect("timeout");
     let mut got = Vec::new();
     read_end.read_to_end(&mut got).expect("read clipboard");
@@ -514,7 +503,7 @@ fn wp_presentation_feedback_is_presented() {
     surface.damage_buffer(0, 0, 4, 4);
     surface.commit();
     assert!(
-        client.pump_until(Duration::from_secs(2), |s| s.presented > 0),
+        client.pump_until(|s| s.presented > 0),
         "feedback must be presented (discarded: {})",
         client.state.discarded
     );

@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use poise_harness::WaylandTestClient;
+use poise_harness::{WaylandTestClient, wait};
 use poise_ipc::IpcClient;
 use poise_ipc::types::serialize_tree;
 use poise_math::Rect;
@@ -192,11 +192,11 @@ impl Sway {
             .stderr(std::fs::File::create(dir.path().join("log")).expect("sway log"))
             .spawn()
             .expect("start sway");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut patience = wait::Patience::new();
         let ipc = loop {
             match IpcClient::connect(&socket) {
                 Ok(ipc) => break ipc,
-                Err(_) if Instant::now() < deadline => {
+                Err(_) if !patience.exhausted() => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(err) => panic!("sway did not start: {err}"),
@@ -209,7 +209,7 @@ impl Sway {
             windows: BTreeMap::new(),
         };
         while !sway.tree().to_string().contains("HEADLESS-2") {
-            assert!(Instant::now() < deadline, "sway: second output");
+            assert!(!patience.exhausted(), "sway: second output");
             std::thread::sleep(Duration::from_millis(20));
         }
         sway
@@ -232,9 +232,9 @@ impl Sway {
     }
 
     fn wait_for(&mut self, name: &str, present: bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut patience = wait::Patience::new();
         while self.tree().to_string().contains(&format!("\"{name}\"")) != present {
-            assert!(Instant::now() < deadline, "sway: window {name}");
+            assert!(!patience.exhausted(), "sway: window {name}");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -564,7 +564,12 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
 fn compare_or_restart(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
     let result = catch_unwind(AssertUnwindSafe(|| compare(sway, steps)));
     result.unwrap_or_else(|panic| {
-        std::thread::sleep(Duration::from_millis(500));
+        // A crashed sway is gone within moments; a live one is a real difference.
+        let mut patience =
+            wait::Patience::with_budget(Duration::from_secs(5).mul_f64(wait::scale()));
+        while !matches!(sway.process.try_wait(), Ok(Some(_))) && !patience.exhausted() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if !matches!(sway.process.try_wait(), Ok(Some(_))) {
             resume_unwind(panic);
         }

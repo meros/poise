@@ -1,0 +1,675 @@
+//! Performance baselines: what the compositor thread spends on typical scenes, how long input takes
+//! to have an effect, and how often an idle compositor wakes up. See docs/PERFORMANCE.md.
+//!
+//! The real headless compositor runs on its own thread and serves real Wayland clients. It does all
+//! the CPU work of a frame up to the render graph; nothing is sent to a GPU.
+
+mod client;
+mod probe;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use poise_backend::HeadlessConfig;
+use poise_backend::counters::{FRAMES, SCENE_SYNCS};
+use poise_backend::headless::run_headless_with_ready;
+use poise_config::sway::parse_sway_config;
+use poise_ipc::IpcClient;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use client::{App, Input};
+use probe::{CountingAllocator, Probe, Usage};
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+pub const WIDTH: u32 = 1920;
+pub const HEIGHT: u32 = 1080;
+
+/// Spelled out, so that a new default does not move the baselines. Blur is off until damage no longer
+/// grows exponentially with the number of blurred windows (docs/PERFORMANCE.md); `--blur` turns it on.
+const CONFIG: &str = r#"
+xwayland disable
+gaps inner 8
+gaps outer 4
+default_border pixel 2
+corner_radius 12
+animation_duration_ms 250
+blur disable
+shadows enable
+focus_follows_mouse yes
+bindsym Mod4+1 workspace number 1
+bindsym Mod4+2 workspace number 2
+bindsym Mod4+g resize grow width 10 px
+bindsym Mod4+s resize shrink width 10 px
+bindsym Mod4+Left focus left
+bindsym Mod4+Right focus right
+"#;
+
+// evdev key codes
+const KEY_1: u32 = 2;
+const KEY_2: u32 = 3;
+const KEY_S: u32 = 31;
+const KEY_G: u32 = 34;
+const KEY_X: u32 = 45;
+const KEY_LEFT: u32 = 105;
+const KEY_RIGHT: u32 = 106;
+
+/// Windows on workspace 1, all visible, as columns x rows.
+const GRIDS: [(usize, usize); 3] = [(1, 1), (5, 2), (8, 5)];
+const STEADY: f64 = 0.05;
+/// The gate compares the median of this many runs or more: one run can hit a stall of the machine.
+const GATE_RUNS: usize = 3;
+const MEMORY_LIMIT: u64 = 3 << 30;
+const FRAME: Duration = Duration::from_micros(16_667);
+
+/// More than this above the baseline is a regression.
+const TOLERANCE: f64 = 0.10;
+/// The metrics that decide, with an absolute slack for values close to zero. They are counts, so
+/// clock speed and other load on the machine do not move them, unless the compositor cannot keep
+/// up and handles several events at once. A metric that varied more than [`STEADY`] between the
+/// runs of the baseline is shown but does not decide.
+const GATES: [(&str, f64); 5] = [
+    ("instructions", 0.0),
+    ("allocations", 0.5),
+    ("scene_syncs", 0.05),
+    ("configures", 0.05),
+    ("wakeups_per_30s", 3.0),
+];
+
+type Metrics = BTreeMap<String, f64>;
+
+#[derive(Clone, Copy)]
+struct Options {
+    /// Where the compositor thread runs.
+    cpu: Option<usize>,
+    idle: Duration,
+    quick: bool,
+    blur: bool,
+    /// Only the grid with this many windows.
+    windows: Option<usize>,
+}
+
+impl Options {
+    fn grids(self) -> impl Iterator<Item = (usize, usize)> {
+        let wanted = move |(columns, rows): &(usize, usize)| {
+            self.windows.is_none_or(|windows| windows == columns * rows)
+        };
+        GRIDS.into_iter().filter(wanted)
+    }
+}
+
+struct Compositor {
+    dir: TempDir,
+    probe: Probe,
+    thread: JoinHandle<()>,
+}
+
+impl Compositor {
+    fn start(cpu: Option<usize>, blur: bool) -> Self {
+        let dir = TempDir::new().expect("temp dir");
+        let config = if blur {
+            CONFIG.replace("blur disable", "blur enable")
+        } else {
+            CONFIG.to_string()
+        };
+        // No stop flag: with one, the headless loop polls it every 20 ms.
+        let cfg = HeadlessConfig {
+            width: WIDTH,
+            height: HEIGHT,
+            config: parse_sway_config(&config),
+            wayland_socket_path: Some(dir.path().join("wayland")),
+            ipc_socket: dir.path().join("sway.sock"),
+            ai_socket: Some(dir.path().join("ai.sock")),
+            ..HeadlessConfig::default()
+        };
+        let (ready, is_ready) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            if let Some(cpu) = cpu {
+                probe::pin_to(cpu);
+            }
+            let allocations = probe::count_allocations();
+            run_headless_with_ready(cfg, |_, _| {
+                let _ = ready.send((probe::gettid(), allocations));
+            })
+            .expect("headless compositor");
+        });
+        let (tid, allocations) = is_ready
+            .recv_timeout(Duration::from_secs(10))
+            .expect("compositor did not start");
+        Self {
+            dir,
+            probe: Probe::new(tid, allocations),
+            thread,
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.path().join("wayland")
+    }
+
+    fn command(&self, command: &str) {
+        let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
+        let reply = ipc.run_command(command).expect("run_command");
+        assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+    }
+
+    /// Tile `columns * rows` windows on workspace 1 and one window on workspace 2.
+    fn open_grid(&self, (columns, rows): (usize, usize)) -> App {
+        let mut app = App::connect(&self.socket());
+        for _ in 0..columns {
+            app.open();
+        }
+        for column in 0..columns {
+            if rows > 1 {
+                self.command(&format!("[title=\"^w{column}$\"] focus"));
+                self.command("splitv");
+            }
+            for _ in 1..rows {
+                app.open();
+            }
+        }
+        self.command("workspace number 2");
+        app.open();
+        self.command("workspace number 1");
+        self.command("[title=\"^w0$\"] focus");
+        settle(&mut app);
+        app
+    }
+
+    fn stop(self) {
+        // The loop ends without a reply.
+        if let Ok(mut ipc) = IpcClient::connect(self.dir.path().join("sway.sock")) {
+            let _ = ipc.run_command("exit");
+        }
+        self.thread.join().expect("compositor thread");
+    }
+}
+
+/// Serve the windows until nothing has been drawn or rebuilt for `quiet`.
+fn wait_quiet(app: &mut App, quiet: Duration) {
+    let work = || FRAMES.load(Ordering::Relaxed) + SCENE_SYNCS.load(Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut before = work();
+    loop {
+        app.pump_to(Instant::now() + quiet);
+        let now = work();
+        if now == before {
+            return;
+        }
+        before = now;
+        assert!(
+            Instant::now() < deadline,
+            "the compositor does not come to rest"
+        );
+    }
+}
+
+fn settle(app: &mut App) {
+    wait_quiet(app, Duration::from_millis(300));
+}
+
+/// The value below which `q` of the samples lie.
+fn quantile(samples: &mut [f64], q: f64) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    samples[((samples.len() - 1) as f64 * q).round() as usize]
+}
+
+struct Scene<'a> {
+    comp: &'a Compositor,
+    app: &'a mut App,
+    input: &'a mut Input,
+    metrics: &'a mut Metrics,
+    windows: usize,
+}
+
+impl Scene<'_> {
+    fn put(&mut self, scene: &str, metric: &str, value: f64) {
+        self.metrics
+            .insert(format!("{scene}/{}/{metric}", self.windows), value);
+    }
+
+    /// Do `step` once every `period` and record what each step costs.
+    fn cost(
+        &mut self,
+        scene: &str,
+        steps: usize,
+        period: Duration,
+        mut step: impl FnMut(&mut App, &Input, usize),
+    ) {
+        eprintln!("{scene}/{}", self.windows);
+        settle(self.app);
+        let configures = self.app.state.configures;
+        let first = self.comp.probe.read();
+        let mut last = first;
+        let mut cpu_us = Vec::with_capacity(steps);
+        let mut deadline = Instant::now();
+        for i in 0..steps {
+            step(self.app, self.input, i);
+            deadline += period;
+            self.app.pump_to(deadline);
+            let now = self.comp.probe.read();
+            cpu_us.push(now.since(last).cpu_ns as f64 / 1e3);
+            last = now;
+        }
+        let Usage {
+            cpu_ns,
+            instructions,
+            allocations,
+            frames,
+            scene_syncs,
+        } = last.since(first);
+        let configures = self.app.state.configures - configures;
+        let per_step = |total: u64| total as f64 / steps as f64;
+        self.put(scene, "cpu_us_median", quantile(&mut cpu_us, 0.5));
+        self.put(scene, "cpu_us_p95", quantile(&mut cpu_us, 0.95));
+        if frames > 0 {
+            self.put(
+                scene,
+                "cpu_us_per_frame",
+                cpu_ns as f64 / 1e3 / frames as f64,
+            );
+        }
+        if self.comp.probe.counts_instructions() {
+            self.put(scene, "instructions", per_step(instructions));
+        }
+        self.put(scene, "allocations", per_step(allocations));
+        self.put(scene, "scene_syncs", per_step(scene_syncs));
+        self.put(scene, "frames", per_step(frames));
+        self.put(scene, "configures", per_step(configures));
+    }
+
+    /// Let the compositor rest, do `step`, which waits for the result, and record the time it took.
+    fn latency(
+        &mut self,
+        name: &str,
+        samples: usize,
+        rest: Duration,
+        mut step: impl FnMut(&mut App, &Input, usize) -> bool,
+    ) {
+        eprintln!("latency_{name}/{}", self.windows);
+        settle(self.app);
+        let mut us = Vec::with_capacity(samples);
+        for i in 0..samples {
+            wait_quiet(self.app, rest);
+            let start = Instant::now();
+            assert!(
+                step(self.app, self.input, i),
+                "{name}: no result for sample {i}"
+            );
+            us.push(start.elapsed().as_nanos() as f64 / 1e3);
+        }
+        let scene = format!("latency_{name}");
+        self.put(&scene, "us_median", quantile(&mut us, 0.5));
+        self.put(&scene, "us_p95", quantile(&mut us, 0.95));
+    }
+
+    fn run(&mut self, quick: bool) {
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let scale = if quick { 1 } else { 2 };
+        let tiled = self.windows > 1;
+
+        // A closed curve over all windows, 1000 steps long.
+        self.cost(
+            "pointer_1000hz",
+            1000 * scale,
+            Duration::from_millis(1),
+            |_, input, i| {
+                let t = i as f64 / 1000.0 * std::f64::consts::TAU;
+                let x = (0.5 + 0.48 * (2.0 * t).sin()) * f64::from(WIDTH);
+                let y = (0.5 + 0.48 * (3.0 * t).sin()) * f64::from(HEIGHT);
+                input.motion(x as u32, y as u32);
+            },
+        );
+        self.input.sync();
+        self.comp.command("[title=\"^w0$\"] focus");
+
+        // Poise resizes tiles with bindings, which repeat at 40 Hz when held. One window has
+        // nothing to resize against.
+        if tiled {
+            let repeat = Duration::from_millis(25);
+            self.cost("tiled_resize_40hz", 40 * scale, repeat, |_, input, i| {
+                input.binding(if i / 20 % 2 == 0 { KEY_G } else { KEY_S });
+            });
+        }
+        // Long enough between two switches for everything to come to rest.
+        self.cost(
+            "workspace_switch",
+            4 * scale,
+            Duration::from_millis(800),
+            |_, input, i| {
+                input.binding(if i % 2 == 0 { KEY_2 } else { KEY_1 });
+            },
+        );
+        self.cost("client_commit_60hz", 60 * scale, FRAME, |app, _, _| {
+            app.commit(0)
+        });
+
+        let samples = 50 * scale;
+        // Into the first window: entering it is not a motion event.
+        self.input.motion(110, 100);
+        self.latency(
+            "motion_to_client",
+            samples * 2,
+            Duration::from_millis(2),
+            |app, input, i| {
+                let seen = app.state.motions;
+                input.motion(100 + (i % 2) as u32 * 10, 100);
+                app.pump_until(TIMEOUT, |s| s.motions > seen)
+            },
+        );
+        self.latency(
+            "key_to_client",
+            samples * 2,
+            Duration::from_millis(2),
+            |app, input, _| {
+                let seen = app.state.presses.len();
+                input.key(KEY_X);
+                app.pump_until(TIMEOUT, |s| s.presses.len() > seen)
+            },
+        );
+        if !tiled {
+            return;
+        }
+        let rest = Duration::from_millis(40);
+        self.latency("resize_key_to_configure", samples, rest, |app, input, i| {
+            let seen = app.state.configures;
+            input.binding(if i % 2 == 0 { KEY_G } else { KEY_S });
+            app.pump_until(TIMEOUT, |s| s.configures > seen)
+        });
+        self.latency("focus_key_to_frame", samples, rest, |_, input, i| {
+            let seen = FRAMES.load(Ordering::Relaxed);
+            let start = Instant::now();
+            input.binding(if i % 2 == 0 { KEY_RIGHT } else { KEY_LEFT });
+            while FRAMES.load(Ordering::Relaxed) == seen {
+                if start.elapsed() > TIMEOUT {
+                    return false;
+                }
+                std::hint::spin_loop();
+            }
+            true
+        });
+        self.latency("focus_key_to_next_key", samples, rest, |app, input, i| {
+            let seen = app.state.presses.len();
+            let old = app.state.focused();
+            input.binding_then_key(if i % 2 == 0 { KEY_RIGHT } else { KEY_LEFT }, KEY_X);
+            app.pump_until(TIMEOUT, |s| s.presses.len() > seen)
+                && app.state.presses[seen].0 == KEY_X
+                && app.state.presses[seen].1.is_some_and(|w| Some(w) != old)
+        });
+    }
+}
+
+/// One compositor for each grid, all idle at the same time.
+fn idle(options: Options, metrics: &mut Metrics) {
+    let mut sessions: Vec<_> = options
+        .grids()
+        .map(|grid| {
+            let comp = Compositor::start(options.cpu, options.blur);
+            let app = comp.open_grid(grid);
+            (grid, comp, app)
+        })
+        .collect();
+    for (_, _, app) in &mut sessions {
+        settle(app);
+    }
+    let before: Vec<_> = sessions
+        .iter()
+        .map(|(_, c, _)| (c.probe.sleeps(), c.probe.read()))
+        .collect();
+    std::thread::sleep(options.idle);
+    for (((columns, rows), comp, _), (sleeps, usage)) in sessions.iter().zip(before) {
+        let used = comp.probe.read().since(usage);
+        let scene = format!("idle/{}", columns * rows);
+        let per_30s = 30.0 / options.idle.as_secs_f64();
+        let wakeups = comp.probe.sleeps() - sleeps;
+        metrics.insert(format!("{scene}/wakeups_per_30s"), wakeups as f64 * per_30s);
+        metrics.insert(
+            format!("{scene}/cpu_us_per_30s"),
+            used.cpu_ns as f64 / 1e3 * per_30s,
+        );
+    }
+    for (_, comp, app) in sessions {
+        drop(app);
+        comp.stop();
+    }
+}
+
+fn measure_once(options: Options) -> Metrics {
+    let mut metrics = Metrics::new();
+    for grid in options.grids() {
+        let comp = Compositor::start(options.cpu, options.blur);
+        let mut app = comp.open_grid(grid);
+        let mut input = Input::connect(&comp.socket());
+        Scene {
+            comp: &comp,
+            app: &mut app,
+            input: &mut input,
+            metrics: &mut metrics,
+            windows: grid.0 * grid.1,
+        }
+        .run(options.quick);
+        drop((app, input));
+        comp.stop();
+    }
+    idle(options, &mut metrics);
+    metrics
+}
+
+/// The median of all runs, and the distance between the lowest and highest run relative to it.
+fn summarise(runs: &[Metrics]) -> BTreeMap<String, (f64, f64)> {
+    runs[0]
+        .keys()
+        .map(|name| {
+            let mut values: Vec<f64> = runs.iter().map(|r| r[name]).collect();
+            let median = quantile(&mut values, 0.5);
+            let range = values[values.len() - 1] - values[0];
+            let spread = if median == 0.0 { range } else { range / median };
+            (name.clone(), (median, spread))
+        })
+        .collect()
+}
+
+fn gate_slack(name: &str) -> Option<f64> {
+    let metric = name.rsplit('/').next()?;
+    GATES
+        .iter()
+        .find(|(gate, _)| *gate == metric)
+        .map(|(_, slack)| *slack)
+}
+
+/// Print the results beside the baseline, and return the gated metrics that got worse or are gone.
+fn report(results: &BTreeMap<String, (f64, f64)>, baseline: Option<&Value>) -> Vec<String> {
+    let old = |name: &str| baseline?["metrics"][name]["value"].as_f64();
+    let steady = |name: &str| {
+        let spread = baseline.and_then(|b| b["metrics"][name]["spread"].as_f64());
+        gate_slack(name).filter(|_| spread.is_some_and(|s| s <= STEADY))
+    };
+    let mut failed = Vec::new();
+    println!(
+        "\n{:<48} {:>12} {:>8} {:>12} {:>8}",
+        "metric", "median", "spread", "baseline", "change"
+    );
+    for (name, &(value, spread)) in results {
+        print!("{name:<48} {value:>12.2} {:>7.1}%", spread * 100.0);
+        if let Some(old) = old(name) {
+            print!(" {old:>12.2}");
+            if old != 0.0 {
+                print!(" {:>+7.1}%", (value / old - 1.0) * 100.0);
+            }
+            match steady(name) {
+                Some(slack) if value > old * (1.0 + TOLERANCE) + slack => {
+                    print!("  WORSE");
+                    failed.push(name.clone());
+                }
+                None if gate_slack(name).is_some() => print!("  (noisy, not gated)"),
+                _ => {}
+            }
+        }
+        println!();
+    }
+    let recorded = baseline.and_then(|b| b["metrics"].as_object());
+    for name in recorded.into_iter().flat_map(|m| m.keys()) {
+        // `--windows` measures one grid only.
+        let windows = |name: &str| name.split('/').nth(1).map(str::to_string);
+        let grid_measured = results.keys().any(|r| windows(r) == windows(name));
+        if steady(name).is_some() && grid_measured && !results.contains_key(name) {
+            println!("{name}: in the baseline, but not measured");
+            failed.push(name.clone());
+        }
+    }
+    failed
+}
+
+fn first_line(command: &str, args: &[&str]) -> String {
+    let out = std::process::Command::new(command).args(args).output();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    text.lines().next().unwrap_or("unknown").to_string()
+}
+
+fn machine() -> Value {
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let cpuinfo = read("/proc/cpuinfo");
+    let cpu = cpuinfo
+        .lines()
+        .find_map(|l| l.strip_prefix("model name")?.split_once(": "));
+    json!({
+        "cpu": cpu.map_or("unknown", |(_, name)| name),
+        "cores": std::thread::available_parallelism().map_or(0, usize::from),
+        "governor": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+        "kernel": read("/proc/sys/kernel/osrelease"),
+        "load_average": read("/proc/loadavg"),
+        "rustc": first_line("rustc", &["--version"]),
+        "commit": first_line("git", &["describe", "--always", "--dirty", "--abbrev=12"]),
+    })
+}
+
+/// Two fast cores: one for the compositor, one for the clients. `None` leaves it to the kernel.
+fn pick_cores() -> (Option<usize>, Option<usize>) {
+    // Only there on CPUs with two kinds of cores.
+    let fast = std::fs::read_to_string("/sys/devices/cpu_core/cpus").unwrap_or_default();
+    let range = fast
+        .trim()
+        .split(',')
+        .next()
+        .and_then(|r| r.split_once('-'));
+    match range.map(|(a, b)| (a.parse::<usize>(), b.parse::<usize>())) {
+        Some((Ok(first), Ok(last))) if last >= first + 2 => (Some(last), Some(last - 1)),
+        _ => (None, None),
+    }
+}
+
+fn main() -> ExitCode {
+    let mut runs = 5;
+    let mut idle_secs = 30;
+    let mut quick = false;
+    let mut blur = false;
+    let mut windows = None;
+    let mut save = None;
+    let mut against = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
+        match arg.as_str() {
+            // Cargo passes it to every benchmark.
+            "--bench" => {}
+            "--runs" => runs = value().parse().expect("--runs: a number"),
+            "--quick" => (runs, idle_secs, quick) = (1, 3, true),
+            "--blur" => blur = true,
+            "--windows" => windows = Some(value().parse().expect("--windows: a number")),
+            "--save" => save = Some(PathBuf::from(value())),
+            "--against" => against = Some(PathBuf::from(value())),
+            other => {
+                eprintln!("unknown argument {other}");
+                eprintln!(
+                    "usage: baseline [--runs N] [--quick] [--blur] [--windows 1|10|40] [--save FILE] [--against FILE]"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    assert!(runs > 0, "--runs: at least 1");
+    let baseline = against.map(|path: PathBuf| load(&path));
+
+    // Wake up on time instead of up to 50 us late.
+    // SAFETY: changes only this thread's timer slack.
+    unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1) };
+    // Headless keeps every frame it has drawn, and a leak must not take the machine down.
+    let limit = libc::rlimit {
+        rlim_cur: MEMORY_LIMIT,
+        rlim_max: MEMORY_LIMIT,
+    };
+    // SAFETY: a valid pointer to the new limit.
+    unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const limit) };
+    let (compositor_cpu, client_cpu) = pick_cores();
+    let options = Options {
+        cpu: compositor_cpu,
+        idle: Duration::from_secs(idle_secs),
+        quick,
+        blur,
+        windows,
+    };
+    let machine = machine();
+    println!("machine: {machine}");
+    // The clients run here; each compositor thread moves itself to its own core.
+    if let Some(cpu) = client_cpu {
+        probe::pin_to(cpu);
+    }
+    let mut results = Vec::new();
+    for run in 1..=runs {
+        println!("run {run} of {runs}");
+        results.push(measure_once(options));
+    }
+    let results = summarise(&results);
+    let failed = report(&results, baseline.as_ref());
+
+    if let Some(path) = save {
+        let metrics: serde_json::Map<String, Value> = results
+            .iter()
+            .map(|(name, (value, spread))| {
+                let round = |v: f64| (v * 1000.0).round() / 1000.0;
+                (
+                    name.clone(),
+                    json!({ "value": round(*value), "spread": round(*spread) }),
+                )
+            })
+            .collect();
+        let file = json!({ "machine": machine, "runs": runs, "metrics": metrics });
+        let text = serde_json::to_string_pretty(&file).expect("json") + "\n";
+        std::fs::write(&path, text).expect("write results");
+        println!("\nsaved {}", path.display());
+    }
+    if !failed.is_empty() {
+        println!(
+            "\n{} gated metrics are more than 10% worse: {}",
+            failed.len(),
+            failed.join(", ")
+        );
+        if runs < GATE_RUNS {
+            println!(
+                "Not a gate: one run can be an outlier; the gate needs {GATE_RUNS} runs or more."
+            );
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn load(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).expect("baseline json")
+}

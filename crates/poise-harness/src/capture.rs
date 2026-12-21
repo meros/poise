@@ -115,19 +115,40 @@ impl CaptureClient {
         Self { conn, queue, state }
     }
 
-    /// Roundtrip until `done(events)` holds or `timeout` passes.
-    pub fn wait_until(&mut self, timeout: Duration, done: impl Fn(&CaptureEvents) -> bool) -> bool {
-        let deadline = Instant::now() + timeout;
+    /// Roundtrip until `done(events)` holds; false only once the hang guard
+    /// ([`crate::wait::guard`]) runs out.
+    pub fn wait_until(&mut self, done: impl Fn(&CaptureEvents) -> bool) -> bool {
+        let mut patience = crate::wait::Patience::new();
         loop {
             let _ = self.queue.roundtrip(&mut self.state);
             if done(&self.state.events) {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if patience.exhausted() {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(crate::wait::POLL);
         }
+    }
+
+    /// Roundtrip for at least `duration` and [`crate::wait::min_roundtrips`] times; whether
+    /// `done(events)` held at some point. For checks that something does not happen yet.
+    pub fn holds_within(
+        &mut self,
+        duration: Duration,
+        done: impl Fn(&CaptureEvents) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut left = crate::wait::min_roundtrips(duration);
+        while left > 0 || Instant::now() < deadline {
+            left = left.saturating_sub(1);
+            let _ = self.queue.roundtrip(&mut self.state);
+            if done(&self.state.events) {
+                return true;
+            }
+            std::thread::sleep(crate::wait::POLL);
+        }
+        false
     }
 
     pub fn create_shm_target(
@@ -184,7 +205,7 @@ impl CaptureClient {
             None => mgr.capture_output(i32::from(overlay_cursor), output, &qh, ()),
         };
         assert!(
-            self.wait_until(Duration::from_secs(5), |e| e.buffer_done || e.failed),
+            self.wait_until(|e| e.buffer_done || e.failed),
             "screencopy frame never sent buffer_done"
         );
         frame
@@ -202,7 +223,7 @@ impl CaptureClient {
         let format = wl_shm::Format::try_from(format).map_err(|_| "bad shm format")?;
         let target = self.create_shm_target(w, h, format);
         frame.copy(&target.buffer);
-        let ok = self.wait_until(Duration::from_secs(5), |e| e.ready || e.failed);
+        let ok = self.wait_until(|e| e.ready || e.failed);
         frame.destroy();
         if !ok {
             return Err("timed out waiting for ready".into());
@@ -231,8 +252,7 @@ impl CaptureClient {
             (),
         );
         assert!(
-            self.wait_until(Duration::from_secs(5), |e| e.session_done
-                || e.session_stopped),
+            self.wait_until(|e| e.session_done || e.session_stopped),
             "ext session never sent done"
         );
         session
@@ -253,15 +273,14 @@ impl CaptureClient {
 
     /// Open an `ext-image-copy-capture` session on the foreign toplevel titled `title`.
     pub fn ext_toplevel_session(&mut self, title: &str) -> ExtImageCopyCaptureSessionV1 {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let handle = loop {
+        let handle = crate::wait::wait_for_some(&format!("toplevel {title} listed"), || {
             let _ = self.queue.roundtrip(&mut self.state);
-            if let Some((h, _)) = self.state.toplevels.iter().find(|(_, t)| t == title) {
-                break h.clone();
-            }
-            assert!(Instant::now() < deadline, "toplevel {title} not listed");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+            self.state
+                .toplevels
+                .iter()
+                .find(|(_, t)| t == title)
+                .map(|(h, _)| h.clone())
+        });
         let qh = self.queue.handle();
         let mgr = self
             .state
@@ -294,7 +313,7 @@ impl CaptureClient {
         frame.attach_buffer(&target.buffer);
         frame.damage_buffer(0, 0, w as i32, h as i32);
         frame.capture();
-        let ok = self.wait_until(Duration::from_secs(5), |e| e.ready || e.failed);
+        let ok = self.wait_until(|e| e.ready || e.failed);
         frame.destroy();
         if !ok {
             return Err("timed out waiting for ext frame".into());

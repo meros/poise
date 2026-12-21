@@ -241,7 +241,8 @@ where
 
     let mut hooks = HeadlessHooks {
         offscreen_gles,
-        renderer: RecordingBackend::new(),
+        // Nothing reads the recorded frames here: keep none, so a long session stays flat.
+        renderer: RecordingBackend::with_history_limit(0),
         last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,
@@ -315,6 +316,7 @@ pub(crate) fn debug_dump_json(
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
+        "xdg_ping": state.xdg_ping_json(),
         "wayland_display": state.wayland_display_name,
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,
