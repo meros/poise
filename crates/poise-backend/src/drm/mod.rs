@@ -153,8 +153,9 @@ struct GpuDevice {
     drm: DrmDevice,
     /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
     gbm: GbmDevice<DrmDeviceFd>,
-    /// Under `poise-host`: GBM on the KMS file, for imports and cursor buffers.
-    kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
+    /// Under `poise-host`: `gbm` is on Poise's own file, and nothing but framebuffers goes on the
+    /// shared KMS file (no GBM device there: its driver screen would outlive a killed Poise).
+    split: bool,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
     renderer_formats: Vec<DrmFormat>,
@@ -816,28 +817,25 @@ impl DrmRuntime {
             }
         };
 
-        let kms_gbm = match GbmDevice::new(drm_fd.clone()) {
-            Ok(g) => g,
-            Err(err) => {
-                warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
-                return;
-            }
-        };
         // Under the host, everything that renders lives on a file of this process, so the kernel
         // frees it when Poise dies; the shared KMS file only gets framebuffers.
-        let (gbm, kms_gbm) = if hosted {
-            let render = open_render_file(&node, &drm_fd).and_then(|fd| {
-                GbmDevice::new(fd).map_err(|e| format!("GBM on the render file: {e}"))
-            });
-            match render {
-                Ok(gbm) => (gbm, Some(kms_gbm)),
+        let own_file = if hosted {
+            match open_render_file(&node, &drm_fd) {
+                Ok(fd) => fd,
                 Err(err) => {
                     warn!(path = %path.display(), "no render file of our own: {err}");
                     return;
                 }
             }
         } else {
-            (kms_gbm, None)
+            drm_fd.clone()
+        };
+        let gbm = match GbmDevice::new(own_file.clone()) {
+            Ok(g) => g,
+            Err(err) => {
+                warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
+                return;
+            }
         };
 
         // SAFETY: `gbm` is a valid open GBM device fd kept alive for the lifetime of `GpuDevice`.
@@ -898,7 +896,7 @@ impl DrmRuntime {
             render_node,
             drm,
             gbm,
-            kms_gbm,
+            split: hosted,
             renderer,
             gles_backend: GlesRenderBackend::new(),
             renderer_formats,
@@ -911,7 +909,7 @@ impl DrmRuntime {
 
         if is_primary || rt.primary_gpu_id.is_none() {
             rt.primary_gpu_id = Some(dev_id);
-            rt.configure_primary_gpu_protocols(state, dev_id, drm_fd);
+            rt.configure_primary_gpu_protocols(state, dev_id, own_file);
             if let Some((old, token)) = rt.gpu_restore.take() {
                 rt.loop_handle.remove(token);
                 if old.is_waiting() {
@@ -922,6 +920,86 @@ impl DrmRuntime {
         }
 
         rt.scan_gpu_connectors(state, dev_id);
+        if rt.takeover.is_some() {
+            rt.release_unused_crtcs(dev_id);
+        }
+    }
+
+    /// After a takeover: switch off every CRTC still lit with the last Poise's frame that this
+    /// Poise does not drive (a screen it leaves off, one it could not enable, a new config). Its
+    /// frame would stay there with no end, also under a lock.
+    fn release_unused_crtcs(&self, dev_id: libc::dev_t) {
+        use smithay::reexports::drm::control::atomic::AtomicModeReq;
+        use smithay::reexports::drm::control::{AtomicCommitFlags, property};
+        let Some(gpu) = self.gpus.get(&dev_id) else {
+            return;
+        };
+        let drm = &gpu.drm;
+        fn prop<T: smithay::reexports::drm::control::ResourceHandle>(
+            drm: &DrmDevice,
+            handle: T,
+            name: &str,
+        ) -> Option<property::Handle> {
+            let props = drm.get_properties(handle).ok()?;
+            let (ids, _) = props.as_props_and_values();
+            ids.iter().copied().find(|id| {
+                drm.get_property(*id)
+                    .is_ok_and(|info| info.name().to_bytes() == name.as_bytes())
+            })
+        }
+        let Ok(res) = drm.resource_handles() else {
+            return;
+        };
+        let unused: Vec<crtc::Handle> = res
+            .crtcs()
+            .iter()
+            .copied()
+            .filter(|c| !gpu.outputs.contains_key(c))
+            .filter(|c| drm.get_crtc(*c).is_ok_and(|i| i.mode().is_some()))
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let mut req = AtomicModeReq::new();
+        for c in &unused {
+            if let (Some(active), Some(mode)) = (prop(drm, *c, "ACTIVE"), prop(drm, *c, "MODE_ID"))
+            {
+                req.add_property(*c, active, property::Value::Boolean(false));
+                req.add_property(*c, mode, property::Value::Unknown(0));
+            }
+        }
+        for p in drm.plane_handles().unwrap_or_default() {
+            let on_unused = drm
+                .get_plane(p)
+                .ok()
+                .and_then(|i| i.crtc())
+                .is_some_and(|c| unused.contains(&c));
+            if let (true, Some(fb), Some(crtc)) =
+                (on_unused, prop(drm, p, "FB_ID"), prop(drm, p, "CRTC_ID"))
+            {
+                req.add_property(p, fb, property::Value::Framebuffer(None));
+                req.add_property(p, crtc, property::Value::CRTC(None));
+            }
+        }
+        for conn in res.connectors() {
+            let on_unused = drm
+                .get_connector(*conn, false)
+                .ok()
+                .and_then(|i| i.current_encoder())
+                .and_then(|e| drm.get_encoder(e).ok())
+                .and_then(|e| e.crtc())
+                .is_some_and(|c| unused.contains(&c));
+            if let (true, Some(crtc)) = (on_unused, prop(drm, *conn, "CRTC_ID")) {
+                req.add_property(*conn, crtc, property::Value::CRTC(None));
+            }
+        }
+        match drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
+            Ok(()) => info!(
+                crtcs = unused.len(),
+                "switched off screens the last Poise lit and this one does not drive"
+            ),
+            Err(err) => warn!("cannot switch off the screens this Poise does not drive: {err}"),
+        }
     }
 
     /// Start the helper that brings GPU memory back, with its own GL context on the GPU's display.
@@ -1007,7 +1085,8 @@ impl DrmRuntime {
             }
         }
 
-        // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU DRM fd.
+        // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU. Client timelines are
+        // imported into Poise's own file, so a killed Poise leaves none on the shared one.
         let _ = state.init_drm_syncobj(drm_fd);
     }
 
@@ -1343,7 +1422,7 @@ impl DrmRuntime {
         let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
-        let kms_gbm = gpu.kms_gbm.clone();
+        let split = gpu.split;
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state
             .output_mgmt
@@ -1368,7 +1447,7 @@ impl DrmRuntime {
             direct_scanout,
             hw_cursor,
             gbm,
-            kms_gbm,
+            split,
             import_node,
             &renderer_formats,
             cursor_size,
