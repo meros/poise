@@ -196,6 +196,9 @@ pub struct ResolvedNode {
     /// World-space bounds actually covered by the surface buffer when rendered 1:1 (equals
     /// `world_bounds` for clones, non-surface nodes, and surfaces that fill their node).
     pub surface_bounds: Rect,
+    /// Local-space rect `src_rect` of `buffer` is drawn into (`local_rect` unless the surface is
+    /// smaller than its node); `surface_bounds` is its world-space bound.
+    pub draw_rect: Rect,
     pub opacity: f32,
     pub desaturation: f32,
     /// Effective world-scaled $C^2$ squircle clip (for renderers drawing `world_bounds`).
@@ -226,6 +229,35 @@ pub struct ResolvedNode {
 }
 
 impl ResolvedNode {
+    /// World-space rect where `damage`, a rect of `buffer` in buffer pixels, is drawn: the part
+    /// of it inside `src_rect` (the crop that `xdg_surface.set_window_geometry` and
+    /// `wp_viewporter` make) mapped onto `draw_rect`, clipped to what of the node is drawn.
+    /// `None` when none of it is on screen.
+    #[must_use]
+    pub fn buffer_damage_to_world(&self, damage: Rect) -> Option<Rect> {
+        let buf = self.buffer?;
+        let src = self
+            .src_rect
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32));
+        if src.w <= 0.0 || src.h <= 0.0 {
+            return None;
+        }
+        let hit = damage.intersection(src)?;
+        let dst = self.draw_rect;
+        let (sx, sy) = (dst.w / src.w, dst.h / src.h);
+        let local = Rect::new(
+            dst.x + (hit.x - src.x) * sx,
+            dst.y + (hit.y - src.y) * sy,
+            hit.w * sx,
+            hit.h * sy,
+        );
+        let world = self.world_transform.transform_rect_aabb(local);
+        let visible = self.clip_rect.map_or(Some(self.world_bounds), |c| {
+            c.intersection(self.world_bounds)
+        })?;
+        world.intersection(visible)
+    }
+
     #[must_use]
     pub fn window_id(&self) -> Option<WindowId> {
         match self.kind {
@@ -833,24 +865,11 @@ impl SceneGraph {
                 if buf.width == 0 || buf.height == 0 {
                     return None;
                 }
-                let sx = node.local_rect.w / (buf.width as f32);
-                let sy = node.local_rect.h / (buf.height as f32);
-                let mut world_rects = Vec::with_capacity(src.pending_damage.len());
-                for &d in &src.pending_damage {
-                    let local_sub = Rect::new(
-                        node.local_rect.x + d.x.max(0.0) * sx,
-                        node.local_rect.y + d.y.max(0.0) * sy,
-                        d.w.max(0.0) * sx,
-                        d.h.max(0.0) * sy,
-                    );
-                    let world_sub = node.world_transform.transform_rect_aabb(local_sub);
-                    let visible = node.clip_rect.map_or(Some(node.world_bounds), |c| {
-                        c.intersection(node.world_bounds)
-                    });
-                    if let Some(clipped) = visible.and_then(|v| world_sub.intersection(v)) {
-                        world_rects.push(clipped);
-                    }
-                }
+                let world_rects: Vec<Rect> = src
+                    .pending_damage
+                    .iter()
+                    .filter_map(|&d| node.buffer_damage_to_world(d))
+                    .collect();
                 consumed_surfaces.push(sid);
                 // Empty when the client damaged only what is not seen: nothing to redraw.
                 Some(world_rects)
@@ -917,6 +936,7 @@ impl SceneGraph {
                 world_transform: Mat4::IDENTITY,
                 world_bounds: root_rect,
                 surface_bounds: root_rect,
+                draw_rect: root_rect,
                 opacity: 1.0,
                 desaturation: 0.0,
                 clip: None,
@@ -984,6 +1004,7 @@ impl SceneGraph {
                     world_transform: *transform,
                     world_bounds,
                     surface_bounds,
+                    draw_rect: resolved.draw_rect,
                     opacity: (*opacity * resolved.surf_alpha).clamp(0.0, 1.0),
                     desaturation: 0.0,
                     clip: world_clip,
@@ -1092,6 +1113,7 @@ impl SceneGraph {
                     world_transform,
                     world_bounds,
                     surface_bounds,
+                    draw_rect: resolved.draw_rect,
                     opacity: final_opacity,
                     desaturation,
                     clip: world_clip,
