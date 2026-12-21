@@ -162,6 +162,8 @@ pub struct KmsOutputPresenter {
     pub power: OutputPower,
     /// The gamma ramp changed while the CRTC was off; write it once it is on.
     pub gamma_stale: bool,
+    /// When this output's clients last got their frame callbacks (vblank or idle tick).
+    pub frame_done_at: Instant,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -178,10 +180,6 @@ pub struct KmsOutputPresenter {
     pub transform: OutputTransform,
     /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
     pub hdr: ConnectorHdrState,
-    /// When the last flip completed.
-    last_vblank_at: Option<Instant>,
-    /// When frame callbacks were last answered without a frame (step 7a pacing).
-    idle_callbacks_at: Option<Instant>,
 }
 
 /// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
@@ -309,6 +307,7 @@ impl KmsOutputPresenter {
             pending_damage: DamageTracker::new(),
             power,
             gamma_stale: false,
+            frame_done_at: Instant::now(),
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -319,24 +318,7 @@ impl KmsOutputPresenter {
             slow_frames: (None, 0),
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
-            last_vblank_at: None,
-            idle_callbacks_at: None,
         }
-    }
-
-    /// The earliest time frame callbacks of this output may be answered without a frame: one
-    /// refresh period after the last flip or the last such answer, so a client that only asks
-    /// for frames is paced at the refresh rate, as a drawn frame would pace it (niri does the
-    /// same from an estimated vblank).
-    #[must_use]
-    pub fn idle_callback_slot(&self, now: Instant) -> Instant {
-        let period = crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode));
-        idle_callback_slot(self.last_vblank_at, self.idle_callbacks_at, period, now)
-    }
-
-    /// Frame callbacks of this output were answered at `now` without a frame.
-    pub fn record_idle_callbacks(&mut self, now: Instant) {
-        self.idle_callbacks_at = Some(now);
     }
 
     /// Whether this output has pending primary-plane or cursor-plane work to present.
@@ -344,6 +326,18 @@ impl KmsOutputPresenter {
     pub fn needs_work(&self) -> bool {
         (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
             && self.power.may_render(Instant::now())
+    }
+
+    /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
+    /// dark output, one refresh period on a lit one that has nothing to draw. `None` while a flip
+    /// is in flight or a frame is about to be drawn: that vblank sends them.
+    #[must_use]
+    pub fn idle_frame_interval(&self, dark: std::time::Duration) -> Option<std::time::Duration> {
+        if !self.power.lit() {
+            return Some(dark);
+        }
+        (!self.vblank_pending && !self.needs_work())
+            .then(|| crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode)))
     }
 
     /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
@@ -475,6 +469,7 @@ impl KmsOutputPresenter {
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
     /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
     pub fn on_vblank(&mut self) -> bool {
+        self.frame_done_at = Instant::now();
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
@@ -482,9 +477,10 @@ impl KmsOutputPresenter {
         }
         let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
-        let now = Instant::now();
-        self.last_vblank_at = Some(now);
-        if self.stats.record_vblank(now, mode_refresh_mhz(&self.mode)) {
+        if self
+            .stats
+            .record_vblank(Instant::now(), mode_refresh_mhz(&self.mode))
+        {
             trace!(
                 output = %self.name,
                 latency_ms = self.stats.last_flip_latency_ms,
@@ -1889,56 +1885,5 @@ mod format_tests {
         let sdr_only = vec![f(Fourcc::Xrgb8888, Modifier::Linear)];
         let (code_fb, _) = choose_swapchain_format(&sdr_only, &sdr_only, true);
         assert_eq!(code_fb, Fourcc::Xrgb8888);
-    }
-}
-
-/// See [`KmsOutputPresenter::idle_callback_slot`]: one `period` after the later of the last flip
-/// and the last answer without a frame, or `now` when there was neither.
-fn idle_callback_slot(
-    last_vblank: Option<Instant>,
-    last_idle: Option<Instant>,
-    period: std::time::Duration,
-    now: Instant,
-) -> Instant {
-    match last_vblank.max(last_idle) {
-        Some(last) => last + period,
-        None => now,
-    }
-}
-
-#[cfg(test)]
-mod idle_callback_tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn answers_at_once_when_nothing_was_shown_or_answered() {
-        let now = Instant::now();
-        assert_eq!(
-            idle_callback_slot(None, None, Duration::from_millis(16), now),
-            now
-        );
-    }
-
-    #[test]
-    fn answers_one_period_after_the_last_flip_or_answer() {
-        let t0 = Instant::now();
-        let period = Duration::from_millis(16);
-        let later = t0 + Duration::from_millis(5);
-        assert_eq!(
-            idle_callback_slot(Some(t0), None, period, later),
-            t0 + period
-        );
-        assert_eq!(
-            idle_callback_slot(Some(t0), Some(later), period, later),
-            later + period,
-            "an answer without a frame also counts as a frame shown"
-        );
-        let long_after = t0 + Duration::from_secs(1);
-        assert!(
-            idle_callback_slot(Some(t0), Some(later), period, long_after) <= long_after,
-            "after a long pause the answer is due at once"
-        );
     }
 }

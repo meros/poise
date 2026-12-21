@@ -749,3 +749,46 @@ fn binding_trigger_from_reading(reading: &KeyReading) -> poise_wm::BindingEventI
     };
     poise_wm::BindingEventInfo::keyboard(mask, input_code, symbol)
 }
+
+impl PoiseState {
+    /// What has the seat keyboard, for `poisectl debug dump`: `keyboard_focus` names the surface
+    /// keys go to (a window, a layer surface, a lock surface, a popup), `keyboard_grab` a grab
+    /// that decides that instead of Poise.
+    pub(crate) fn keyboard_debug_json(&self) -> (serde_json::Value, serde_json::Value) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return (serde_json::Value::Null, serde_json::Value::Null);
+        };
+        let focus = keyboard.current_focus().map_or(serde_json::Value::Null, |surface| {
+            let key = surface.id();
+            if let Some(window) = self.surface_to_window.get(&key) {
+                json!({ "kind": "window", "window": window.raw(), "alive": surface.is_alive() })
+            } else if let Some(layer) = self.layer_surfaces.get(&key) {
+                json!({
+                    "kind": "layer",
+                    "namespace": layer.namespace,
+                    "layer": format!("{:?}", layer.layer).to_ascii_lowercase(),
+                    "interactivity": format!("{:?}", layer.keyboard_interactivity).to_ascii_lowercase(),
+                    "mapped": layer.mapped,
+                    "alive": surface.is_alive(),
+                })
+            } else if self
+                .session_lock
+                .surfaces()
+                .is_some_and(|m| m.values().any(|e| e.lock_surface.wl_surface() == &surface))
+            {
+                json!({ "kind": "lock", "alive": surface.is_alive() })
+            } else {
+                json!({ "kind": "other", "alive": surface.is_alive() })
+            }
+        });
+        let grab = keyboard
+            .with_grab(|serial, grab| {
+                json!({
+                    "serial": u32::from(serial),
+                    "start_focus_alive": grab.start_data().focus.as_ref().map(|s| s.is_alive()),
+                })
+            })
+            .unwrap_or(serde_json::Value::Null);
+        (focus, grab)
+    }
+}

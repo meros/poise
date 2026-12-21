@@ -54,7 +54,7 @@ fn a_commit_that_only_asks_for_a_frame_draws_nothing_and_is_answered() {
     for n in 1..=20 {
         client.request_frame();
         assert_eq!(
-            client.wait_for_frames(n, Duration::from_secs(2)),
+            client.wait_for_frames(n),
             n,
             "frame callback {n} was not answered"
         );
@@ -166,14 +166,14 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
     assert_eq!(frames_after - frames, 0, "nothing of it is on screen");
     assert_eq!(syncs_after - syncs, 0, "nothing in the world changed");
     assert_eq!(
-        client.wait_for_frames(1, Duration::from_millis(300)),
+        client.frames_after(Duration::from_millis(300)),
         0,
         "frame callbacks go only to windows that are drawn"
     );
 
     // Shown again: drawn, and its callback is answered.
     let _ = comp.run_command("workspace 1");
-    assert_eq!(client.wait_for_frames(1, Duration::from_secs(2)), 1);
+    assert_eq!(client.wait_for_frames(1), 1);
     let (frames_shown, _) = counts();
     assert!(frames_shown > frames_after, "the switch is drawn");
 }
