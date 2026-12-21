@@ -221,6 +221,7 @@ impl AiRuntimeBridge {
 
     /// Queue a workspace-scoped event (optionally enriched with a window), so the socket only
     /// sends it to sessions that may see the workspace.
+    #[allow(clippy::too_many_arguments)]
     pub fn push_workspace_event(
         &mut self,
         wm: &WmState,
