@@ -13,13 +13,13 @@ use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
-use wayland_protocols::wp::idle_inhibit::zv1::client::{
-    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
-};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
+};
+use wayland_protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
@@ -129,7 +129,11 @@ fn while_locked_only_a_lock_surface_inhibitor_counts() {
     let mut video = Client::connect(&comp.wayland_socket);
     video.open_toplevel("video");
     video.inhibit_idle();
-    assert_eq!(wait_inhibited(&comp, true)["inhibited"], true, "visible video");
+    assert_eq!(
+        wait_inhibited(&comp, true)["inhibited"],
+        true,
+        "visible video"
+    );
 
     let mut locker = Client::connect(&comp.wayland_socket);
     locker.lock();
@@ -142,7 +146,10 @@ fn while_locked_only_a_lock_surface_inhibitor_counts() {
         let v = idle(&comp);
         (v["inhibitors"] == 2).then_some(v)
     });
-    assert_eq!(v["inhibited"], false, "the lock surface has no buffer yet: {v}");
+    assert_eq!(
+        v["inhibited"], false,
+        "the lock surface has no buffer yet: {v}"
+    );
     locker.map_lock_surface();
     let v = wait_inhibited(&comp, true);
     assert_eq!(v["visible"], 1, "only the lock surface's inhibitor: {v}");
