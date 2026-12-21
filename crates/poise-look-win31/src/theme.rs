@@ -37,6 +37,9 @@ pub struct Theme {
     pub icon_text: Rgb,
     /// Logical pixels.
     pub font_size: f32,
+    /// Titles, labels and menus. 3.1's System font is a bold bitmap face: here the sans-serif at
+    /// bold weight, drawn on whole pixels with hard edges.
+    pub font: poise_scene::TextFont,
 }
 
 impl Default for Theme {
@@ -59,6 +62,11 @@ impl Default for Theme {
             menu_highlight_text: Rgb(0xff, 0xff, 0xff),
             icon_text: Rgb(0, 0, 0),
             font_size: 12.0,
+            font: poise_scene::TextFont {
+                family: poise_scene::FontFamily::SansSerif,
+                weight: Some(700),
+                render: poise_scene::TextRender::Pixel,
+            },
         }
     }
 }

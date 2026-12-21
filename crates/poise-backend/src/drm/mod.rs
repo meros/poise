@@ -245,7 +245,7 @@ impl BackendLoopHooks for DrmHooks {
         } else {
             info!("skipping config exec/exec_always (--no-startup)");
         }
-        // A Poise that the host started again finds its apps already running.
+        // After a restart under poise-host the apps are still there.
         if let Some(cmd) = self
             .exec_on_start
             .as_ref()
