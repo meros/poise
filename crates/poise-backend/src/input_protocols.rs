@@ -449,6 +449,9 @@ impl PoiseState {
             self.input_protocols.suspended_inhibitors.remove(&prev.id());
         }
         self.input_protocols.keyboard_focus = focused.cloned();
+        if previous.as_ref() != focused {
+            self.ping_surface_window(focused, crate::xdg_ping::PingReason::Focus);
+        }
         self.refresh_shortcuts_inhibitors();
         self.refresh_pointer_constraint();
     }
@@ -744,6 +747,7 @@ impl PoiseState {
             if prev.repeat_rate != next.repeat_rate || prev.repeat_delay != next.repeat_delay {
                 keyboard.change_repeat_info(next.repeat_rate.max(1), next.repeat_delay.max(50));
             }
+            self.reapply_xkb_numlock(xkb_changed, prev.xkb_numlock);
         }
         self.refresh_shortcuts_inhibitors();
         info!(
@@ -758,6 +762,7 @@ impl PoiseState {
 
     /// `poise_motion_rel <dx> <dy>`, `poise_motion_abs <x> <y>`, `poise_key <evdev> <0|1>`,
     /// `poise_release_keys` (what a VT switch does to held keys),
+    /// `poise_test_session pause|resume` (a VT switch away and back; DRM on a `noop` seat only),
     /// `poise_gesture swipe|pinch|hold <fingers> <dx> <dy> [scale] [rotation]`,
     /// `poise_inspect_input`.
     pub fn handle_input_ipc_command(&mut self, cmd: &str) -> Option<String> {
@@ -789,6 +794,26 @@ impl PoiseState {
                 };
                 // evdev code -> XKB keycode (+8).
                 self.forward_key((nums[0] as u32 + 8).into(), state, t);
+                Some(ok())
+            }
+            "poise_button" if nums.len() == 2 => {
+                self.physical_button(nums[0] as u32, nums[1] != 0.0, t);
+                Some(ok())
+            }
+            "poise_hold_input" if nums.len() == 1 => {
+                if nums[0] != 0.0 {
+                    self.hold_input();
+                } else {
+                    self.resume_input();
+                }
+                Some(ok())
+            }
+            "poise_test_session" => {
+                self.test_session_switch = match tokens.next()? {
+                    "pause" => Some(false),
+                    "resume" => Some(true),
+                    _ => return None,
+                };
                 Some(ok())
             }
             "poise_release_keys" => {

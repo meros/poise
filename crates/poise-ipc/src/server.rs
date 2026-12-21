@@ -380,7 +380,9 @@ fn encode_event(
                 }),
             )
         }
-        WmEvent::OutputAdded(_) | WmEvent::OutputRemoved(_) => {
+        WmEvent::OutputAdded(_)
+        | WmEvent::OutputRemoved(_)
+        | WmEvent::OutputPowerChanged { .. } => {
             (EventType::Output, json!({ "change": "unspecified" }))
         }
         WmEvent::ReloadRequested => (
@@ -398,6 +400,21 @@ mod tests {
     use poise_math::Rect;
 
     use super::*;
+
+    #[test]
+    fn output_power_change_is_an_output_event_as_in_sway() {
+        let (wm, id) = {
+            let mut wm = WmState::new();
+            let (id, _) = wm.add_output("DP-1", Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+            (wm, id)
+        };
+        let event = WmEvent::OutputPowerChanged {
+            output: id,
+            power: false,
+        };
+        let (kind, _) = encode_event(&event, std::slice::from_ref(&event), &wm).expect("an event");
+        assert_eq!(kind, EventType::Output);
+    }
 
     #[test]
     fn router_handles_tree_workspaces_and_commands() {

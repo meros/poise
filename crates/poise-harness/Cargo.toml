@@ -33,3 +33,7 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 x11rb = { workspace = true }
+
+[[bench]]
+name = "baseline"
+harness = false

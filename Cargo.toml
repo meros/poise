@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/poise-math",
     "crates/poise-types",
+    "crates/poise-shell",
+    "crates/poise-desktop",
     "crates/poise-wm",
     "crates/poise-scene",
     "crates/poise-look-fx",
@@ -16,6 +18,8 @@ members = [
     "crates/poisectl",
     "crates/poise-host",
     "crates/poise-harness",
+    "crates/poise-testkit",
+    "dev/compare/client",
 ]
 
 [workspace.package]
@@ -38,9 +42,11 @@ new_without_default = "allow"
 
 [workspace.dependencies]
 # Workspace crates — strict dependency quarantine:
-# Pure core crates (math, types, wm, scene, input, ipc, config, ai) have ZERO Smithay/Wayland/GPU deps.
+# Pure core crates (math, types, shell, desktop, wm, scene, input, ipc, config, ai) have ZERO Smithay/Wayland/GPU deps.
 poise-math = { path = "crates/poise-math" }
 poise-types = { path = "crates/poise-types" }
+poise-shell = { path = "crates/poise-shell" }
+poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
 poise-host = { path = "crates/poise-host" }
@@ -51,6 +57,7 @@ poise-config = { path = "crates/poise-config" }
 poise-ai = { path = "crates/poise-ai" }
 poise-render = { path = "crates/poise-render" }
 poise-backend = { path = "crates/poise-backend" }
+poise-testkit = { path = "crates/poise-testkit" }
 
 # Lightweight pure-Rust dependencies
 serde = { version = "1", features = ["derive"] }
@@ -77,7 +84,8 @@ smithay = { version = "0.7", default-features = false, features = [
     "desktop",
 ] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+unicode-script = "0.5"
 calloop = "0.14"
 wayland-server = "0.31"
 wayland-client = "0.31"

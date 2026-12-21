@@ -2,13 +2,16 @@
 //!
 //! Depends only on `poise-math`. No policy and no window-management state.
 
+pub mod font;
 pub mod glass;
 pub mod id;
 pub mod layer;
 pub mod output;
+pub mod text;
 pub mod wallpaper;
 pub mod window_effects;
 
+pub use font::{FontDescription, FontStyle};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use id::{OutputId, WindowId};
 pub use layer::{
@@ -19,5 +22,6 @@ pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
 };
+pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

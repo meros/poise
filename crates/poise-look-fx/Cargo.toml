@@ -12,5 +12,12 @@ workspace = true
 poise-math = { workspace = true }
 poise-types = { workspace = true }
 poise-scene = { workspace = true }
+poise-desktop = { workspace = true }
+poise-shell = { workspace = true }
+
+[dev-dependencies]
+# Tests drive a real WM and draw what `DesktopCache` makes of it.
+poise-ai = { workspace = true }
 poise-wm = { workspace = true }
-serde = { workspace = true }
+poise-testkit = { workspace = true }
+proptest = { workspace = true }

@@ -161,6 +161,7 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - The shell derives the engine's `Plan` from `Desktop` in one function.
 - `content` is computed once, from `outer`, the metrics, the client's size and pixel rounding. Plan, look and Sway IPC all read it.
 - `items` holds every open window, hidden ones too, because `Plan` needs them all.
+- `Desktop.items` is the one stacking order; the order of `Desktop.spaces` carries none. A space drawn as a group of its own (moved, scaled, faded, or clipped to part of the desktop) is stacked by the first of its items, so no WM may rely on the spaces list for stacking.
 - `Desktop` is state only, never "what just happened". The look compares it with what it drew last, so several changes between two frames lose nothing.
 - `Frame.parts` is what the WM supports for this item, so a look draws no dead minimise button on i3.
 - `StyleOverrides` holds what rules, users and the shell set for one item: border width, hidden edges, blur, shadow, accent, halo, badge, raise. Layout and look read the same value; a look may clamp or ignore it.
@@ -168,6 +169,14 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - A menu from a title bar is a shell overlay. The look supplies its style.
 - An overview is the shell changing `view` on placements before the look runs. Only the look draws windows.
 - The shell turns things like agent status into `StyleOverrides`. Neither WM nor look knows the word "agent".
+
+### Motion and velocity
+
+- `Motion` says why something moved; the look turns it into a transition: `Follow` into one that jumps and is measured, `Settle` and `SettleFast` into springs, `Jump` into none.
+- While something moves with `Follow`, the scene records where it is and when. A spring that comes next on the same node starts with the velocity of the last 100 ms, so a flick keeps its speed. Held still for 50 ms before release, it starts with none.
+- A spring that is given a new target keeps the velocity it has; `Jump` drops it.
+- WM and look never handle a velocity. `poise-scene` has this as `Transition` with `SceneGraph::move_rect` for rects and `SceneGraph::move_view` for offset, scale and opacity around a point.
+- `Motion` belongs to the last change of a place and stays until the place changes again. Released from a drag where it was held, a floating window gets `Jump`: it has nowhere to settle to.
 
 ## The loop
 
@@ -229,6 +238,93 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 `SceneNodeKind::TabSlot` carries `NodeId` today; it becomes an opaque number that `poise-input` converts back.
 
 **Stop and keep what we have** if, at step 4, the look still needs a way around `Desktop`, or the 3.1 look needs more than two additions to what step 3 landed.
+
+
+## Step 3a: what landed, and what 3b must know
+
+3a added `poise-shell` (the `Plan` types), `poise-desktop`, `poise_wm::desktop::DesktopCache` and the motion of `poise-scene`. Nothing uses them yet. The property test `crates/poise-look-fx/tests/desktop.rs` runs random command sequences, draws them with the reconciler and compares: outer and content rects, border widths, title slots, visibility, drawing order of windows and slots, focus, the configure size and states, and the cached against a fresh desktop.
+
+**Caching.** `layout_rev` stands still when focus moves between tiles, a title changes or a floating window is dragged, and the fields of `WmState` are public. `DesktopCache` therefore keeps a copy of what the desktop is made from and compares it. While idle that allocates nothing; a change clones only the parts that changed.
+
+**Shapes that differ from the sketch above.** `Space` has `pivot` (what `view.scale` scales around) and `enter_from` (where a workspace that was out of sight comes in from, for a stage and an entry between two frames). `Space.output` and `WindowPlan.output` are `Option`: agent workspaces and a desktop without outputs have none. `Placement` has `group` and `in_focus`, `Group` has `shown` and `motion`, `Slot` has `window`. `LookMetrics.frames` holds `FrameMetrics { border, inner }`, so that `StyleOverrides::border_width` knows what to replace. `StyleOverrides` has `min_border` and `pulse`. `FrameKind::Bare` is `border none`. `content` is `LookMetrics::content_rect`, the only place that computes it.
+
+**Inputs of the reconciler that `Desktop` does not carry, with a proposal each:**
+
+| Input | Proposal for 3b |
+| --- | --- |
+| `configures.should_hold_snapshot` (frozen frame while a resize is unanswered) | Engine state, not WM state. The backend passes the set of frozen windows to the look next to `Desktop` until step 7 moves configures into the engine. |
+| `resize_command_seq`, `last_resized_windows` | Done: `Motion::SettleFast`. |
+| `interactive_resize_window` | `Motion::Follow` for any floating drag. The FX look keeps today's feel by following 1:1 only when the size changes, and springing a move. `WindowStates::resizing` stays `false` until `begin_floating_drag` is told move or resize. |
+| `layer_effects` (`scene.set_layer_effects`, and `tab-strip` glass for the titles) | Layer materials go from the shell's config straight to the scene, as the contract says. `tab-strip` is a setting of the look. Until step 6 the backend hands both over from `wm.layer_effects`. |
+| `focused_output` and output rects (background, root rect) | The look needs the outputs. Until `World` (step 5) the backend passes output rects with the metrics. |
+| Agent status, badge, provenance pulse, spotlight | The backend turns them into `StyleOverrides` each frame while one is animated: `min_border: 3`, `accent`, `halo` (with `rim`), `badge`, `pulse`, `raise`. `AgentStatus` and its colours move to the backend side. |
+| `meta.blur`, `meta.shadows`, shadows only with gaps | Done: in `Frame.style`; tiles without gaps get `shadow: Some(false)`. |
+| `is_floating` (x-ray blur, open by scaling) | `plan.states.tiled` and `FrameKind`. |
+| in a tabbed or stacked container (fade only, one shadow for tabs and window) | `Placement.group` and that group's `outer`. |
+| Border colour of windows inside a focused container | `Placement.in_focus`; `plan.states.activated` is only the focused window, as clients are told today. |
+| Heights (`container_z`, tab bars +4/+8, spotlight +260) | The order of `items`. Every window is directly above the `bottom` layer, as today: fullscreen is at 500, below `top` at 600, and the backend hides `bottom` and `top` on covered outputs. |
+| Workspace transform springs, `active_window_transform` for subsurfaces and popups | `Space.view`, `pivot`, `clip`, `enter_from`; the springs become `SceneGraph::move_view` on a group node per space. |
+| Hovered tab and `TabSlot { container, child }` | `(GroupId, ItemKey)`. `poise-input` turns `ItemKey::Window` back into a node through the WM until step 6. |
+| Tab bar height from the look | Layout still uses `wm.tab_bar_height`, one number. `LookMetrics.groups` is not read yet; the backend sets `tab_bar_height` from the look's metrics, the same for all outputs. `min_content` and `minimised` are not read yet. |
+| Urgency | Poise keeps none; `Slot.urgent` is always `false`. |
+
+**Where today's code disagrees with itself.** `Desktop` keeps what is drawn:
+
+1. IPC `current_border_width` and `border` come from `effective_border_width`, which knows neither the reconciler's border setting nor the agent minimum of 3 px: an agent window with `border none` reports `none` and draws 3 px.
+2. IPC `window_rect` is the whole container, not the content inside the border.
+3. IPC `name` uses `title_format` even when it is blank; titles in slots skip a blank one. `title_format` is shown verbatim, without `%title`, in both.
+4. `border pixel N` ignores `N`; `hide_edge_borders vertical|horizontal|both` is parsed and not drawn.
+5. With more than 27 floating containers on a workspace, the title slots of one are drawn above the next container, and with more than 35 its title strip too, because heights in the floating band step by 5 or less (see 13).
+6. In `MasterStack`, tabbed and stacked branches have no titles, but their windows still open by fading and cast the shadow of the branch's old rect. `Placement.group` and the group's stale `outer` keep that.
+7. A hidden workspace whose transform goes back to the identity grows to full size behind the active one and vanishes when it gets there. `Desktop` says hidden at once; the look may fade it out. Only visible on an empty part of the active workspace.
+8. The reconciler treats a transform within 0.5 px of the identity as none; the WM's test is 0.001 px. `Desktop` follows the WM.
+9. While a workspace transform settles back to the identity, a fullscreen window is drawn among the tiles (height 10) and the space is clipped to its output; `Desktop` already says fullscreen and all outputs. The look keeps the old layer and clip until its view has settled.
+10. `shadows enable` on a tile without gaps still draws no shadow.
+11. A container fullscreen on all outputs is drawn at rest, but the titles of groups in it follow its workspace's transform: scaled and moved away from their windows, and not drawn at all while the transform fades out the workspace and it is the shown one of its output. Once that workspace is no longer shown, the look drops the settled transform and draws the titles again. `Desktop` keeps the space at rest and says such a group is hidden in exactly that case; otherwise it keeps the titles where their windows are.
+12. A dialog of a container fullscreen on all outputs is drawn above it even when the dialog is on a workspace that is not shown, though that workspace is hidden. A transform of the dialog's own workspace still moves and fades it. `Desktop` puts such a dialog in the space of the fullscreen container while its own workspace is neither shown nor transformed.
+13. Title slots are drawn one above their strip. Where floating containers of a peeking workspace are 5 apart, the strip lies below the next container and its slots above it. The order of `items` follows the slots.
+14. Where title slots and a window are at the same height (see 13), the scene draws them in the order their nodes were made: titles are made anew when they change, windows when they open. So a window that opens or moves in while the titles stay the same is drawn above them, and the same desktop can be drawn either way. `Desktop` puts the titles above, as a fresh scene draws them, and the property test accepts either order only at such a tie. 3b should give titles their own heights so that the order is the same every time.
+
+## Step 3b: what landed, and what comes next must know
+
+`poise-look-fx` draws from `&Desktop` and no longer depends on `poise-wm`; the allowlist lost that edge. Beside the desktop it takes `Surroundings { outputs, focused_output, frozen, layer_effects }` until `World` (step 5). Golden frames, IPC tests and idle churn are unchanged.
+
+- **API of the look.** `SceneReconciler::reconcile(&Desktop, &Surroundings, scene, now)`. `output_metrics(outputs)` gives the `LookMetrics` of each output (cached, no allocation while idle) and `metrics_of(output)` one of them. The tab bar height is `ReconcilerConfig::tab_bar_height` (26). The WM takes it through `WmState::take_look_metrics`, so layout gets the same number as before. `set_hovered_tab(Option<(GroupId, ItemKey)>)`, and `SceneReconciler::slot_of(container, child, is_leaf)` turns a `TabSlot` back into that key. In a `TabSlot`, `container` is the group, and `child` is the window when `is_leaf`, else the inner group.
+- **Styles.** `poise_ai::presence::Presence` turns annotations, provenance pulses and the spotlight into `StyleOverrides`. It holds the pulses that the look held before. The backend builds the map each time it draws and passes it to `desktop()`. `AgentStatus` and its colours live in `poise-wm` (`tree.rs`) until step 6, because `poise-input`'s walkthrough HUD needs them and must not depend on `poise-ai`. The look never sees the word agent. The spotlight raises only windows of a shown workspace that are not inside something fullscreen, as before.
+- **Configures.** `send_toplevel_configure` and the other configures take the size from `metrics_of(plan.output).content_rect(frame)`, rounded: the one content computation.
+- **Spaces.** A space that shows moved, scaled or faded, or whose clip is narrower than all outputs (a strip whose viewport is at its start), gets a group node keyed by its `SpaceId` (z -80 to -11, above `bottom`, ordered by the first of its items). `move_view` moves it, and `only_output` clips it to `Space.clip`. When it is back at rest and settled, the group gives its windows back to the root. `space_group(id)` and `space_at_rest(id, scene)` (no view, or settled back; only clipped counts as at rest) let the backend ask, for example to hide layers under a fullscreen window.
+- **Heights.** Items sit in three bands at the root: tiles 10 to 249, raised 270 to 389 (between the veil at 250 and the callouts at 390), and fullscreen and above 500 to 599, 4 apart. No item takes a lower band than one before it in `items`, so the drawing order is the order of `items`, as it was. Tiles next to each other share one height (10, as before, so a hidden tab's ghost at 8 stays under them), and what is not drawn takes no rank.
+- **Motion.** `Follow` follows 1:1 when the size changes (a pointer resize, without a crossfade), `SettleFast` uses the snappy spring and short crossfade of resize keys, and `Jump` places at once. `set_interactive_resize` is gone.
+- **Tests.** The new crate `poise-testkit` (dev-dependencies only) holds `Fx`: a look plus `DesktopCache` plus `Presence`, wired as the backend wires them. `crates/poise-look-fx/tests/desktop.rs` compares the desktop with what the look drew before 3b (borders and content, worked out from the WM in the test) and with the scene (visibility, and drawing order with moved spaces first).
+
+**3a case 14 is fixed.** Titles take a rank of their own (z to z+3) and the next item starts 4 above, so a title never shares a height with a window, and the order comes only from `Desktop.items`: a fresh scene and a long-lived one draw the same. The property test checks that exactly. This changes a drawn order in a rare case: a floating window moved onto a peeking workspace, over a floating tabbed group whose titles did not change, used to be drawn above those titles and is now below them, as `items` says. Only a band that overflows (more than 60 drawn floats and title bars, 30 raised, or 25 fullscreen items) still ties.
+
+**IPC stays at today's values, on purpose.** These three cases differ between IPC and what is drawn. 3b keeps the IPC side as it is. Step 6's IPC branch makes IPC report what is drawn, as sway does, with tests against `swayipc-types` and sway's documented values:
+
+- (a) An agent window with `border none` reports `border: none`, `current_border_width: 0` and draws a 3 px border.
+- (b) An agent window with a 2 px border reports 2 and draws 3 (`min_border`).
+- (c) `window_rect` is the whole container, not the content rect inside the border.
+
+**Differences from before 3b that we accept.** All are small and need unusual states to see:
+
+1. Heights are ranks within a band, not the old numbers. The order is the same. Opening or closing a visible float or title bar renumbers those above it.
+2. Windows inside a fullscreen split container are not `FrameKind::Fullscreen` in `Desktop` (their own border stays). They are drawn in the right order, but in the tiles band, so a spotlight's veil and callouts are above them, where before they were below.
+3. In a space that shows moved (a workspace switcher), the veil is at the root and above the space group. A raised window of that space is therefore dimmed too.
+4. Titles in a scaled space are scaled by the group's matrix. Their text is laid out at full size and clamped, not laid out again at the smaller size.
+5. Overlays (callout anchors) use the outer rect of each visible window without its space's view, also for a peeking space.
+6. A hidden space that goes back to the identity fades out as it grows (case 7 of 3a), instead of vanishing at the end.
+7. A space group starts its spring one frame after it is made: the scene steps it from the next tick, where the old look stepped in the same frame.
+8. A space that was out of sight and is shown with a transform (a switch to a workspace that is still transformed) fades in at its place, where before it grew from the identity. A space new to the desktop takes its view at once (`Motion::Jump`).
+9. `Motion::Follow` covers every window of a dragged floating container, not only the grabbed one.
+10. When the last window of a moved space closes, its close animation goes back to the root and jumps by the space's view.
+
+**What step 4 (the Windows 3.1 look) must know.** A look implements the same input: `&Desktop`, `&Surroundings` and the scene. Use `poise_testkit::Fx` as the model for the glue. A second look needs its own `LookMetrics` (frames, title height per group kind). Layout reads only `groups[Tabs].per_slot` today, through `take_look_metrics`. `Desktop` has no fullscreen signal for windows inside a fullscreen split, and no group item for split containers. Window 3.1 minimised icons need `Shown::Minimised`, which the i3 WM never sets.
+
+**What step 7a (no rebuild for commits and pointer motion that change nothing) must know.** `sync_scene` calls `draw_desktop`. That calls `Presence::styles` (a `BTreeMap` per call, which allocates only when a window has a style), builds the frozen set (allocates only when a window is frozen), reads `output_metrics` (cached), then `desktop()` (a cache hit while idle), then `reconcile`. `reconcile` walks every item but touches no node while idle: zero damage and no new nodes, which the idle tests check. The configure path calls `desktop()` too, and that is a cache hit. To skip the walk, gate `draw_desktop` on the desktop cache's build count, the styles and the frozen set, not on WM events.
+
+**What M3a must know.** `Placement.view` is only read for visibility. Its offset and scale are not applied inside the space yet: compose them with the open animation's transform of the window group when an overview needs them. Off-screen strip columns stay live scene nodes, clipped by the group's `only_output`.
+
+**What step 5 (`World`) must know.** `Surroundings` is the stand-in: output rects, the focused output, the frozen set (`configures.should_hold_snapshot`) and layer materials (`wm.layer_effects`) belong in `World`. `output_metrics` is keyed by `OutputId`, and `SpaceId` is the workspace id until engine ids exist.
 
 ## Second opinion
 

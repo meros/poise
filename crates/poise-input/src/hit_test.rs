@@ -1,6 +1,6 @@
 use poise_math::Point;
 use poise_scene::{ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_wm::{NodeId, WindowId};
+use poise_wm::{NodeId, WindowId, WmState};
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,11 +19,25 @@ pub struct HitResult {
 pub struct TabHit {
     pub node_id: SceneNodeId,
     pub container_id: NodeId,
-    pub child_id: NodeId,
+    /// The window of the slot when `is_leaf`, else the container inside of the group.
+    pub child: u64,
     pub window_id: Option<WindowId>,
     pub is_leaf: bool,
     pub active: bool,
     pub focused: bool,
+}
+
+impl TabHit {
+    /// The node that the slot stands for. The look names a window by its id, so `wm` turns that
+    /// back into its node until the shell owns hits (step 6).
+    #[must_use]
+    pub fn child_node(&self, wm: &WmState) -> Option<NodeId> {
+        if self.is_leaf {
+            wm.window_to_node.get(&WindowId(self.child)).copied()
+        } else {
+            Some(NodeId(self.child))
+        }
+    }
 }
 
 /// Unified paint-order hit-test result covering both Wayland surfaces and compositor tab chrome.
@@ -46,6 +60,13 @@ fn ancestor_clips_contain(clips: &[ResolvedClip], world_point: Point) -> bool {
     true
 }
 
+/// Verify that `world_point` lies inside the node's resolved `clip_rect` and every ancestor
+/// `WindowGroup` squircle clip: what is clipped away is neither drawn nor hit.
+fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point) -> bool {
+    node.clip_rect.is_none_or(|c| c.contains(world_point))
+        && ancestor_clips_contain(&node.ancestor_clips, world_point)
+}
+
 /// Single source of truth for pointer/touch hit-testing across surfaces AND compositor tab chrome.
 ///
 /// Walks the generation-cached paint list in reverse order (topmost visible node first), honors
@@ -66,7 +87,7 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
                 focused,
                 ..
             } => {
-                if !ancestor_clips_contain(&node.ancestor_clips, world_point) {
+                if !node_clips_contain(node, world_point) {
                     continue;
                 }
                 let Some(local) = node.world_transform.unproject_to_z0(world_point) else {
@@ -83,7 +104,7 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
                 return Some(SceneHit::Tab(TabHit {
                     node_id: node.id,
                     container_id: NodeId(container),
-                    child_id: NodeId(child),
+                    child,
                     window_id: window,
                     is_leaf,
                     active,
@@ -131,7 +152,7 @@ fn test_surface_node(
     is_clone: bool,
     is_layer: bool,
 ) -> Option<HitResult> {
-    if !ancestor_clips_contain(&node.ancestor_clips, world_point) {
+    if !node_clips_contain(node, world_point) {
         return None;
     }
     let local = node.world_transform.unproject_to_z0(world_point)?;
@@ -196,6 +217,49 @@ mod tests {
     use poise_scene::{BufferHandle, SceneNodeKind};
 
     use super::*;
+
+    /// What a `clip_rect` hides is not hit: the window under the next one shows through there.
+    #[test]
+    fn hit_test_honors_clip_rect() {
+        let mut scene = SceneGraph::new();
+        let below = scene.surfaces.create_surface();
+        let below_node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: below,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 100.0),
+        );
+        let space = scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 100.0),
+        );
+        scene.get_mut(space).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 200.0, 100.0));
+        scene.get_mut(space).unwrap().z_index = 1;
+        let surf = scene.surfaces.create_surface();
+        let strip = scene.add_node(
+            space,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(2)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(100.0, 0.0, 300.0, 100.0),
+        );
+
+        let hit = hit_test(&scene, Point::new(150.0, 50.0)).expect("inside the clip");
+        assert_eq!(hit.node_id, strip);
+        let hit = hit_test(&scene, Point::new(250.0, 50.0)).expect("past the clip");
+        assert_eq!(
+            hit.node_id, below_node,
+            "the clipped strip is not hit past its clip"
+        );
+    }
 
     #[test]
     fn hit_test_handles_scaled_and_rotated_clones() {
@@ -393,7 +457,7 @@ mod tests {
         match hit_test_scene(&scene, Point::new(150.0, 12.0)) {
             Some(SceneHit::Tab(tab)) => {
                 assert_eq!(tab.container_id, NodeId(1));
-                assert_eq!(tab.child_id, NodeId(2));
+                assert_eq!(tab.child, 2);
                 assert_eq!(tab.window_id, Some(WindowId(10)));
                 assert!(tab.is_leaf);
             }

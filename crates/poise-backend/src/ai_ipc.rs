@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
+use poise_ai::presence::ProvenanceKind;
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
     AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
@@ -28,7 +29,6 @@ use poise_ai::{
     dispatch_session_rpc_with_identity_line, format_dhash64,
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
-use poise_look_fx::ProvenanceKind;
 use poise_math::Rect;
 use poise_wm::{
     LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,

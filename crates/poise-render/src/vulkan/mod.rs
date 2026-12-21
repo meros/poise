@@ -146,6 +146,7 @@ struct SolidPush {
     color: [f32; 4],
     params: [f32; 4],
     extra: [f32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -153,6 +154,7 @@ struct SolidPush {
 struct KawasePush {
     params: [f32; 4],
     size: [u32; 4],
+    clip_uv: [f32; 4],
 }
 
 #[repr(C)]
@@ -162,6 +164,7 @@ struct BackdropBlurPush {
     params: [f32; 4],
     effects: [f32; 4],
     output_size: [f32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -172,6 +175,7 @@ struct ShadowPush {
     window: [f32; 4],
     params: [f32; 4],
     out_sz: [f32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -181,6 +185,7 @@ struct TextPush {
     uv_rect: [f32; 4],
     color: [f32; 4],
     params: [f32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -196,6 +201,7 @@ struct SurfaceParamsUbo {
     gamut_row1: [f32; 4],
     gamut_row2: [f32; 4],
     output_size: [u32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -214,6 +220,7 @@ struct CrossfadeParamsUbo {
     gamut_row1: [f32; 4],
     gamut_row2: [f32; 4],
     output_size: [u32; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -233,6 +240,7 @@ struct GlassParamsUbo {
     shape_rects: [[f32; 4]; 16],
     shape_radii: [[f32; 4]; 16],
     shape_feathers: [[f32; 4]; 4],
+    clip: [f32; 4],
 }
 
 #[repr(C)]
@@ -290,6 +298,8 @@ pub struct VulkanRenderBackend {
     textures: HashMap<u64, VulkanTexture>,
     capabilities: VulkanCapabilities,
     pub clear_color: LinearRgba,
+    /// The scene clip of the ops being recorded, `(x0, y0, x1, y1)` in physical pixels.
+    clip_box: Option<[f32; 4]>,
 }
 
 // SAFETY: `VulkanRenderBackend` exclusively owns all Vulkan handles and is not shared concurrently.
@@ -757,6 +767,7 @@ impl VulkanRenderBackend {
             textures: HashMap::new(),
             capabilities,
             clear_color: DEFAULT_VK_CLEAR_LINEAR,
+            clip_box: None,
         })
     }
 
@@ -1105,11 +1116,13 @@ impl VulkanRenderBackend {
                         rect,
                         text,
                         font_size,
+                        font,
                         ..
                     } = op
                     {
                         let (glyphs, _total_w, line_h) = self.glyph_atlas_cpu.layout_text_line(
                             text,
+                            font,
                             rect.w * scale,
                             *font_size * scale,
                         );
@@ -1261,9 +1274,22 @@ impl VulkanRenderBackend {
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
                 PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => {
+                    self.clip_box = None;
                     for op in ops {
                         stats.draw_op_count += 1;
                         match op {
+                            DrawOp::Clip { rect } => {
+                                // Snapped to whole physical pixels, like the GLES scissor.
+                                self.clip_box = rect.map(|r| {
+                                    let p = to_phys_rect(r);
+                                    [
+                                        p[0].round(),
+                                        p[1].round(),
+                                        (p[0] + p[2]).round(),
+                                        (p[1] + p[3]).round(),
+                                    ]
+                                });
+                            }
                             DrawOp::SolidRect {
                                 rect,
                                 color,
@@ -1718,6 +1744,39 @@ impl VulkanRenderBackend {
         Ok((stats, width, height))
     }
 
+    /// The scene clip of the ops being recorded, or the whole output.
+    fn clip_or_output(&self, out_w: u32, out_h: u32) -> [f32; 4] {
+        self.clip_box
+            .unwrap_or([0.0, 0.0, out_w as f32, out_h as f32])
+    }
+
+    /// The UV box the taps of a kawase pass stay in: a whole source texel inside the scene clip,
+    /// so a blur under a clip never reads what the clip hides. Without a clip, the whole image.
+    fn kawase_clip_uv(&self, dst_w: u32, dst_h: u32, mode: f32) -> [f32; 4] {
+        let (Some(b), Some(t)) = (self.clip_box, self.targets.as_ref()) else {
+            return [0.0, 0.0, 1.0, 1.0];
+        };
+        let (fw, fh) = (
+            t.scene_f16.width.max(1) as f32,
+            t.scene_f16.height.max(1) as f32,
+        );
+        // A downsample reads a source twice its size, an upsample one half its size.
+        let src_scale = if mode < 0.5 { 2.0 } else { 0.5 };
+        let tx = 1.0 / (dst_w.max(1) as f32 * src_scale).max(1.0);
+        let ty = 1.0 / (dst_h.max(1) as f32 * src_scale).max(1.0);
+        let axis = |lo: f32, hi: f32, t: f32| {
+            let (a, b) = (lo + t, hi - t);
+            if a <= b {
+                (a, b)
+            } else {
+                ((lo + hi) * 0.5, (lo + hi) * 0.5)
+            }
+        };
+        let (u0, u1) = axis(b[0] / fw, b[2] / fw, tx);
+        let (v0, v1) = axis(b[1] / fh, b[3] / fh, ty);
+        [u0, v0, u1, v1]
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_solid_draw(
         &mut self,
@@ -1738,14 +1797,25 @@ impl VulkanRenderBackend {
         let scene_view = self.targets.as_ref().expect("targets").scene_f16.view;
         update_storage_image(&self.dev_fns, self.device, set, 0, scene_view);
 
+        // This path draws no transforms, so an unrounded rect is always axis-aligned: exact
+        // box-filter coverage, sharp on whole pixels.
+        let sharp = corner_radius <= 0.0;
         let push = SolidPush {
             rect,
             color,
             params: [corner_radius, squircle_exp, opacity, rim_highlight],
-            extra: [border_thickness, out_w as f32, out_h as f32, 0.0],
+            extra: [
+                border_thickness,
+                out_w as f32,
+                out_h as f32,
+                if sharp { 1.0 } else { 0.0 },
+            ],
+            clip: self.clip_or_output(out_w, out_h),
         };
-        let gx = (rect[2].ceil() as u32).div_ceil(8).max(1);
-        let gy = (rect[3].ceil() as u32).div_ceil(8).max(1);
+        // Every pixel from the one holding the left/top edge to the one holding the right/bottom.
+        let span = |start: f32, len: f32| ((start + len).ceil() - start.floor()).max(1.0) as u32;
+        let gx = span(rect[0], rect[2]).div_ceil(8).max(1);
+        let gy = span(rect[1], rect[3]).div_ceil(8).max(1);
         unsafe {
             (self.dev_fns.cmd_bind_pipeline)(
                 self.cmd_buf,
@@ -1821,6 +1891,7 @@ impl VulkanRenderBackend {
             gamut_row1: rows[1],
             gamut_row2: rows[2],
             output_size: [out_w, out_h, 0, 0],
+            clip: self.clip_or_output(out_w, out_h),
         };
         let (ubo_off, ubo_sz) = self.alloc_ubo(&ubo)?;
         let set = self.alloc_descriptor_set(self.surface_pipe.set_layout)?;
@@ -1940,6 +2011,7 @@ impl VulkanRenderBackend {
             gamut_row1: rows[1],
             gamut_row2: rows[2],
             output_size: [out_w, out_h, 0, 0],
+            clip: self.clip_or_output(out_w, out_h),
         };
         let (ubo_off, ubo_sz) = self.alloc_ubo(&ubo)?;
         let set = self.alloc_descriptor_set(self.crossfade_pipe.set_layout)?;
@@ -2050,6 +2122,7 @@ impl VulkanRenderBackend {
             uv_rect,
             color,
             params: [opacity, out_w as f32, out_h as f32, 0.0],
+            clip: self.clip_or_output(out_w, out_h),
         };
         unsafe {
             (self.dev_fns.update_descriptor_sets)(
@@ -2288,6 +2361,7 @@ impl VulkanRenderBackend {
                 mode,
             ],
             size: [dst_w, dst_h, 0, 0],
+            clip_uv: self.kawase_clip_uv(dst_w, dst_h, mode),
         };
         unsafe {
             (self.dev_fns.update_descriptor_sets)(
@@ -2371,6 +2445,7 @@ impl VulkanRenderBackend {
             params: [corner_radius, squircle_exp, opacity, 0.0],
             effects,
             output_size: [out_w as f32, out_h as f32, 0.0, 0.0],
+            clip: self.clip_or_output(out_w, out_h),
         };
         unsafe {
             (self.dev_fns.update_descriptor_sets)(
@@ -2433,6 +2508,7 @@ impl VulkanRenderBackend {
             window,
             params,
             out_sz: [out_w as f32, out_h as f32, 0.0, 0.0],
+            clip: self.clip_or_output(out_w, out_h),
         };
         unsafe {
             (self.dev_fns.cmd_bind_pipeline)(
@@ -2596,6 +2672,7 @@ impl VulkanRenderBackend {
             shape_rects,
             shape_radii,
             shape_feathers,
+            clip: self.clip_or_output(out_w, out_h),
         };
         let (ubo_off, ubo_sz) = self.alloc_ubo(&ubo)?;
         let set = self.alloc_descriptor_set(self.glass_pipe.set_layout)?;

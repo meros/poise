@@ -28,7 +28,7 @@ use poise_math::{
     gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
-use poise_types::{GlassSurfaceKind, LayerEffects, Wallpaper, WindowBlur};
+use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -130,6 +130,36 @@ pub struct CaptureParams {
     pub draw_wallpaper: bool,
 }
 
+/// Make Mesa give freed buffers back to the kernel. It keeps them for a second to use them again,
+/// and only looks at them when another buffer is freed (a real one, not a piece of a shared slab,
+/// so the texture here is not tiny). Nothing is submitted to the GPU, so this
+/// does not bring back memory that was pushed out.
+///
+/// # Safety
+///
+/// The context of `gl` must be current on this thread.
+pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
+    let mut tex = 0;
+    // SAFETY: the caller keeps the context current.
+    unsafe {
+        gl.GenTextures(1, &mut tex);
+        gl.BindTexture(ffi::TEXTURE_2D, tex);
+        gl.TexImage2D(
+            ffi::TEXTURE_2D,
+            0,
+            ffi::RGBA8 as GLint,
+            1024,
+            1024,
+            0,
+            ffi::RGBA,
+            ffi::UNSIGNED_BYTE,
+            ptr::null(),
+        );
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        gl.DeleteTextures(1, &tex);
+    }
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
@@ -178,6 +208,12 @@ struct GlesPipeline {
     xray_cache_hits: u64,
     xray_cache_misses: u64,
 }
+
+/// Floats per batched text vertex: position, atlas UV, colour-glyph flag.
+const TEXT_VERTEX_FLOATS: usize = 5;
+/// A configured font size never exceeds this share of its label's height, so a large sway
+/// `font` size cannot overflow a tab bar whose height does not follow the font.
+const CONFIGURED_SIZE_MAX_OF_BAR: f32 = 0.72;
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with per-output linear `F16`
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
@@ -255,6 +291,30 @@ impl GlesRenderBackend {
     /// frames on the next GL pass (cleanly freeing GL textures/FBOs for unplugged monitors).
     pub fn schedule_output_eviction(&mut self, max_idle_frames: u64) {
         self.pending_evict_idle_frames = Some(max_idle_frames);
+    }
+
+    /// Free the GPU memory that the next frame can make again: effect targets, downscaled copies
+    /// and group targets of every output. For a session in the background, where it would only be
+    /// pushed out to the swap disk and read back.
+    pub fn release_rebuildable(&mut self, renderer: &mut GlesRenderer) -> Result<(), RenderError> {
+        let Some(pipe) = self.pipeline.as_mut() else {
+            return Ok(());
+        };
+        renderer
+            .with_context(|gl| {
+                for (_, pool) in pipe.output_pools.drain() {
+                    pool.destroy(gl);
+                }
+                for fbo in pipe.offscreen_group_fbos.drain(..) {
+                    fbo.destroy(gl);
+                }
+                for (_, pyramid) in pipe.mipmap_cache.drain() {
+                    pyramid.destroy(gl);
+                }
+                // Deleted textures are freed once the GPU is done with them.
+                unsafe { gl.Finish() };
+            })
+            .map_err(|e| RenderError::Backend(format!("releasing effect memory failed: {e}")))
     }
 
     /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
@@ -666,6 +726,7 @@ impl GlesRenderBackend {
                                     &working_prim,
                                     &srgb_to_working,
                                     None,
+                                    None,
                                     stats,
                                 );
                             }
@@ -902,7 +963,31 @@ impl GlesRenderBackend {
                             if !counted_main_ops {
                                 stats.draw_op_count += ops.len();
                             }
+                            // A scene clip_rect, snapped to whole physical pixels, narrows the
+                            // slice's scissor for the ops under it.
+                            let mut clip_box: Option<Rect> = None;
+                            let mut op_scissor = active_scissor;
                             for (index, op) in ops.iter().enumerate() {
+                                if let DrawOp::Clip { rect } = op {
+                                    clip_box = rect.map(|r| {
+                                        snap_to_pixels(Rect::new(
+                                            (r.x - origin_x) * scale,
+                                            (r.y - origin_y) * scale,
+                                            r.w * scale,
+                                            r.h * scale,
+                                        ))
+                                    });
+                                    op_scissor = clipped_scissor(*slice, clip_box, out_w, out_h);
+                                    apply_scissor(gl, op_scissor);
+                                    continue;
+                                }
+                                if let Some(cb) = clip_box
+                                    && let Some(op_phys) =
+                                        op_physical_bounds(op, origin_x, origin_y, scale)
+                                    && !op_phys.expand(2.0).intersects(cb)
+                                {
+                                    continue;
+                                }
                                 if let DrawOp::XrayBlur { blur } = op {
                                     let below = &ops[..index];
                                     let complete = below.iter().all(|op| match op {
@@ -931,11 +1016,8 @@ impl GlesRenderBackend {
                                     if !counted_main_ops {
                                         stats.blur_passes += usize::from(ran);
                                     }
-                                    if let Some((sx, sy, sw, sh)) = active_scissor {
-                                        unsafe {
-                                            gl.Enable(ffi::SCISSOR_TEST);
-                                            gl.Scissor(sx, sy, sw, sh);
-                                        }
+                                    if op_scissor.is_some() {
+                                        apply_scissor(gl, op_scissor);
                                     }
                                     continue;
                                 }
@@ -982,9 +1064,13 @@ impl GlesRenderBackend {
                                     out_h,
                                     &working_prim,
                                     &srgb_to_working,
-                                    active_scissor,
+                                    op_scissor,
+                                    clip_box,
                                     stats,
                                 );
+                            }
+                            if clip_box.is_some() {
+                                apply_scissor(gl, active_scissor);
                             }
                         }
                     }
@@ -1244,7 +1330,7 @@ impl GlesPipeline {
             gl.BindVertexArray(0);
         }
 
-        // Batched text VAO/VBO: interleaved (x, y, u, v) = 16 bytes per vertex.
+        // Batched text VAO/VBO: interleaved (x, y, u, v, color) = 20 bytes per vertex.
         let mut text_vao = 0;
         let mut text_vbo = 0;
         unsafe {
@@ -1252,7 +1338,7 @@ impl GlesPipeline {
             gl.GenBuffers(1, &mut text_vbo);
             gl.BindVertexArray(text_vao);
             gl.BindBuffer(ffi::ARRAY_BUFFER, text_vbo);
-            let stride = (4 * std::mem::size_of::<f32>()) as GLsizei;
+            let stride = (TEXT_VERTEX_FLOATS * std::mem::size_of::<f32>()) as GLsizei;
             gl.EnableVertexAttribArray(0);
             gl.VertexAttribPointer(0, 2, ffi::FLOAT, ffi::FALSE, stride, ptr::null());
             gl.EnableVertexAttribArray(1);
@@ -1263,6 +1349,15 @@ impl GlesPipeline {
                 ffi::FALSE,
                 stride,
                 (2 * std::mem::size_of::<f32>()) as *const _,
+            );
+            gl.EnableVertexAttribArray(2);
+            gl.VertexAttribPointer(
+                2,
+                1,
+                ffi::FLOAT,
+                ffi::FALSE,
+                stride,
+                (4 * std::mem::size_of::<f32>()) as *const _,
             );
             gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
             gl.BindVertexArray(0);
@@ -1292,12 +1387,16 @@ impl GlesPipeline {
                 u_tex: uniform_loc(gl, kawase_down_id, "u_tex"),
                 u_halfpixel: uniform_loc(gl, kawase_down_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_down_id, "u_offset"),
+                u_uv_min: uniform_loc(gl, kawase_down_id, "u_uv_min"),
+                u_uv_max: uniform_loc(gl, kawase_down_id, "u_uv_max"),
             },
             kawase_up_prog: KawaseProgram {
                 id: kawase_up_id,
                 u_tex: uniform_loc(gl, kawase_up_id, "u_tex"),
                 u_halfpixel: uniform_loc(gl, kawase_up_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_up_id, "u_offset"),
+                u_uv_min: uniform_loc(gl, kawase_up_id, "u_uv_min"),
+                u_uv_max: uniform_loc(gl, kawase_up_id, "u_uv_max"),
             },
             backdrop_blur_prog: BackdropBlurProgram {
                 id: backdrop_blur_id,
@@ -1770,6 +1869,7 @@ impl GlesPipeline {
         working_prim: &ColorPrimaries,
         srgb_to_working: &Mat3,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
+        sample_box: Option<Rect>,
         stats: &mut FrameStats,
     ) {
         let to_phys = |r: Rect| -> Rect {
@@ -1782,6 +1882,13 @@ impl GlesPipeline {
         };
         let scale_clip = |clip: Option<Squircle>| -> Option<Squircle> {
             clip.map(|c| Squircle::new(c.radius * scale, c.exponent))
+        };
+        // Clip radius and border thickness in a DrawOp are world-scaled by the scene. A quad
+        // drawn through a general transform evaluates its SDF in local units, which the
+        // transform scales again; undo the scene's factor there so the shape is scaled once.
+        let quad_clip = |clip: Option<Squircle>, world_transform: &Mat4| -> Option<Squircle> {
+            let k = quad_local_units(world_transform);
+            clip.map(|c| Squircle::new(c.radius * scale * k, c.exponent))
         };
         let map_ui_color = |c: LinearRgba| -> LinearRgba {
             let m = srgb_to_working.mul_vec3([c.r, c.g, c.b]);
@@ -1817,7 +1924,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 let rim = if phys_clip.is_some_and(|c| !c.is_sharp()) {
                     0.06
                 } else {
@@ -1857,7 +1964,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 self.draw_solid_squircle(
                     gl,
                     xform,
@@ -1866,7 +1973,10 @@ impl GlesPipeline {
                     *opacity,
                     phys_clip,
                     *rim_highlight,
-                    (*thickness * scale).max(1.0),
+                    {
+                        let k = quad_local_units(world_transform);
+                        (*thickness * scale * k).max(k)
+                    },
                     out_w,
                     out_h,
                 );
@@ -1878,6 +1988,7 @@ impl GlesPipeline {
                 text,
                 color,
                 font_size,
+                font,
                 opacity,
             } => {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || text.is_empty() {
@@ -1891,13 +2002,24 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
+                // Sway's `font … <size>` wins over the size of a label in the configured font,
+                // kept inside the bar.
+                let configured = if font.family == FontFamily::Configured {
+                    self.glyph_atlas.configured_size_px()
+                } else {
+                    None
+                };
+                let phys_size = configured.map_or(*font_size * scale, |px| {
+                    (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
+                });
                 if self.draw_text(
                     gl,
                     xform,
                     qsize,
                     text,
+                    font,
                     map_ui_color(*color),
-                    *font_size * scale,
+                    phys_size,
                     *opacity,
                     out_w,
                     out_h,
@@ -1930,7 +2052,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(Some(*clip));
+                let phys_clip = quad_clip(Some(*clip), world_transform);
                 self.draw_linear_fbo_tex(
                     gl,
                     xform,
@@ -1975,7 +2097,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 let tex_old = textures.get(&old_buffer.id);
                 let tex_new = textures.get(&new_buffer.id);
                 let color_xform =
@@ -2087,7 +2209,7 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                let phys_clip = scale_clip(*clip);
+                let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
                     if *mipmapped
@@ -2170,7 +2292,8 @@ impl GlesPipeline {
                     blur,
                     *xray,
                     *opacity,
-                    scale_clip(*clip),
+                    quad_clip(*clip, world_transform),
+                    sample_box,
                     active_scissor,
                 );
             }
@@ -2227,9 +2350,12 @@ impl GlesPipeline {
                     *surface_src_rect,
                     out_w,
                     out_h,
+                    sample_box,
                     active_scissor,
                 );
             }
+            // State, handled by the composite loop.
+            DrawOp::Clip { .. } => {}
         }
     }
 
@@ -2248,18 +2374,35 @@ impl GlesPipeline {
         out_h: i32,
     ) {
         let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        // An unrounded rect that stays axis-aligned on screen gets exact box-filter coverage:
+        // sharp on whole pixels, the covered fraction on a fractional edge. The quad grows by one
+        // screen pixel on each side so the pixels a fractional edge half covers are shaded.
+        let sharp = clip.is_none_or(Squircle::is_sharp) && transform.is_axis_aligned_2d();
+        let (draw_transform, draw_size, offset) = if sharp {
+            let pad_x = 1.0 / transform.cols[0][0].abs().max(1e-4);
+            let pad_y = 1.0 / transform.cols[1][1].abs().max(1e-4);
+            (
+                transform * Mat4::translation(-pad_x, -pad_y, 0.0),
+                (quad_size.0 + 2.0 * pad_x, quad_size.1 + 2.0 * pad_y),
+                (pad_x, pad_y),
+            )
+        } else {
+            (transform, quad_size, (0.0, 0.0))
+        };
         unsafe {
             gl.UseProgram(self.solid_prog.id);
             gl.UniformMatrix4fv(
                 self.solid_prog.u_transform,
                 1,
                 ffi::FALSE,
-                transform.cols.as_flattened().as_ptr(),
+                draw_transform.cols.as_flattened().as_ptr(),
             );
-            gl.Uniform2f(self.solid_prog.u_quad_size, quad_size.0, quad_size.1);
+            gl.Uniform2f(self.solid_prog.u_quad_size, draw_size.0, draw_size.1);
             gl.Uniform2f(self.solid_prog.u_output_size, out_w as f32, out_h as f32);
             gl.Uniform4f(self.solid_prog.u_color, color.r, color.g, color.b, color.a);
             gl.Uniform2f(self.solid_prog.u_rect_size, quad_size.0, quad_size.1);
+            gl.Uniform2f(self.solid_prog.u_rect_offset, offset.0, offset.1);
+            gl.Uniform1i(self.solid_prog.u_sharp, i32::from(sharp));
             gl.Uniform1f(self.solid_prog.u_corner_radius, radius);
             gl.Uniform1f(self.solid_prog.u_squircle_exp, exp);
             gl.Uniform1f(self.solid_prog.u_opacity, opacity);
@@ -2674,6 +2817,7 @@ impl GlesPipeline {
         transform: Mat4,
         quad_size: (f32, f32),
         text: &str,
+        font: &TextFont,
         color: LinearRgba,
         phys_font_size: f32,
         opacity: f32,
@@ -2683,7 +2827,7 @@ impl GlesPipeline {
         let clamped_size = phys_font_size.clamp(6.0, quad_size.1.max(6.0));
         let (glyphs, _total_w, line_h) =
             self.glyph_atlas
-                .layout_text_line(text, quad_size.0, clamped_size);
+                .layout_text_line(text, font, quad_size.0, clamped_size);
         if glyphs.is_empty() {
             return false;
         }
@@ -2711,7 +2855,8 @@ impl GlesPipeline {
 
         let base_y = ((quad_size.1 - line_h) * 0.5).round();
         self.text_verts.clear();
-        self.text_verts.reserve(glyphs.len() * 6 * 4);
+        self.text_verts
+            .reserve(glyphs.len() * 6 * TEXT_VERTEX_FLOATS);
         for g in &glyphs {
             let x0 = g.x;
             let y0 = base_y + g.y;
@@ -2721,9 +2866,10 @@ impl GlesPipeline {
             let v0 = g.uv[1];
             let u1 = u0 + g.uv[2];
             let v1 = v0 + g.uv[3];
+            let c = if g.color { 1.0 } else { 0.0 };
             self.text_verts.extend_from_slice(&[
-                x0, y0, u0, v0, x1, y0, u1, v0, x0, y1, u0, v1, x1, y0, u1, v0, x1, y1, u1, v1, x0,
-                y1, u0, v1,
+                x0, y0, u0, v0, c, x1, y0, u1, v0, c, x0, y1, u0, v1, c, x1, y0, u1, v0, c, x1, y1,
+                u1, v1, c, x0, y1, u0, v1, c,
             ]);
         }
         let vert_count = (glyphs.len() * 6) as GLsizei;
@@ -2786,11 +2932,21 @@ impl GlesPipeline {
         radius: f32,
         dst: &FboTarget,
         region: Rect,
+        sample_box: Option<Rect>,
     ) {
-        self.kawase_blur(gl, pool_key, 2, (radius / 4.0).max(1.0), dst, region);
+        self.kawase_blur(
+            gl,
+            pool_key,
+            2,
+            (radius / 4.0).max(1.0),
+            dst,
+            region,
+            sample_box,
+        );
     }
 
     /// Blur the encoded backdrop into `dst` over `region`: `levels` halvings and back up.
+    #[allow(clippy::too_many_arguments)]
     fn kawase_blur(
         &self,
         gl: &ffi::Gles2,
@@ -2799,13 +2955,34 @@ impl GlesPipeline {
         offset: f32,
         dst: &FboTarget,
         region: Rect,
+        sample_box: Option<Rect>,
     ) {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
         let (down, up) = (&pool.kawase_down_fbos, &pool.kawase_up_fbos);
         let (ow, oh) = (pool.width, pool.height);
-        let pass = |prog: &KawaseProgram, src: GLuint, target: &FboTarget| unsafe {
+        // Under a clip, every tap of every level stays a whole source texel inside it, so the
+        // blur never reads what the clip hides (a neighbouring space, the next output).
+        let uv_box = |src_w: i32, src_h: i32| -> ([f32; 2], [f32; 2]) {
+            let Some(b) = sample_box else {
+                return ([0.0, 0.0], [1.0, 1.0]);
+            };
+            let (tx, ty) = (1.0 / src_w.max(1) as f32, 1.0 / src_h.max(1) as f32);
+            let (fw, fh) = (ow.max(1) as f32, oh.max(1) as f32);
+            let axis = |lo: f32, hi: f32, t: f32| {
+                let (a, b) = (lo + t, hi - t);
+                if a <= b {
+                    (a, b)
+                } else {
+                    ((lo + hi) * 0.5, (lo + hi) * 0.5)
+                }
+            };
+            let (u0, u1) = axis(b.x / fw, b.right() / fw, tx);
+            let (v0, v1) = axis(1.0 - b.bottom() / fh, 1.0 - b.y / fh, ty);
+            ([u0, v0], [u1, v1])
+        };
+        let pass = |prog: &KawaseProgram, src: GLuint, src_size: (i32, i32), target: &FboTarget| unsafe {
             gl.UseProgram(prog.id);
             gl.Uniform1i(prog.u_tex, 0);
             gl.Uniform1f(prog.u_offset, offset);
@@ -2814,6 +2991,9 @@ impl GlesPipeline {
                 0.5 / target.width.max(1) as f32,
                 0.5 / target.height.max(1) as f32,
             );
+            let (lo, hi) = uv_box(src_size.0, src_size.1);
+            gl.Uniform2f(prog.u_uv_min, lo[0], lo[1]);
+            gl.Uniform2f(prog.u_uv_max, hi[0], hi[1]);
             self.region_pass(gl, ow, oh, src, target, region);
         };
         unsafe {
@@ -2821,16 +3001,16 @@ impl GlesPipeline {
             gl.BindVertexArray(self.vao);
             gl.ActiveTexture(ffi::TEXTURE0);
         }
-        let mut src = glass.sharp.tex;
+        let mut src = (glass.sharp.tex, (glass.sharp.width, glass.sharp.height));
         for target in &down[..levels] {
-            pass(&self.kawase_down_prog, src, target);
-            src = target.tex;
+            pass(&self.kawase_down_prog, src.0, src.1, target);
+            src = (target.tex, (target.width, target.height));
         }
         for target in up[..levels - 1].iter().rev() {
-            pass(&self.kawase_up_prog, src, target);
-            src = target.tex;
+            pass(&self.kawase_up_prog, src.0, src.1, target);
+            src = (target.tex, (target.width, target.height));
         }
-        pass(&self.kawase_up_prog, src, dst);
+        pass(&self.kawase_up_prog, src.0, src.1, dst);
     }
 
     /// Blur the scene as drawn so far into the output pool's `xray`, reusing cached blur whenever
@@ -2882,6 +3062,7 @@ impl GlesPipeline {
             key.blur.radius,
             &xray_fbo,
             all,
+            None,
         );
         self.bind_scene(gl, pool_key, None);
         self.output_pools
@@ -2927,6 +3108,7 @@ impl GlesPipeline {
         xray: bool,
         opacity: f32,
         clip: Option<Squircle>,
+        sample_box: Option<Rect>,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
         let pool = &self.output_pools[&pool_key];
@@ -2947,7 +3129,15 @@ impl GlesPipeline {
             }
             let dst = &pool.glass_fbos.as_ref().expect("glass_fbos").frost;
             self.encode_backdrop(gl, pool_key, region);
-            self.kawase_blur(gl, pool_key, blur.passes as usize, blur.radius, dst, region);
+            self.kawase_blur(
+                gl,
+                pool_key,
+                blur.passes as usize,
+                blur.radius,
+                dst,
+                region,
+                sample_box,
+            );
             self.bind_scene(gl, pool_key, active_scissor);
             dst.tex
         };
@@ -3061,6 +3251,7 @@ impl GlesPipeline {
         surface_src_rect: Option<Rect>,
         out_w: i32,
         out_h: i32,
+        sample_box: Option<Rect>,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
         let count = shapes.len().min(MAX_EFFECT_SHAPES);
@@ -3139,9 +3330,9 @@ impl GlesPipeline {
         };
         let has_frost = !material.liquid_glass || material.frost > 0.001;
         if has_frost {
-            self.frost_backdrop(gl, pool_key, want, &glass.frost, region);
+            self.frost_backdrop(gl, pool_key, want, &glass.frost, region, sample_box);
             if wide > 0.0 {
-                self.frost_backdrop(gl, pool_key, wide, &glass.frost_wide, region);
+                self.frost_backdrop(gl, pool_key, wide, &glass.frost_wide, region, sample_box);
             }
         }
 
@@ -3158,6 +3349,8 @@ impl GlesPipeline {
             );
             gl.Uniform2f(p.u_quad_size, bounds.w, bounds.h);
             gl.Uniform2f(p.u_output_size, out_w as f32, out_h as f32);
+            let sb = sample_box.unwrap_or(Rect::new(0.0, 0.0, out_w as f32, out_h as f32));
+            gl.Uniform4f(p.u_sample_box, sb.x, sb.y, sb.right(), sb.bottom());
 
             for (unit, (tex, loc)) in [
                 (glass.sharp.tex, p.u_backdrop_tex),
@@ -3279,6 +3472,22 @@ fn quad_transform(
     }
 }
 
+/// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
+/// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
+/// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).
+fn quad_local_units(world_transform: &Mat4) -> f32 {
+    if world_transform.is_pure_2d_translation() {
+        return 1.0;
+    }
+    let (sx, sy) = world_transform.approx_2d_scale();
+    let s = sx.min(sy).max(1e-4);
+    if (s - 1.0).abs() <= 1e-4 {
+        1.0
+    } else {
+        1.0 / s
+    }
+}
+
 /// Compute the maximum scene peak luminance in reference-white units across the output and all
 /// color-managed surfaces in `graph`.
 fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
@@ -3306,6 +3515,46 @@ fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
     peak
 }
 
+/// Round each edge of a physical rect to the nearest whole pixel.
+fn snap_to_pixels(r: Rect) -> Rect {
+    let (x0, y0) = (r.x.round(), r.y.round());
+    let (x1, y1) = (r.right().round(), r.bottom().round());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`
+/// (`None`: the whole output). `None` means no scissor at all; an empty intersection is a
+/// zero-sized scissor that draws nothing.
+fn clipped_scissor(
+    slice: Option<Rect>,
+    clip: Option<Rect>,
+    out_w: i32,
+    out_h: i32,
+) -> Option<(GLint, GLint, GLint, GLint)> {
+    let area = match (slice, clip) {
+        (None, None) => return None,
+        (Some(s), None) => s,
+        (None, Some(c)) => c,
+        (Some(s), Some(c)) => match s.intersection(c) {
+            Some(i) => i,
+            None => return Some((0, 0, 0, 0)),
+        },
+    };
+    Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
+}
+
+fn apply_scissor(gl: &ffi::Gles2, scissor: Option<(GLint, GLint, GLint, GLint)>) {
+    // SAFETY: called with the scene FBO's GL context current.
+    unsafe {
+        if let Some((sx, sy, sw, sh)) = scissor {
+            gl.Enable(ffi::SCISSOR_TEST);
+            gl.Scissor(sx, sy, sw, sh);
+        } else {
+            gl.Disable(ffi::SCISSOR_TEST);
+        }
+    }
+}
+
 /// Conservative output-relative physical bounding box of `op` for scissor-slice culling.
 fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> Option<Rect> {
     let to_phys = |r: Rect| -> Rect {
@@ -3317,6 +3566,7 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
         )
     };
     match op {
+        DrawOp::Clip { .. } => None,
         DrawOp::SolidRect { rect, .. }
         | DrawOp::HaloOutline { rect, .. }
         | DrawOp::Text { rect, .. }
