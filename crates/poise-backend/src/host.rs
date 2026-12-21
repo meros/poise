@@ -494,10 +494,12 @@ impl PoiseState {
         self.shell.set_animate_layout(animate);
         let now = self.now_ms() as u32;
         // The pointer enters what is under it, but the focus stays where it was.
-        let follows =
-            std::mem::replace(&mut self.config.focus_follows_mouse, FocusFollowsMouse::No);
+        let follows = std::mem::replace(
+            &mut self.shell.config.focus_follows_mouse,
+            FocusFollowsMouse::No,
+        );
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
-        self.config.focus_follows_mouse = follows;
+        self.shell.config.focus_follows_mouse = follows;
         self.refresh_pointer_constraint();
         self.scene.damage.mark_full();
     }
@@ -563,7 +565,7 @@ impl PoiseState {
         if !self.host.as_ref().is_some_and(|h| h.settled) {
             return;
         }
-        let config = &self.config.layer_effects;
+        let config = &self.shell.config.layer_effects;
         let mut wm = self.wm.session();
         // The engine gives the window ids out; the next Poise goes on from its counter.
         wm.next_window_id = wm.next_window_id.max(self.world.next_window_id());

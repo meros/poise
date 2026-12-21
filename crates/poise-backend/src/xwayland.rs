@@ -79,7 +79,7 @@ impl PoiseState {
     /// Call once per backend, after `PoiseState` exists and before startup `exec`s run, so they
     /// inherit `DISPLAY`.
     pub fn start_xwayland(&mut self, handle: &LoopHandle<'static, Self>) {
-        let mode = self.config.xwayland;
+        let mode = self.shell.config.xwayland;
         self.xwayland.mode = mode;
         if mode == XwaylandMode::Disable {
             info!("xwayland disabled by config");

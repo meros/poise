@@ -1,6 +1,5 @@
 //! Input through the shell's modes: keys, and pointer events that no part of the look took.
 
-use poise_config::Keymap;
 use poise_scene::SceneGraph;
 use poise_wm::WmState;
 
@@ -22,13 +21,7 @@ pub struct Routed {
 
 impl ShellI3 {
     /// Route `event` through the system menu, when it is open, and the active mode.
-    pub fn route_input(
-        &mut self,
-        event: &InputEvent,
-        wm: &WmState,
-        scene: &SceneGraph,
-        keymap: &Keymap,
-    ) -> Routed {
+    pub fn route_input(&mut self, event: &InputEvent, wm: &WmState, scene: &SceneGraph) -> Routed {
         if let InputEvent::Key { key, pressed, .. } = event
             && let Some(actions) = self.menu_key(key, *pressed)
         {
@@ -42,7 +35,7 @@ impl ShellI3 {
             .mode_stack
             .active_layout_preview()
             .map(|p| p.label.clone());
-        let outcome = self.mode_stack.handle_event(event, wm, scene, keymap);
+        let outcome = self.mode_stack.handle_event(event, wm, scene, &self.keymap);
         let preview_closed = prev_preview.filter(|_| !self.mode_stack.is_layout_preview_active());
         Routed {
             outcome,

@@ -5,14 +5,15 @@
 //! Hits use the scene as last drawn, which is what the user saw. The shell decides and returns
 //! [`ShellAction`]s; the engine runs them, because it still owns the WM and drags until step 8.
 
+use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge};
 use poise_input::SceneHit;
 use poise_look_fx::SceneReconciler;
 use poise_look_win31::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
-use poise_types::WindowId;
-use poise_wm::{NodeId, WmCommand, WmState};
+use poise_types::{Wallpaper, WindowId};
+use poise_wm::{NodeId, WmCommand, WmEvent, WmState};
 
 use crate::ShellI3;
 use crate::system_menu::OpenMenu;
@@ -40,6 +41,31 @@ pub enum ShellAction {
     Redraw,
     /// Tell the AI clients about a change of the shell's.
     Notify(Notice),
+    /// Apply WM commands in order and handle what they changed together. Failures are logged;
+    /// with `stop_at_list_end`, one that ends a command list stops it, as a binding's
+    /// `cmd1; cmd2` does in sway.
+    WmList {
+        commands: Vec<WmCommand>,
+        stop_at_list_end: bool,
+    },
+    /// Handle what the shell changed in the WM itself.
+    WmEvents(Vec<WmEvent>),
+    /// Start a command with the session's environment.
+    Spawn(String),
+    /// Switch to another VT.
+    SwitchVt(i32),
+    /// Read the config again (the engine calls [`ShellI3::reload_config`](crate::ShellI3::reload_config)).
+    ReloadConfig,
+    /// End the session.
+    Quit,
+    /// Match outputs against the output directives again.
+    ReloadOutputs,
+    /// Fill outputs with this wallpaper.
+    SetWallpaper(Option<Wallpaper>),
+    /// The look's settings changed: draw every output whole.
+    DamageAll,
+    /// Apply these input settings to the seat and the input devices.
+    ApplyInput(Box<InputConfig>),
 }
 
 /// An event for the AI clients.

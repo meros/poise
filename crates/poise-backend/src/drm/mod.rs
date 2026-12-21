@@ -1003,11 +1003,12 @@ impl DrmRuntime {
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
         let renderer_formats = gpu.renderer_formats.clone();
-        let cfg = state
-            .output_mgmt
-            .heads
-            .get(&p.name)
-            .and_then(|h| state.config.output_config_for(&h.name, &h.identifier()));
+        let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
+            state
+                .shell
+                .config
+                .output_config_for(&h.name, &h.identifier())
+        });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
         let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
@@ -1364,7 +1365,7 @@ impl DrmRuntime {
             SmithayInputEvent::PointerAxis { event } => {
                 let source = event.source();
                 let factor = if source == AxisSource::Finger {
-                    state.config.input.touchpad.scroll_factor
+                    state.input_protocols.applied_input.touchpad.scroll_factor
                 } else {
                     1.0
                 };
@@ -1394,7 +1395,7 @@ impl DrmRuntime {
             }
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
-                configure_libinput_device(&mut device, &state.config.input);
+                configure_libinput_device(&mut device, &state.input_protocols.applied_input);
                 state.world_device_added(&device);
                 self.input_devices.push(device);
             }
@@ -1542,7 +1543,7 @@ impl DrmRuntime {
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
             for device in &mut self.input_devices {
-                configure_libinput_device(device, &state.config.input);
+                configure_libinput_device(device, &state.input_protocols.applied_input);
             }
             info!(
                 devices = self.input_devices.len(),

@@ -6,14 +6,17 @@
 //! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
 //! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
 //! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
-//! 3.1 system menu ([`system_menu`]). The WM itself, bindings and IPC are still in the backend;
-//! the other step 6 branches move them here.
+//! 3.1 system menu ([`system_menu`]). Step 6a moved the config, the key and switch bindings
+//! ([`bindings`]) and what a reload changes ([`config`]). The WM itself is still in the backend,
+//! which passes it in; step 8 moves it here.
 
 #[cfg(feature = "ai")]
 pub mod ai;
 #[cfg(not(feature = "ai"))]
 #[path = "ai_stub.rs"]
 pub mod ai;
+pub mod bindings;
+pub mod config;
 pub mod input;
 pub mod mode;
 pub mod mode_actions;
@@ -21,6 +24,8 @@ pub mod palette;
 pub mod pointer;
 pub mod system_menu;
 
+pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
+pub use config::wm_input_devices;
 pub use input::Routed;
 pub use mode::{
     AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CommandPaletteMode,
@@ -35,7 +40,7 @@ pub use system_menu::{MenuCommand, OpenMenu};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
-use poise_config::{LookKind, PoiseConfig};
+use poise_config::{Keymap, LookKind, PoiseConfig};
 use poise_desktop::{Desktop, Look, Surroundings};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
@@ -78,14 +83,25 @@ pub struct ShellI3 {
     pointer: pointer::PointerState,
     /// The 3.1 system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
+    /// The config as last read. The engine still reads its own settings here (outputs, input
+    /// devices, XWayland) until it has a config type of its own (step 8).
+    pub config: PoiseConfig,
+    /// The file the config came from; `None` for a built-in or test config.
+    pub config_path: Option<PathBuf>,
+    /// The config as TOML, for IPC `get_config`.
+    pub config_raw: String,
+    /// The key and switch bindings, with every key under the name presses are read as.
+    pub keymap: Keymap,
+    keys: bindings::KeyRouter,
 }
 
 impl ShellI3 {
-    /// The shell for `config`. `animate_layout` is the FX look's, which the backend decides.
+    /// The shell for `config`, read from `config_path`. `animate_layout` is the FX look's,
+    /// which the backend decides.
     #[must_use]
-    pub fn new(config: &PoiseConfig, animate_layout: bool) -> Self {
+    pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
         Self {
-            look: make_look(config, animate_layout),
+            look: make_look(&config, animate_layout),
             #[cfg(feature = "ai")]
             semantic_rules: SemanticRuleEngine::new(),
             presence: Presence::default(),
@@ -96,6 +112,11 @@ impl ShellI3 {
             no_overlays: OverlayState::default(),
             pointer: pointer::PointerState::default(),
             system_menu: None,
+            keymap: resolve_keymap(&config),
+            config_raw: config.to_toml_string(),
+            config,
+            config_path,
+            keys: bindings::KeyRouter::default(),
         }
     }
 

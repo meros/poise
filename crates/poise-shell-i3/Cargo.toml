@@ -32,6 +32,7 @@ poise-wm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+xkbcommon = { workspace = true }
 
 [dev-dependencies]
 poise-testkit = { workspace = true }

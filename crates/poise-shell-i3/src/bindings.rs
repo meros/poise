@@ -1,0 +1,662 @@
+//! Key and switch bindings: which binding a key press means, as sway decides it, and what a
+//! binding does (v0.8 step 6a).
+//!
+//! The engine reads a key press through the keyboard's XKB state into [`KeyReadings`], in up to
+//! three ways tried in this order: the physical key (`bindcode`), the keysym on the key's first
+//! level with every held modifier, and the keysym the layout produces with the modifiers it used
+//! up removed. So on a Swedish keyboard both `Mod4+Shift+2` and `Mod4+quotedbl` are the same
+//! press, with no table of shifted keys. The shell decides what the press means
+//! ([`ShellI3::route_key`]): a binding, a mode's key, a key for the client, or the escape combo
+//! of a shortcuts inhibitor. The engine forwards the key or not, and runs what the shell returns.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
+use poise_input::{InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor};
+use poise_scene::SceneGraph;
+use poise_wm::{BindingEventInfo, WmState};
+use serde_json::json;
+use tracing::warn;
+use xkbcommon::xkb;
+
+use crate::ShellI3;
+use crate::mode::{InputEvent, ModeOutcome};
+use crate::pointer::{Notice, ShellAction};
+
+/// Where key presses come from: [`KeyId::SEAT`] is the seat keyboard, other sources are numbers
+/// the engine gives its virtual keyboards.
+pub type KeySource = u32;
+
+/// One key on one keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyId {
+    pub source: KeySource,
+    /// The XKB keycode.
+    pub code: u32,
+}
+
+impl KeyId {
+    /// The source number of the seat keyboard.
+    pub const SEAT: KeySource = 0;
+
+    #[must_use]
+    pub const fn seat(code: u32) -> Self {
+        Self {
+            source: Self::SEAT,
+            code,
+        }
+    }
+}
+
+/// Every way to read one key press.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyReadings {
+    /// Readings that can match a binding, in order of precedence.
+    pub binding: Vec<KeyReading>,
+    /// The reading for overlays, which take text and navigation keys.
+    pub text: KeyReading,
+}
+
+/// What the engine knows when a key goes down or up.
+pub struct KeyContext<'a> {
+    pub wm: &'a WmState,
+    /// The scene as last drawn, for the modes.
+    pub scene: &'a SceneGraph,
+    /// The session is locked, or a lock is being confirmed.
+    pub locked: bool,
+    /// The shortcuts inhibitor of the surface with keyboard focus.
+    pub inhibitor: InhibitorState,
+    pub now_ms: u64,
+}
+
+/// What the shell made of one key press or release.
+#[derive(Debug, Default, PartialEq)]
+pub struct KeyDecision {
+    /// Send the key to the client with keyboard focus.
+    pub forward: bool,
+    /// The binding or mode action to run after the key event is delivered.
+    pub action: Option<InputAction>,
+    /// The binding that fired, for IPC `binding` events.
+    pub trigger: Option<BindingEventInfo>,
+    /// The escape combo was pressed: suspend or resume the focused surface's inhibitor.
+    pub toggle_inhibitor: bool,
+    /// What else to run now, before the action: the system menu's effects, mode notices.
+    pub actions: Vec<ShellAction>,
+}
+
+struct Repeat {
+    key: KeyId,
+    action: InputAction,
+    /// Also runs while the session is locked.
+    locked: bool,
+    due_ms: u64,
+}
+
+/// What happened to the keys that are down.
+#[derive(Default)]
+pub(crate) struct KeyRouter {
+    /// Keys whose press a binding took, so that clients must not see the release either.
+    intercepted: HashSet<KeyId>,
+    /// The `--release` binding of the last press. Any other press cancels it.
+    awaiting_release: Option<(KeyId, KeyReading)>,
+    repeat: Option<Repeat>,
+}
+
+/// The configured keymap with every key under the name that key presses are read as: keysym
+/// aliases resolved (`Page_Up` is `Prior`), `--to-code` bindings turned into physical keys, and
+/// of two bindings for the same press only the last one, as in sway.
+#[must_use]
+pub fn resolve_keymap(config: &PoiseConfig) -> Keymap {
+    let mut keymap = config.build_keymap();
+    let layout = keymap
+        .bindings
+        .iter()
+        .any(|b| b.to_code)
+        .then(|| compile_layout(config))
+        .flatten();
+    for binding in &mut keymap.bindings {
+        if binding.key.starts_with("code:") {
+            continue;
+        }
+        let sym = xkb::keysym_from_name(&binding.key, xkb::KEYSYM_CASE_INSENSITIVE);
+        if sym == xkb::Keysym::NoSymbol {
+            warn!(key = %binding.key, command = %binding.raw_command, "binding has an unknown key");
+            continue;
+        }
+        let code = layout
+            .as_ref()
+            .filter(|_| binding.to_code)
+            .and_then(|l| only_key_with(l, sym));
+        binding.key = match code {
+            Some(code) => poise_input::keycode_key(code.raw()),
+            None => {
+                if binding.to_code {
+                    warn!(key = %binding.key, "--to-code: not exactly one key has this keysym");
+                }
+                xkb::keysym_get_name(sym).to_ascii_lowercase()
+            }
+        };
+    }
+    let mut seen = HashSet::new();
+    let mut unique: Vec<Keybinding> = keymap
+        .bindings
+        .drain(..)
+        .rev()
+        .filter(|b| {
+            let trigger = (b.mode.clone(), b.modifiers, b.key.clone());
+            seen.insert((trigger, b.on_release, b.locked))
+        })
+        .collect();
+    unique.reverse();
+    keymap.bindings = unique;
+    keymap
+}
+
+fn compile_layout(config: &PoiseConfig) -> Option<xkb::Keymap> {
+    xkb::Keymap::new_from_names(
+        &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+        "",
+        "",
+        &config.input.xkb_layout,
+        config.input.xkb_variant.as_deref().unwrap_or(""),
+        config.input.xkb_options.clone(),
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+}
+
+/// The key that has `sym` on the first level of the first layout, if exactly one does.
+fn only_key_with(keymap: &xkb::Keymap, sym: xkb::Keysym) -> Option<xkb::Keycode> {
+    let mut found = Vec::new();
+    keymap.key_for_each(|keymap, key| {
+        if keymap.key_get_syms_by_level(key, 0, 0) == [sym] {
+            found.push(key);
+        }
+    });
+    match found[..] {
+        [key] => Some(key),
+        _ => None,
+    }
+}
+
+/// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
+/// overlays, VT switches or a config reload.
+fn repeats(action: &InputAction) -> bool {
+    match action {
+        InputAction::Wm(poise_wm::WmCommand::ReloadConfig) => false,
+        InputAction::Wm(_) | InputAction::WmSequence { .. } | InputAction::Spawn(_) => true,
+        _ => false,
+    }
+}
+
+/// The IPC `binding` event of a press that a binding took.
+fn binding_trigger(reading: &KeyReading) -> BindingEventInfo {
+    let m = reading.modifiers;
+    let mask = [
+        (m.shift, "Shift"),
+        (m.ctrl, "Ctrl"),
+        (m.alt, "Mod1"),
+        (m.super_key, "Mod4"),
+        (m.mod5, "Mod5"),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .map(|(_, name)| name.to_string())
+    .collect();
+    let (input_code, symbol) = match reading.key.strip_prefix("code:") {
+        Some(code) => (code.parse::<u32>().unwrap_or(0), None),
+        None => (0, Some(reading.key.clone())),
+    };
+    BindingEventInfo::keyboard(mask, input_code, symbol)
+}
+
+impl ShellI3 {
+    /// Decide what a key press or release means. `id` is the key, `readings` how it reads.
+    pub fn route_key(
+        &mut self,
+        id: KeyId,
+        readings: &KeyReadings,
+        pressed: bool,
+        cx: &KeyContext<'_>,
+    ) -> KeyDecision {
+        let mut decision = KeyDecision::default();
+        let mode = cx.wm.active_binding_mode.clone();
+        if pressed || self.keys.repeat.as_ref().is_some_and(|r| r.key == id) {
+            self.keys.repeat = None;
+        }
+
+        if !pressed {
+            let forward = !self.keys.intercepted.remove(&id);
+            let reading = match &self.keys.awaiting_release {
+                Some((key, reading)) if *key == id => {
+                    let reading = reading.clone();
+                    self.keys.awaiting_release = None;
+                    reading
+                }
+                _ => {
+                    let text = readings.text.clone();
+                    let is_release_binding = self
+                        .keymap
+                        .lookup_full(&mode, text.modifiers, &text.key, false, false, cx.locked)
+                        .is_some();
+                    if is_release_binding {
+                        decision.forward = forward;
+                        return decision;
+                    }
+                    text
+                }
+            };
+            let (_, action) = self.dispatch_key(&reading, false, cx, &mut decision);
+            if action.is_some() {
+                decision.trigger = Some(binding_trigger(&reading));
+            }
+            decision.forward = forward;
+            decision.action = action;
+            return decision;
+        }
+
+        self.keys.awaiting_release = self
+            .keymap
+            .bound_reading(&mode, &readings.binding, false, cx.locked)
+            .map(|(reading, _)| (id, reading.clone()));
+        let bound = self
+            .keymap
+            .bound_reading(&mode, &readings.binding, true, cx.locked)
+            .map(|(reading, binding)| (reading.clone(), binding.clone()));
+        let reading = match &bound {
+            Some((reading, _)) => reading.clone(),
+            None => {
+                let escape = self.config.shortcuts_inhibit_escape();
+                readings
+                    .binding
+                    .iter()
+                    .find(|r| escape.matches(r.modifiers, &r.key))
+                    .or_else(|| {
+                        self.keymap
+                            .bound_reading("default", &readings.binding, true, cx.locked)
+                            .map(|(reading, _)| reading)
+                            .filter(|_| self.mode_stack.active_mode_name() != "normal")
+                    })
+                    .unwrap_or(&readings.text)
+                    .clone()
+            }
+        };
+        let (forward, action) = self.dispatch_key(&reading, true, cx, &mut decision);
+        if action.is_some() {
+            decision.trigger = Some(binding_trigger(&reading));
+        }
+        if forward {
+            self.keys.intercepted.remove(&id);
+        } else {
+            self.keys.intercepted.insert(id);
+        }
+        if let Some((_, binding)) = bound
+            && !binding.no_repeat
+            && action.as_ref() == Some(&binding.action)
+            && repeats(&binding.action)
+        {
+            let delay = u64::try_from(self.config.input.repeat_delay.max(50)).unwrap_or(200);
+            self.keys.repeat = Some(Repeat {
+                key: id,
+                action: binding.action,
+                locked: binding.locked,
+                due_ms: cx.now_ms + delay,
+            });
+        }
+        decision.forward = forward;
+        decision.action = action;
+        decision
+    }
+
+    /// One reading of a key, through the lock, the inhibitor, the system menu and the modes.
+    fn dispatch_key(
+        &mut self,
+        reading: &KeyReading,
+        pressed: bool,
+        cx: &KeyContext<'_>,
+        decision: &mut KeyDecision,
+    ) -> (bool, Option<InputAction>) {
+        if cx.locked {
+            let action = self
+                .keymap
+                .lookup_full(
+                    &cx.wm.active_binding_mode,
+                    reading.modifiers,
+                    &reading.key,
+                    pressed,
+                    false,
+                    true,
+                )
+                .map(|b| b.action.clone());
+            return (action.is_none(), action);
+        }
+
+        if cx.inhibitor.present {
+            let route = route_key_for_inhibitor(
+                &self.keymap,
+                &cx.wm.active_binding_mode,
+                &self.config.shortcuts_inhibit_escape(),
+                cx.inhibitor,
+                reading.modifiers,
+                &reading.key,
+                pressed,
+            );
+            match route {
+                InhibitRoute::Normal => {}
+                InhibitRoute::ForwardToClient => return (true, None),
+                InhibitRoute::ToggleInhibitor => {
+                    decision.toggle_inhibitor = true;
+                    return (false, None);
+                }
+                InhibitRoute::Swallow => return (false, None),
+            }
+        }
+
+        let event = InputEvent::Key {
+            modifiers: reading.modifiers,
+            key: reading.key.clone(),
+            pressed,
+        };
+        let routed = self.route_input(&event, cx.wm, cx.scene);
+        decision.actions.extend(routed.actions);
+        let (forward, action) = match routed.outcome {
+            ModeOutcome::Action(action) | ModeOutcome::PopAction(action) => (false, Some(action)),
+            ModeOutcome::Consumed => (false, None),
+            ModeOutcome::Pop { commit } => (false, commit.map(InputAction::Wm)),
+            ModeOutcome::PopTransaction { label, commands } => (
+                false,
+                Some(InputAction::CommitTransaction { label, commands }),
+            ),
+            ModeOutcome::ForwardToClient { .. } => (true, None),
+        };
+        if let Some(label) = routed.preview_closed {
+            let change = if matches!(
+                action,
+                Some(
+                    InputAction::CommitTransaction { .. }
+                        | InputAction::RestoreTimelineKeyframe { .. }
+                )
+            ) {
+                "commit_preview"
+            } else {
+                "cancel_preview"
+            };
+            decision
+                .actions
+                .push(ShellAction::Notify(Notice::mode(json!({
+                    "action": change,
+                    "composition_mode": self.mode_stack.active_mode_name(),
+                    "preview_active": false,
+                    "preview_label": label,
+                }))));
+        }
+        (forward, action)
+    }
+
+    /// How long until the held key repeats its binding, if one repeats.
+    #[must_use]
+    pub fn next_key_repeat_deadline(&self, locked: bool, now_ms: u64) -> Option<Duration> {
+        let repeat = self.keys.repeat.as_ref()?;
+        if locked && !repeat.locked {
+            return None;
+        }
+        Some(Duration::from_millis(repeat.due_ms.saturating_sub(now_ms)))
+    }
+
+    /// The binding of the held key, when it is due to repeat.
+    pub fn tick_key_repeat(&mut self, locked: bool, now_ms: u64) -> Option<InputAction> {
+        let interval = 1000 / u64::try_from(self.config.input.repeat_rate.max(1)).unwrap_or(25);
+        let repeat = self.keys.repeat.as_mut()?;
+        if locked && !repeat.locked {
+            self.keys.repeat = None;
+            return None;
+        }
+        if now_ms < repeat.due_ms {
+            return None;
+        }
+        repeat.due_ms = now_ms + interval.max(1);
+        Some(repeat.action.clone())
+    }
+
+    /// Every key is about to be released by the engine (a VT switch): no repeat, no release
+    /// binding.
+    pub fn release_held_keys(&mut self) {
+        self.keys.awaiting_release = None;
+        self.keys.repeat = None;
+    }
+
+    /// Whether a binding took the press of `id`, which then must not reach the client on
+    /// release either. Forgets it.
+    pub fn take_intercepted(&mut self, id: KeyId) -> bool {
+        self.keys.intercepted.remove(&id)
+    }
+
+    /// A keyboard went away: forget its keys.
+    pub fn forget_key_source(&mut self, source: KeySource) {
+        let keys = &mut self.keys;
+        keys.intercepted.retain(|k| k.source != source);
+        if keys.repeat.as_ref().is_some_and(|r| r.key.source == source) {
+            keys.repeat = None;
+        }
+        if keys
+            .awaiting_release
+            .as_ref()
+            .is_some_and(|(k, _)| k.source == source)
+        {
+            keys.awaiting_release = None;
+        }
+    }
+
+    /// Whether a button press with `modifiers` held starts a `floating_modifier` drag of the
+    /// floating window under the pointer: `Some(true)` resizes it, `Some(false)` moves it.
+    /// Left moves and right resizes, or the other way with `inverse`.
+    #[must_use]
+    pub fn floating_modifier_drag(&self, button: u32, modifiers: Modifiers) -> Option<bool> {
+        const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
+        let modifier = &self.config.floating_modifier;
+        if !modifier.matches(modifiers) || !matches!(button, BTN_LEFT | BTN_RIGHT) {
+            return None;
+        }
+        Some((button == BTN_RIGHT) ^ modifier.inverse)
+    }
+
+    /// The `bindswitch` commands for `trigger` (`lid:on`, `tablet:off`, ...), each binding's
+    /// commands as one list.
+    #[must_use]
+    pub fn switch_actions(&self, trigger: &str, locked: bool) -> Vec<ShellAction> {
+        self.keymap
+            .lookup_switch(trigger, locked)
+            .into_iter()
+            .map(|b| ShellAction::WmList {
+                commands: b.commands.clone(),
+                stop_at_list_end: false,
+            })
+            .collect()
+    }
+
+    /// What a binding's action does, when it is the shell's to say: WM commands, launching,
+    /// a VT switch, a config reload and quitting. `None` for the actions the engine still runs
+    /// itself (transactions, the timeline, the palette, approvals and the modes).
+    #[must_use]
+    pub fn binding_actions(action: &InputAction) -> Option<Vec<ShellAction>> {
+        let action = match action {
+            InputAction::Wm(command) => ShellAction::WmList {
+                commands: vec![command.clone()],
+                stop_at_list_end: false,
+            },
+            InputAction::WmSequence { commands, .. } => ShellAction::WmList {
+                commands: commands.clone(),
+                stop_at_list_end: true,
+            },
+            InputAction::Spawn(command) => ShellAction::Spawn(command.clone()),
+            InputAction::SwitchVt(vt) => ShellAction::SwitchVt(*vt),
+            InputAction::ReloadConfig => ShellAction::ReloadConfig,
+            InputAction::Quit => ShellAction::Quit,
+            _ => return None,
+        };
+        Some(vec![action])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poise_wm::WmCommand;
+
+    fn shell(sway: &str) -> ShellI3 {
+        ShellI3::new(PoiseConfig::from_sway_config(sway), None, false)
+    }
+
+    fn readings(modifiers: Modifiers, key: &str) -> KeyReadings {
+        let reading = KeyReading {
+            modifiers,
+            key: key.to_string(),
+        };
+        KeyReadings {
+            binding: vec![reading.clone()],
+            text: reading,
+        }
+    }
+
+    struct Engine {
+        wm: WmState,
+        scene: SceneGraph,
+    }
+
+    impl Engine {
+        fn new() -> Self {
+            Self {
+                wm: WmState::new(),
+                scene: SceneGraph::new(),
+            }
+        }
+
+        fn cx(&self, inhibitor: InhibitorState, now_ms: u64) -> KeyContext<'_> {
+            KeyContext {
+                wm: &self.wm,
+                scene: &self.scene,
+                locked: false,
+                inhibitor,
+                now_ms,
+            }
+        }
+    }
+
+    const KEY: KeyId = KeyId::seat(30);
+
+    #[test]
+    fn a_bound_press_and_its_release_never_reach_the_client() {
+        let mut shell = shell("bindsym Mod4+q kill\n");
+        let engine = Engine::new();
+        let cx = engine.cx(InhibitorState::default(), 0);
+        let down = shell.route_key(KEY, &readings(Modifiers::SUPER, "q"), true, &cx);
+        assert!(!down.forward);
+        assert_eq!(down.action, Some(InputAction::Wm(WmCommand::KillFocused)));
+        assert!(down.trigger.is_some());
+        let up = shell.route_key(KEY, &readings(Modifiers::SUPER, "q"), false, &cx);
+        assert!(!up.forward);
+        assert_eq!(up.action, None);
+
+        let other = shell.route_key(KEY, &readings(Modifiers::NONE, "q"), true, &cx);
+        assert!(other.forward);
+        assert_eq!(other.action, None);
+    }
+
+    #[test]
+    fn the_escape_combo_toggles_an_inhibitor_and_bindings_go_to_the_inhibiting_client() {
+        let mut shell = shell("bindsym Mod4+q kill\n");
+        let engine = Engine::new();
+        let active = InhibitorState {
+            present: true,
+            active: true,
+        };
+        let cx = engine.cx(active, 0);
+        let q = shell.route_key(KEY, &readings(Modifiers::SUPER, "q"), true, &cx);
+        assert!(q.forward);
+        assert_eq!(q.action, None);
+        let esc = shell.route_key(
+            KeyId::seat(9),
+            &readings(Modifiers::SUPER, "escape"),
+            true,
+            &cx,
+        );
+        assert!(esc.toggle_inhibitor);
+        assert!(!esc.forward);
+    }
+
+    #[test]
+    fn a_held_binding_repeats_after_the_delay_at_the_rate() {
+        let mut shell = shell(
+            "bindsym Mod4+h focus left\ninput type:keyboard repeat_delay 300\ninput type:keyboard repeat_rate 10\n",
+        );
+        let engine = Engine::new();
+        let cx = engine.cx(InhibitorState::default(), 1_000);
+        let down = shell.route_key(KEY, &readings(Modifiers::SUPER, "h"), true, &cx);
+        assert!(down.action.is_some());
+        assert_eq!(
+            shell.next_key_repeat_deadline(false, 1_100),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(shell.tick_key_repeat(false, 1_200), None);
+        assert_eq!(shell.tick_key_repeat(false, 1_300), down.action);
+        assert_eq!(shell.tick_key_repeat(false, 1_350), None);
+        assert_eq!(shell.tick_key_repeat(false, 1_400), down.action);
+        // Locking stops a binding that does not run while locked.
+        assert_eq!(shell.tick_key_repeat(true, 1_500), None);
+        assert_eq!(shell.next_key_repeat_deadline(false, 1_500), None);
+    }
+
+    #[test]
+    fn a_keyboard_that_goes_away_takes_its_keys_with_it() {
+        let mut shell = shell("bindsym Mod4+q kill\n");
+        let engine = Engine::new();
+        let cx = engine.cx(InhibitorState::default(), 0);
+        let virtual_key = KeyId {
+            source: 3,
+            code: 30,
+        };
+        shell.route_key(virtual_key, &readings(Modifiers::SUPER, "q"), true, &cx);
+        shell.forget_key_source(3);
+        assert!(!shell.take_intercepted(virtual_key));
+    }
+
+    #[test]
+    fn floating_modifier_moves_with_left_and_resizes_with_right() {
+        let normal = shell("floating_modifier Mod4 normal\n");
+        assert_eq!(
+            normal.floating_modifier_drag(0x110, Modifiers::SUPER),
+            Some(false)
+        );
+        assert_eq!(
+            normal.floating_modifier_drag(0x111, Modifiers::SUPER),
+            Some(true)
+        );
+        assert_eq!(normal.floating_modifier_drag(0x110, Modifiers::NONE), None);
+        assert_eq!(normal.floating_modifier_drag(0x112, Modifiers::SUPER), None);
+        let inverse = shell("floating_modifier Mod4 inverse\n");
+        assert_eq!(
+            inverse.floating_modifier_drag(0x110, Modifiers::SUPER),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_binding_sequence_stops_where_sway_stops_a_command_list() {
+        let shell = shell("bindswitch lid:on output eDP-1 disable\n");
+        let actions = ShellI3::binding_actions(&InputAction::WmSequence {
+            commands: vec![WmCommand::KillFocused],
+            raw_command: "kill".into(),
+        });
+        assert!(matches!(
+            actions.as_deref(),
+            Some([ShellAction::WmList {
+                stop_at_list_end: true,
+                ..
+            }])
+        ));
+        assert_eq!(ShellI3::binding_actions(&InputAction::ToggleOverview), None);
+        assert_eq!(shell.switch_actions("lid:on", false).len(), 1);
+        assert!(shell.switch_actions("lid:off", false).is_empty());
+    }
+}

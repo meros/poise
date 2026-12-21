@@ -1,19 +1,16 @@
-//! Key events: which binding a key press means, as sway decides it, and what clients get to see.
+//! Key events: the engine reads a press through the keyboard's XKB state, asks the shell what it
+//! means (`poise_shell_i3::bindings`), and forwards it to the client or not.
 //!
 //! A press is read in up to three ways, tried in this order: the physical key (`bindcode`), the
 //! keysym on the key's first level with every held modifier, and the keysym the layout produces
 //! with the modifiers it used up removed. So on a Swedish keyboard both `Mod4+Shift+2` and
 //! `Mod4+quotedbl` are the same press, with no table of shifted keys.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use poise_shell_i3::ai::EventTopic;
-use poise_config::PoiseConfig;
-use poise_config::{InputAction, Keybinding, Keymap};
-use poise_input::{InhibitRoute, KeyReading, Modifiers, keycode_key};
-use poise_shell_i3::{InputEvent, ModeOutcome};
-use poise_wm::WmCommand;
-use serde_json::json;
+use poise_config::InputAction;
+use poise_input::{KeyReading, Modifiers, keycode_key};
+use poise_shell_i3::{KeyContext, KeyId, KeyReadings, KeySource};
 use smithay::backend::input::{KeyState, Keycode};
 use smithay::input::keyboard::{FilterResult, Keysym, xkb};
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1::{
@@ -24,43 +21,22 @@ use smithay::reexports::wayland_server::protocol::wl_keyboard::KeymapFormat;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::virtual_keyboard::{VirtualKeyboardManagerState, VirtualKeyboardUserData};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::state::PoiseState;
 
-/// A key on the seat keyboard (`None`) or on one virtual keyboard.
-type KeyId = (Option<ObjectId>, u32);
-
-struct Repeat {
-    key: KeyId,
-    action: InputAction,
-    /// Also runs while the session is locked.
-    locked: bool,
-    due_ms: u64,
-}
-
-/// What happened to the keys that are down.
+/// The virtual keyboards, each with its own keymap and a source number for the shell.
 #[derive(Default)]
 pub(crate) struct KeyRouter {
-    /// Keys whose press a binding took, so that clients must not see the release either.
-    intercepted: HashSet<KeyId>,
-    /// The `--release` binding of the last press. Any other press cancels it.
-    awaiting_release: Option<(KeyId, KeyReading)>,
-    repeat: Option<Repeat>,
     virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
+    /// The source number the next virtual keyboard gets; the seat keyboard is `KeyId::SEAT`.
+    last_source: KeySource,
 }
 
 struct VirtualKeyboard {
     state: xkb::State,
     modifiers: Modifiers,
-}
-
-/// Every way to read one key press.
-struct KeyReadings {
-    /// Readings that can match a binding, in order of precedence.
-    binding: Vec<KeyReading>,
-    /// The reading for overlays, which take text and navigation keys.
-    text: KeyReading,
+    source: KeySource,
 }
 
 /// The lowercase name that a config can use for `sym`. `None` for uppercase letters: a config
@@ -120,91 +96,6 @@ fn is_modifier_key(state: &xkb::State, keycode: Keycode) -> bool {
         .is_some_and(|s| s.is_modifier_key())
 }
 
-/// The configured keymap with every key under the name that key presses are read as: keysym
-/// aliases resolved (`Page_Up` is `Prior`), `--to-code` bindings turned into physical keys, and
-/// of two bindings for the same press only the last one, as in sway.
-pub(crate) fn resolve_keymap(config: &PoiseConfig) -> Keymap {
-    let mut keymap = config.build_keymap();
-    let layout = keymap
-        .bindings
-        .iter()
-        .any(|b| b.to_code)
-        .then(|| compile_layout(config))
-        .flatten();
-    for binding in &mut keymap.bindings {
-        if binding.key.starts_with("code:") {
-            continue;
-        }
-        let sym = xkb::keysym_from_name(&binding.key, xkb::KEYSYM_CASE_INSENSITIVE);
-        if sym == Keysym::NoSymbol {
-            warn!(key = %binding.key, command = %binding.raw_command, "binding has an unknown key");
-            continue;
-        }
-        let code = layout
-            .as_ref()
-            .filter(|_| binding.to_code)
-            .and_then(|l| only_key_with(l, sym));
-        binding.key = match code {
-            Some(code) => keycode_key(code.raw()),
-            None => {
-                if binding.to_code {
-                    warn!(key = %binding.key, "--to-code: not exactly one key has this keysym");
-                }
-                xkb::keysym_get_name(sym).to_ascii_lowercase()
-            }
-        };
-    }
-    let mut seen = HashSet::new();
-    let mut unique: Vec<Keybinding> = keymap
-        .bindings
-        .drain(..)
-        .rev()
-        .filter(|b| {
-            let trigger = (b.mode.clone(), b.modifiers, b.key.clone());
-            seen.insert((trigger, b.on_release, b.locked))
-        })
-        .collect();
-    unique.reverse();
-    keymap.bindings = unique;
-    keymap
-}
-
-fn compile_layout(config: &PoiseConfig) -> Option<xkb::Keymap> {
-    xkb::Keymap::new_from_names(
-        &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-        "",
-        "",
-        &config.input.xkb_layout,
-        config.input.xkb_variant.as_deref().unwrap_or(""),
-        config.input.xkb_options.clone(),
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    )
-}
-
-/// The key that has `sym` on the first level of the first layout, if exactly one does.
-fn only_key_with(keymap: &xkb::Keymap, sym: Keysym) -> Option<Keycode> {
-    let mut found = Vec::new();
-    keymap.key_for_each(|keymap, key| {
-        if keymap.key_get_syms_by_level(key, 0, 0) == [sym] {
-            found.push(key);
-        }
-    });
-    match found[..] {
-        [key] => Some(key),
-        _ => None,
-    }
-}
-
-/// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
-/// overlays, VT switches or a config reload.
-fn repeats(action: &InputAction) -> bool {
-    match action {
-        InputAction::Wm(WmCommand::ReloadConfig) => false,
-        InputAction::Wm(_) | InputAction::WmSequence { .. } | InputAction::Spawn(_) => true,
-        _ => false,
-    }
-}
-
 impl PoiseState {
     pub fn forward_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
@@ -245,7 +136,7 @@ impl PoiseState {
                     read_key(xkb_state, keycode, held)
                 };
                 let forward;
-                (forward, action) = poise.route_key((None, keycode.raw()), &readings, pressed);
+                (forward, action) = poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed);
                 if forward {
                     FilterResult::Forward
                 } else {
@@ -259,14 +150,13 @@ impl PoiseState {
     /// Let go of every key, when the session loses its input devices (VT switch, suspend). Their
     /// releases never arrive, and a Ctrl+Alt that stays down would keep all bindings from matching.
     pub fn release_held_keys(&mut self) {
-        self.keys.awaiting_release = None;
-        self.keys.repeat = None;
+        self.shell.release_held_keys();
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         let time = self.now_ms() as u32;
         for keycode in keyboard.pressed_keys() {
-            let forward = !self.keys.intercepted.remove(&(None, keycode.raw()));
+            let forward = !self.shell.take_intercepted(KeyId::seat(keycode.raw()));
             keyboard.input::<(), _>(
                 self,
                 keycode,
@@ -295,207 +185,45 @@ impl PoiseState {
         self.wm.active_binding_trigger = None;
     }
 
-    /// Decide what a key event does: whether clients get it, and the action to run.
+    /// Decide what a key event does: whether clients get it, and the action to run. The shell
+    /// decides; the engine toggles the inhibitor, and runs what the shell returns now.
     fn route_key(
         &mut self,
         id: KeyId,
         readings: &KeyReadings,
         pressed: bool,
     ) -> (bool, Option<InputAction>) {
-        let locked = self.is_session_locked();
-        let mode = self.wm.active_binding_mode.clone();
-        if pressed || self.keys.repeat.as_ref().is_some_and(|r| r.key == id) {
-            self.keys.repeat = None;
-        }
-
-        if !pressed {
-            // A client that saw the press always sees the release, or the key sticks there.
-            let forward = !self.keys.intercepted.remove(&id);
-            let reading = match &self.keys.awaiting_release {
-                Some((key, reading)) if *key == id => {
-                    let reading = reading.clone();
-                    self.keys.awaiting_release = None;
-                    reading
-                }
-                _ => {
-                    let text = readings.text.clone();
-                    let is_release_binding = self
-                        .keymap
-                        .lookup_full(&mode, text.modifiers, &text.key, false, false, locked)
-                        .is_some();
-                    if is_release_binding {
-                        return (forward, None);
-                    }
-                    text
-                }
-            };
-            let (_, action) = self.dispatch_key(&reading, false, locked);
-            if action.is_some() {
-                self.wm.active_binding_trigger = Some(binding_trigger_from_reading(&reading));
-            }
-            return (forward, action);
-        }
-
-        self.keys.awaiting_release = self
-            .keymap
-            .bound_reading(&mode, &readings.binding, false, locked)
-            .map(|(reading, _)| (id.clone(), reading.clone()));
-        let bound = self
-            .keymap
-            .bound_reading(&mode, &readings.binding, true, locked)
-            .map(|(reading, binding)| (reading.clone(), binding.clone()));
-        let reading = match &bound {
-            Some((reading, _)) => reading.clone(),
-            None => {
-                let escape = self.config.shortcuts_inhibit_escape();
-                readings
-                    .binding
-                    .iter()
-                    .find(|r| escape.matches(r.modifiers, &r.key))
-                    .or_else(|| {
-                        // Overlays close on their own default-mode binding.
-                        self.keymap
-                            .bound_reading("default", &readings.binding, true, locked)
-                            .map(|(reading, _)| reading)
-                            .filter(|_| self.shell.mode_stack.active_mode_name() != "normal")
-                    })
-                    .unwrap_or(&readings.text)
-                    .clone()
-            }
+        let cx = KeyContext {
+            wm: &self.wm,
+            scene: &self.scene,
+            locked: self.is_session_locked(),
+            inhibitor: self.focused_inhibitor_state(),
+            now_ms: self.now_ms(),
         };
-        let (forward, action) = self.dispatch_key(&reading, true, locked);
-        if action.is_some() {
-            self.wm.active_binding_trigger = Some(binding_trigger_from_reading(&reading));
+        let decision = self.shell.route_key(id, readings, pressed, &cx);
+        if decision.toggle_inhibitor {
+            self.toggle_focused_inhibitor();
         }
-        if forward {
-            self.keys.intercepted.remove(&id);
-        } else {
-            self.keys.intercepted.insert(id.clone());
+        self.run_shell_actions(decision.actions);
+        if decision.trigger.is_some() {
+            self.wm.active_binding_trigger = decision.trigger;
         }
-        if let Some((_, binding)) = bound
-            && !binding.no_repeat
-            && action.as_ref() == Some(&binding.action)
-            && repeats(&binding.action)
-        {
-            let delay = u64::try_from(self.config.input.repeat_delay.max(50)).unwrap_or(200);
-            self.keys.repeat = Some(Repeat {
-                key: id,
-                action: binding.action,
-                locked: binding.locked,
-                due_ms: self.now_ms() + delay,
-            });
-        }
-        (forward, action)
+        (decision.forward, decision.action)
     }
 
-    /// Time until the next held-key repeat fires, or `None` when no key binding is repeating.
     #[must_use]
     pub fn next_key_repeat_deadline(&self) -> Option<std::time::Duration> {
-        let repeat = self.keys.repeat.as_ref()?;
-        if self.is_session_locked() && !repeat.locked {
-            return None;
-        }
-        let now = self.now_ms();
-        Some(std::time::Duration::from_millis(
-            repeat.due_ms.saturating_sub(now),
-        ))
+        self.shell
+            .next_key_repeat_deadline(self.is_session_locked(), self.now_ms())
     }
 
-    /// Run a held binding again when it is time. Called on every turn of the event loop.
     pub fn tick_key_repeat(&mut self) {
-        let now = self.now_ms();
-        let interval = 1000 / u64::try_from(self.config.input.repeat_rate.max(1)).unwrap_or(25);
-        let session_locked = self.is_session_locked();
-        let Some(repeat) = &mut self.keys.repeat else {
-            return;
-        };
-        if session_locked && !repeat.locked {
-            self.keys.repeat = None;
-            return;
-        }
-        if now < repeat.due_ms {
-            return;
-        }
-        repeat.due_ms = now + interval.max(1);
-        let action = repeat.action.clone();
-        self.execute_input_action(action);
-    }
-
-    /// Give one reading of a key to the lock screen rules, the shortcuts inhibitor and the active
-    /// composition mode. Returns whether the key goes on to the client, and the action to run.
-    fn dispatch_key(
-        &mut self,
-        reading: &KeyReading,
-        pressed: bool,
-        locked: bool,
-    ) -> (bool, Option<InputAction>) {
-        // When locked, only `--locked` bindings (media, brightness, VT switch) work; all other
-        // keys go to the lock surface.
-        if locked {
-            let action = self
-                .keymap
-                .lookup_full(
-                    &self.wm.active_binding_mode,
-                    reading.modifiers,
-                    &reading.key,
-                    pressed,
-                    false,
-                    true,
-                )
-                .map(|b| b.action.clone());
-            return (action.is_none(), action);
-        }
-
-        // Keyboard-shortcuts inhibitor (VMs, remote desktops, games).
-        match self.route_key_through_inhibitor(reading.modifiers, &reading.key, pressed) {
-            InhibitRoute::Normal => {}
-            InhibitRoute::ForwardToClient => return (true, None),
-            InhibitRoute::ToggleInhibitor | InhibitRoute::Swallow => return (false, None),
-        }
-
-        let event = InputEvent::Key {
-            modifiers: reading.modifiers,
-            key: reading.key.clone(),
-            pressed,
-        };
-        let routed = self
+        let action = self
             .shell
-            .route_input(&event, &self.wm, &self.scene, &self.keymap);
-        self.run_shell_actions(routed.actions);
-        let (forward, action) = match routed.outcome {
-            ModeOutcome::Action(action) | ModeOutcome::PopAction(action) => (false, Some(action)),
-            ModeOutcome::Consumed => (false, None),
-            ModeOutcome::Pop { commit } => (false, commit.map(InputAction::Wm)),
-            ModeOutcome::PopTransaction { label, commands } => (
-                false,
-                Some(InputAction::CommitTransaction { label, commands }),
-            ),
-            ModeOutcome::ForwardToClient { .. } => (true, None),
-        };
-        if let Some(label) = routed.preview_closed {
-            let change = if matches!(
-                action,
-                Some(
-                    InputAction::CommitTransaction { .. }
-                        | InputAction::RestoreTimelineKeyframe { .. }
-                )
-            ) {
-                "commit_preview"
-            } else {
-                "cancel_preview"
-            };
-            self.push_ai_event(
-                EventTopic::Mode,
-                "mode.changed",
-                json!({
-                    "action": change,
-                    "composition_mode": self.shell.mode_stack.active_mode_name(),
-                    "preview_active": false,
-                    "preview_label": label,
-                }),
-            );
+            .tick_key_repeat(self.is_session_locked(), self.now_ms());
+        if let Some(action) = action {
+            self.execute_input_action(action);
         }
-        (forward, action)
     }
 
     fn update_virtual_keymap(&mut self, id: ObjectId, request: &zwp_virtual_keyboard_v1::Request) {
@@ -520,9 +248,17 @@ impl PoiseState {
         };
         match keymap {
             Ok(Some(keymap)) => {
+                let source = match self.keys.virtual_keyboards.get(&id) {
+                    Some(old) => old.source,
+                    None => {
+                        self.keys.last_source += 1;
+                        self.keys.last_source
+                    }
+                };
                 let keyboard = VirtualKeyboard {
                     state: xkb::State::new(&keymap),
                     modifiers: Modifiers::NONE,
+                    source,
                 };
                 self.keys.virtual_keyboards.insert(id, keyboard);
             }
@@ -588,7 +324,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                     // evdev code -> XKB keycode (+8).
                     let keycode = Keycode::new(key.saturating_add(8));
                     let readings = read_key(&kbd.state, keycode, kbd.modifiers);
-                    let key = (Some(id), keycode.raw());
+                    let key = KeyId {
+                        source: kbd.source,
+                        code: keycode.raw(),
+                    };
                     let forward;
                     (forward, action) = state.route_key(key, &readings, *down == 1);
                     if !forward {
@@ -613,46 +352,11 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
         keyboard: &ZwpVirtualKeyboardV1,
         data: &VirtualKeyboardUserData<Self>,
     ) {
-        let id = Some(keyboard.id());
-        let keys = &mut state.keys;
-        keys.virtual_keyboards.remove(&keyboard.id());
-        keys.intercepted.retain(|(source, _)| *source != id);
-        if keys.repeat.as_ref().is_some_and(|r| r.key.0 == id) {
-            keys.repeat = None;
-        }
-        if keys
-            .awaiting_release
-            .as_ref()
-            .is_some_and(|(k, _)| k.0 == id)
-        {
-            keys.awaiting_release = None;
+        if let Some(kbd) = state.keys.virtual_keyboards.remove(&keyboard.id()) {
+            state.shell.forget_key_source(kbd.source);
         }
         <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::destroyed(
             state, client, keyboard, data,
         );
     }
-}
-
-fn binding_trigger_from_reading(reading: &KeyReading) -> poise_wm::BindingEventInfo {
-    let mut mask = Vec::new();
-    if reading.modifiers.shift {
-        mask.push("Shift".to_string());
-    }
-    if reading.modifiers.ctrl {
-        mask.push("Ctrl".to_string());
-    }
-    if reading.modifiers.alt {
-        mask.push("Mod1".to_string());
-    }
-    if reading.modifiers.super_key {
-        mask.push("Mod4".to_string());
-    }
-    if reading.modifiers.mod5 {
-        mask.push("Mod5".to_string());
-    }
-    let (input_code, symbol) = match reading.key.strip_prefix("code:") {
-        Some(code) => (code.parse::<u32>().unwrap_or(0), None),
-        None => (0, Some(reading.key.clone())),
-    };
-    poise_wm::BindingEventInfo::keyboard(mask, input_code, symbol)
 }

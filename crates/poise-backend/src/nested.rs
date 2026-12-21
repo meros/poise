@@ -566,7 +566,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                         .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
                         .unwrap_or(0.0);
                     let scale = if source == AxisSource::Finger {
-                        state.config.input.touchpad.scroll_factor
+                        state.input_protocols.applied_input.touchpad.scroll_factor
                     } else {
                         1.0
                     };

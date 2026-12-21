@@ -18,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 
 use poise_config::{GestureOutcome, InputConfig};
 use poise_input::{
-    GestureKind, GestureTracker, InhibitRoute, InhibitorState, Modifiers, RegionOp,
-    ShortcutsInhibitorPolicy, confine_point, region_contains, route_key_for_inhibitor,
+    GestureKind, GestureTracker, InhibitorState, RegionOp, ShortcutsInhibitorPolicy, confine_point,
+    region_contains,
 };
 use poise_math::{Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
@@ -147,7 +147,9 @@ pub struct InputProtocolState {
     pub ime_popups: HashMap<ObjectId, TrackedImePopup>,
     /// Bumped whenever input config changes so backends can re-apply libinput settings.
     pub input_config_generation: u64,
-    applied_input: InputConfig,
+    /// The input settings the engine last applied: the seat keyboard, libinput devices, the
+    /// inhibitor policy. The shell hands them over at start and on a reload.
+    pub(crate) applied_input: InputConfig,
 }
 
 impl InputProtocolState {
@@ -462,7 +464,8 @@ impl PoiseState {
         self.input_protocols
             .inhibitors
             .retain(|i| i.wl_surface().is_alive());
-        let enabled = self.config.input.shortcuts_inhibitor == ShortcutsInhibitorPolicy::Enable;
+        let enabled = self.input_protocols.applied_input.shortcuts_inhibitor
+            == ShortcutsInhibitorPolicy::Enable;
         let focus = self.input_protocols.keyboard_focus.clone();
         for inhibitor in &self.input_protocols.inhibitors {
             let surface = inhibitor.wl_surface();
@@ -483,7 +486,9 @@ impl PoiseState {
     /// Inhibitor state of the keyboard-focused surface.
     #[must_use]
     pub fn focused_inhibitor_state(&self) -> InhibitorState {
-        if self.config.input.shortcuts_inhibitor == ShortcutsInhibitorPolicy::Disable {
+        if self.input_protocols.applied_input.shortcuts_inhibitor
+            == ShortcutsInhibitorPolicy::Disable
+        {
             return InhibitorState::default();
         }
         let Some(focus) = self.input_protocols.keyboard_focus.as_ref() else {
@@ -499,42 +504,22 @@ impl PoiseState {
             })
     }
 
-    /// Decide whether a key goes to the inhibiting client, the compositor, or toggles the
-    /// inhibitor. Called from the `forward_key` filter (the keyboard handle is locked there).
-    pub fn route_key_through_inhibitor(
-        &mut self,
-        modifiers: Modifiers,
-        key: &str,
-        pressed: bool,
-    ) -> InhibitRoute {
-        let state = self.focused_inhibitor_state();
-        if !state.present {
-            return InhibitRoute::Normal;
+    /// The escape combo of a shortcuts inhibitor was pressed: suspend the focused surface's
+    /// inhibitor, or resume it. Called from the `forward_key` filter (the keyboard handle is
+    /// locked there).
+    pub fn toggle_focused_inhibitor(&mut self) {
+        let Some(focus) = self.input_protocols.keyboard_focus.clone() else {
+            return;
+        };
+        let suspended = &mut self.input_protocols.suspended_inhibitors;
+        if !suspended.remove(&focus.id()) {
+            suspended.insert(focus.id());
         }
-        let escape = self.config.shortcuts_inhibit_escape();
-        let route = route_key_for_inhibitor(
-            &self.keymap,
-            &self.wm.active_binding_mode,
-            &escape,
-            state,
-            modifiers,
-            key,
-            pressed,
+        info!(
+            suspended = suspended.contains(&focus.id()),
+            "keyboard shortcuts inhibitor toggled by escape combo"
         );
-        if route == InhibitRoute::ToggleInhibitor
-            && let Some(focus) = self.input_protocols.keyboard_focus.clone()
-        {
-            let suspended = &mut self.input_protocols.suspended_inhibitors;
-            if !suspended.remove(&focus.id()) {
-                suspended.insert(focus.id());
-            }
-            info!(
-                suspended = suspended.contains(&focus.id()),
-                "keyboard shortcuts inhibitor toggled by escape combo"
-            );
-            self.refresh_shortcuts_inhibitors();
-        }
-        route
+        self.refresh_shortcuts_inhibitors();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -565,7 +550,7 @@ impl PoiseState {
         let outcome =
             self.input_protocols
                 .gestures
-                .begin(&self.config.gesture_bindings, kind, fingers);
+                .begin(&self.shell.config.gesture_bindings, kind, fingers);
         outcome == GestureOutcome::Forward
     }
 
@@ -573,7 +558,7 @@ impl PoiseState {
         let outcome = self
             .input_protocols
             .gestures
-            .end(&self.config.gesture_bindings, cancelled);
+            .end(&self.shell.config.gesture_bindings, cancelled);
         self.finish_gesture(outcome)
     }
 
@@ -716,10 +701,10 @@ impl PoiseState {
     // Live input config reload.
     // ---------------------------------------------------------------------------------------
 
-    /// Re-apply input config after `reload_config`: XKB keymap + repeat info on the seat
-    /// keyboard, inhibitor policy, and a libinput generation bump for the DRM backend.
-    pub fn apply_input_config(&mut self) {
-        let next = self.config.input.clone();
+    /// Apply the input settings the shell hands over on a reload: XKB keymap + repeat info on
+    /// the seat keyboard, inhibitor policy, and a libinput generation bump for the DRM backend.
+    pub fn apply_input_config(&mut self, next: &InputConfig) {
+        let next = next.clone();
         if next == self.input_protocols.applied_input {
             return;
         }
@@ -873,9 +858,9 @@ impl PoiseState {
             "shortcuts_inhibitor": {
                 "present": inhibitor.present,
                 "active": inhibitor.active,
-                "policy": self.config.input.shortcuts_inhibitor,
+                "policy": self.input_protocols.applied_input.shortcuts_inhibitor,
             },
-            "gesture_bindings": self.config.gesture_bindings.len(),
+            "gesture_bindings": self.shell.config.gesture_bindings.len(),
             "gesture_claimed": self.input_protocols.gestures.is_claimed(),
             "ime_popups": self.input_protocols.ime_popups.len(),
             "ime_popup_rects": ime_popup_rects,
