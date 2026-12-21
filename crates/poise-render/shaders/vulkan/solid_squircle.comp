@@ -8,7 +8,7 @@ layout(push_constant) uniform SolidPush {
     vec4 u_rect;   // (x, y, w, h) top-left physical pixels
     vec4 u_color;  // linear RGBA in working primaries (unpremultiplied)
     vec4 u_params; // (corner_radius, squircle_exp, opacity, rim_highlight)
-    vec4 u_extra;  // (border_thickness, output_w, output_h, 0.0)
+    vec4 u_extra;  // (border_thickness, output_w, output_h, sharp: 1.0 = exact box coverage)
 } pc;
 
 float sd_squircle(vec2 p, vec2 size, float radius, float n) {
@@ -39,7 +39,11 @@ void main() {
     }
 
     vec2 local_px = (vec2(px) + vec2(0.5)) - pc.u_rect.xy;
-    if (local_px.x < 0.0 || local_px.y < 0.0 || local_px.x > pc.u_rect.z || local_px.y > pc.u_rect.w) {
+    bool sharp = pc.u_extra.w > 0.5;
+    // A sharp rect shades every pixel its edges touch; the antialiased path only pixel centres.
+    float reach = sharp ? 0.5 : 0.0;
+    if (local_px.x < -reach || local_px.y < -reach
+            || local_px.x > pc.u_rect.z + reach || local_px.y > pc.u_rect.w + reach) {
         return;
     }
 
@@ -50,10 +54,25 @@ void main() {
     float border_thickness = pc.u_extra.x;
 
     float dist = sd_squircle(local_px, pc.u_rect.zw, corner_radius, squircle_exp);
-    float mask = smoothstep(0.65, -0.65, dist);
-    if (border_thickness > 0.001) {
-        float inner_mask = smoothstep(-border_thickness - 0.65, -border_thickness + 0.65, dist);
-        mask *= inner_mask;
+    float mask;
+    if (sharp) {
+        // Exact box-filter coverage of this pixel by the axis-aligned rect (and its border ring).
+        vec2 c = clamp(min(local_px + 0.5, pc.u_rect.zw) - max(local_px - 0.5, vec2(0.0)), 0.0, 1.0);
+        mask = c.x * c.y;
+        if (border_thickness > 0.001) {
+            vec2 t = vec2(border_thickness);
+            vec2 inner = pc.u_rect.zw - t;
+            if (inner.x > t.x && inner.y > t.y) {
+                vec2 ci = clamp(min(local_px + 0.5, inner) - max(local_px - 0.5, t), 0.0, 1.0);
+                mask -= ci.x * ci.y;
+            }
+        }
+    } else {
+        mask = smoothstep(0.65, -0.65, dist);
+        if (border_thickness > 0.001) {
+            float inner_mask = smoothstep(-border_thickness - 0.65, -border_thickness + 0.65, dist);
+            mask *= inner_mask;
+        }
     }
     if (mask <= 0.0005) {
         return;

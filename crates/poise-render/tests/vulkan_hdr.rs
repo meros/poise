@@ -690,3 +690,90 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
         "grow overhang should show dominant green edge fill: {grow_fill:?}"
     );
 }
+
+/// Unrounded rects get exact box-filter coverage on Vulkan as on GLES: sharp on whole pixels, the
+/// covered fraction in linear light on a fractional edge, and a sharp ring for an unrounded halo.
+#[test]
+fn lavapipe_vulkan_axis_aligned_rects_have_exact_pixel_coverage() {
+    let output = Rect::new(0.0, 0.0, 128.0, 48.0);
+    let mut vk = VulkanRenderBackend::new_software().expect("Lavapipe Vulkan 1.3 init");
+    let mut scene = SceneGraph::new();
+    let grey = LinearRgba::new(0.5, 0.5, 0.5, 1.0);
+    scene.add_node(
+        scene.root,
+        SceneNodeKind::SolidRect {
+            color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+        },
+        output,
+    );
+    for r in [
+        Rect::new(10.0, 10.0, 20.0, 8.0),
+        Rect::new(40.0, 4.0, 1.0, 30.0),
+        Rect::new(50.5, 10.25, 10.0, 10.5),
+    ] {
+        let id = scene.add_node(scene.root, SceneNodeKind::SolidRect { color: grey }, r);
+        scene.get_mut(id).unwrap().z_index = 1;
+    }
+    let ring = scene.add_node(
+        scene.root,
+        SceneNodeKind::HaloOutline {
+            color: grey,
+            thickness: 2.0,
+            rim_highlight: 0.0,
+        },
+        Rect::new(70.0, 30.0, 12.0, 10.0),
+    );
+    scene.get_mut(ring).unwrap().z_index = 1;
+
+    let graph = RenderGraph::compile(&scene, output, vec![output]);
+    let (_, img) = vk.render_rgba(&graph).expect("Vulkan render_rgba");
+    let lin = |x: u32, y: u32| {
+        let c = f32::from(img.pixel(x, y)[0]) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let full = lin(20, 12);
+    assert!(full > 0.4, "a covered pixel is lit: {full}");
+    for (x, y, want) in [
+        (9, 12, 0.0),
+        (10, 12, 1.0),
+        (29, 12, 1.0),
+        (30, 12, 0.0),
+        (20, 9, 0.0),
+        (20, 10, 1.0),
+        (20, 17, 1.0),
+        (20, 18, 0.0),
+        (39, 20, 0.0),
+        (40, 20, 1.0),
+        (41, 20, 0.0),
+        (49, 15, 0.0),
+        (50, 15, 0.5),
+        (55, 15, 1.0),
+        (60, 15, 0.5),
+        (61, 15, 0.0),
+        (55, 10, 0.75),
+        (55, 20, 0.75),
+        (50, 10, 0.375),
+        // The ring: two pixels on each side, nothing inside or outside.
+        (69, 35, 0.0),
+        (70, 35, 1.0),
+        (71, 35, 1.0),
+        (72, 35, 0.0),
+        (79, 35, 0.0),
+        (80, 35, 1.0),
+        (81, 35, 1.0),
+        (82, 35, 0.0),
+        (75, 30, 1.0),
+        (75, 31, 1.0),
+        (75, 32, 0.0),
+    ] {
+        let got = lin(x, y) / full;
+        assert!(
+            (got - want).abs() <= 0.02,
+            "({x}, {y}): coverage {got}, want {want}"
+        );
+    }
+}

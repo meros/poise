@@ -1668,4 +1668,129 @@ void main() {
             "CustomPass shader must transform green bar into red bar, got {swapped:?}"
         );
     }
+
+    /// Axis-aligned, unrounded rects get exact box-filter coverage: an edge on a pixel boundary is
+    /// sharp, a fractional edge covers its pixel by the covered fraction in linear light, and a
+    /// scaled transform keeps both. A rotated rect stays antialiased (see the test above).
+    #[test]
+    fn llvmpipe_axis_aligned_rects_have_exact_pixel_coverage() {
+        let output = Rect::new(0.0, 0.0, 128.0, 48.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(128, 48).expect("llvmpipe");
+        let mut scene = SceneGraph::new();
+        let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
+        let white = LinearRgba::new(0.5, 0.5, 0.5, 1.0);
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect { color: black },
+            output,
+        );
+        let rect = |scene: &mut SceneGraph, r: Rect| {
+            let id = scene.add_node(scene.root, SceneNodeKind::SolidRect { color: white }, r);
+            scene.get_mut(id).unwrap().z_index = 1;
+            id
+        };
+        // Whole pixels: x 10..30, y 10..18.
+        rect(&mut scene, Rect::new(10.0, 10.0, 20.0, 8.0));
+        // A one-pixel line at x = 40.
+        rect(&mut scene, Rect::new(40.0, 4.0, 1.0, 30.0));
+        // Fractional edges: x 50.5..60.5, y 10.25..20.75.
+        rect(&mut scene, Rect::new(50.5, 10.25, 10.0, 10.5));
+        // A sharp clip changes nothing.
+        let clipped = rect(&mut scene, Rect::new(70.0, 30.0, 6.0, 6.0));
+        scene.get_mut(clipped).unwrap().clip = Some(Squircle::new(0.0, 2.0));
+        // Scaled by 2 around the origin, then moved: covers x 90..100, y 10..20.
+        let scaled = rect(&mut scene, Rect::new(0.0, 0.0, 5.0, 5.0));
+        scene.get_mut(scaled).unwrap().transform =
+            poise_math::Mat4::translation(90.0, 10.0, 0.0) * poise_math::Mat4::scale(2.0, 2.0, 1.0);
+
+        // An unrounded halo is a sharp ring: x 100..102 and 110..112, y 30..32 and 38..40.
+        let ring = scene.add_node(
+            scene.root,
+            SceneNodeKind::HaloOutline {
+                color: white,
+                thickness: 2.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(100.0, 30.0, 12.0, 10.0),
+        );
+        scene.get_mut(ring).unwrap().z_index = 1;
+
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let (_, img) = offscreen.render_rgba(&graph, &HashMap::new()).unwrap();
+        // Coverage of a pixel in linear light, relative to a fully covered pixel of the rect.
+        let lin = |x: u32, y: u32| {
+            let c = f32::from(img.pixel(x, y)[0]) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let full = lin(20, 12);
+        assert!(full > 0.4, "a covered pixel is lit: {full}");
+        let cov = |x: u32, y: u32, want: f32| {
+            let got = lin(x, y) / full;
+            assert!(
+                (got - want).abs() <= 0.02,
+                "({x}, {y}): coverage {got}, want {want}"
+            );
+        };
+
+        for (x, y, want) in [
+            (9, 12, 0.0),
+            (10, 12, 1.0),
+            (29, 12, 1.0),
+            (30, 12, 0.0),
+            (20, 9, 0.0),
+            (20, 10, 1.0),
+            (20, 17, 1.0),
+            (20, 18, 0.0),
+            (39, 20, 0.0),
+            (40, 20, 1.0),
+            (41, 20, 0.0),
+            (69, 33, 0.0),
+            (70, 33, 1.0),
+            (75, 30, 1.0),
+            (76, 33, 0.0),
+            (89, 15, 0.0),
+            (90, 15, 1.0),
+            (99, 19, 1.0),
+            (100, 15, 0.0),
+            (95, 20, 0.0),
+            // Fractional edges.
+            (49, 15, 0.0),
+            (50, 15, 0.5),
+            (55, 15, 1.0),
+            (60, 15, 0.5),
+            (61, 15, 0.0),
+            (55, 10, 0.75),
+            (55, 20, 0.75),
+            (50, 10, 0.375),
+            (99, 35, 0.0),
+            (100, 35, 1.0),
+            (101, 35, 1.0),
+            (102, 35, 0.0),
+            (109, 35, 0.0),
+            (110, 35, 1.0),
+            (111, 35, 1.0),
+            (112, 35, 0.0),
+            (105, 30, 1.0),
+            (105, 31, 1.0),
+            (105, 32, 0.0),
+        ] {
+            cov(x, y, want);
+        }
+        // Outside the rects nothing is touched at all, not even a little.
+        for (x, y) in [
+            (9, 12),
+            (30, 12),
+            (39, 20),
+            (41, 20),
+            (49, 15),
+            (61, 15),
+            (100, 15),
+        ] {
+            assert_eq!(img.pixel(x, y)[..3], [0, 0, 0], "({x}, {y})");
+        }
+    }
 }

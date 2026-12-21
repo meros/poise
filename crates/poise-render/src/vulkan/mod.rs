@@ -1738,14 +1738,24 @@ impl VulkanRenderBackend {
         let scene_view = self.targets.as_ref().expect("targets").scene_f16.view;
         update_storage_image(&self.dev_fns, self.device, set, 0, scene_view);
 
+        // This path draws no transforms, so an unrounded rect is always axis-aligned: exact
+        // box-filter coverage, sharp on whole pixels.
+        let sharp = corner_radius <= 0.0;
         let push = SolidPush {
             rect,
             color,
             params: [corner_radius, squircle_exp, opacity, rim_highlight],
-            extra: [border_thickness, out_w as f32, out_h as f32, 0.0],
+            extra: [
+                border_thickness,
+                out_w as f32,
+                out_h as f32,
+                if sharp { 1.0 } else { 0.0 },
+            ],
         };
-        let gx = (rect[2].ceil() as u32).div_ceil(8).max(1);
-        let gy = (rect[3].ceil() as u32).div_ceil(8).max(1);
+        // Every pixel from the one holding the left/top edge to the one holding the right/bottom.
+        let span = |start: f32, len: f32| ((start + len).ceil() - start.floor()).max(1.0) as u32;
+        let gx = span(rect[0], rect[2]).div_ceil(8).max(1);
+        let gy = span(rect[1], rect[3]).div_ceil(8).max(1);
         unsafe {
             (self.dev_fns.cmd_bind_pipeline)(
                 self.cmd_buf,

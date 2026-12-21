@@ -2248,18 +2248,35 @@ impl GlesPipeline {
         out_h: i32,
     ) {
         let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        // An unrounded rect that stays axis-aligned on screen gets exact box-filter coverage:
+        // sharp on whole pixels, the covered fraction on a fractional edge. The quad grows by one
+        // screen pixel on each side so the pixels a fractional edge half covers are shaded.
+        let sharp = clip.is_none_or(Squircle::is_sharp) && transform.is_axis_aligned_2d();
+        let (draw_transform, draw_size, offset) = if sharp {
+            let pad_x = 1.0 / transform.cols[0][0].abs().max(1e-4);
+            let pad_y = 1.0 / transform.cols[1][1].abs().max(1e-4);
+            (
+                transform * Mat4::translation(-pad_x, -pad_y, 0.0),
+                (quad_size.0 + 2.0 * pad_x, quad_size.1 + 2.0 * pad_y),
+                (pad_x, pad_y),
+            )
+        } else {
+            (transform, quad_size, (0.0, 0.0))
+        };
         unsafe {
             gl.UseProgram(self.solid_prog.id);
             gl.UniformMatrix4fv(
                 self.solid_prog.u_transform,
                 1,
                 ffi::FALSE,
-                transform.cols.as_flattened().as_ptr(),
+                draw_transform.cols.as_flattened().as_ptr(),
             );
-            gl.Uniform2f(self.solid_prog.u_quad_size, quad_size.0, quad_size.1);
+            gl.Uniform2f(self.solid_prog.u_quad_size, draw_size.0, draw_size.1);
             gl.Uniform2f(self.solid_prog.u_output_size, out_w as f32, out_h as f32);
             gl.Uniform4f(self.solid_prog.u_color, color.r, color.g, color.b, color.a);
             gl.Uniform2f(self.solid_prog.u_rect_size, quad_size.0, quad_size.1);
+            gl.Uniform2f(self.solid_prog.u_rect_offset, offset.0, offset.1);
+            gl.Uniform1i(self.solid_prog.u_sharp, i32::from(sharp));
             gl.Uniform1f(self.solid_prog.u_corner_radius, radius);
             gl.Uniform1f(self.solid_prog.u_squircle_exp, exp);
             gl.Uniform1f(self.solid_prog.u_opacity, opacity);
