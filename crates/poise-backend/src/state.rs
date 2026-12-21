@@ -6044,7 +6044,7 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
         })),
         // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => Box::new(
-            Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
+            Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width_in)),
         ),
     }
 }

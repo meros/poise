@@ -36,7 +36,7 @@ fn golden_path(name: &str) -> PathBuf {
 }
 
 fn look() -> Win31Look {
-    Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width))
+    Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width_in))
 }
 
 /// A client that draws a white page with a few lines of "text".

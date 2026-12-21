@@ -7,7 +7,7 @@ use poise_desktop::{
     ResizeEdge, Shown, Slot, View,
 };
 use poise_math::{Mat4, Point, Rect};
-use poise_scene::{SceneNodeKind, TextFont};
+use poise_scene::SceneNodeKind;
 use poise_types::OutputId;
 
 use crate::sync::{Key, Tag, Want};
@@ -62,8 +62,10 @@ pub(crate) fn wants(
         );
         node.transform = space_tx;
         node.opacity = space.view.opacity.clamp(0.0, 1.0);
+        // The scene cuts everything under the space to its clip, text and clients too. A view
+        // that cannot be undone (scale 0) shows nothing.
+        node.clip_rect = Some(inverse_rect(space_tx, space.clip).unwrap_or_default());
         out.push(node);
-        let local_clip = inverse_rect(space_tx, space.clip);
 
         for item in desktop.items.iter().filter(|i| i.space() == Some(space.id)) {
             if !drawn(item) {
@@ -99,7 +101,6 @@ pub(crate) fn wants(
                 measure,
                 scale,
                 u: unit(scale),
-                clip: local_clip.and_then(|c| inverse_rect(item_tx, c)),
                 item: key,
                 n: 0,
             };
@@ -174,8 +175,6 @@ struct Painter<'a> {
     scale: f32,
     /// One line, in logical pixels.
     u: f32,
-    /// Nothing is drawn outside of this, in the item's coordinates.
-    clip: Option<Rect>,
     item: ItemKey,
     n: u16,
 }
@@ -201,33 +200,21 @@ impl Painter<'_> {
             rect,
             transform: Mat4::IDENTITY,
             opacity: 1.0,
+            clip_rect: None,
             tag: Some(tag),
         });
         self.n = self.n.wrapping_add(1);
     }
 
-    /// A filled rectangle, cut to the clip.
+    /// A filled rectangle on whole pixels. The space's clip cuts it in the scene.
     fn rect(&mut self, r: Rect, color: Rgb, tag: Tag) {
-        let r = self.snap_rect(r);
-        let r = match self.clip {
-            Some(clip) => match r.intersection(clip) {
-                Some(r) => r,
-                None => return,
-            },
-            None => r,
-        };
-        if r.is_empty() {
-            return;
-        }
-        self.push(solid(color), r, tag);
+        self.whole(solid(color), r, tag);
     }
 
-    /// Something that cannot be cut, such as text or a client: drawn whole if any of it is
-    /// inside of the clip. The renderer has no clip rectangle for a group (`ancestor_clips` are
-    /// worked out and not used), so a scrolling WM would need one.
+    /// Any node on whole pixels: a rectangle, text or a client.
     fn whole(&mut self, kind: SceneNodeKind, r: Rect, tag: Tag) {
         let r = self.snap_rect(r);
-        if r.is_empty() || self.clip.is_some_and(|c| !c.intersects(r)) {
+        if r.is_empty() {
             return;
         }
         self.push(kind, r, tag);
@@ -251,7 +238,7 @@ impl Painter<'_> {
             text: text.to_string(),
             color: color.linear(),
             font_size: size,
-            font: TextFont::default(),
+            font: self.theme.font.clone(),
         };
         self.whole(kind, Rect::new(x, r.y, w, r.h), tag);
     }
@@ -771,7 +758,7 @@ fn menu_wants(
                     text: s.to_string(),
                     color: text.linear(),
                     font_size: size_px,
-                    font: TextFont::default(),
+                    font: theme.font.clone(),
                 };
                 let lw = snap((measure(label, size_px).ceil() + u).min(row.w - 2.0 * pad));
                 push(
