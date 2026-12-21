@@ -16,6 +16,8 @@ pub(crate) enum Key {
     Item(ItemKey),
     /// A piece of an item, numbered in the order it is drawn.
     Piece(ItemKey, u16),
+    /// A line of the outline of `Desktop.previews[i]`, numbered.
+    Preview(u16, u16),
     Menu(u16),
 }
 
@@ -40,6 +42,8 @@ pub(crate) struct Want {
     pub rect: Rect,
     pub transform: Mat4,
     pub opacity: f32,
+    /// Nothing of the node or under it is drawn or hit outside this, in its own coordinates.
+    pub clip_rect: Option<Rect>,
     pub tag: Option<Tag>,
 }
 
@@ -52,6 +56,7 @@ impl Want {
             rect,
             transform: Mat4::IDENTITY,
             opacity: 1.0,
+            clip_rect: None,
             tag: None,
         }
     }
@@ -104,6 +109,7 @@ impl Synced {
                             node.local_rect = want.rect;
                             node.transform = want.transform;
                             node.opacity = want.opacity;
+                            node.clip_rect = want.clip_rect;
                             node.z_index = z;
                         }
                         // `commit_damage_diff` finds what moved, in world space.
@@ -122,6 +128,7 @@ impl Synced {
                     if let Some(node) = scene.get_mut(id) {
                         node.transform = want.transform;
                         node.opacity = want.opacity;
+                        node.clip_rect = want.clip_rect;
                         node.z_index = z;
                     }
                     self.writes += 1;
