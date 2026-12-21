@@ -11,13 +11,13 @@ cargo bench -p poise-harness --bench baseline -- --quick                 # one s
 cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.8.json   # record new baselines
 ```
 
-Other options: `--windows 1|10|40` measures one scene size, and `--blur` turns on blur (see Findings). The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+Other option: `--windows 1|10|40` measures one scene size. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
 
 ## What it measures
 
 The real headless compositor (`run_headless_with_ready`, the same loop and `PoiseState` that the DRM backend runs) runs on its own thread, pinned to one fast core, and serves real Wayland clients that the tool runs on another fast core. One client opens the windows and answers every configure with a buffer of the new size, as an application does. The other has a virtual pointer and a virtual keyboard. Headless does all the CPU work of a frame up to and including the render graph, but sends nothing to a GPU, so GPU time and driver overhead are not in these numbers.
 
-The scene is 1920x1080 with gaps, 2 px borders, rounded corners, shadows and animations, and the windows tiled in a grid on workspace 1: 1 window, 5x2, or 8x5. Workspace 2 holds one more window. The config is spelled out in the tool, so a new default does not move the baselines.
+The scene is 1920x1080 with gaps, 2 px borders, rounded corners, blur, shadows and animations, and the windows tiled in a grid on workspace 1: 1 window, 5x2, or 8x5. Workspace 2 holds one more window. The config is spelled out in the tool, so a new default does not move the baselines.
 
 Each scene repeats a step at a fixed rate and reads the compositor thread's counters after each step:
 
@@ -45,7 +45,7 @@ Compare times only between runs on the same day and load, for example by running
 
 ## Machine
 
-Intel Core Ultra 7 258V (Lunar Lake: 4 fast cores, 4 low-power cores), 8 threads, 30 GB, governor `performance`, Linux 7.3.8, NixOS, rustc 1.99.0. Recorded 2026-12-20 on commit `b92ad74` (step 1 on main, plus this tool), with the laptop busy with other builds.
+Intel Core Ultra 7 258V (Lunar Lake: 4 fast cores, 4 low-power cores), 8 threads, 30 GB, governor `performance`, Linux 7.3.8, NixOS, rustc 1.99.0. Recorded @DATE@ on commit `@COMMIT@`, with the laptop busy with other builds.
 
 ## Baselines
 
@@ -87,8 +87,8 @@ Value (spread between runs). k = thousand, M = million.
 | `idle` | 40 | 0 (0%) | 0 (0%) |
 ## Findings
 
-- **Blur damage grows exponentially with the number of blurred windows.** `expand_damage_for_region` (`crates/poise-render/src/graph.rs`) adds a grown copy of every damage rectangle for each blurred window, and keeps the originals. With blur on and 40 windows, one frame had about 540,000 damage rectangles, and the compositor could not keep up with a 1000 Hz pointer. With 10 windows, blur costs about 10% more. The DRM path uses the same damage list. Fixed on main in `d94ae51` (thread `t_e03a5e4a5ecebd3a`); these baselines were recorded before that, with blur off, and are re-recorded with blur next.
-- **Headless keeps every frame.** `RecordingBackend` pushes a clone of each render graph into `history` and headless never clears it, so the frame cost above includes that clone and a long headless session grows without bound. Also fixed in `d94ae51`: headless keeps no frames now, so per-frame counts drop when the baselines are re-recorded.
+- **Blur damage grows exponentially with the number of blurred windows.** `expand_damage_for_region` (`crates/poise-render/src/graph.rs`) adds a grown copy of every damage rectangle for each blurred window, and keeps the originals. With blur on and 40 windows, one frame had about 540,000 damage rectangles, and the compositor could not keep up with a 1000 Hz pointer. With 10 windows, blur costs about 10% more. The DRM path uses the same damage list. Fixed in `d94ae51` (thread `t_e03a5e4a5ecebd3a`): damage stays at 64 rectangles or fewer, and blur at 40 windows now costs about as much as without it. The baselines include blur since then.
+- **Headless keeps every frame.** `RecordingBackend` pushes a clone of each render graph into `history` and headless never clears it, so the frame cost above includes that clone and a long headless session grows without bound. Also fixed in `d94ae51`: headless keeps no frames now.
 - **A tiled resize rebuilds the scene once per window.** With 40 windows, one resize step costs 42 scene rebuilds, 127 M instructions and about 15 ms of CPU: every window's commit rebuilds the whole scene. That is the main cost that step 7 (the new loop rules) should remove.
 - **Idle is idle.** The headless loop does not wake up at all in 30 s, with 1, 10 or 40 windows. The DRM backend has other timers (flip watchdog, VBlank) that this does not cover.
 - **Motion costs a scene rebuild.** Every pointer motion runs `sync_scene` (1.0 to 1.24 rebuilds per motion), although the design wants plain motion to draw nothing. Fixed in step 7a (below).
@@ -127,4 +127,4 @@ On vkms, with `dev/compare` (`callbacks`, `blink` and `static`, 30 s each, see [
 
 ## Not covered
 
-GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland, layer-shell panels and blur. Steps that change those parts need their own measurement.
+GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.
