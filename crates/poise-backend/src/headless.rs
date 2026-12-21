@@ -39,8 +39,8 @@ pub struct HeadlessConfig {
     pub stop_flag: Option<Arc<AtomicBool>>,
     /// Enable headless Mesa `llvmpipe` offscreen GLES3 renderer (`poise_capture_png <path>`).
     pub enable_offscreen_gles: bool,
-    /// When true, springs only advance via explicit `poise_tick <ms>` IPC calls for deterministic
-    /// mid-flight golden-frame capture.
+    /// When true, springs and the look's clock (`PoiseState::now_ms`) only advance via explicit
+    /// `poise_tick <ms>` IPC calls for deterministic mid-flight golden-frame capture.
     pub manual_clock: bool,
     /// DRM render node to offer `linux-drm-syncobj-v1` on (plus linear DMA-BUFs), for tests.
     pub syncobj_device: Option<DrmDeviceFd>,
@@ -102,6 +102,9 @@ impl BackendLoopHooks for HeadlessHooks {
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
+        if self.manual_clock {
+            state.manual_clock_ms = Some(state.now_ms());
+        }
         self.force_tick = true;
         self.post_dispatch(state);
     }
@@ -351,6 +354,9 @@ pub(crate) fn poll_ipc_full(
                     && let Ok(ms) = rest.trim().parse::<f32>()
                 {
                     let dt_secs = (ms / 1000.0).max(0.0);
+                    if let Some(clock) = &mut state.manual_clock_ms {
+                        *clock += (dt_secs * 1000.0).round() as u64;
+                    }
                     state.sync_scene(dt_secs);
                     let reply_json = json!({
                         "success": true,

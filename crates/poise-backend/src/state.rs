@@ -375,6 +375,9 @@ pub struct FloatingDrag {
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
 pub struct PoiseState {
     pub start_time: Instant,
+    /// The time [`Self::now_ms`] gives when the harness drives the clock (`poise_tick`), so the
+    /// look's timed effects (fades, the settle timeout) advance with the springs, not the wall.
+    pub manual_clock_ms: Option<u64>,
     pub running: bool,
     pub display_handle: DisplayHandle,
     pub config_path: Option<PathBuf>,
@@ -696,6 +699,7 @@ impl PoiseState {
 
         Self {
             start_time: Instant::now(),
+            manual_clock_ms: None,
             running: true,
             display_handle,
             config_path,
@@ -1384,7 +1388,8 @@ impl PoiseState {
 
     #[must_use]
     pub fn now_ms(&self) -> u64 {
-        self.start_time.elapsed().as_millis() as u64
+        self.manual_clock_ms
+            .unwrap_or_else(|| self.start_time.elapsed().as_millis() as u64)
     }
 
     #[must_use]
