@@ -56,7 +56,7 @@ use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, ResourceHandles, connector, crtc, framebuffer,
+    Device as ControlDevice, Mode, ResourceHandles, connector, crtc,
 };
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
@@ -97,9 +97,6 @@ const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 const SLOW_FRAME: Duration = Duration::from_millis(250);
 /// At most one slow frame log per output in this time.
 const SLOW_FRAME_LOG_INTERVAL: Duration = Duration::from_secs(10);
-
-/// How long the last Poise's framebuffers wait to leave the screen before they are given up on.
-const FOREIGN_FB_LIMIT: Duration = Duration::from_secs(10);
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -160,10 +157,6 @@ struct GpuDevice {
     gbm: GbmDevice<DrmDeviceFd>,
     /// Under `poise-host`: GBM on the KMS file, for imports and cursor buffers.
     kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
-    /// Framebuffers on the shared KMS file from the Poise before this one, removed once no plane
-    /// shows them.
-    foreign_fbs: Vec<framebuffer::Handle>,
-    added: Instant,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
     renderer_formats: Vec<DrmFormat>,
@@ -587,6 +580,69 @@ fn drain_kms_events(fd: &DrmDeviceFd) -> usize {
     }
 }
 
+/// `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): take a framebuffer off this file without taking it off
+/// the screen; the kernel frees it once no plane shows it.
+const DRM_IOCTL_MODE_CLOSEFB: u64 = 0xC008_64D0;
+
+/// Take the last Poise's framebuffers off the shared KMS file. A shown one stays on the screen
+/// until this Poise's first flip replaces it (`CLOSEFB`); a kernel without `CLOSEFB` removes them,
+/// which takes them off the screen at once.
+fn release_foreign_framebuffers(fd: &DrmDeviceFd, path: &Path) {
+    use std::os::fd::{AsFd, AsRawFd};
+    #[repr(C)]
+    struct CloseFb {
+        fb_id: u32,
+        pad: u32,
+    }
+    let fbs = match fd.resource_handles() {
+        Ok(r) => r.framebuffers().to_vec(),
+        Err(err) => {
+            warn!(path = %path.display(), "cannot list the last Poise's framebuffers: {err}");
+            return;
+        }
+    };
+    if fbs.is_empty() {
+        return;
+    }
+    let (mut closed, mut removed) = (0, 0);
+    for fb in &fbs {
+        let mut arg = CloseFb {
+            fb_id: u32::from(*fb),
+            pad: 0,
+        };
+        // SAFETY: a valid DRM fd and a `struct drm_mode_closefb` that outlives the call.
+        let ret = unsafe {
+            libc::ioctl(
+                fd.as_fd().as_raw_fd(),
+                DRM_IOCTL_MODE_CLOSEFB as _,
+                &mut arg as *mut CloseFb,
+            )
+        };
+        if ret == 0 {
+            closed += 1;
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        match fd.destroy_framebuffer(*fb) {
+            Ok(()) => removed += 1,
+            Err(rm) => debug!(
+                fb = arg.fb_id,
+                "framebuffer neither closed ({err}) nor removed: {rm}"
+            ),
+        }
+    }
+    if removed > 0 {
+        warn!(
+            path = %path.display(),
+            closed,
+            removed,
+            "the kernel has no CLOSEFB: the last Poise's frame left the screen before this Poise's first"
+        );
+    } else {
+        info!(path = %path.display(), closed, "took the last Poise's framebuffers off the shared file");
+    }
+}
+
 /// A file of this process on the GPU of `node`, for GBM and EGL: the render node, or where there is
 /// none (vkms), a private open of the card, authenticated through the KMS file `kms`.
 fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, String> {
@@ -745,15 +801,12 @@ impl DrmRuntime {
             let stale = drain_kms_events(&drm_fd);
             debug!(path = %path.display(), stale, "dropped the last Poise's DRM events");
         }
-        // The host makes no framebuffers, so any on the shared file are the last Poise's.
-        let foreign_fbs = if hosted {
-            drm_fd
-                .resource_handles()
-                .map(|r| r.framebuffers().to_vec())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        if hosted {
+            // The host makes no framebuffers, so any on the shared file are the last Poise's.
+            // Smithay cannot start beside them (it reads properties of every framebuffer of the
+            // file, and framebuffers have none), and each holds the dead Poise's memory.
+            release_foreign_framebuffers(&drm_fd, path);
+        }
 
         // A takeover keeps the CRTCs lit with the last Poise's frame; Smithay then reads the
         // kernel's mode as current, so the same mode needs no modeset.
@@ -848,8 +901,6 @@ impl DrmRuntime {
             drm,
             gbm,
             kms_gbm,
-            foreign_fbs,
-            added: Instant::now(),
             renderer,
             gles_backend: GlesRenderBackend::new(),
             renderer_formats,
@@ -1703,50 +1754,6 @@ impl DrmRuntime {
         }
     }
 
-    /// Remove the last Poise's framebuffers from the shared KMS file once no plane shows them.
-    /// Each holds a buffer, so this frees the dead Poise's scanout memory. One shown on an output
-    /// this Poise does not drive is given up on after [`FOREIGN_FB_LIMIT`].
-    fn sweep_foreign_framebuffers(&mut self, dev: libc::dev_t) {
-        let Some(gpu) = self.gpus.get_mut(&dev) else {
-            return;
-        };
-        if gpu.foreign_fbs.is_empty() {
-            return;
-        }
-        let shown: HashSet<framebuffer::Handle> = gpu
-            .drm
-            .plane_handles()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| gpu.drm.get_plane(p).ok()?.framebuffer())
-            .collect();
-        let before = gpu.foreign_fbs.len();
-        let drm = &gpu.drm;
-        gpu.foreign_fbs.retain(|fb| {
-            if shown.contains(fb) {
-                return true;
-            }
-            if let Err(err) = drm.destroy_framebuffer(*fb) {
-                debug!(
-                    fb = u32::from(*fb),
-                    "the last Poise's framebuffer is gone already: {err}"
-                );
-            }
-            false
-        });
-        let removed = before - gpu.foreign_fbs.len();
-        if gpu.added.elapsed() >= FOREIGN_FB_LIMIT {
-            gpu.foreign_fbs.clear();
-        }
-        if removed > 0 {
-            info!(
-                removed,
-                still_shown = gpu.foreign_fbs.len(),
-                "removed the last Poise's framebuffers"
-            );
-        }
-    }
-
     fn handle_drm_event(
         &mut self,
         state: &mut PoiseState,
@@ -1756,7 +1763,6 @@ impl DrmRuntime {
     ) {
         match event {
             DrmEvent::VBlank(crtc_handle) => {
-                self.sweep_foreign_framebuffers(dev_id);
                 let info = self
                     .gpus
                     .get_mut(&dev_id)
