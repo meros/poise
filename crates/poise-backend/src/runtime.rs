@@ -11,6 +11,7 @@
 //! in-flight KMS flip watchdog), the event loop blocks indefinitely in `epoll_wait` with zero
 //! timer wakeups.
 
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,11 +19,13 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use poise_config::PoiseConfig;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
 use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::poll_ipc_full;
+use crate::host::{HostConnection, Pretend};
 use crate::ipc::IpcServer;
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
@@ -38,6 +41,30 @@ pub enum WaylandSocketSpec {
     Named(String),
     /// Bind an explicit filesystem path (used by isolated test harnesses).
     ExplicitPath(PathBuf),
+    /// `poise-host` has the socket, and hands over the apps.
+    Host(Box<HostConnection>),
+}
+
+impl WaylandSocketSpec {
+    /// The host when Poise was started by one, else `own`.
+    ///
+    /// # Errors
+    /// The host does not accept this Poise.
+    pub fn host_or(
+        host: Option<&Arc<OwnedFd>>,
+        config: &PoiseConfig,
+        pretend: &Pretend,
+        own: impl FnOnce() -> Self,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        host.map_or_else(
+            || Ok(own()),
+            |fd| {
+                Ok(Self::Host(Box::new(HostConnection::connect(
+                    fd, config, pretend,
+                )?)))
+            },
+        )
+    }
 }
 
 /// Backend-specific hooks invoked by [`SharedRuntime::run`].
@@ -75,6 +102,7 @@ pub struct SharedRuntime {
     pub ai_server: AiIpcServer,
     pub wayland_label: String,
     pub ai_socket_path: PathBuf,
+    host: Option<HostConnection>,
     cleanup_wayland_path: Option<PathBuf>,
     display_poll_token: Option<RegistrationToken>,
     shutdown_token: Option<RegistrationToken>,
@@ -100,7 +128,13 @@ impl SharedRuntime {
         let loop_handle = event_loop.handle();
 
         // 1. Register Wayland client listener.
+        let mut host = None;
         let (wayland_label, cleanup_wayland_path, wayland_listener_token) = match wayland_spec {
+            WaylandSocketSpec::Host(connection) => {
+                let label = connection.welcome.wayland_display.clone();
+                host = Some(*connection);
+                (label, None, None)
+            }
             WaylandSocketSpec::ExplicitPath(explicit_path) => {
                 if explicit_path.exists() {
                     let _ = std::fs::remove_file(&explicit_path);
@@ -204,11 +238,21 @@ impl SharedRuntime {
             ai_server,
             wayland_label,
             ai_socket_path,
+            host,
             cleanup_wayland_path,
             display_poll_token,
             shutdown_token,
             wayland_listener_token,
         })
+    }
+
+    /// Connect the session to `state`: X11 support, and the apps when `poise-host` has them. Call
+    /// this when the outputs are known, before startup commands run.
+    pub fn start_session(&mut self, state: &mut PoiseState) {
+        match self.host.take() {
+            Some(host) => state.join_host(host, &self.loop_handle),
+            None => state.start_xwayland(&self.loop_handle),
+        }
     }
 
     /// Compute the earliest wakeup duration across key repeat, AI wait deadlines, and backend hooks.
@@ -234,6 +278,7 @@ impl SharedRuntime {
                 .next_deadline()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         );
+        consider(&mut earliest, state.next_host_deadline());
         earliest
     }
 
@@ -244,11 +289,19 @@ impl SharedRuntime {
         state: &mut PoiseState,
         hooks: &mut H,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        hooks.on_start(state);
+        state.host_ready();
+        let mut started = false;
+        if state.hold_frames().is_none() {
+            hooks.on_start(state);
+            started = true;
+        }
+        state.report_to_host();
         let _ = self.display.flush_clients();
 
         while state.running && !safety::shutdown_requested() && !hooks.should_stop() {
-            let timeout = self.compute_next_wakeup(state, hooks.next_wakeup(state));
+            let holding = (!started).then(|| state.hold_frames().unwrap_or_default());
+            let wakeup = holding.or_else(|| hooks.next_wakeup(state));
+            let timeout = self.compute_next_wakeup(state, wakeup);
             self.event_loop.dispatch(timeout, state)?;
 
             if !state.running || safety::shutdown_requested() || hooks.should_stop() {
@@ -273,7 +326,12 @@ impl SharedRuntime {
             }
 
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
-            hooks.post_dispatch(state);
+            if started {
+                hooks.post_dispatch(state);
+            } else if state.hold_frames().is_none() {
+                hooks.on_start(state);
+                started = true;
+            }
 
             // Flush any events generated during `post_dispatch` (e.g. output reconcile / captures).
             if !state.queued_ipc_events.is_empty() {
@@ -284,8 +342,11 @@ impl SharedRuntime {
                 poll_ai_ipc(&mut self.ai_server, state);
             }
             self.ipc_server.sync_loop_sources();
+            state.prune_restored_selections();
+            state.report_to_host();
             let _ = self.display.flush_clients();
         }
+        state.leave_host(!state.running);
 
         // Remove calloop registrations cleanly before `display` and listeners drop.
         if let Some(tok) = self.display_poll_token.take() {
@@ -307,11 +368,10 @@ impl SharedRuntime {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use poise_config::PoiseConfig;
     use poise_math::Point;
     use poise_scene::BufferHandle;
     use poise_wm::WmCommand;

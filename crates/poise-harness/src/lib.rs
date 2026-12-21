@@ -55,7 +55,9 @@ use wayland_protocols::xdg::shell::client::{
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+pub mod hosted;
 pub mod input_client;
+pub mod raw_client;
 
 pub mod wlrfx_client {
     #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]

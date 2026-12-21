@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
@@ -24,6 +26,7 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
 use crate::headless::poll_ipc_with_state_and_gles;
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -38,6 +41,8 @@ pub struct NestedConfig {
     pub width: u32,
     pub height: u32,
     pub wayland_socket: Option<String>,
+    /// Control socket of `poise-host`, when that started Poise.
+    pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
@@ -56,6 +61,7 @@ impl Default for NestedConfig {
             width: 1280,
             height: 720,
             wayland_socket: None,
+            host: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
@@ -481,8 +487,10 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let width = initial_size.w.max(1) as u32;
     let height = initial_size.h.max(1) as u32;
 
-    let runtime = SharedRuntime::new(
-        wayland_spec_from_opt(&cfg.wayland_socket),
+    let mut runtime = SharedRuntime::new(
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
+            wayland_spec_from_opt(&cfg.wayland_socket)
+        })?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -511,7 +519,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         };
         state.register_virtual_head(id, caps);
     }
-    state.start_xwayland(&runtime.loop_handle);
+    runtime.start_session(&mut state);
 
     // Register winit directly on the single main `calloop::EventLoop` (zero polling!).
     runtime
@@ -592,7 +600,11 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     if cfg.run_config_exec {
         state.run_startup_commands();
     }
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 
@@ -722,8 +734,10 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         );
     }
     let offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
-    let runtime = SharedRuntime::new(
-        wayland_spec_from_opt(&cfg.wayland_socket),
+    let mut runtime = SharedRuntime::new(
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
+            wayland_spec_from_opt(&cfg.wayland_socket)
+        })?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -742,7 +756,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     );
     state.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
-    state.start_xwayland(&runtime.loop_handle);
+    runtime.start_session(&mut state);
 
     info!(
         wayland_display = %runtime.wayland_label,
@@ -762,7 +776,11 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     if cfg.run_config_exec {
         state.run_startup_commands();
     }
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 

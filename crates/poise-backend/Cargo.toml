@@ -17,6 +17,7 @@ ai = []
 [dependencies]
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
+poise-host = { workspace = true }
 poise-scene = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-input = { workspace = true }

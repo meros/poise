@@ -6,5 +6,6 @@ pub mod gamma_control;
 pub mod layer_shell;
 pub mod output_management;
 pub mod screencopy;
+pub mod tables;
 pub mod tearing_control;
 pub mod virtual_pointer;
