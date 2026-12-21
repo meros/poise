@@ -7,7 +7,7 @@ use poise_math::{
     ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Spring, SpringConfig,
     SpringRect, Squircle, Srgba,
 };
-use poise_types::{FillKey, LayerEffects, WindowBlur, WindowId};
+use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::{DamageTracker, NodeDamageState};
@@ -116,6 +116,8 @@ pub enum SceneNodeKind {
         text: String,
         color: LinearRgba,
         font_size: f32,
+        /// Family, weight and rasterization; the default is the configured font.
+        font: TextFont,
     },
 }
 
@@ -1615,10 +1617,12 @@ fn hash_kind(h: &mut DefaultHasher, kind: &SceneNodeKind) {
             text,
             color,
             font_size,
+            font,
         } => {
             text.hash(h);
             hash_linear_rgba(h, *color);
             hash_f32(h, *font_size);
+            font.hash(h);
         }
     }
 }

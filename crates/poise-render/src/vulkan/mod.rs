@@ -1116,11 +1116,13 @@ impl VulkanRenderBackend {
                         rect,
                         text,
                         font_size,
+                        font,
                         ..
                     } = op
                     {
                         let (glyphs, _total_w, line_h) = self.glyph_atlas_cpu.layout_text_line(
                             text,
+                            font,
                             rect.w * scale,
                             *font_size * scale,
                         );

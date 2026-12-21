@@ -7,7 +7,7 @@ use poise_desktop::{
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
     BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
-    SceneNodeKind, SurfaceId, Transition,
+    SceneNodeKind, SurfaceId, TextFont, Transition,
 };
 use poise_shell::Edges;
 use poise_types::{GlassSurfaceKind, LayerEffects, OutputId, WindowBlur, WindowId, WindowShadow};
@@ -2300,6 +2300,7 @@ impl SceneReconciler {
                             text: tab.label.clone(),
                             color: text_color,
                             font_size,
+                            font: TextFont::default(),
                         },
                         text_rect,
                     );
