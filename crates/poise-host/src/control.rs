@@ -8,8 +8,9 @@ use serde_json::Value;
 
 use crate::table::Interface;
 
-/// Raised only for a change that the other side cannot ignore.
-pub const PROTOCOL: u32 = 1;
+/// Raised only for a change that the other side cannot ignore. 2: the host may own the seat
+/// (libseat) and hand out its devices; a Poise of version 1 would open the seat itself.
+pub const PROTOCOL: u32 = 2;
 /// A frame larger than this ends the connection. A table of all protocols is about 100 kB.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
@@ -62,8 +63,40 @@ pub enum FromPoise {
     },
     /// The user logs out. Any other end of Poise counts as a crash.
     Quit,
+    /// Open a device of the seat (a DRM card or an evdev node). Answered by `DeviceOpened` with
+    /// the same `id`, with the descriptor in that frame.
+    OpenDevice {
+        id: u64,
+        path: String,
+    },
+    /// Poise does not use this device any more. A DRM card stays open in the host for the next
+    /// Poise unless it is `gone` (unplugged).
+    CloseDevice {
+        path: String,
+        #[serde(default)]
+        gone: bool,
+    },
+    /// Switch to another VT (Ctrl+Alt+Fn).
+    SwitchVt {
+        vt: i32,
+    },
+    /// Poise has stopped using the devices after `Pause`.
+    Paused,
+    /// With a test seat (libseat's noop backend): act as if the session went away or came back.
+    TestSession {
+        active: bool,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// The seat, when the host owns it (`poise-host --seat`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatInfo {
+    /// The libseat seat name, such as `seat0`.
+    pub name: String,
+    /// The session has the devices now; when false, wait for `Activate`.
+    pub active: bool,
 }
 
 /// What `wp_security_context_v1` says about a sandboxed app.
@@ -108,6 +141,9 @@ pub struct Welcome {
     /// `DISPLAY` for apps.
     #[serde(default)]
     pub x_display: Option<String>,
+    /// The host owns the seat: open devices with `OpenDevice`, not with libseat.
+    #[serde(default)]
+    pub seat: Option<SeatInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +190,17 @@ pub enum FromHost {
     Ping {
         id: u64,
     },
+    /// The answer to `OpenDevice`; on success the frame carries the descriptor.
+    DeviceOpened {
+        id: u64,
+        path: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// The session goes away (VT switch, suspend): stop using the devices, then say `Paused`.
+    Pause,
+    /// The session is back: the devices may be used again.
+    Activate,
     #[serde(other)]
     Unknown,
 }

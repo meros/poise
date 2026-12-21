@@ -91,6 +91,7 @@ swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
+libseat = { version = "0.2", default-features = false }
 
 [profile.dev]
 opt-level = 0

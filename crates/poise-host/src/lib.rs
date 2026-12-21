@@ -11,6 +11,7 @@ pub mod control;
 pub mod host;
 pub mod ledger;
 pub mod rules;
+pub mod seat;
 pub mod sys;
 pub mod table;
 pub mod wire;
