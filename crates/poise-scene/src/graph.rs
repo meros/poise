@@ -450,7 +450,11 @@ impl SceneGraph {
             })
             .filter(|&(id, _)| self.is_drawn_but_for_alpha(id))
             .filter_map(|(id, surface)| {
-                Some((surface, self.world_bounds(id)?, self.effective_only_output(id)))
+                Some((
+                    surface,
+                    self.world_bounds(id)?,
+                    self.effective_only_output(id),
+                ))
             })
             .collect()
     }

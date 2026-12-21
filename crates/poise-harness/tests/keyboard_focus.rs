@@ -26,7 +26,12 @@ fn lock(comp: &HeadlessCompositor) -> WaylandTestClient {
         "session must lock"
     );
     let (serial, _, _) = locker.state.pending_lock_configure.take().unwrap();
-    locker.state.lock_surface.as_ref().unwrap().ack_configure(serial);
+    locker
+        .state
+        .lock_surface
+        .as_ref()
+        .unwrap()
+        .ack_configure(serial);
     locker.commit_solid_shm_buffer(0xFF10_1014);
     locker
 }
@@ -99,7 +104,10 @@ fn a_surface_that_maps_transparent_still_gets_frame_callbacks() {
     // The fade out over, the client unmaps it, and the window has the keyboard again.
     app.clear_input_events();
     helm.destroy_layer_surface();
-    assert!(app.pump_until(entered), "the keyboard goes back to the window");
+    assert!(
+        app.pump_until(entered),
+        "the keyboard goes back to the window"
+    );
 }
 
 /// A surface on a workspace that does not show gets none: transparency is the client's own,
@@ -118,7 +126,10 @@ fn a_transparent_window_on_a_hidden_workspace_gets_no_frame_callbacks() {
     let before = app.state.frames_done;
     app.request_frame();
     app.pump(Duration::from_millis(300));
-    assert_eq!(app.state.frames_done, before, "hidden, so no frame callback");
+    assert_eq!(
+        app.state.frames_done, before,
+        "hidden, so no frame callback"
+    );
     comp.run_command("workspace 1");
     assert!(app.pump_until(|s| s.frames_done > before));
 }
