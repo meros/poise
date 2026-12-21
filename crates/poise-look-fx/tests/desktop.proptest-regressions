@@ -8,3 +8,7 @@ cc fa54e83d36e6c32bd77197d988da0c9f8e039be9e8b8beebb6ff9d0b72aadbce # shrinks to
 cc c735eecc5913a63a9bad7a4296dcc8af3345c5b80c2baf4f692392696e26a9c7 # shrinks to steps = [(12, 0), (0, 0), (38, 0), (0, 0), (27, 6), (57, 0), (18, 0)]
 cc 2ba94de86b6c74fc1af3493ee810c40316b0dedbd4731cd2f1dd43245e197951 # shrinks to steps = [(14, 2), (0, 0)]
 cc 7b2e4a25721b3900edaa28b741f24519cb568da5efaf89b9c4d7bc1b3ca09a70 # shrinks to steps = [(0, 0), (8, 0), (18, 0)]
+cc f89c0eec679e42367e762906b0bba1c723f4495d011b2beb449975ca5734a1ba # shrinks to steps = [(36, 0), (0, 0), (0, 0), (33, 0), (16, 0), (57, 0), (18, 0)]
+cc 8f110e07cb55bc87f54a4c91dabb70c397712c959865dd5ad96f2e779a8e51c6 # shrinks to steps = [(0, 0), (0, 0), (5, 0), (0, 0), (6, 0), (5, 0), (4, 0), (12, 0), (0, 0), (38, 0), (31, 0), (6, 0), (12, 0), (38, 0), (33, 0)]
+cc cd75077b7fa9cc05fa44c849e75a711e0b245e5267fae26ce7e9391734c849ba # shrinks to steps = [(12, 0), (0, 0), (4, 0), (31, 0), (38, 0), (33, 0), (57, 0)]
+cc 46aa45535cbcd5db756b9723afed21640a365662d8f540e554ccc116e28312df # shrinks to steps = [(3, 0), (16, 0), (54, 0), (18, 0), (3, 0), (36, 0)]
