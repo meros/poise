@@ -183,6 +183,10 @@ struct DrmRuntime {
 
 struct DrmHooks {
     rt: Rc<RefCell<DrmRuntime>>,
+    /// Run the config's `exec`/`exec_always` lines once the first frame is out.
+    run_startup: bool,
+    /// `--exec`, run with the startup lines.
+    exec_on_start: Option<String>,
 }
 
 impl BackendLoopHooks for DrmHooks {
@@ -201,8 +205,27 @@ impl BackendLoopHooks for DrmHooks {
         poll_ipc_full(ipc_server, state, None, Some(&snapshot));
     }
 
+    /// The first frame is drawn before anything is started. It can take seconds (software
+    /// rendering, a slow modeset), and nothing answers IPC meanwhile: a client started earlier,
+    /// such as the `swaymsg -mt subscribe '[]'` in Home Manager's startup line, gives up on its
+    /// reply after 3 s and its session ends with it. Sway, too, lights its outputs before it
+    /// runs `exec`.
     fn on_start(&mut self, state: &mut PoiseState) {
+        let start = Instant::now();
         self.rt.borrow_mut().post_dispatch(state);
+        info!(
+            ms = start.elapsed().as_millis(),
+            "first frame drawn; starting the session"
+        );
+        state.start_systemd_session();
+        if self.run_startup {
+            state.run_startup_commands();
+        } else {
+            info!("skipping config exec/exec_always (--no-startup)");
+        }
+        if let Some(cmd) = &self.exec_on_start {
+            state.spawn_command(cmd);
+        }
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
@@ -388,18 +411,11 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     // XWayland lazy sockets live directly on the single main `calloop` EventLoop.
     poise.start_xwayland(&loop_handle);
-    poise.start_systemd_session();
-    if cfg.run_startup {
-        poise.run_startup_commands();
-    } else {
-        info!("skipping config exec/exec_always (--no-startup)");
-    }
-    if let Some(cmd) = &cfg.exec_on_start {
-        poise.spawn_command(cmd);
-    }
 
     let mut hooks = DrmHooks {
         rt: Rc::clone(&drm_rt),
+        run_startup: cfg.run_startup,
+        exec_on_start: cfg.exec_on_start.clone(),
     };
     let run_result = runtime.run(&mut poise, &mut hooks);
 
