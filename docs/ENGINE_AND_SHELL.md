@@ -273,12 +273,15 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 2. IPC `window_rect` is the whole container, not the content inside the border.
 3. IPC `name` uses `title_format` even when it is blank; titles in slots skip a blank one. `title_format` is shown verbatim, without `%title`, in both.
 4. `border pixel N` ignores `N`; `hide_edge_borders vertical|horizontal|both` is parsed and not drawn.
-5. With more than 35 floating containers on a workspace, the titles of one are drawn above the next one, because heights in the floating band step by less than 4.
+5. With more than 27 floating containers on a workspace, the title slots of one are drawn above the next container, and with more than 35 its title strip too, because heights in the floating band step by 5 or less (see 13).
 6. In `MasterStack`, tabbed and stacked branches have no titles, but their windows still open by fading and cast the shadow of the branch's old rect. `Placement.group` and the group's stale `outer` keep that.
 7. A hidden workspace whose transform goes back to the identity grows to full size behind the active one and vanishes when it gets there. `Desktop` says hidden at once; the look may fade it out. Only visible on an empty part of the active workspace.
 8. The reconciler treats a transform within 0.5 px of the identity as none; the WM's test is 0.001 px. `Desktop` follows the WM.
 9. While a workspace transform settles back to the identity, a fullscreen window is drawn among the tiles (height 10) and the space is clipped to its output; `Desktop` already says fullscreen and all outputs. The look keeps the old layer and clip until its view has settled.
 10. `shadows enable` on a tile without gaps still draws no shadow.
+11. A container fullscreen on all outputs is drawn at rest, but the titles of groups in it follow its workspace's transform: scaled and moved away from their windows, and not drawn at all while the transform fades out the workspace and it is the shown one of its output. Once that workspace is no longer shown, the look drops the settled transform and draws the titles again. `Desktop` keeps the space at rest and says such a group is hidden in exactly that case; otherwise it keeps the titles where their windows are.
+12. A dialog of a container fullscreen on all outputs is drawn above it even when the dialog is on a workspace that is not shown, though that workspace is hidden. A transform of the dialog's own workspace still moves and fades it. `Desktop` puts such a dialog in the space of the fullscreen container while its own workspace is neither shown nor transformed.
+13. Title slots are drawn one above their strip. Where floating containers of a peeking workspace are 5 apart, the strip lies below the next container and its slots above it. The order of `items` follows the slots.
 
 ## Step 3b: what landed, and what comes next must know
 

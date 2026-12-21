@@ -65,9 +65,10 @@ pub(super) fn desktop(
         let height = builder.height(id, p.frame.style.raise);
         (height, Item::Window(p))
     }));
-    // Titles are above all windows of their layer.
+    // Titles are above all windows of their layer. The slots are drawn one above the strip they
+    // sit on, and after a window at the same height.
     items.extend(groups.into_iter().map(|(id, g)| {
-        let height = titles_height(builder.height(id, false));
+        let height = titles_height(builder.height(id, false)) + 1;
         (height, Item::Group(g))
     }));
     items.sort_by_key(|(height, _)| *height);
@@ -353,7 +354,11 @@ impl Builder<'_> {
                 outer.w,
                 (outer.h - titles).max(0.0),
             ),
-            shown: self.shown(id),
+            shown: if self.titles_faded(container) {
+                Shown::Hidden
+            } else {
+                self.shown(id)
+            },
             motion: Motion::Jump,
             frame: Frame {
                 kind: if container.fullscreen.is_fullscreen() {
@@ -368,6 +373,21 @@ impl Builder<'_> {
             kind,
             slots,
         })
+    }
+
+    /// A container that covers all outputs is drawn at rest whatever its workspace's transform
+    /// says, but the look fades its titles with that transform. So they are not drawn while the
+    /// transform fades out a workspace that is shown. One that is not shown is plainly hidden,
+    /// and the look draws its titles as they are.
+    fn titles_faded(&self, container: &Container) -> bool {
+        let wm = self.wm;
+        let ws = container.workspace;
+        let covered_all = wm
+            .global_fullscreen()
+            .is_some_and(|id| wm.workspace_of(id) == Some(ws));
+        covered_all
+            && self.presented.get(&ws) == Some(&Presented::Transformed)
+            && away_transform(wm, ws).is_some_and(|t| t.alpha <= 0.001)
     }
 
     /// `MasterStack` lays out windows without regard for the groups they are in, and has room for
@@ -429,8 +449,25 @@ impl Builder<'_> {
             .collect()
     }
 
+    /// The space of `container`'s workspace. A dialog of a container that covers all outputs is
+    /// drawn above it even from a workspace that is not shown, so then it is in that container's
+    /// space. It still moves with a transform of its own workspace.
     fn space_of(&self, container: &Container) -> Option<poise_desktop::SpaceId> {
-        (!self.wm.is_scratchpad_hidden(container.id)).then(|| container.workspace.into())
+        let wm = self.wm;
+        if wm.is_scratchpad_hidden(container.id) {
+            return None;
+        }
+        let ws = container.workspace;
+        let plainly_away = !wm.is_workspace_shown(ws)
+            && self
+                .presented
+                .get(&ws)
+                .is_none_or(|p| *p == Presented::Plainly);
+        let covering = wm
+            .global_fullscreen()
+            .filter(|_| plainly_away && wm.is_above_fullscreen(container.id))
+            .and_then(|global| wm.workspace_of(global));
+        Some(covering.unwrap_or(container.workspace).into())
     }
 
     /// The output of `ws`, or where the user is when it has none.
