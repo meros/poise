@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
-use poise_harness::HeadlessCompositor;
+use poise_harness::{HeadlessCompositor, wait};
 use poise_harness::input_client::InputTestClient;
 use serde_json::Value;
 use wayland_client::protocol::{
@@ -78,6 +78,7 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
     assert!(v["sent"].as_u64() >= Some(1), "pinged on focus: {v}");
     assert!(v["answered"].as_u64() >= Some(1), "it answered: {v}");
     assert_eq!(v["pending"], 0, "{v}");
+    assert_eq!(v["timers"], 0, "an answered ping leaves no timer to wake the loop: {v}");
 
     // A click pings it again.
     let sent = v["sent"].as_u64().unwrap();
@@ -91,20 +92,26 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
     });
     assert!(v["sent"].as_u64() > Some(sent), "pinged on click: {v}");
     assert_eq!(v["pending"], 0, "the healthy client answered: {v}");
+    assert_eq!(v["timers"], 0, "{v}");
 
     // A frozen client is pinged when it gets the focus, and reported once the time is up.
     let mut frozen = Client::connect(&comp.wayland_socket);
     frozen.state.frozen = true;
     frozen.open_toplevel("frozen");
-    let early = ping(&comp);
+    let early = wait::wait_for_some("the frozen client pinged", || {
+        let v = ping(&comp);
+        (v["pending"] == 1).then_some(v)
+    });
     assert!(
         unresponsive_apps(&early).is_empty(),
         "not before the timeout: {early}"
     );
+    assert_eq!(early["timers"], 1, "the unanswered ping keeps its timer: {early}");
     let v = wait_ping(&comp, &mut healthy, PING_WAIT, |v| {
         !unresponsive_apps(v).is_empty()
     });
     assert_eq!(unresponsive_apps(&v), vec!["frozen".to_string()], "{v}");
+    assert_eq!(v["timers"], 0, "the timer fired once and is gone: {v}");
     frozen.roundtrip();
     assert!(
         !frozen.state.unanswered.is_empty(),
