@@ -544,6 +544,18 @@ impl ParseCtx {
                 "seat" if tokens.len() >= 3 => {
                     self.apply_seat(&tokens[2..], current_file, line_no);
                 }
+                "font" => {
+                    let value = line.trim_start().strip_prefix("font").unwrap_or("").trim();
+                    match poise_types::FontDescription::parse(value) {
+                        Some(desc) => self.cfg.appearance.font = Some(desc),
+                        None => self.warn(
+                            current_file,
+                            line_no,
+                            "font",
+                            format!("expected a font description: {line}"),
+                        ),
+                    }
+                }
                 "exec" => {
                     let arg = strip_exec_prefix(line, "exec");
                     if !arg.is_empty() {
@@ -558,8 +570,7 @@ impl ParseCtx {
                 }
                 // No effect in sway either; there for i3 configs.
                 "client.placeholder" | "client.background" => {}
-                "font"
-                | "titlebar_border_thickness"
+                "titlebar_border_thickness"
                 | "titlebar_padding"
                 | "title_align"
                 | "client.focused_inactive"
@@ -1423,6 +1434,24 @@ mod tests {
     use crate::AccelProfile;
 
     use super::*;
+
+    #[test]
+    fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {
+        let cfg = parse_sway_config(
+            "font pango:monospace 8\nbar {\n  font pango:Bar Font 20\n}\nfont pango:Sans Medium 10\n",
+        );
+        let font = cfg.appearance.font.clone().expect("font parsed");
+        assert_eq!(font.families, vec!["Sans".to_string()]);
+        assert_eq!((font.weight, font.size_pt), (500, Some(10.0)));
+        assert!(
+            cfg.parse_warnings.iter().all(|w| w.directive != "font"),
+            "{:?}",
+            cfg.parse_warnings
+        );
+        let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        assert_eq!(again.appearance, cfg.appearance);
+        assert!(PoiseConfig::default().appearance.font.is_none());
+    }
 
     #[test]
     fn window_effects_keep_swayfx_defaults_and_survive_toml() {

@@ -23,22 +23,13 @@ fn real_wayland_clients_tile_split_focus_and_close() {
     // Client 1 gets full 1280x720 configure.
     let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
     c1.open_toplevel("terminal-1", "foot");
-    assert_eq!(
-        c1.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c1.wait_for_size((1280, 720)), (1280, 720));
 
     // Client 2 triggers SplitH: both clients receive 640x720 configures!
     let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
     c2.open_toplevel("terminal-2", "foot");
-    assert_eq!(
-        c1.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
-    assert_eq!(
-        c2.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(c1.wait_for_size((640, 720)), (640, 720));
+    assert_eq!(c2.wait_for_size((640, 720)), (640, 720));
 
     // Issue `split v` over SWAYSOCK, open Client 3 -> right half splits into 640x360 + 640x360!
     let split_reply = comp.run_command("split v");
@@ -46,14 +37,8 @@ fn real_wayland_clients_tile_split_focus_and_close() {
 
     let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
     c3.open_toplevel("terminal-3", "foot");
-    assert_eq!(
-        c2.wait_for_size((640, 360), Duration::from_secs(2)),
-        (640, 360)
-    );
-    assert_eq!(
-        c3.wait_for_size((640, 360), Duration::from_secs(2)),
-        (640, 360)
-    );
+    assert_eq!(c2.wait_for_size((640, 360)), (640, 360));
+    assert_eq!(c3.wait_for_size((640, 360)), (640, 360));
 
     // Verify GET_TREE reports all 3 windows with expected structure.
     let tree = comp.get_tree();
@@ -217,10 +202,7 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     // Open a tiled window taking full 1280x720 initially.
     let mut win = WaylandTestClient::connect(&comp.wayland_socket);
     win.open_toplevel("terminal", "alacritty");
-    assert_eq!(
-        win.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(win.wait_for_size((1280, 720)), (1280, 720));
 
     // Open a swaypplet top bar (height=40, margin.top=6, exclusive_zone=40) with a centered
     // pill input_region (x=400..880) so clicks outside the pill pass through.
@@ -239,10 +221,7 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     );
 
     // Exclusive zone (40 + 6 = 46px) must shrink WmState::usable_area and re-configure `win`!
-    assert_eq!(
-        win.wait_for_size((1280, 674), Duration::from_secs(2)),
-        (1280, 674)
-    );
+    assert_eq!(win.wait_for_size((1280, 674)), (1280, 674));
 
     let inspect: serde_json::Value =
         serde_json::from_str(&comp.run_command("poise_inspect_layers")).expect("layers json");
@@ -302,10 +281,7 @@ fn layer_shell_exclusive_zone_reserves_bar_space_for_tiled_windows() {
 
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("alacritty", "Alacritty");
-    assert_eq!(
-        app.wait_for_size((1280, 680), Duration::from_secs(2)),
-        (1280, 680)
-    );
+    assert_eq!(app.wait_for_size((1280, 680)), (1280, 680));
 }
 
 #[test]
@@ -675,17 +651,11 @@ fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
 
     let mut c1 = WaylandTestClient::connect(&comp.wayland_socket);
     c1.open_toplevel("Editor", "nvim");
-    assert_eq!(
-        c1.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(c1.wait_for_size((1280, 720)), (1280, 720));
 
     let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
     c2.open_toplevel("Terminal", "foot");
-    assert_eq!(
-        c2.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(c2.wait_for_size((640, 720)), (640, 720));
 
     let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
     c3.open_toplevel("Browser", "firefox");
@@ -696,10 +666,7 @@ fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
     assert_eq!(layout_res[0]["success"], true);
 
     // Windows inside tabbed mode must be configured with the 26px tab bar reserved at the top!
-    assert_eq!(
-        c3.wait_for_size((1280, 694), Duration::from_secs(2)),
-        (1280, 694)
-    );
+    assert_eq!(c3.wait_for_size((1280, 694)), (1280, 694));
 
     // Verify Sway IPC get_tree reports layout=tabbed, accurate deco_rect, and visibility.
     let tree = comp.get_tree();
@@ -744,7 +711,6 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     let across = zwlr_layer_surface_v1::Anchor::Top
         | zwlr_layer_surface_v1::Anchor::Left
         | zwlr_layer_surface_v1::Anchor::Right;
-    let wait = Duration::from_secs(2);
 
     let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
     bar.open_layer_surface_configured(
@@ -772,7 +738,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     left.open_toplevel("left", "foot");
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
     right.open_toplevel("right", "foot");
-    assert_eq!(left.wait_for_size((640, 680), wait), (640, 680));
+    assert_eq!(left.wait_for_size((640, 680)), (640, 680));
 
     let visible = |namespace: &str| {
         let layers: serde_json::Value =
@@ -793,7 +759,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
 
     // One window.
     comp.run_command("fullscreen");
-    assert_eq!(right.wait_for_size((1280, 720), wait), (1280, 720));
+    assert_eq!(right.wait_for_size((1280, 720)), (1280, 720));
     assert!(!visible("bar"));
     assert!(visible("osd"), "overlays stay above fullscreen");
     assert!(click_bar()[0]["focused_layer"].is_null());
@@ -803,8 +769,8 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     // Everything on the workspace, side by side.
     comp.run_command("focus parent");
     comp.run_command("fullscreen");
-    assert_eq!(left.wait_for_size((640, 720), wait), (640, 720));
-    assert_eq!(right.wait_for_size((640, 720), wait), (640, 720));
+    assert_eq!(left.wait_for_size((640, 720)), (640, 720));
+    assert_eq!(right.wait_for_size((640, 720)), (640, 720));
     assert!(!visible("bar"));
 
     // A launcher that takes the keyboard shows above it.
@@ -828,6 +794,6 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     comp.run_command("workspace back_and_forth");
     assert!(!visible("bar"));
     comp.run_command("fullscreen");
-    assert_eq!(left.wait_for_size((640, 680), wait), (640, 680));
+    assert_eq!(left.wait_for_size((640, 680)), (640, 680));
     assert!(visible("bar"));
 }

@@ -24,10 +24,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
     //    offscreen `WorkspaceKind::Agent` ("agent:runner").
     let mut human_editor = WaylandTestClient::connect(&comp.wayland_socket);
     human_editor.open_toplevel("main.rs - Helix", "human.helix");
-    assert_eq!(
-        human_editor.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(human_editor.wait_for_size((1280, 720)), (1280, 720));
 
     let mut human_term = WaylandTestClient::connect(&comp.wayland_socket);
     human_term.open_toplevel("shell", "human.foot");
@@ -476,10 +473,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     //    on `agent:shared` and `agent:isolated`.
     let mut human_client = WaylandTestClient::connect(&comp.wayland_socket);
     human_client.open_toplevel("notes.md - Helix", "human.helix");
-    assert_eq!(
-        human_client.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(human_client.wait_for_size((1280, 720)), (1280, 720));
 
     let mut admin = comp.ai();
     admin

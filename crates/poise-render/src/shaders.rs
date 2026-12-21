@@ -54,11 +54,13 @@ precision highp float;
 
 layout(location = 0) in vec2 a_local_px; // glyph vertex in text-run local physical pixels
 layout(location = 1) in vec2 a_uv;       // glyph atlas UV
+layout(location = 2) in float a_color;   // 1.0: colour glyph (emoji), 0.0: coverage mask
 
 uniform mat4 u_transform;   // maps text-run local pixels -> physical screen pixels
 uniform vec2 u_output_size; // (W, H) in physical pixels
 
 out vec2 v_uv;
+out float v_color;
 
 void main() {
     vec4 world = u_transform * vec4(a_local_px, 0.0, 1.0);
@@ -68,6 +70,7 @@ void main() {
     float clip_y = w - (2.0 / out_sz.y) * world.y;
     gl_Position = vec4(clip_x, clip_y, 0.0, w);
     v_uv = a_uv;
+    v_color = a_color;
 }
 "#;
 
@@ -1366,6 +1369,7 @@ pub const TEXT_GLYPH_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 
 in vec2 v_uv;
+in float v_color;
 
 uniform sampler2D u_atlas;
 uniform vec4 u_color;   // Linear RGBA (unpremultiplied)
@@ -1373,10 +1377,22 @@ uniform float u_opacity;
 
 out vec4 frag_color;
 
+vec3 srgb_to_linear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
 void main() {
-    float glyph_a = texture(u_atlas, v_uv).a;
+    vec4 texel = texture(u_atlas, v_uv);
+    float glyph_a = texel.a;
     if (glyph_a <= 0.004) {
         discard;
+    }
+    if (v_color > 0.5) {
+        // Colour glyph: premultiplied sRGB texels; keep their colour, fade with the label.
+        vec3 straight = srgb_to_linear(clamp(texel.rgb / glyph_a, 0.0, 1.0));
+        float ca = clamp(u_color.a * u_opacity * glyph_a, 0.0, 1.0);
+        frag_color = vec4(straight * ca, ca);
+        return;
     }
     float a = clamp(u_color.a * u_opacity * glyph_a, 0.0, 1.0);
     frag_color = vec4(u_color.rgb * a, a);

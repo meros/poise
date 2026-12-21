@@ -1,8 +1,9 @@
 //! Tier 3: a client that dies (crash, `SIGKILL`) without destroying anything must leave nothing
 //! behind: dropping a [`WaylandTestClient`] closes its socket, which is all the compositor sees.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use poise_harness::wait;
 use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 use serde_json::Value;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
@@ -14,10 +15,10 @@ fn inspect(comp: &HeadlessCompositor, what: &str) -> Value {
 
 /// Poll `what` until `done` holds, and return the last reply either way.
 fn inspect_until(comp: &HeadlessCompositor, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut patience = wait::Patience::new();
     loop {
         let reply = inspect(comp, what);
-        if done(&reply) || Instant::now() >= deadline {
+        if done(&reply) || patience.exhausted() {
             return reply;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -55,7 +56,7 @@ fn dead_layer_client_releases_its_surface_and_exclusive_zone() {
     let with_bar = inspect(&comp, "poise_inspect_layers");
     assert_eq!(with_bar["usable_area"]["h"], 680.0);
     assert_eq!(with_bar["keyboard_focus_layer"], "swaypplet-bar");
-    app.wait_for_size((1280, 680), Duration::from_secs(2));
+    app.wait_for_size((1280, 680));
 
     drop(bar);
     let after = inspect_until(&comp, "poise_inspect_layers", |v| {
@@ -71,10 +72,7 @@ fn dead_layer_client_releases_its_surface_and_exclusive_zone() {
         !after["keyboard_focus_surface_id"].is_null(),
         "keyboard focus returns to the window"
     );
-    assert_eq!(
-        app.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(app.wait_for_size((1280, 720)), (1280, 720));
     assert_eq!(surface_count(&inspect(&comp, "poise_inspect_glass")), 1);
 
     // A restarted bar gets the same place as the first one, not the one below it.
