@@ -271,6 +271,7 @@ impl PoiseState {
         let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
             let mapped = self
+                .shell
                 .look
                 .surface_for_window(window)
                 .and_then(|sid| self.scene.surfaces.get(sid))

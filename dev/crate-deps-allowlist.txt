@@ -4,10 +4,10 @@
 
 poise-input -> poise-look-fx    # step 6
 poise-backend -> poise-look-fx  # step 6
-poise-backend -> poise-look-win31  # step 6
 poise-backend -> poise-desktop  # step 6
 poise-input -> poise-wm         # step 6
 poise-backend -> poise-wm       # step 6
 poise-backend -> poise-ai       # step 6
 poise-backend -> poise-config   # step 6
 poise-backend -> poise-ipc      # step 6
+poise-backend -> poise-shell-i3 # step 8: the backend holds a ShellI3 until trait Shell

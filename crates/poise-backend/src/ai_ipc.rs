@@ -829,7 +829,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn semantic_rules(&self) -> &SemanticRuleEngine {
-        &self.state.ai.semantic_rules
+        &self.state.shell.semantic_rules
     }
 
     fn focus_guard(&self) -> &FocusGuard {
@@ -1435,12 +1435,12 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn next_rule_id(&mut self) -> String {
-        self.state.ai.semantic_rules.next_rule_id()
+        self.state.shell.semantic_rules.next_rule_id()
     }
 
     fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError> {
         self.state
-            .ai
+            .shell
             .semantic_rules
             .add_rule(rule)
             .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
@@ -1448,7 +1448,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError> {
         self.state
-            .ai
+            .shell
             .semantic_rules
             .remove_rule(&id)
             .map_err(|e| match e {
@@ -1469,9 +1469,9 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             .import_profiles(bundle.profiles, replace)
             .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
         let imported_rules = if replace {
-            self.state.ai.semantic_rules.replace_all(bundle.rules)
+            self.state.shell.semantic_rules.replace_all(bundle.rules)
         } else {
-            self.state.ai.semantic_rules.merge_rules(bundle.rules)
+            self.state.shell.semantic_rules.merge_rules(bundle.rules)
         }
         .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
         Ok(ConfigImportResult {
@@ -1479,7 +1479,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             imported_profiles,
             imported_rules,
             total_profiles: self.state.ai.profiles.len(),
-            total_rules: self.state.ai.semantic_rules.len(),
+            total_rules: self.state.shell.semantic_rules.len(),
         })
     }
 

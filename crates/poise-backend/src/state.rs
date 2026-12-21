@@ -10,14 +10,13 @@ use std::time::Instant;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
 use poise_ai::presence::{Presence, ProvenanceKind};
-use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, LookKind, PoiseConfig};
-use poise_desktop::Look;
+use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
+use poise_desktop::Surroundings;
 use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
     ModeOutcome, Modifiers, PointerButton,
 };
-use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
-use poise_look_win31::Win31Look;
+use poise_look_fx::SceneReconciler;
 use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
@@ -25,6 +24,7 @@ use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, OverlayState, SceneGraph, SceneNodeId, SceneNodeKind,
     SceneOverride, SurfaceId,
 };
+use poise_shell_i3::ShellI3;
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
     WmCommand, WmEvent, WmState, arrange_layers,
@@ -449,9 +449,9 @@ pub struct PoiseState {
     pub config_raw: String,
     pub wm: WmState,
     pub scene: SceneGraph,
-    /// The look, chosen at start (`--look`, `appearance.look`). The same interface for every
-    /// look; it becomes the look half of the shell in step 6.
-    pub look: Box<dyn Look>,
+    /// The i3 shell: the semantic rules in front of the WM, and the look chosen at start
+    /// (`--look`, `appearance.look`) as its look half. The WM is still `wm` below.
+    pub shell: ShellI3,
     /// What the WM shows the look, kept while nothing in it changes.
     pub desktop_cache: poise_wm::desktop::DesktopCache,
     /// Agent pulses, and the styles that agents and the spotlight give windows.
@@ -668,7 +668,8 @@ impl PoiseState {
         }
 
         let mut scene = SceneGraph::new();
-        let mut look = make_look(&config, animate_layout);
+        let mut shell = ShellI3::new(&config, animate_layout);
+        let look = &mut shell.look;
         let world = poise_shell::World::new();
         let look_scales: BTreeMap<OutputId, f32> =
             world.outputs().map(|(id, o)| (id, o.scale)).collect();
@@ -747,7 +748,7 @@ impl PoiseState {
             config_raw,
             wm,
             scene,
-            look,
+            shell,
             desktop_cache,
             presence,
             world,
@@ -1270,7 +1271,7 @@ impl PoiseState {
                 }
             }
         }
-        for id in self.look.retained_buffer_ids() {
+        for id in self.shell.look.retained_buffer_ids() {
             live_ids.insert(id);
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
@@ -1287,7 +1288,7 @@ impl PoiseState {
     /// occluded, minimized, or on an inactive workspace.
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
-        self.look.surface_for_window(window).or_else(|| {
+        self.shell.look.surface_for_window(window).or_else(|| {
             let toplevel = self.window_toplevels.get(&window)?;
             self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
         })
@@ -1910,13 +1911,13 @@ impl PoiseState {
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
         for win in expired {
-            if let Some(sid) = self.look.surface_for_window(win) {
+            if let Some(sid) = self.shell.look.surface_for_window(win) {
                 self.scene.surfaces.sync_snapshot_to_live(sid);
             }
         }
-        let retained_before = self.look.retained_buffer_ids().len();
+        let retained_before = self.shell.look.retained_buffer_ids().len();
         self.draw_desktop(now);
-        if self.look.retained_buffer_ids().len() < retained_before {
+        if self.shell.look.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
         self.sync_layer_visibility();
@@ -1952,7 +1953,7 @@ impl PoiseState {
         } else {
             let overrides = self.mode_stack.scene_overrides(
                 &self.wm,
-                &|w| self.look.surface_for_window(w),
+                &|w| self.shell.look.surface_for_window(w),
                 self.output_rect(),
             );
             self.scene.set_overrides(overrides);
@@ -1984,13 +1985,14 @@ impl PoiseState {
             .copied()
             .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
             .collect();
-        let metrics = self.look.output_metrics(&self.look_scales);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let around = Surroundings {
             frozen: &frozen,
             layer_effects: &self.wm.layer_effects,
         };
-        self.look
+        self.shell
+            .look
             .draw(desktop, &self.world, &around, &mut self.scene, now);
     }
 
@@ -2005,22 +2007,25 @@ impl PoiseState {
 
     /// The FX look, when it is the one chosen: for its own settings and diagnostics.
     pub fn fx(&self) -> Option<&SceneReconciler> {
-        self.look.as_any().downcast_ref()
+        self.shell.fx()
     }
 
     pub fn fx_mut(&mut self) -> Option<&mut SceneReconciler> {
-        self.look.as_any_mut().downcast_mut()
+        self.shell.fx_mut()
     }
 
     /// Spotlight, callouts and the walkthrough. A look that draws none keeps them nowhere: the
     /// state still answers the AI tools, and nothing is drawn.
     pub fn look_overlays(&self) -> &OverlayState {
-        self.look.overlays().unwrap_or(&self.no_overlays)
+        self.shell.look.overlays().unwrap_or(&self.no_overlays)
     }
 
     pub fn look_overlays_mut(&mut self) -> &mut OverlayState {
-        if self.look.overlays().is_some() {
-            self.look.overlays_mut().expect("the look has overlays")
+        if self.shell.look.overlays().is_some() {
+            self.shell
+                .look
+                .overlays_mut()
+                .expect("the look has overlays")
         } else {
             &mut self.no_overlays
         }
@@ -2047,13 +2052,13 @@ impl PoiseState {
         let styles = self
             .presence
             .styles(&self.wm, &self.look_overlays().spotlight, now);
-        let metrics = self.look.output_metrics(&self.look_scales);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
             .into_iter()
             .map(|(window, rect)| {
                 let content = desktop.placement(window).map_or(rect, |p| {
-                    self.look.metrics_of(p.plan.output).content_rect(
+                    self.shell.look.metrics_of(p.plan.output).content_rect(
                         p.frame.kind,
                         &p.frame.style,
                         rect,
@@ -2181,7 +2186,7 @@ impl PoiseState {
             self.ai.translate_wm_event(ev, &self.wm, now_ms);
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
-                    if let Some(sid) = self.look.surface_for_window(*window) {
+                    if let Some(sid) = self.shell.look.surface_for_window(*window) {
                         self.scene.surfaces.freeze_current_frame(sid);
                     }
                     self.send_toplevel_configure(*window, *rect);
@@ -3704,12 +3709,13 @@ impl PoiseState {
                             && b.height == height
                             && b.opaque == opaque
                     });
-                let pinned_elsewhere = self.scene.surfaces.get(surface_id).is_some_and(|s| {
-                    s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
-                        || s.frozen_snapshot.is_some_and(|f| {
-                            f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
-                        })
-                }) || self.look.retained_buffer_ids().contains(&old_id);
+                let pinned_elsewhere =
+                    self.scene.surfaces.get(surface_id).is_some_and(|s| {
+                        s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
+                            || s.frozen_snapshot.is_some_and(|f| {
+                                f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
+                            })
+                    }) || self.shell.look.retained_buffer_ids().contains(&old_id);
                 same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
             });
 
@@ -3868,7 +3874,7 @@ impl PoiseState {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
-            self.look.anchor_node(win)
+            self.shell.look.anchor_node(win)
         } else {
             self.layer_surfaces
                 .get(&root_key)
@@ -4076,7 +4082,7 @@ impl PoiseState {
             )),
             _ => None,
         };
-        if self.look.set_hovered_tab(hovered_tab) {
+        if self.shell.look.set_hovered_tab(hovered_tab) {
             self.tab_scroll_accum = 0.0;
             self.sync_scene(0.0);
         }
@@ -4156,7 +4162,7 @@ impl PoiseState {
         if self.mode_stack.active_mode_name() != "normal" {
             return false;
         }
-        let Some(at) = self.look.part_at(&self.scene, self.pointer_pos) else {
+        let Some(at) = self.shell.look.part_at(&self.scene, self.pointer_pos) else {
             return false;
         };
         let double = self.last_part_press.is_some_and(|(item, part, t)| {
@@ -4837,7 +4843,7 @@ impl BufferHandler for PoiseState {
             .collect();
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
-            if !self.look.retained_buffer_ids().contains(&id) {
+            if !self.shell.look.retained_buffer_ids().contains(&id) {
                 self.gles_textures.remove(&id);
             }
         }
@@ -5700,28 +5706,3 @@ impl ColorManagementHandler for PoiseState {
 
 delegate_alpha_modifier!(PoiseState);
 delegate_color_management!(PoiseState);
-
-/// The look the config asks for. The only place that names a look; in step 6 it moves to the
-/// shell.
-fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
-    match config.appearance.look {
-        LookKind::Fx => Box::new(SceneReconciler::new(ReconcilerConfig {
-            spring: config.appearance.spring_config(),
-            border_width: config.appearance.border_width,
-            tab_bar_height: config.appearance.tab_bar_height,
-            corner_radius: config.appearance.corner_radius,
-            corner_exponent: config.appearance.corner_exponent,
-            focused_border: config.appearance.focused_border,
-            unfocused_border: config.appearance.unfocused_border,
-            blur: config.appearance.blur,
-            shadow: config.appearance.shadow,
-            animate_layout,
-            animation_duration_ms: config.appearance.animation_duration_ms,
-            open_scale: config.appearance.open_scale,
-            ..ReconcilerConfig::default()
-        })),
-        LookKind::Win31 => Box::new(
-            Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
-        ),
-    }
-}

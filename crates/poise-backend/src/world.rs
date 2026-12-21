@@ -1,8 +1,8 @@
 //! The engine's side of contract 1: [`World`] changes in the protocol handlers, and each change
 //! goes to the shell inline as a [`poise_shell::Event`] (see `docs/ENGINE_AND_SHELL.md`, The loop).
 //!
-//! Until the shell is one value (step 6), the AI bridge stands in for it: it runs the semantic
-//! rules and passes everything to the WM.
+//! The shell is `poise_shell_i3::ShellI3`: it runs the semantic rules and passes everything to
+//! the WM, which the backend still holds. The AI bridge only forgets a closed window's captures.
 
 use poise_math::Rect;
 use poise_scene::SurfaceId;
@@ -55,7 +55,10 @@ impl PoiseState {
     /// Give one event to the shell, after `World` shows it.
     pub(crate) fn deliver(&mut self, event: &Event) -> Vec<WmEvent> {
         self.sync_world_seat();
-        let events = self.ai.event(&mut self.wm, &self.world, event);
+        if let Event::WindowClosed { window, .. } = event {
+            self.ai.on_window_closed(*window);
+        }
+        let events = self.shell.event(&mut self.wm, &self.world, event);
         self.adopt_stand_in_outputs(&events);
         events
     }
@@ -163,7 +166,7 @@ impl PoiseState {
             .new_toplevel::<Self>(&title, &app_id);
         self.window_foreign_handles.insert(window_id, foreign);
 
-        self.look.bind_surface(window_id, sid);
+        self.shell.look.bind_surface(window_id, sid);
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
         if returned.is_some() {

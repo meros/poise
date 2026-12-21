@@ -383,6 +383,47 @@ Not measured: whether one scene for all outputs costs too much (see Second opini
 
 **What step 6 must know.** `AiRuntimeBridge::event` is the seam: `ShellI3::event` takes its place, with the semantic rules and the WM behind it. The WM still keeps its own copy of title, app id and pid in `WindowMeta` (IPC and criteria read it); reading them from `World` instead is step 6's choice. `WmState::window_opened` and `place_opened_window` are the WM's half of opening; the rules' half is `SemanticRuleEngine::window_opened`. `World` has no `Effect` yet, and keys, pointer, devices, timers and frames are not events yet (step 8). `SpaceId` is still the workspace id.
 
+## Step 6: the i3 shell, and what each branch moves
+
+**Step 6.0 (landed first).** `crates/poise-shell-i3`, below the line. `ShellI3` has two halves so far:
+
+- `ShellI3::event(&mut self, &mut WmState, &World, &Event) -> Vec<WmEvent>` replaces `AiRuntimeBridge::event`: the semantic rules on an opened window and on a title or app id change, then `WmState::event`, exactly as before. `semantic_rules: SemanticRuleEngine` moved from `AiRuntimeBridge` to the shell; the AI tools reach it as `state.shell.semantic_rules`. The shell has an `ai` feature (the backend's `ai` turns it on); without it `event` is `wm.event` alone. `PoiseState::deliver` still tells the AI bridge to forget a closed window's captures (`ai.on_window_closed`) before it hands the event over.
+- The look half: `ShellI3::look: Box<dyn Look>`, made by `make_look` in the shell (the only place that names a look), and `ShellI3::fx()` / `fx_mut()`. The backend's `PoiseState::fx()` delegates; `self.look` is now `self.shell.look`.
+
+**Not like the signature in the plan.** The WM stays in `PoiseState::wm` and is passed to `event` as `&mut WmState`. Moving it into the shell would touch every `self.wm` in the backend (several hundred lines across state.rs) while steps 5 and 7a work there; a branch that moves it, or step 8, can do it in one sed. **New allowlist edge:** `poise-backend -> poise-shell-i3`, because the backend holds a concrete `ShellI3` until `trait Shell` (step 8) lets the compositor hand it in. So at the end of step 6 the allowlist holds this one edge (and those listed below as staying), not nothing; it goes in step 8.
+
+**Edges after 6.0.** `poise-backend -> poise-look-win31` is gone. `poise-backend -> poise-look-fx` stays: `fx()` returns `&SceneReconciler`, and its callers belong to several branches (below); `SceneReconciler::slot_of` is in the tab-hover path (d). The last branch to move an `fx()` caller makes `PoiseState::fx()` go and removes the edge. `poise-backend -> poise-config` and `-> poise-wm` stay past step 6: outputs, DRM, host, XWayland and the protocols read `PoiseConfig`, and `WindowId`, `OutputId` and the output types are in about 15 engine files. `poise-input -> poise-wm` is structural; `poise-input -> poise-look-fx` is `badge_glass_material` (agent HUD card, `crates/poise-input/src/mode.rs`), which (d) moves.
+
+Line numbers below are from the 6.0 head and move with every merge; the function names are what counts. "state.rs" is `crates/poise-backend/src/state.rs`.
+
+**(a) Bindings, keymap and config.**
+- Files: `keys.rs` (`resolve_keymap`, `route_key`, `dispatch_key`; its virtual-keyboard `Dispatch` is protocol code and stays). In `input_protocols.rs`: `route_key_through_inhibitor` (the keymap part), `apply_input_config`, `handle_input_ipc_command`.
+- Fields: `config_path`, `config`, `config_raw`, `keymap`, `keys` (mixed: key state is engine).
+- state.rs: startup commands and `spawn_command` (~1004-1045); `build_wm_input_devices`; `reload_config` (with its `fx_mut()` call); the `Wm`, `WmSequence`, `Spawn`, `SwitchVt`, `ReloadConfig` and `Quit` arms of `execute_input_action`; `handle_switch_trigger`; the `ReloadRequested` arm of `process_wm_events`.
+- Edges: narrows `backend -> poise-config`, does not remove it. With (d), removes the backend's use of `poise-input`.
+
+**(b) Sway IPC.**
+- Files: `ipc.rs`; in `headless.rs`, `poll_ipc_with_state_and_gles`, `debug_dump_json`, `poll_ipc_full`; `runtime.rs` `poll_ipc` and the `queued_ipc_events` broadcast. Helpers it calls: `desktop_compat.rs` `xkb_layout_names`, `xwayland.rs` `xwayland_ipc_status`.
+- Fields: `ipc_socket_path`, `queued_ipc_events`.
+- state.rs: `handle_custom_ipc_command` (~3062-3455), including `poise_inspect_visuals` (`fx()` calls, `mode_stack`); the `queued_ipc_events` pushes in `process_wm_events`.
+- Edges: removes `backend -> poise-ipc`.
+
+**(c) AI.**
+- Files: `ai_bridge.rs` up to the timeline-restore block (`TelemetryBridge`, `AiRuntimeBridge`, `push_*_ai_event`), `ai_ipc.rs` (all, with `poll_ai_ipc`), `virtual_input.rs`, the no-ai stub in `lib.rs`.
+- Fields: `ai_socket_path`, `presence`, `ai`, `telemetry` (the frame counters in `drm`, `headless`, `nested` stay engine).
+- state.rs: provenance pulses (`trigger_provenance_pulse`, `trigger_arrange_provenance`); the `ai` calls in `process_wm_events`; `presence.styles` in `draw_desktop` and `configure_sizes`; `record_human_input` in the pointer paths; `ai.on_window_closed` in `world.rs` `deliver`.
+- Inside other steps' code: `ai.mark_window_visually_dirty` in the commit handler (7a); telemetry and `presence.styles` in `sync_scene`/`draw_desktop` (7a's draw gating); `presence.styles` in `configure_sizes`. Leave a one-line call there.
+- Shared with (d): `ai_ipc.rs`'s overlay and mode tools call `look_overlays()` / `_mut()` and the mode stack; `sync_agent_hud_state`. Agree the API in (d) first or keep the calls as they are.
+- Edges: removes `backend -> poise-ai`.
+
+**(d) Modes, overlays and the system menu.**
+- Files: `ai_bridge.rs` from timeline restore on (timeline scrub, command palette suggestions and preview, palette toggles).
+- Fields: `no_overlays`, `mode_stack`, `tab_scroll_accum`, `look_press`, `last_part_press`.
+- state.rs: `look_overlays()` / `look_overlays_mut()`; the mode toggles in `process_wm_events`; layout preview (`enter_`, `commit_`, `cancel_layout_preview`); `dispatch_input_event`; the mode arms of `execute_input_action` (palette, timeline, overview, HUD, peek, clone); tab hover in `forward_pointer_motion_unconstrained` (`SceneReconciler::slot_of`, `set_hovered_tab`); `press_look_part` and `part_at`; `look_press` in `forward_pointer_button`; mode routing and tab scroll in `forward_pointer_axis`; `mode_stack` reads in `keys.rs` and `headless.rs`.
+- Inside other steps' code: `mode_stack` in `sync_scene` (7a).
+- The system menu is new work: the backend has none; the 3.1 look draws a `SystemMenu` its caller passes (`crates/poise-look-win31/src/lib.rs`). Its state, entries and actions go into the shell.
+- Edges: `backend -> poise-desktop` (`ItemKey`, `Part` in `press_look_part`; `Surroundings` goes with the draw call), `poise-input -> poise-look-fx`, and with (a) the backend's `poise-input`.
+
 ## Second opinion
 
 A clean-room thread (Gemini Neon) got the problem and not this design. It arrived at the same skeleton: one synchronous loop, `dyn Shell`,

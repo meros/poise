@@ -2,7 +2,7 @@
 //!
 //! When the default-on `ai` Cargo feature is enabled, [`AiRuntimeBridge`] owns all AI control-plane
 //! state (scoped sessions, audit journal, time-travel timeline, approval queue, handoff packets,
-//! visual-diff caches, profiles, semantic auto-routing rules, and Human-Priority Focus Guard) and
+//! visual-diff caches, profiles, and Human-Priority Focus Guard) and
 //! [`TelemetryBridge`] wraps `poise_ai::TelemetryCollector`.
 //!
 //! When compiled with `--no-default-features`, both types collapse to zero-sized no-op stubs so
@@ -18,17 +18,14 @@ pub use poise_ai::EventTopic;
 use poise_ai::{
     AgentHandoffStore, AgentSessionRegistry, AiBackendError, AiEvent, ApprovalQueue, AuditJournal,
     CommandPaletteResult, FocusGuard, IntentAction, PaneConstraint, PaneRole, ProfileStore,
-    RgbaBuffer, RuntimeDesktopInfo, SemanticRuleEngine, TelemetryCollector, TimelineError,
-    TimelineKeyframe, TimelineRecorder, TimelineScrubResult, WorkspaceRecipe,
-    build_semantic_snapshot, compile_intent_with_profiles, compile_recipe, dry_run_solved_layout,
-    solve_spatial_constraints, translate_wm_event,
+    RgbaBuffer, RuntimeDesktopInfo, TelemetryCollector, TimelineError, TimelineKeyframe,
+    TimelineRecorder, TimelineScrubResult, WorkspaceRecipe, build_semantic_snapshot,
+    compile_intent_with_profiles, compile_recipe, dry_run_solved_layout, solve_spatial_constraints,
+    translate_wm_event,
 };
 use poise_input::{CommandPaletteMode, PaletteSuggestion};
 #[cfg(feature = "ai")]
 use poise_input::{TimelineScrubKeyframe, TimelineScrubMode};
-#[cfg(feature = "ai")]
-use poise_shell::WindowChanges;
-use poise_shell::{Event, World};
 use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmEvent, WmState};
 #[cfg(feature = "ai")]
 use serde_json::json;
@@ -140,8 +137,6 @@ pub struct AiRuntimeBridge {
     pub visually_dirty_windows: BTreeSet<WindowId>,
     /// Named semantic desktop context profiles (built-in + user-saved).
     pub profiles: ProfileStore,
-    /// Pure-Rust semantic auto-routing & focus-isolation rule engine.
-    pub semantic_rules: SemanticRuleEngine,
     /// Human-Priority Focus Guard protecting active human interactions from AI disruption.
     pub focus_guard: FocusGuard,
 }
@@ -169,7 +164,6 @@ impl AiRuntimeBridge {
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
             profiles: ProfileStore::with_builtins(),
-            semantic_rules: SemanticRuleEngine::new(),
             focus_guard: FocusGuard::default(),
         }
     }
@@ -277,41 +271,6 @@ impl AiRuntimeBridge {
             self.timeline.record_if_changed(now_ms, lbl, actor, wm);
         }
     }
-
-    /// One event of the engine, for the semantic rules and then the WM: rules route a new window
-    /// and run again when its title or app id changes.
-    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
-        match event {
-            Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
-            Event::WindowChanged { window, changes } if changes.title || changes.app_id => {
-                let info = world.window(*window);
-                let mut events = self.semantic_rules.update_window_metadata(
-                    wm,
-                    *window,
-                    info.filter(|_| changes.title).map(|w| w.title.clone()),
-                    info.filter(|_| changes.app_id).map(|w| w.app_id.clone()),
-                );
-                let rest = WindowChanges {
-                    title: false,
-                    app_id: false,
-                    ..*changes
-                };
-                events.extend(wm.event(
-                    world,
-                    &Event::WindowChanged {
-                        window: *window,
-                        changes: rest,
-                    },
-                ));
-                events
-            }
-            Event::WindowClosed { window, .. } => {
-                self.on_window_closed(*window);
-                wm.event(world, event)
-            }
-            _ => wm.event(world, event),
-        }
-    }
 }
 
 /// Zero-sized AI runtime stub when the `ai` Cargo feature is disabled.
@@ -366,11 +325,6 @@ impl AiRuntimeBridge {
         _wm: &WmState,
         _now_ms: u64,
     ) {
-    }
-
-    #[inline]
-    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
-        wm.event(world, event)
     }
 }
 
