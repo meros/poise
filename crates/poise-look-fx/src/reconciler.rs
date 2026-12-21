@@ -1222,6 +1222,14 @@ impl SceneReconciler {
                     },
                     target_rect,
                 );
+                // A new view starts at rest, so the first change animates from the window as it was.
+                scene.move_view(
+                    node,
+                    NodeView::REST,
+                    target_rect.center(),
+                    Transition::Jump,
+                    now_ms,
+                );
                 entry.view_node = Some(node);
             }
             if let Some(node) = entry.view_node {
@@ -3742,7 +3750,12 @@ mod tests {
         assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
 
         wm.run_commands("poise_window_scale 0.5");
-        let mut now = 0;
+        let mut now = 16;
+        fx.reconcile(&wm, &mut scene, now);
+        scene.tick(1.0 / 60.0);
+        let first = scene.get(group).unwrap().parent.expect("a parent");
+        let first = scene.node_view(first).expect("a view");
+        assert!(first.scale > 0.9, "the scale animates from 1: {first:?}");
         for _ in 0..240 {
             now += 16;
             fx.reconcile(&wm, &mut scene, now);
