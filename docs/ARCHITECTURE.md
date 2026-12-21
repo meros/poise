@@ -19,7 +19,7 @@ Sway and SwayFX hit a hard ceiling because they couple **window management state
 
 ### Plane 2: `poise-scene` — Retained, Transformable, Multi-Instanced Scene Graph
 - **`SurfaceStore` & zero-copy clones:** Wayland `wl_surface` (+ subsurface trees) live in a central store holding the latest GPU buffer handle plus a **frozen last-good-frame snapshot** (so obscured/minimized/off-workspace windows never render blank). Multiple `SurfaceInstanceNode` / `CloneNode` entries reference the same `SurfaceSource` with zero extra client rendering or CPU copies.
-- **Reconciler + spring physics** (in `poise-look-fx`): Diffs `poise-wm` state changes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
+- **Reconciler + spring physics** (in `poise-look-fx`): Diffs the `Desktop` that `poise-wm` describes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
 - **Full transforms & subsurface masking:** Every node carries full 2D/3D transforms (`Mat4`), opacity, desaturation, and $C^2$ squircle SDF clip shapes. Complex multi-subsurface clients that require rounded clipping automatically route through a single offscreen `GroupNode` pass (preventing SwayFX-style subsurface bleed).
 
 ### Plane 3: `poise-input` — Unified Hit-Testing & Composition Mode Stack
@@ -167,7 +167,7 @@ crates/
 ├── poise-desktop/     # Contract between WM and look: Desktop, frames, style overrides, look metrics — depends on poise-math, poise-types, poise-shell
 ├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait, and the Desktop it shows — depends on poise-math, poise-types, poise-shell, poise-desktop
 ├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, overlay data, damage, motion — depends on poise-math, poise-types
-├── poise-look-fx/     # The look: the reconciler that turns WM state into scene nodes, and the AI overlays — depends on poise-math, poise-types, poise-scene, poise-wm
+├── poise-look-fx/     # The look: the reconciler that turns a Desktop into scene nodes, and the AI overlays — depends on poise-math, poise-types, poise-scene, poise-desktop, poise-shell
 ├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene, poise-look-fx
 ├── poise-ipc/         # i3/Sway IPC wire protocol + modern typed RPC types — depends on poise-wm
 ├── poise-config/      # KDL/TOML config schema, validation, hot-reload diffing — depends on poise-math, poise-wm
@@ -176,6 +176,7 @@ crates/
 ├── poise-compositor/  # Thin binary wiring everything together (`poise`)
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)
 ├── poise-host/        # Optional process in front of Poise: owns app connections, ledger + replay, X11 sockets (`poise-host`) — no Smithay, no GPU
+├── poise-testkit/     # For tests only: the glue between WM, agent presence and look that the backend has (Fx)
 └── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
 ```
 

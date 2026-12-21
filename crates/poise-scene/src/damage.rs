@@ -137,10 +137,9 @@ impl DamageTracker {
                                     && a.height == b.height
                                     && a.opaque == b.opaque
                         );
-                        if same_buffer_shape
-                            && let Some(subrects) = subrect_damage(id, next)
-                            && !subrects.is_empty()
-                        {
+                        // Known sub-rect damage, possibly none at all when every damaged
+                        // rect lies where the node is not seen (outside its bounds or clip).
+                        if same_buffer_shape && let Some(subrects) = subrect_damage(id, next) {
                             for r in subrects {
                                 if !r.is_empty() {
                                     self.add_rect(r);

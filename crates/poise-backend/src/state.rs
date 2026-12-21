@@ -9,12 +9,13 @@ use std::time::Instant;
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
+use poise_ai::presence::{Presence, ProvenanceKind};
 use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
 use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
     ModeOutcome, Modifiers, PointerButton,
 };
-use poise_look_fx::{AgentStatus, ProvenanceKind, ReconcilerConfig, SceneReconciler};
+use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
 use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
@@ -416,6 +417,8 @@ pub struct PoiseState {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
+    /// Which inhibitors are visible (`idle_inhibit.rs`).
+    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
     pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -429,6 +432,8 @@ pub struct PoiseState {
     pub loop_handle: LoopHandle<'static, Self>,
     pub screencopy: ScreencopyState,
     pub seat: Seat<Self>,
+    /// Caps/Num/Scroll Lock lights (`keyboard_leds.rs`).
+    pub keyboard_leds: crate::keyboard_leds::KeyboardLeds,
 
     // Multi-output registry
     pub outputs: HashMap<OutputId, ManagedOutput>,
@@ -450,6 +455,12 @@ pub struct PoiseState {
     pub wm: WmState,
     pub scene: SceneGraph,
     pub reconciler: SceneReconciler,
+    /// What the WM shows the look, kept while nothing in it changes.
+    pub desktop_cache: poise_wm::desktop::DesktopCache,
+    /// Agent pulses, and the styles that agents and the spotlight give windows.
+    pub presence: Presence,
+    /// The outputs as the look reads them, until `World` (step 5).
+    look_outputs: BTreeMap<OutputId, Rect>,
     pub mode_stack: CompositionModeStack,
     pub keymap: Keymap,
 
@@ -463,6 +474,8 @@ pub struct PoiseState {
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
+    /// The icon of a client drag in progress (`dnd_icon.rs`).
+    pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -622,6 +635,10 @@ impl PoiseState {
             let _ = seat.add_keyboard(Default::default(), 200, 35);
         }
         seat.add_pointer();
+        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
+            seat.get_keyboard().as_ref(),
+            config.input.xkb_numlock,
+        );
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
@@ -636,7 +653,6 @@ impl PoiseState {
         wm.floating_border_width = config.appearance.floating_border_width;
         wm.smart_borders = config.appearance.smart_borders;
         wm.hide_edge_borders = config.appearance.hide_edge_borders;
-        wm.tab_bar_height = config.appearance.tab_bar_height;
         wm.hide_lone_tab = config.appearance.hide_lone_tab;
         wm.default_blur_enabled = config.appearance.blur.enabled;
         wm.default_shadows_enabled = config.appearance.shadow.enabled;
@@ -654,7 +670,7 @@ impl PoiseState {
         let mut reconciler = SceneReconciler::new(ReconcilerConfig {
             spring: config.appearance.spring_config(),
             border_width: config.appearance.border_width,
-            floating_border_width: config.appearance.floating_border_width,
+            tab_bar_height: config.appearance.tab_bar_height,
             corner_radius: config.appearance.corner_radius,
             corner_exponent: config.appearance.corner_exponent,
             focused_border: config.appearance.focused_border,
@@ -666,7 +682,24 @@ impl PoiseState {
             open_scale: config.appearance.open_scale,
             ..ReconcilerConfig::default()
         });
-        reconciler.reconcile(&wm, &mut scene, 0);
+        // Layout takes the height of titles from the look.
+        wm.take_look_metrics(&reconciler.config.metrics());
+        let mut desktop_cache = poise_wm::desktop::DesktopCache::default();
+        let look_outputs: BTreeMap<OutputId, Rect> =
+            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+        let presence = Presence::default();
+        {
+            let styles = presence.styles(&wm, &reconciler.overlays().spotlight, 0);
+            let metrics = reconciler.output_metrics(wm.outputs.keys().copied());
+            let desktop = desktop_cache.desktop(&wm, metrics, &styles);
+            let around = Surroundings {
+                outputs: &look_outputs,
+                focused_output: wm.focused_output,
+                frozen: &std::collections::BTreeSet::new(),
+                layer_effects: &wm.layer_effects,
+            };
+            reconciler.reconcile(desktop, &around, &mut scene, 0);
+        }
 
         let keymap = crate::keys::resolve_keymap(&config);
         let config_raw = config.to_toml_string();
@@ -701,6 +734,7 @@ impl PoiseState {
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
+            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
             foreign_toplevel_list,
             seat_state,
             data_device_state,
@@ -714,6 +748,7 @@ impl PoiseState {
             loop_handle,
             screencopy,
             seat,
+            keyboard_leds,
             outputs: HashMap::new(),
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
@@ -727,6 +762,9 @@ impl PoiseState {
             wm,
             scene,
             reconciler,
+            desktop_cache,
+            presence,
+            look_outputs,
             mode_stack: CompositionModeStack::new(),
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
@@ -736,6 +774,7 @@ impl PoiseState {
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1073,7 +1112,8 @@ impl PoiseState {
                     || self.popups.scene_node_for(obj_id).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
-                    || cursor_key.as_ref() == Some(obj_id);
+                    || cursor_key.as_ref() == Some(obj_id)
+                    || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
                     visible.insert(sid);
                 }
@@ -1223,6 +1263,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.forget_dnd_icon_surface(key);
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -1918,7 +1959,7 @@ impl PoiseState {
             }
         }
         let retained_before = self.reconciler.retained_buffer_ids().len();
-        self.reconciler.reconcile(&self.wm, &mut self.scene, now);
+        self.draw_desktop(now);
         if self.reconciler.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
@@ -1966,6 +2007,80 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
+    }
+
+    /// Make the desktop anew where something changed, with the styles of this moment, and let
+    /// the look draw it. Styles change every frame while an agent status breathes or a pulse
+    /// fades, and only then.
+    fn draw_desktop(&mut self, now: u64) {
+        self.presence.prune(&self.wm, now);
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
+        let outputs = || self.wm.outputs.values().map(|o| (o.id, o.rect));
+        if !self
+            .look_outputs
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .eq(outputs())
+        {
+            self.look_outputs = outputs().collect();
+        }
+        let frozen: std::collections::BTreeSet<WindowId> = self
+            .wm
+            .window_to_node
+            .keys()
+            .copied()
+            .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
+            .collect();
+        let metrics = self
+            .reconciler
+            .output_metrics(self.wm.outputs.keys().copied());
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let around = Surroundings {
+            outputs: &self.look_outputs,
+            focused_output: self.wm.focused_output,
+            frozen: &frozen,
+            layer_effects: &self.wm.layer_effects,
+        };
+        self.reconciler
+            .reconcile(desktop, &around, &mut self.scene, now);
+    }
+
+    /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
+    /// The same rule as the content that is drawn (`LookMetrics::content_rect`).
+    fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
+        self.configure_sizes([(window, rect)])[0].1
+    }
+
+    /// [`Self::configure_size`] of several windows, from one look at the desktop.
+    fn configure_sizes(
+        &mut self,
+        frames: impl IntoIterator<Item = (WindowId, Rect)>,
+    ) -> Vec<(WindowId, (i32, i32))> {
+        let now = self.now_ms();
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
+        let metrics = self
+            .reconciler
+            .output_metrics(self.wm.outputs.keys().copied());
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        frames
+            .into_iter()
+            .map(|(window, rect)| {
+                let content = desktop.placement(window).map_or(rect, |p| {
+                    self.reconciler.metrics_of(p.plan.output).content_rect(
+                        p.frame.kind,
+                        &p.frame.style,
+                        rect,
+                    )
+                });
+                let (_, _, w, h) = content.to_i32_rounded();
+                (window, (w.max(1), h.max(1)))
+            })
+            .collect()
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
@@ -1985,8 +2100,7 @@ impl PoiseState {
         self.wm.is_output_covered(output)
             && self.wm.outputs.get(&output).is_some_and(|o| {
                 self.reconciler
-                    .active_workspace_transform(&self.wm, o.active_workspace)
-                    .is_none()
+                    .space_at_rest(o.active_workspace.into(), &self.scene)
             })
     }
 
@@ -2287,13 +2401,12 @@ impl PoiseState {
                     self.wm.floating_border_width = next.appearance.floating_border_width;
                     self.wm.smart_borders = next.appearance.smart_borders;
                     self.wm.hide_edge_borders = next.appearance.hide_edge_borders;
-                    self.wm.tab_bar_height = next.appearance.tab_bar_height;
                     self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
                     self.wm.default_blur_enabled = next.appearance.blur.enabled;
                     self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
                     self.reconciler.config.border_width = next.appearance.border_width;
-                    self.reconciler.config.floating_border_width =
-                        next.appearance.floating_border_width;
+                    self.reconciler.config.tab_bar_height = next.appearance.tab_bar_height;
+                    self.wm.take_look_metrics(&self.reconciler.config.metrics());
                     self.reconciler.config.corner_radius = next.appearance.corner_radius;
                     self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
                     self.reconciler.config.focused_border = next.appearance.focused_border;
@@ -2362,7 +2475,11 @@ impl PoiseState {
         }
     }
 
-    fn send_toplevel_configure(&self, window: WindowId, rect: Rect) {
+    fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
+        if !self.window_toplevels.contains_key(&window) {
+            return;
+        }
+        let (w, h) = self.configure_size(window, rect);
         let Some(toplevel) = self.window_toplevels.get(&window) else {
             return;
         };
@@ -2374,10 +2491,8 @@ impl PoiseState {
             .get(&window)
             .is_some_and(|&nid| self.wm.is_floating(nid));
         let is_tiled = !is_fullscreen && !is_floating;
-        let content_rect = self.reconciler.window_content_rect(&self.wm, window, rect);
-        let (_, _, w, h) = content_rect.to_i32_rounded();
         toplevel.with_pending_state(|state| {
-            state.size = Some(SmithaySize::from((w.max(1), h.max(1))));
+            state.size = Some(SmithaySize::from((w, h)));
             for edge in [
                 xdg_toplevel::State::TiledLeft,
                 xdg_toplevel::State::TiledRight,
@@ -2407,7 +2522,18 @@ impl PoiseState {
     /// Tell every window whose fullscreen state, tiled state, or content size (e.g. border width)
     /// changed without a container-rect configure. Looks at the tree, so it does not matter what
     /// made the change: a key, IPC, config reload, undo, or another window becoming fullscreen.
-    fn sync_toplevel_fullscreen(&self) {
+    fn sync_toplevel_fullscreen(&mut self) {
+        let frames: Vec<(WindowId, Rect)> = self
+            .window_toplevels
+            .iter()
+            .filter(|(_, t)| t.is_initial_configure_sent())
+            .filter_map(|(&w, _)| Some((w, self.wm.window_rect(w)?)))
+            .collect();
+        let sizes: HashMap<WindowId, (i32, i32)> = if frames.is_empty() {
+            HashMap::new()
+        } else {
+            self.configure_sizes(frames).into_iter().collect()
+        };
         for (&window, toplevel) in &self.window_toplevels {
             // The first configure has the state and content size in it.
             if !toplevel.is_initial_configure_sent() {
@@ -2420,11 +2546,7 @@ impl PoiseState {
                 .get(&window)
                 .is_some_and(|&nid| self.wm.is_floating(nid));
             let is_tiled = !is_fullscreen && !is_floating;
-            let content_size = self.wm.window_rect(window).map(|r| {
-                let c = self.reconciler.window_content_rect(&self.wm, window, r);
-                let (_, _, w, h) = c.to_i32_rounded();
-                SmithaySize::from((w.max(1), h.max(1)))
-            });
+            let content_size = sizes.get(&window).map(|&size| SmithaySize::from(size));
             let changed = toplevel.with_pending_state(|state| {
                 let mut changed = if is_fullscreen {
                     state.states.set(xdg_toplevel::State::Fullscreen)
@@ -2587,7 +2709,7 @@ impl PoiseState {
     /// Trigger a visual provenance pulse on `window` in `SceneReconciler`.
     pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind) {
         let now = self.now_ms();
-        self.reconciler.trigger_provenance_pulse(window, kind, now);
+        self.presence.trigger(window, kind, now);
     }
 
     /// Trigger visual provenance pulses on all windows affected by an AI arrangement transaction.
@@ -2620,8 +2742,7 @@ impl PoiseState {
             }
         }
         for win in windows {
-            self.reconciler
-                .trigger_provenance_pulse(win, ProvenanceKind::Arrange, now);
+            self.presence.trigger(win, ProvenanceKind::Arrange, now);
         }
     }
 
@@ -3101,7 +3222,7 @@ impl PoiseState {
                     .containers
                     .get(&nid)
                     .and_then(|c| c.as_leaf())
-                    .and_then(|m| AgentStatus::from_annotation(&m.annotation));
+                    .and_then(|m| poise_wm::AgentStatus::from_annotation(&m.annotation));
                 let border_color = self
                     .reconciler
                     .border_node_for_window(win)
@@ -3122,13 +3243,13 @@ impl PoiseState {
                     .is_some_and(|n| n.visible);
                 let provenance_node_visible = self
                     .reconciler
-                    .provenance_node_for_window(win)
+                    .pulse_node_for_window(win)
                     .and_then(|id| self.scene.get(id))
                     .is_some_and(|n| n.visible);
-                let pulse = self.reconciler.active_provenance_pulse(win, now);
+                let pulse = self.presence.active_pulse(win, now);
                 windows.push(json!({
                     "window_id": win.raw(),
-                    "status": status.map(AgentStatus::as_str),
+                    "status": status.map(poise_wm::AgentStatus::as_str),
                     "border_color": border_color,
                     "halo_visible": halo_visible,
                     "badge_visible": badge_visible,
@@ -3183,6 +3304,7 @@ impl PoiseState {
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,
+                "drag_icon": self.dnd_icon_json(),
                 "dmabuf_enabled": self.dmabuf_global.is_some(),
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
@@ -3894,6 +4016,7 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
+        self.sync_dnd_icon();
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -3961,7 +4084,11 @@ impl PoiseState {
             pos: self.pointer_pos,
         });
         let hovered_tab = match poise_input::hit_test_scene(&self.scene, self.pointer_pos) {
-            Some(poise_input::SceneHit::Tab(tab)) => Some((tab.container_id, tab.child_id)),
+            Some(poise_input::SceneHit::Tab(tab)) => Some(SceneReconciler::slot_of(
+                tab.container_id.raw(),
+                tab.child,
+                tab.is_leaf,
+            )),
             _ => None,
         };
         if self.reconciler.set_hovered_tab(hovered_tab) {
@@ -4079,7 +4206,6 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
 
         if !pressed && let Some(drag) = self.floating_drag.take() {
-            self.reconciler.set_interactive_resize(None);
             if drag.kind.is_resize()
                 && let Some(toplevel) = self.window_toplevels.get(&drag.window)
             {
@@ -4568,6 +4694,7 @@ impl CompositorHandler for PoiseState {
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
         }
+        self.dnd_icon_committed(surface);
 
         self.update_surface_output(surface);
 
@@ -4928,15 +5055,11 @@ impl IdleNotifierHandler for PoiseState {
 
 impl IdleInhibitHandler for PoiseState {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_added(&surface);
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_removed(&surface);
     }
 }
 
@@ -5043,7 +5166,6 @@ impl XdgShellHandler for PoiseState {
                 .is_some_and(|drag| drag.window == window_id)
             {
                 self.floating_drag = None;
-                self.reconciler.set_interactive_resize(None);
             }
             self.window_toplevels.remove(&window_id);
             self.ai.on_window_closed(window_id);
@@ -5163,8 +5285,8 @@ impl PoiseState {
             start_pointer: self.pointer_pos,
             start_rect,
         });
+        // The WM's drag makes the window follow the pointer (`Motion::Follow`).
         if kind.is_resize() {
-            self.reconciler.set_interactive_resize(Some(win));
             if let Some(toplevel) = self.window_toplevels.get(&win) {
                 toplevel.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Resizing);
@@ -5296,6 +5418,14 @@ impl SeatHandler for PoiseState {
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             self.update_surface_output(surface);
         }
+    }
+
+    fn led_state_changed(
+        &mut self,
+        _seat: &Seat<Self>,
+        led_state: smithay::input::keyboard::LedState,
+    ) {
+        self.on_led_state_changed(led_state);
     }
 }
 
@@ -5518,7 +5648,22 @@ impl PrimarySelectionHandler for PoiseState {
     }
 }
 
-impl ClientDndGrabHandler for PoiseState {}
+impl ClientDndGrabHandler for PoiseState {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(icon) = icon {
+            self.start_dnd_icon(icon);
+        }
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.end_dnd_icon();
+    }
+}
 impl ServerDndGrabHandler for PoiseState {}
 
 impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}

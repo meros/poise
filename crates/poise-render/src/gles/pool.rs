@@ -439,12 +439,13 @@ pub(super) fn physical_damage_rects(
         let Some(clipped) = d.intersection(output_rect) else {
             continue;
         };
-        let phys = Rect::new(
-            ((clipped.x - output_rect.x) * scale).floor(),
-            ((clipped.y - output_rect.y) * scale).floor(),
-            (clipped.w * scale).ceil(),
-            (clipped.h * scale).ceil(),
-        );
+        // Round each edge outward on its own: flooring the origin and ceiling the size apart
+        // would drop the last pixel of a damage rect whose far edge is fractional.
+        let x0 = ((clipped.x - output_rect.x) * scale).floor();
+        let y0 = ((clipped.y - output_rect.y) * scale).floor();
+        let x1 = ((clipped.right() - output_rect.x) * scale).ceil();
+        let y1 = ((clipped.bottom() - output_rect.y) * scale).ceil();
+        let phys = Rect::new(x0, y0, x1 - x0, y1 - y0);
         if let Some(bounded) = phys.intersection(full)
             && !bounded.is_empty()
         {
