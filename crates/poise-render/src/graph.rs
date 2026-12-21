@@ -6,7 +6,7 @@ use poise_math::{
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_types::{FillKey, LayerEffects, WindowBlur};
+use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
@@ -240,6 +240,7 @@ pub enum DrawOp {
         text: String,
         color: LinearRgba,
         font_size: f32,
+        font: TextFont,
         opacity: f32,
     },
     Surface {
@@ -666,6 +667,7 @@ impl RenderGraph {
                     text,
                     color,
                     font_size,
+                    font,
                 } => {
                     if !text.is_empty() {
                         ops.push(DrawOp::Text {
@@ -675,6 +677,7 @@ impl RenderGraph {
                             text: text.clone(),
                             color: *color,
                             font_size: *font_size,
+                            font: font.clone(),
                             opacity: node.opacity,
                         });
                     }

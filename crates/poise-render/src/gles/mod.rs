@@ -28,7 +28,7 @@ use poise_math::{
     gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
-use poise_types::{GlassSurfaceKind, LayerEffects, Wallpaper, WindowBlur};
+use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -1934,6 +1934,7 @@ impl GlesPipeline {
                 text,
                 color,
                 font_size,
+                font,
                 opacity,
             } => {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || text.is_empty() {
@@ -1947,18 +1948,22 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                // Sway's `font … <size>` wins over the label's own size, kept inside the bar.
-                let phys_size = self
-                    .glyph_atlas
-                    .configured_size_px()
-                    .map_or(*font_size * scale, |px| {
-                        (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
-                    });
+                // Sway's `font … <size>` wins over the size of a label in the configured font,
+                // kept inside the bar.
+                let configured = if font.family == FontFamily::Configured {
+                    self.glyph_atlas.configured_size_px()
+                } else {
+                    None
+                };
+                let phys_size = configured.map_or(*font_size * scale, |px| {
+                    (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
+                });
                 if self.draw_text(
                     gl,
                     xform,
                     qsize,
                     text,
+                    font,
                     map_ui_color(*color),
                     phys_size,
                     *opacity,
@@ -2758,6 +2763,7 @@ impl GlesPipeline {
         transform: Mat4,
         quad_size: (f32, f32),
         text: &str,
+        font: &TextFont,
         color: LinearRgba,
         phys_font_size: f32,
         opacity: f32,
@@ -2767,7 +2773,7 @@ impl GlesPipeline {
         let clamped_size = phys_font_size.clamp(6.0, quad_size.1.max(6.0));
         let (glyphs, _total_w, line_h) =
             self.glyph_atlas
-                .layout_text_line(text, quad_size.0, clamped_size);
+                .layout_text_line(text, font, quad_size.0, clamped_size);
         if glyphs.is_empty() {
             return false;
         }
