@@ -18,7 +18,7 @@ use poise_math::Rect;
 use poise_shell_i3::ipc::{DrawnFrames, ShellIpc, drawn_frames};
 use poise_testkit::Fx;
 use poise_wm::{AgentAnnotation, WindowId, WmEvent, WmState};
-use swayipc_types::{Node, NodeBorder, WindowChange, WindowEvent};
+use swayipc_types::{Node, NodeBorder, NodeType, WindowChange, WindowEvent};
 
 fn agent() -> AgentAnnotation {
     AgentAnnotation {
@@ -67,7 +67,9 @@ fn tree(wm: &mut WmState, drawn: Option<&DrawnFrames>) -> Node {
 /// The window titled `name`.
 fn window<'a>(node: &'a Node, name: &str) -> &'a Node {
     fn find<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
-        if node.pid.is_some() && node.name.as_deref() == Some(name) {
+        let leaf = matches!(node.node_type, NodeType::Con | NodeType::FloatingCon)
+            && node.nodes.is_empty();
+        if leaf && node.name.as_deref() == Some(name) {
             return Some(node);
         }
         node.nodes
@@ -115,7 +117,10 @@ fn without_what_is_drawn_the_tree_says_what_the_wm_set() {
     let (mut wm, _, _) = desktop();
     let tree = tree(&mut wm, None);
     let bare = window(&tree, "bare");
-    assert_eq!((bare.border, bare.current_border_width), (NodeBorder::None, 2));
+    assert_eq!(
+        (bare.border, bare.current_border_width),
+        (NodeBorder::None, 2)
+    );
     for name in ["plain", "framed"] {
         let node = window(&tree, name);
         assert_eq!(node.current_border_width, 2);
@@ -133,7 +138,10 @@ fn a_plain_border_none_says_none_and_keeps_the_thickness_as_sway() {
     let now = drawn(&wm, &mut fx);
     let none = tree(&mut wm, Some(&now));
     let node = window(&none, "bare");
-    assert_eq!((node.border, node.current_border_width), (NodeBorder::None, 2));
+    assert_eq!(
+        (node.border, node.current_border_width),
+        (NodeBorder::None, 2)
+    );
     assert_eq!(rect(node.window_rect), (0, 0, 1200, 600));
 
     // `border pixel` brings the same border back.
@@ -141,7 +149,10 @@ fn a_plain_border_none_says_none_and_keeps_the_thickness_as_sway() {
     let now = drawn(&wm, &mut fx);
     let pixel = tree(&mut wm, Some(&now));
     let node = window(&pixel, "bare");
-    assert_eq!((node.border, node.current_border_width), (NodeBorder::Pixel, 2));
+    assert_eq!(
+        (node.border, node.current_border_width),
+        (NodeBorder::Pixel, 2)
+    );
     assert_eq!(rect(node.window_rect), (2, 2, 1196, 596));
 }
 
@@ -156,7 +167,10 @@ fn a_floating_border_none_keeps_the_floating_thickness() {
     let drawn = drawn(&wm, &mut fx);
     let tree = tree(&mut wm, Some(&drawn));
     let node = window(&tree, "float");
-    assert_eq!((node.border, node.current_border_width), (NodeBorder::None, 5));
+    assert_eq!(
+        (node.border, node.current_border_width),
+        (NodeBorder::None, 5)
+    );
 }
 
 #[test]

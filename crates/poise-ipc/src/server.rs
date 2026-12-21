@@ -4,9 +4,8 @@ use serde_json::json;
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
     CommandReply, DrawnFrames, IpcTreeNode, IpcVersion, SubscribeReply, apply_drawn,
-    closed_window_node, closed_workspace_node, container_node, serialize_inputs,
-    serialize_outputs, serialize_seats, serialize_tree, serialize_workspaces, window_node,
-    workspace_node,
+    closed_window_node, closed_workspace_node, container_node, serialize_inputs, serialize_outputs,
+    serialize_seats, serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
 /// Compositor session facts the router needs beyond `WmState`.
