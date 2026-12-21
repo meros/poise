@@ -9,7 +9,7 @@ use poise_backend::{
     run_offscreen_gles,
 };
 use poise_config::{PoiseConfig, RendererBackendConfig};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackendMode {
@@ -171,6 +171,15 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    for w in &config.parse_warnings {
+        warn!("config warning: {w}");
+    }
+    // Title and tab text use the host's fonts and sway's `font`; the font database loads on a
+    // helper thread while the backend starts.
+    poise_backend::configure_fonts(poise_backend::FontSettings {
+        source: poise_backend::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
     let renderer = renderer_override.unwrap_or(match config.renderer {
         RendererBackendConfig::Auto => RendererPreference::Auto,
         RendererBackendConfig::Gles => RendererPreference::Gles,

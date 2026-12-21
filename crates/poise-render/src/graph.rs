@@ -1096,19 +1096,51 @@ fn analyze_direct_scanout(
     Ok((surface, buffer, src_rect, dst_rect))
 }
 
+/// Most damage rectangles a frame keeps before they are merged into their bounding box, as
+/// `DamageTracker::add_rect` does.
+const MAX_EXPANDED_DAMAGE_RECTS: usize = 64;
+
+fn rect_covers(outer: Rect, inner: Rect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.right() >= inner.right()
+        && outer.bottom() >= inner.bottom()
+}
+
+/// Grow the damage that meets `region` by `radius`, because a backdrop read there changes as far
+/// as it samples. A grown piece that an existing rectangle already covers is dropped, and a list
+/// longer than [`MAX_EXPANDED_DAMAGE_RECTS`] collapses to its bounding box, so many overlapping
+/// blur regions cannot multiply the list once per node.
 fn expand_damage_for_region(damage: &mut Vec<Rect>, region: Rect, radius: f32, output_rect: Rect) {
     if radius <= 0.0 || region.is_empty() {
         return;
     }
-    let mut additions = Vec::new();
-    for d in damage.iter() {
-        if let Some(hit) = d.intersection(region)
-            && let Some(clipped) = hit.expand(radius).intersection(output_rect)
-        {
-            additions.push(clipped);
+    let existing = damage.len();
+    for i in 0..existing {
+        let Some(hit) = damage[i].intersection(region) else {
+            continue;
+        };
+        let Some(clipped) = hit.expand(radius).intersection(output_rect) else {
+            continue;
+        };
+        if damage.iter().any(|d| rect_covers(*d, clipped)) {
+            continue;
         }
+        // The new piece may swallow pieces this call added before it.
+        let mut j = existing;
+        while j < damage.len() {
+            if rect_covers(clipped, damage[j]) {
+                damage.swap_remove(j);
+            } else {
+                j += 1;
+            }
+        }
+        damage.push(clipped);
     }
-    damage.extend(additions);
+    if damage.len() > MAX_EXPANDED_DAMAGE_RECTS {
+        let merged = damage.drain(..).fold(Rect::ZERO, |acc, r| acc.union(r));
+        damage.push(merged);
+    }
 }
 
 /// Subtract `cut` from `rect`, pushing non-empty residual rectangles into `out`.
@@ -1424,7 +1456,7 @@ fn collect_subsurface_group_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_scene::{ReconcilerConfig, SceneReconciler};
+    use poise_look_fx::{ReconcilerConfig, SceneReconciler};
     use poise_wm::WmState;
 
     #[test]
@@ -1638,6 +1670,105 @@ mod tests {
             graph_with_blur.culled_nodes, 0,
             "active BackdropBlur above must conservatively preserve intersecting backdrop nodes"
         );
+    }
+
+    #[test]
+    fn many_overlapping_blur_nodes_keep_damage_bounded() {
+        // 40 blurred tiled windows (8x5 at 1920x1080), damage in every one: each blur node used to
+        // append a grown copy of every rectangle it met, doubling the list once per node.
+        let output = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut scene = SceneGraph::new();
+        let blur = poise_wm::WindowBlur {
+            enabled: true,
+            ..poise_wm::WindowBlur::default()
+        };
+        let reach = blur.reach();
+        assert!(
+            reach > 0.0,
+            "the test needs a blur that reaches outside its window"
+        );
+        let (cols, rows) = (8, 5);
+        let (w, h) = (output.w / cols as f32, output.h / rows as f32);
+        let mut damage = Vec::new();
+        for i in 0..cols * rows {
+            let rect = Rect::new((i % cols) as f32 * w, (i / cols) as f32 * h, w, h);
+            let surface = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                surface,
+                Some(BufferHandle {
+                    id: 100 + i as u64,
+                    generation: 1,
+                    width: w as u32,
+                    height: h as u32,
+                    opaque: false,
+                }),
+                Vec::new(),
+            );
+            let node = scene.add_node(
+                scene.root,
+                SceneNodeKind::BackdropBlur {
+                    surface,
+                    blur,
+                    xray: false,
+                },
+                rect,
+            );
+            scene.get_mut(node).unwrap().z_index = 10 + i;
+            damage.push(Rect::new(rect.x + 4.0, rect.y + 4.0, 8.0, 8.0));
+        }
+
+        let graph = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            damage.clone(),
+            KmsCapabilities {
+                direct_scanout_enabled: false,
+                ..KmsCapabilities::default()
+            },
+            None,
+        );
+
+        assert!(
+            graph.expanded_damage.len() <= MAX_EXPANDED_DAMAGE_RECTS,
+            "expanded damage must stay bounded, got {} rectangles",
+            graph.expanded_damage.len()
+        );
+        // Still conservative: every original rectangle and its blur reach stays covered.
+        for d in &damage {
+            let grown = d.expand(reach).intersection(output).unwrap();
+            assert!(
+                graph.expanded_damage.iter().any(|e| rect_covers(*e, grown)),
+                "damage {d:?} grown by the blur reach must stay covered"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_damage_for_region_skips_covered_pieces() {
+        let output = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let region = Rect::new(100.0, 100.0, 200.0, 200.0);
+        let mut damage = vec![Rect::new(150.0, 150.0, 10.0, 10.0)];
+        expand_damage_for_region(&mut damage, region, 20.0, output);
+        assert_eq!(damage.len(), 2);
+        assert!(damage[1].approx_eq(Rect::new(130.0, 130.0, 50.0, 50.0), 1e-3));
+        // Stacked blurs over the same region spread the damage until it fills the region and its
+        // reach; after that a repeat adds nothing instead of another copy of every rectangle.
+        for _ in 0..40 {
+            expand_damage_for_region(&mut damage, region, 20.0, output);
+        }
+        let settled = damage.clone();
+        assert!(
+            settled.len() <= 12,
+            "repeat regions must not pile up copies: {settled:?}"
+        );
+        assert!(
+            settled
+                .iter()
+                .any(|d| d.approx_eq(region.expand(20.0), 1e-3)),
+            "the damage must reach the whole region plus its reach: {settled:?}"
+        );
+        expand_damage_for_region(&mut damage, region, 20.0, output);
+        assert_eq!(damage, settled, "a settled region must add nothing");
     }
 
     #[test]

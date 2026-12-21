@@ -34,6 +34,9 @@ pub fn check(config: &PoiseConfig, path: Option<PathBuf>) -> ConfigReport {
         path,
         ..ConfigReport::default()
     };
+    report
+        .warnings
+        .extend(config.parse_warnings.iter().map(ToString::to_string));
     if let Err(err) = config.validate() {
         report.errors.push(err.to_string());
     }
@@ -118,7 +121,11 @@ pub fn run(explicit: Option<&Path>) -> i32 {
         println!("error: {e}");
     }
     if report.errors.is_empty() {
-        println!("config OK");
+        match report.warnings.len() {
+            0 => println!("config OK"),
+            1 => println!("config OK, with 1 warning"),
+            n => println!("config OK, with {n} warnings"),
+        }
         0
     } else {
         1
@@ -159,6 +166,26 @@ mod tests {
     fn first_word_skips_env_assignments() {
         assert_eq!(first_word("env FOO=1 foot --server"), Some("foot"));
         assert_eq!(first_word("BAR=2 swaypplet"), Some("swaypplet"));
+    }
+
+    #[test]
+    fn dropped_settings_are_warnings_and_the_check_still_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config");
+        std::fs::write(&path, "input type:touch map_to_output eDP-1\n").unwrap();
+        let config = PoiseConfig::load_file(&path).unwrap();
+        let report = check(&config, Some(path.clone()));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("config:1: input type:touch map_to_output: ")),
+            "{:?}",
+            report.warnings
+        );
+        // dev/run-tty.sh and poise-session refuse the config on any other code.
+        assert_eq!(run(Some(&path)), 0);
     }
 
     #[test]

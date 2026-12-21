@@ -21,8 +21,8 @@ use poise_wm::{
 };
 
 use crate::{
-    AccelProfile, ConfigWarning, FloatingModifierConfig, FocusFollowsMouse,
-    FocusOnWindowActivation, MouseWarping, PoiseConfig, WallpaperConfig,
+    ConfigWarning, FloatingModifierConfig, FocusFollowsMouse, FocusOnWindowActivation,
+    MouseWarping, PoiseConfig, WallpaperConfig,
 };
 
 /// Result of parsing a Sway/SwayFX configuration file or string, including structured warnings.
@@ -37,7 +37,8 @@ enum BlockKind {
     Input(String),
     Output(String),
     Seat,
-    LayerEffects(String),
+    /// Namespace and the line the block starts on.
+    LayerEffects(String, usize),
     Ignored,
 }
 
@@ -121,9 +122,8 @@ impl ParseCtx {
 
             // Handle closing brace of a block.
             if line == "}" {
-                if let Some(BlockKind::LayerEffects(ns)) = block.take() {
-                    let entry = self.cfg.layer_effects.entry(ns).or_default();
-                    let _ = entry.apply_directives(&layer_fx_buf);
+                if let Some(BlockKind::LayerEffects(ns, start)) = block.take() {
+                    self.apply_layer_effects(ns, &layer_fx_buf, current_file, start);
                     layer_fx_buf.clear();
                 } else {
                     block = None;
@@ -151,17 +151,15 @@ impl ParseCtx {
                         }
                     }
                     BlockKind::Input(selector) => {
-                        let sel = selector.clone();
-                        apply_input_directive(&mut self.cfg, &sel, line);
+                        self.apply_input(selector, &split_tokens(line), current_file, line_no);
                     }
                     BlockKind::Output(selector) => {
-                        let sel = selector.clone();
-                        apply_output_directive(&mut self.cfg, &sel, &split_tokens(line));
+                        self.apply_output(selector, &split_tokens(line), current_file, line_no);
                     }
                     BlockKind::Seat => {
-                        apply_seat_directive(&mut self.cfg, &split_tokens(line));
+                        self.apply_seat(&split_tokens(line), current_file, line_no);
                     }
-                    BlockKind::LayerEffects(_) => {
+                    BlockKind::LayerEffects(..) => {
                         layer_fx_buf.push_str(line);
                         if !line.ends_with(';') {
                             layer_fx_buf.push(';');
@@ -195,9 +193,15 @@ impl ParseCtx {
                     Some("layer_effects") => {
                         let ns = tokens.get(1).cloned().unwrap_or_default();
                         layer_fx_buf.clear();
-                        block = Some(BlockKind::LayerEffects(ns));
+                        block = Some(BlockKind::LayerEffects(ns, line_no));
                     }
                     Some("bar") => {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "bar",
+                            "not supported by Poise, ignored: start a bar with `exec`",
+                        );
                         block = Some(BlockKind::Ignored);
                     }
                     other => {
@@ -490,11 +494,10 @@ impl ParseCtx {
                     }
                 }
                 "output" if tokens.len() >= 3 => {
-                    apply_output_directive(&mut self.cfg, &tokens[1], &tokens[2..]);
+                    self.apply_output(&tokens[1], &tokens[2..], current_file, line_no);
                 }
                 "input" if tokens.len() >= 3 => {
-                    let rest = tokens[2..].join(" ");
-                    apply_input_directive(&mut self.cfg, &tokens[1], &rest);
+                    self.apply_input(&tokens[1], &tokens[2..], current_file, line_no);
                 }
                 "workspace" => {
                     if tokens.len() >= 4 && tokens[2] == "output" {
@@ -506,6 +509,13 @@ impl ParseCtx {
                             workspace,
                             outputs: tokens[3..].to_vec(),
                         });
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "workspace",
+                            format!("only `workspace <name> output <outputs>` is supported, ignored: {line}"),
+                        );
                     }
                 }
                 "for_window" => match parse_for_window_rule(line) {
@@ -516,12 +526,23 @@ impl ParseCtx {
                     if tokens.len() >= 3 {
                         let ns = tokens[1].clone();
                         let directives = tokens[2..].join(" ");
-                        let entry = self.cfg.layer_effects.entry(ns).or_default();
-                        let _ = entry.apply_directives(&directives);
+                        self.apply_layer_effects(ns, &directives, current_file, line_no);
                     }
                 }
                 "seat" if tokens.len() >= 3 => {
-                    apply_seat_directive(&mut self.cfg, &tokens[2..]);
+                    self.apply_seat(&tokens[2..], current_file, line_no);
+                }
+                "font" => {
+                    let value = line.trim_start().strip_prefix("font").unwrap_or("").trim();
+                    match poise_types::FontDescription::parse(value) {
+                        Some(desc) => self.cfg.appearance.font = Some(desc),
+                        None => self.warn(
+                            current_file,
+                            line_no,
+                            "font",
+                            format!("expected a font description: {line}"),
+                        ),
+                    }
                 }
                 "exec" => {
                     let arg = strip_exec_prefix(line, "exec");
@@ -535,15 +556,13 @@ impl ParseCtx {
                         self.cfg.startup_exec_always.push(arg);
                     }
                 }
-                // Known harmless Sway styling/chrome directives accepted without warning.
-                "font"
-                | "titlebar_border_thickness"
+                // No effect in sway either; there for i3 configs.
+                "client.placeholder" | "client.background" => {}
+                "titlebar_border_thickness"
                 | "titlebar_padding"
                 | "title_align"
                 | "client.focused_inactive"
                 | "client.urgent"
-                | "client.placeholder"
-                | "client.background"
                 | "tiling_drag"
                 | "tiling_drag_threshold"
                 | "popup_during_fullscreen"
@@ -551,7 +570,12 @@ impl ParseCtx {
                 | "force_display_urgency_hint"
                 | "no_focus"
                 | "inhibit_idle"
-                | "bar" => {}
+                | "bar" => self.warn(
+                    current_file,
+                    line_no,
+                    head,
+                    "not supported by Poise, ignored",
+                ),
                 other => {
                     self.warn(
                         current_file,
@@ -561,6 +585,55 @@ impl ParseCtx {
                     );
                 }
             }
+        }
+    }
+
+    fn apply_input(&mut self, selector: &str, tokens: &[String], file: Option<&Path>, line: usize) {
+        let Some((key, args)) = tokens.split_first() else {
+            return;
+        };
+        let val = args.first().map(String::as_str);
+        if let Err(message) = crate::sway_input::apply(&mut self.cfg, selector, key, val) {
+            self.warn(file, line, format!("input {selector} {key}"), message);
+        }
+    }
+
+    /// `output <selector> <settings...>` (single line or inside an `output <sel> { }` block).
+    fn apply_output(
+        &mut self,
+        selector: &str,
+        tokens: &[String],
+        file: Option<&Path>,
+        line: usize,
+    ) {
+        let toks: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        for group in split_output_directives(&toks) {
+            if let Err(message) = apply_output_directive(&mut self.cfg, selector, &group) {
+                let directive = format!("output {selector} {}", group[0]);
+                self.warn(file, line, directive, message);
+            }
+        }
+    }
+
+    fn apply_seat(&mut self, tokens: &[String], file: Option<&Path>, line: usize) {
+        if let Err(message) = apply_seat_directive(&mut self.cfg, tokens) {
+            let key = tokens.first().map_or("", String::as_str);
+            self.warn(file, line, format!("seat {key}"), message);
+        }
+    }
+
+    fn apply_layer_effects(
+        &mut self,
+        namespace: String,
+        directives: &str,
+        file: Option<&Path>,
+        line: usize,
+    ) {
+        let directive = format!("layer_effects {namespace}");
+        let entry = self.cfg.layer_effects.entry(namespace).or_default();
+        if let Err(err) = entry.apply_directives(directives) {
+            let message = format!("{err}; none of these effects are applied");
+            self.warn(file, line, directive, message);
         }
     }
 
@@ -1133,14 +1206,26 @@ fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
     })
 }
 
-/// `seat <name> <directive...>` (only `shortcuts_inhibitor` affects Poise today).
-fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) {
-    if let [key, val, ..] = tokens
-        && key == "shortcuts_inhibitor"
-        && let Some(policy) = ShortcutsInhibitorPolicy::parse(val)
-    {
-        cfg.input.shortcuts_inhibitor = policy;
-    }
+/// `seat <name> <setting...>` (only `shortcuts_inhibitor` affects Poise today). `Err` says what
+/// happens instead.
+fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), String> {
+    let key = tokens.first().map_or("", String::as_str);
+    let effect = match key {
+        "shortcuts_inhibitor" => {
+            let val = tokens.get(1).map_or("", String::as_str);
+            cfg.input.shortcuts_inhibitor = ShortcutsInhibitorPolicy::parse(val)
+                .ok_or_else(|| format!("cannot read `{}`, ignored", tokens.join(" ")))?;
+            return Ok(());
+        }
+        "xcursor_theme" => {
+            "the pointer theme comes from the environment (XCURSOR_THEME, XCURSOR_SIZE)"
+        }
+        "attach" | "fallback" => "Poise has one seat with all devices",
+        "cursor" | "hide_cursor" | "idle_inhibit" | "keyboard_grouping" | "lock_exempt"
+        | "pointer_constraint" => "the seat keeps the default",
+        _ => return Err("unknown seat setting, ignored".to_string()),
+    };
+    Err(format!("not supported by Poise, ignored: {effect}"))
 }
 
 fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
@@ -1178,112 +1263,42 @@ fn parse_key_combo(combo: &str) -> Option<(Modifiers, String)> {
     Some((mods, key?))
 }
 
-fn apply_input_directive(cfg: &mut PoiseConfig, selector: &str, line: &str) {
-    let tokens = split_tokens(line);
-    let Some(key) = tokens.first().map(String::as_str) else {
-        return;
+/// Apply one setting of an `output <selector>` line. `Err` says what happens instead.
+fn apply_output_directive(
+    cfg: &mut PoiseConfig,
+    selector: &str,
+    group: &[&str],
+) -> Result<(), String> {
+    if let ["bg" | "background", path, mode, ..] = group {
+        let wp = WallpaperConfig {
+            path: Some(PathBuf::from(path)),
+            mode: (*mode).to_string(),
+        };
+        if selector == "*" {
+            cfg.wallpaper = wp;
+        } else {
+            cfg.output_entry_mut(selector).wallpaper = Some(wp);
+        }
+        return Ok(());
+    }
+    if let Some(directive) = parse_output_directive(group) {
+        let entry = cfg.output_entry_mut(selector);
+        let enabled = entry.is_enabled();
+        entry.apply_directive(&directive, enabled);
+        return Ok(());
+    }
+    let effect = match group.first().copied().unwrap_or_default() {
+        "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
+        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" => {
+            return Err(format!("cannot read `{}`, ignored", group.join(" ")));
+        }
+        "max_render_time" => "a frame starts right after the screen's refresh",
+        "power" | "dpms" => "the output starts powered on",
+        "allow_tearing" | "color_profile" | "lock_exempt" | "modeline" | "render_bit_depth"
+        | "scale_filter" | "subpixel" => "the output keeps the default",
+        _ => return Err("unknown output setting, ignored".to_string()),
     };
-    let val = tokens.get(1).map(String::as_str);
-    let is_touchpad = selector.contains("touchpad");
-
-    match key {
-        "xkb_layout" => {
-            if let Some(v) = val {
-                cfg.input.xkb_layout = v.to_string();
-            }
-        }
-        "xkb_variant" => {
-            cfg.input.xkb_variant = val.map(ToOwned::to_owned);
-        }
-        "xkb_options" => {
-            cfg.input.xkb_options = val.map(ToOwned::to_owned);
-        }
-        "xkb_numlock" => {
-            cfg.input.xkb_numlock = matches!(val, Some("enabled" | "on" | "true"));
-        }
-        "repeat_delay" => {
-            if let Some(v) = val.and_then(|s| s.parse::<i32>().ok()) {
-                cfg.input.repeat_delay = v.max(50);
-            }
-        }
-        "repeat_rate" => {
-            if let Some(v) = val.and_then(|s| s.parse::<i32>().ok()) {
-                cfg.input.repeat_rate = v.max(1);
-            }
-        }
-        "natural_scroll" => {
-            let enabled = matches!(val, Some("enabled" | "on" | "true"));
-            if is_touchpad {
-                cfg.input.touchpad.natural_scroll = enabled;
-            } else {
-                cfg.input.pointer.natural_scroll = enabled;
-            }
-        }
-        "accel_profile" => {
-            let prof = match val {
-                Some("flat") => AccelProfile::Flat,
-                _ => AccelProfile::Adaptive,
-            };
-            if is_touchpad {
-                cfg.input.touchpad.accel_profile = prof;
-            } else {
-                cfg.input.pointer.accel_profile = prof;
-            }
-        }
-        "pointer_accel" => {
-            if let Some(v) = val.and_then(|s| s.parse::<f64>().ok()) {
-                if is_touchpad {
-                    cfg.input.touchpad.pointer_accel = v.clamp(-1.0, 1.0);
-                } else {
-                    cfg.input.pointer.pointer_accel = v.clamp(-1.0, 1.0);
-                }
-            }
-        }
-        "dwt" => {
-            cfg.input.touchpad.dwt = matches!(val, Some("enabled" | "on" | "true"));
-        }
-        "tap" => {
-            cfg.input.touchpad.tap = matches!(val, Some("enabled" | "on" | "true"));
-        }
-        "middle_emulation" => {
-            cfg.input.touchpad.middle_emulation = matches!(val, Some("enabled" | "on" | "true"));
-        }
-        "click_method" => {
-            if let Some(v) = val {
-                cfg.input.touchpad.click_method = v.to_string();
-            }
-        }
-        "scroll_factor" => {
-            if let Some(v) = val.and_then(|s| s.parse::<f64>().ok()) {
-                cfg.input.touchpad.scroll_factor = v.max(0.05);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Apply `output <selector> <directives...>` (single line or inside an `output <sel> { }` block).
-fn apply_output_directive(cfg: &mut PoiseConfig, selector: &str, tokens: &[String]) {
-    let toks: Vec<&str> = tokens.iter().map(String::as_str).collect();
-    for group in split_output_directives(&toks) {
-        if matches!(group.first(), Some(&("bg" | "background"))) && group.len() >= 3 {
-            let wp = WallpaperConfig {
-                path: Some(PathBuf::from(group[1])),
-                mode: group[2].to_string(),
-            };
-            if selector == "*" {
-                cfg.wallpaper = wp;
-            } else {
-                cfg.output_entry_mut(selector).wallpaper = Some(wp);
-            }
-            continue;
-        }
-        if let Some(directive) = parse_output_directive(&group) {
-            let entry = cfg.output_entry_mut(selector);
-            let enabled = entry.is_enabled();
-            entry.apply_directive(&directive, enabled);
-        }
-    }
+    Err(format!("not supported by Poise, ignored: {effect}"))
 }
 
 /// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
@@ -1404,7 +1419,27 @@ fn child_border(tokens: &[String]) -> Option<Srgba> {
 mod tests {
     use poise_wm::{WindowBlur, WindowShadow};
 
+    use crate::AccelProfile;
+
     use super::*;
+
+    #[test]
+    fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {
+        let cfg = parse_sway_config(
+            "font pango:monospace 8\nbar {\n  font pango:Bar Font 20\n}\nfont pango:Sans Medium 10\n",
+        );
+        let font = cfg.appearance.font.clone().expect("font parsed");
+        assert_eq!(font.families, vec!["Sans".to_string()]);
+        assert_eq!((font.weight, font.size_pt), (500, Some(10.0)));
+        assert!(
+            cfg.parse_warnings.iter().all(|w| w.directive != "font"),
+            "{:?}",
+            cfg.parse_warnings
+        );
+        let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        assert_eq!(again.appearance, cfg.appearance);
+        assert!(PoiseConfig::default().appearance.font.is_none());
+    }
 
     #[test]
     fn window_effects_keep_swayfx_defaults_and_survive_toml() {

@@ -21,6 +21,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 cosmic-text = { workspace = true }
+unicode-script = { workspace = true }
 smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
@@ -28,4 +29,5 @@ libc = { workspace = true, optional = true }
 [dev-dependencies]
 poise-ai = { workspace = true }
 poise-input = { workspace = true }
+poise-look-fx = { workspace = true }
 poise-wm = { workspace = true }

@@ -209,6 +209,12 @@ struct GlesPipeline {
     xray_cache_misses: u64,
 }
 
+/// Floats per batched text vertex: position, atlas UV, colour-glyph flag.
+const TEXT_VERTEX_FLOATS: usize = 5;
+/// A configured font size never exceeds this share of its label's height, so a large sway
+/// `font` size cannot overflow a tab bar whose height does not follow the font.
+const CONFIGURED_SIZE_MAX_OF_BAR: f32 = 0.72;
+
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with per-output linear `F16`
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
 /// true `OffscreenGroup` clips, batched `cosmic-text` HiDPI typography, full `wp-color-management-v1`,
@@ -1298,7 +1304,7 @@ impl GlesPipeline {
             gl.BindVertexArray(0);
         }
 
-        // Batched text VAO/VBO: interleaved (x, y, u, v) = 16 bytes per vertex.
+        // Batched text VAO/VBO: interleaved (x, y, u, v, color) = 20 bytes per vertex.
         let mut text_vao = 0;
         let mut text_vbo = 0;
         unsafe {
@@ -1306,7 +1312,7 @@ impl GlesPipeline {
             gl.GenBuffers(1, &mut text_vbo);
             gl.BindVertexArray(text_vao);
             gl.BindBuffer(ffi::ARRAY_BUFFER, text_vbo);
-            let stride = (4 * std::mem::size_of::<f32>()) as GLsizei;
+            let stride = (TEXT_VERTEX_FLOATS * std::mem::size_of::<f32>()) as GLsizei;
             gl.EnableVertexAttribArray(0);
             gl.VertexAttribPointer(0, 2, ffi::FLOAT, ffi::FALSE, stride, ptr::null());
             gl.EnableVertexAttribArray(1);
@@ -1317,6 +1323,15 @@ impl GlesPipeline {
                 ffi::FALSE,
                 stride,
                 (2 * std::mem::size_of::<f32>()) as *const _,
+            );
+            gl.EnableVertexAttribArray(2);
+            gl.VertexAttribPointer(
+                2,
+                1,
+                ffi::FLOAT,
+                ffi::FALSE,
+                stride,
+                (4 * std::mem::size_of::<f32>()) as *const _,
             );
             gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
             gl.BindVertexArray(0);
@@ -1945,13 +1960,20 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
+                // Sway's `font … <size>` wins over the label's own size, kept inside the bar.
+                let phys_size = self
+                    .glyph_atlas
+                    .configured_size_px()
+                    .map_or(*font_size * scale, |px| {
+                        (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
+                    });
                 if self.draw_text(
                     gl,
                     xform,
                     qsize,
                     text,
                     map_ui_color(*color),
-                    *font_size * scale,
+                    phys_size,
                     *opacity,
                     out_w,
                     out_h,
@@ -2765,7 +2787,8 @@ impl GlesPipeline {
 
         let base_y = ((quad_size.1 - line_h) * 0.5).round();
         self.text_verts.clear();
-        self.text_verts.reserve(glyphs.len() * 6 * 4);
+        self.text_verts
+            .reserve(glyphs.len() * 6 * TEXT_VERTEX_FLOATS);
         for g in &glyphs {
             let x0 = g.x;
             let y0 = base_y + g.y;
@@ -2775,9 +2798,10 @@ impl GlesPipeline {
             let v0 = g.uv[1];
             let u1 = u0 + g.uv[2];
             let v1 = v0 + g.uv[3];
+            let c = if g.color { 1.0 } else { 0.0 };
             self.text_verts.extend_from_slice(&[
-                x0, y0, u0, v0, x1, y0, u1, v0, x0, y1, u0, v1, x1, y0, u1, v0, x1, y1, u1, v1, x0,
-                y1, u0, v1,
+                x0, y0, u0, v0, c, x1, y0, u1, v0, c, x0, y1, u0, v1, c, x1, y0, u1, v0, c, x1, y1,
+                u1, v1, c, x0, y1, u0, v1, c,
             ]);
         }
         let vert_count = (glyphs.len() * 6) as GLsizei;

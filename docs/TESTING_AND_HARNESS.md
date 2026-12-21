@@ -5,7 +5,7 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
 ## 1. Four-Tier Testing Pyramid
 
 1. **Tier 1 — Pure Logic Unit & Property Tests (`<1s` via `cargo nextest`)**
-   - Crates: `poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-input`, `poise-ipc`, `poise-config`.
+   - Crates: `poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-look-fx`, `poise-input`, `poise-ipc`, `poise-config`.
    - Zero OS/Wayland/GPU dependencies.
    - Property-based testing (`proptest`) on `poise-wm` invariants:
      - Tree structural integrity after arbitrary sequences of splits, moves, closes, floating toggles, reparents, and workspace switches.
@@ -24,6 +24,8 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
      - Synthetic pointer/keyboard input injection verifying focus, clicks, drags, and Exposé/cloned-surface hit-testing.
      - `SWAYSOCK` IPC queries (`get_tree`, `get_workspaces`, `get_outputs`) and commands (`split`, `focus`, `move`, `layout`, `floating`).
      - The same command sequences in Poise and in a real headless sway, comparing `get_tree` after every step (`tests/sway_parity.rs`). Needs a sway binary, so it only runs through `dev/run-sway-parity.sh [random sequences] [seed]`; see [SWAY_PARITY.md](SWAY_PARITY.md).
+
+   - **Waiting under load.** A harness test waits for a condition, never for a time, so a busy machine (many parallel builds, a frozen job) cannot fail it. Use `wait_until`, `pump_until`, `wait_for_size`, `wait::wait_for` and friends; their only deadline is a hang guard in `poise_harness::wait`: 30 s (IPC sockets 60 s), times `POISE_TEST_TIMEOUT_SCALE` (the nix check sets 2), counting only time the test process ran, so a `SIGSTOP` does not use it up. `pump(d)` makes at least one roundtrip per 10 ms of `d`; each roundtrip is one compositor loop turn whatever the clock says. A short window (`pump_for`, `holds_within`) is only for checking that something does *not* happen: load can make such a check weaker, never wrong. A test that depends on compositor timers counts in compositor time: an IPC event stream with a `SEND_TICK` mark (`sway_shortcuts::a_held_binding_repeats_unless_told_not_to`), or `HeadlessCompositor::ai_call_armed`, which returns once the compositor has armed an AI wait.
 
 4. **Tier 4 — Interactive Nested Dev Loop (`dev/run-nested.sh`)**
    - One-command nested Wayland window (`winit`/Wayland backend) with `RUST_LOG=poise=debug`, automatic test client spawning, live config reload, and sub-2-second edit-compile-run turnaround using `mold` + thin crates.

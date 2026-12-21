@@ -10,6 +10,7 @@
 
 #[cfg(feature = "ai")]
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 #[cfg(feature = "ai")]
 pub use poise_ai::EventTopic;
@@ -29,6 +30,7 @@ use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmEvent, WmState};
 #[cfg(feature = "ai")]
 use serde_json::json;
 
+use crate::counters::{FRAMES, SCENE_SYNCS};
 use crate::state::PoiseState;
 
 /// Zero-cost stub of `poise_ai::EventTopic` when the `ai` Cargo feature is disabled.
@@ -67,7 +69,13 @@ impl TelemetryBridge {
 
     #[inline]
     pub fn record_frame(&mut self, frame_us: u64, direct_scanout: bool) {
+        FRAMES.fetch_add(1, Ordering::Relaxed);
         self.inner.record_frame(frame_us, direct_scanout);
+    }
+
+    #[inline]
+    pub fn record_scene_sync(&self) {
+        SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
     }
 
     #[inline]
@@ -94,7 +102,14 @@ impl TelemetryBridge {
     }
 
     #[inline]
-    pub fn record_frame(&mut self, _frame_us: u64, _direct_scanout: bool) {}
+    pub fn record_frame(&mut self, _frame_us: u64, _direct_scanout: bool) {
+        FRAMES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn record_scene_sync(&self) {
+        SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Cohesive AI runtime state owned by `PoiseState` when the `ai` feature is enabled.

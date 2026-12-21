@@ -13,7 +13,7 @@ scale, and when you touch the laptop's own touchscreen.
 2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
-5. Say so when the config asks for something Poise ignores.
+5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
 
 How sure we are, per gap:
 
@@ -35,7 +35,7 @@ are in `crates/poise-backend/src/`.
 | 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
-| 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect, and the check says "config OK" | Reproduced | S to warn, M to support | Warning: nothing. Support: #5 |
+| 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
 | 7 | Tab titles know one font | No glyphs for the 🎵 and 📧 in the owner's titles; `font` is ignored | Code | S–M | Nothing |
 | 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | Live switch; then M for GPU reset |
 | 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7 |
@@ -55,13 +55,24 @@ before step 6 moves the input and config code.
 | 3 | `run-tty-20261220-113337.log`, 18:59 local: `activate` took 2.2 s, then one eDP-1 frame 13,089 ms. `drm.activate(true)` (`drm/mod.rs:1140`) turns every connector off, then each screen is set up again in a blocking call on the main loop. sway logged "Device or resource busy" at the same moment, so the two may have fought over the card. Found later: no kernel or flip timeout; Poise was in D state while about 530 MB came back from swap. A GL test program reproduced it, 14 s in one glFlush after 45 min in the background; the `EBUSY` is routine for sway | Not compared: no other compositor was tried through the same switch |
 | 4 | `state.rs:4457` treats every commit as a new buffer, and `state.rs:3604` treats "no damage" as "all of it". The client asked only for frame callbacks: about 60 redraws/s, against 0 when idle | niri [answers such callbacks from a timer](https://github.com/niri-wm/niri/blob/v26.04/src/niri.rs) and does not draw |
 | 5 | The seat gets only a keyboard and a pointer (`state.rs:592`). Touch and tablet events end in `_ => {}` (`drm/mod.rs:1389`) | sway, niri, Hyprland and COSMIC support touch and tablets; sway can [map a device to a screen](https://github.com/swaywm/sway/blob/1.12/sway/sway-input.5.scd) |
-| 6 | `apply_input_directive` (`poise-config/src/sway.rs:1181`) only checks whether the selector says "touchpad". Unknown keys end in `_ => {}` (line 1261). One setting applies to all devices (`drm/mod.rs:1714`) | sway applies settings per device |
+| 6 | Was: `apply_input_directive` dropped unknown keys in `_ => {}`. Now `poise-config/src/sway_input.rs` warns, with file and line, about every input setting it does not apply as written: a sway setting Poise lacks, an unknown one, a value it changes or cannot read, and a selector it cannot honour. `--check-config` prints the warnings (exit code still 0) and so does the log at start and reload. On the owner's config: `xkb_numlock`, the four `map_to_output` lines, `seat xcursor_theme`, `font` and three title settings. One setting still applies to all devices (`drm/mod.rs:1714`). What is still dropped without a word is listed below the table | sway applies settings per device |
 | 7 | `poise-render/src/font.rs:518` loads the built-in Inter font and nothing else. No emoji, no Chinese, Japanese or Korean | sway draws titles with Pango and the system fonts |
 | 8 | Nothing in the backend or renderer checks for a lost GL context. The flip watchdog redraws on the same context. [LIVE_SWITCH.md](LIVE_SWITCH.md) is the answer for crashes | sway [creates the renderer again](https://github.com/swaywm/sway/blob/1.12/sway/server.c) after a reset |
 | 9 | `drm/mod.rs:1222` sends callbacks and draws at once, so a client's answer waits for the next frame. `max_render_time` is accepted and ignored (`poise-wm/src/command.rs:938`). A cursor-only flip also uses up the frame | KWin [predicts the draw time and starts late](https://invent.kde.org/plasma/kwin/-/blob/v6.8.4/src/core/renderloop.cpp); so does [COSMIC](https://github.com/pop-os/cosmic-comp/blob/epoch-1.12.0/src/backend/kms/surface/timings.rs). [GNOME 51](https://release.gnome.org/51/) reports better scheduling too. sway's default and niri do *not* start late |
 | 10 | `bindgesture` fires at the end (`input_protocols.rs:577`). The inertia and rubber-band code in `poise-math` has no callers | [niri](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Gestures.md), Hyprland, COSMIC, GNOME and KDE follow the fingers |
 | 11 | `ClientDndGrabHandler` is empty (`state.rs:5177`), so the icon surface is never drawn | sway and niri draw it |
 | 12 | LED changes are not handled (`state.rs:5142`). No `xdg_wm_base` ping exists. Idle inhibitors count while hidden (`state.rs:4791`) | niri sets the LEDs; Hyprland [has a "not responding" dialog](https://github.com/hyprwm/Hyprland/blob/v0.57.2/src/config/values/ConfigValues.cpp); sway counts only [visible inhibitors](https://github.com/swaywm/sway/blob/1.12/sway/desktop/idle_inhibit_v1.c) |
+
+### Still dropped without a word
+
+Found while doing the warnings for #6; each is small.
+
+- `bindsym` and `bindgesture` ignore `--input-device=`, so the binding fires for every device (`sway.rs`, `parse_bindsym`).
+- Commands Poise accepts and ignores, over IPC and in `for_window` and bindings: `max_render_time`, `opacity`, `inhibit_idle`, `shortcuts_inhibitor`, `input` and more (`poise-wm/src/command.rs`, the `Nop` arm). `swaymsg` reports success.
+- Values that cannot be read or are out of range: `blur*` and `shadow*` (`apply_window_effect`), `animation_duration_ms`, colours in `client.focused` and `client.unfocused`, `workspace_layout` (an unknown one means split), `hide_lone_tab`.
+- In a combined line such as `output X pos 0 0 scal 2`, a misspelt setting is taken as one more value of the setting before it.
+- The fallback colour after `output <name> bg <file> <mode>`.
+- Unknown keys in `config.toml`.
 
 ### Smaller gaps, worth a line each
 

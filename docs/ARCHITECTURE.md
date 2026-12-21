@@ -19,7 +19,7 @@ Sway and SwayFX hit a hard ceiling because they couple **window management state
 
 ### Plane 2: `poise-scene` — Retained, Transformable, Multi-Instanced Scene Graph
 - **`SurfaceStore` & zero-copy clones:** Wayland `wl_surface` (+ subsurface trees) live in a central store holding the latest GPU buffer handle plus a **frozen last-good-frame snapshot** (so obscured/minimized/off-workspace windows never render blank). Multiple `SurfaceInstanceNode` / `CloneNode` entries reference the same `SurfaceSource` with zero extra client rendering or CPU copies.
-- **Reconciler + spring physics:** Diffs `poise-wm` state changes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
+- **Reconciler + spring physics** (in `poise-look-fx`): Diffs `poise-wm` state changes into scene targets driven by critically damped / configurable springs that preserve velocity across rapid interruptions.
 - **Full transforms & subsurface masking:** Every node carries full 2D/3D transforms (`Mat4`), opacity, desaturation, and $C^2$ squircle SDF clip shapes. Complex multi-subsurface clients that require rounded clipping automatically route through a single offscreen `GroupNode` pass (preventing SwayFX-style subsurface bleed).
 
 ### Plane 3: `poise-input` — Unified Hit-Testing & Composition Mode Stack
@@ -150,9 +150,12 @@ Keep heavy dependencies (`smithay`, `drm`, `wayland-server`, `xkbcommon`) strict
 crates/
 ├── poise-math/        # Pure geometry, Mat4, SDF primitives, springs, color (Oklab/Oklch) — 0 heavy deps
 ├── poise-types/       # Shared vocabulary: window and output ids, output settings, materials, layer-shell types — depends only on poise-math
-├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait — depends on poise-math, poise-types
-├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, reconciler, damage — depends on poise-math, poise-types, poise-wm (the reconciler only)
-├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene
+├── poise-shell/       # Contract between engine and shell; so far the Plan that clients and the keyboard are told — depends on poise-math, poise-types
+├── poise-desktop/     # Contract between WM and look: Desktop, frames, style overrides, look metrics — depends on poise-math, poise-types, poise-shell
+├── poise-wm/          # Plane 1: i3 container tree, workspaces, floating, marks, layout trait, and the Desktop it shows — depends on poise-math, poise-types, poise-shell, poise-desktop
+├── poise-scene/       # Plane 2: retained scene graph, SurfaceSource/clones, overlay data, damage, motion — depends on poise-math, poise-types
+├── poise-look-fx/     # The look: the reconciler that turns WM state into scene nodes, and the AI overlays — depends on poise-math, poise-types, poise-scene, poise-wm
+├── poise-input/       # Plane 3: hit-testing, keymap actions, Composition Mode Stack — depends on poise-wm, poise-scene, poise-look-fx
 ├── poise-ipc/         # i3/Sway IPC wire protocol + modern typed RPC types — depends on poise-wm
 ├── poise-config/      # KDL/TOML config schema, validation, hot-reload diffing — depends on poise-math, poise-wm
 ├── poise-render/      # Plane 4: Render Graph DAG, RenderBackend trait, GLES3/noop backends, shaders — depends on poise-math, poise-types, poise-scene

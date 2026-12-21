@@ -254,20 +254,23 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 4 change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
+Steps 1 to 3b change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
-| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check | — | In progress |
-| L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame | — | In progress |
+| 0 | Baselines (frame time, input latency, idle wakeups) and the dependency check (`feat/v0.8-s0-baselines`, [PERFORMANCE.md](PERFORMANCE.md), `just baseline`) | — | Shipped |
+| L | Lock: refuse AI capture and input while locked; confirm only when every output shows a later frame (`fix/v0.8-lock-holes`) | — | Shipped |
 | 1 | `poise-types` | — | Shipped |
-| 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Queued |
-| 3 | `poise-desktop` and `Plan`; the look no longer reads the WM | 2 | Queued |
-| 4 | Windows 3.1 look as a test fixture | 3 | Queued |
-| M3 | `v0.7` M3: stateful layouts, snap-to-edge, live scaled windows, Exposé | 4 | Queued |
-| 5 | `World`, and window ids from the engine | 3, live switch phase 1 | Queued |
-| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (several branches) | 5 | Queued |
-| 7 | The new loop rules, one change each | 0, L, 6 | Queued |
+| 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Shipped |
+| 3a | `poise-desktop` and `Plan`; the WM builds a `Desktop` (`feat/v0.8-s3a-desktop`) | 2 | Shipped |
+| 3b | The look reads `Desktop`, not the WM (`feat/v0.8-s3b-look-reads-desktop`; workspace switch at 40 windows −62%) | 3a | Verified, card waiting |
+| 4 | Windows 3.1 look (`poise --look win31`) on the same contract; `Look` trait; brings in `feat/poise-host` (`feat/v0.8-s4-look-win31`) | 3b | Verified, card waiting |
+| R | Engine render capabilities: sharp rects, `SceneNode.clip_rect`, stricter goldens; then text families and pixel fonts (`feat/v0.8-render-capabilities`) | — | Parts 1–2 card waiting; part 3 next |
+| M3a | `v0.7` M3a: stateful layouts (master-stack, scrolling strip), snap-to-edge, live scaled windows (`feat/m3a-layouts`, [LAYOUTS.md](LAYOUTS.md)) | 4 | Verified, re-merging on step 4 |
+| M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
+| 5 | `World`, and window and output ids from the engine (`feat/v0.8-s5-world`) | 4, M3a | In progress |
+| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (four branches) | 5 | Queued |
+| 7 | The new loop rules, one change each; 7a: frame callbacks and idle wakeups | 0, L, 6 (7a: 3b) | 7a in progress |
 | 8 | `trait Shell` and a small fixture shell | 7 | Queued |
 
 ## Dogfood readiness
@@ -298,6 +301,7 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 - **Clean child environment** (`fix/child-env-sanitize`, `main` `a79f422`): apps launched by Poise no longer inherit its `LD_LIBRARY_PATH` / `__EGL_VENDOR_LIBRARY_FILENAMES` (crashed Xwayland, risked mismatched Mesa in browsers and games), nor the GBM/DRI paths set by `dev/run-tty.sh`. The wrapper, dev shell and launch scripts record the earlier values, `child_env::sanitize_child_env` restores them. Possible follow-up: replace the wrapper with RUNPATH. Status: shipped.
 - **Tabbed & stacked views** (`feat/tabbed-mode-poc`, `main` `7c56b53`, `feat/v0.6-m1-dogfood-consolidation`): `Tabbed` and `Stacked` containers reserve configurable title-bar space (`appearance.tab_bar_height`, default `26px`) with SwayFX `hide_lone_tab` support in `poise-wm`, project interactive `TabSlot` + `TextLabel` nodes in `poise-scene` (with Oklch focused indicator, hover state, optional AI status dot, optional frosted `LiquidGlassRect` strip when `layer_effects "tab-strip"` is configured, and zero idle damage churn), render crisp proportional ASCII/Nordic titles via an embedded pure-Rust GLES3 glyph atlas in `poise-render`, support paint-order hit-testing (`hit_test_scene`, occluded cleanly by floating/layer/fullscreen surfaces) with left-click activation, middle-click leaf close, wheel cycling, `focus next|prev`, wrap-around directional navigation, and Sway IPC `deco_rect`. Covered by unit tests, `tabbed_mode_tab_bar.png` golden frame, and Tier 3 Wayland E2E test. Status: shipped.
 - **XWayland** (`feat/dogfood-xwayland`, `main` `6c3d344`): X11 apps run through lazily started `xwayland-satellite` (`DISPLAY` reserved at startup, satellite spawned on the first X11 connection, re-armed after exit; `xwayland enable|disable|force`). X11 windows join the i3 tree with `shell: "xwayland"`, Sway `window_properties.class` and `[class=...]` / `for_window [class=...]` criteria; transient/dialog/fixed-size windows float by the pure `poise_wm::placement` policy; `xdg_popup`s (X11 menus/tooltips and Wayland menus) are placed and rendered; clipboard/primary bridging and HiDPI via satellite. Decision record in `docs/ARCHITECTURE.md` (XWayland). Tier 3 test drives a real x11rb client through satellite + Xwayland. Status: shipped.
+- **Scale of the own output** (`fix/per-output-scale`): windows, subsurfaces, popups, layer, lock and cursor surfaces are told the scale of the output they are on. Before, every commit told them that of the focused output, so text on the laptop went blurry while the focus was on the external monitor. Hidden workspaces and the scratchpad keep the scale of their output, and the overview does not change it. A window that changes output by command, drag, workspace move or unplug gets `wl_surface.leave` and `enter`, with its subsurfaces and menus (`fix/output-enter-leave`), so clients without fractional scaling pick the right scale too. Status: hardware confirmation pending.
 
 ---
 

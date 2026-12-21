@@ -5,7 +5,7 @@ default:
 
 # Tier 1: pure logic & property tests (<1-2s incremental)
 test-core:
-    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-input -p poise-ipc -p poise-config
+    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-look-fx -p poise-input -p poise-ipc -p poise-config
 
 # Tier 2: render graph DAG, recording backend, and offscreen llvmpipe golden-frame tests
 test-render:
@@ -23,10 +23,19 @@ test-harness:
 test:
     cargo nextest run --workspace
 
-# Strict formatting + clippy gate
-check:
+# Strict formatting + crate dependency + clippy gate
+check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+
+# Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md)
+check-deps:
+    python3 dev/test-check-crate-deps.py
+    python3 dev/check-crate-deps.py
+
+# Compare performance with the recorded baseline, about 8 minutes (docs/PERFORMANCE.md)
+baseline *ARGS:
+    cargo bench -p poise-harness --bench baseline -- --against "$PWD/docs/baselines/v0.8.json" {{ARGS}}
 
 # Format all crates
 fmt:

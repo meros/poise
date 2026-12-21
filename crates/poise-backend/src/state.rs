@@ -13,12 +13,13 @@ use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
     ModeOutcome, Modifiers, PointerButton,
 };
+use poise_look_fx::{AgentStatus, ProvenanceKind, ReconcilerConfig, SceneReconciler};
 use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    AgentStatus, BufferHandle, InputRegion, InputRegionOp, ProvenanceKind, ReconcilerConfig,
-    SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind,
+    SceneOverride, SurfaceId,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
@@ -383,6 +384,8 @@ pub struct PoiseState {
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
+    pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
@@ -399,6 +402,8 @@ pub struct PoiseState {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
+    /// Which inhibitors are visible (`idle_inhibit.rs`).
+    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
     pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -452,6 +457,8 @@ pub struct PoiseState {
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
+    /// The icon of a client drag in progress (`dnd_icon.rs`).
+    pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -667,6 +674,7 @@ impl PoiseState {
             ai_socket_path,
             compositor_state,
             xdg_shell_state,
+            xdg_ping: crate::xdg_ping::XdgPing::default(),
             xdg_decoration_state,
             layer_shell_state,
             shm_state,
@@ -683,6 +691,7 @@ impl PoiseState {
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
+            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
             foreign_toplevel_list,
             seat_state,
             data_device_state,
@@ -720,6 +729,7 @@ impl PoiseState {
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1051,7 +1061,8 @@ impl PoiseState {
                     || self.popups.scene_node_for(obj_id).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
-                    || cursor_key.as_ref() == Some(obj_id);
+                    || cursor_key.as_ref() == Some(obj_id)
+                    || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
                     visible.insert(sid);
                 }
@@ -1201,6 +1212,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.forget_dnd_icon_surface(key);
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -1423,7 +1435,6 @@ impl PoiseState {
         );
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
-        self.refresh_all_surface_fractional_scales();
         output_id
     }
 
@@ -1470,7 +1481,6 @@ impl PoiseState {
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
-        self.refresh_all_surface_fractional_scales();
     }
 
     /// Set an output's `wl_output.transform` (logical size follows on the next
@@ -1506,6 +1516,9 @@ impl PoiseState {
         if let Some(managed) = self.outputs.remove(&output_id) {
             self.color_management_state.remove_output(&managed.name);
             self.display_handle.remove_global::<Self>(managed.global_id);
+            for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+                managed.smithay_output.leave(surface);
+            }
         }
         if let Some(surfaces) = self.session_lock.surfaces_mut()
             && let Some(removed) = surfaces.remove(&output_id)
@@ -1526,7 +1539,6 @@ impl PoiseState {
         }
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
-        self.refresh_all_surface_fractional_scales();
     }
 
     #[must_use]
@@ -1701,29 +1713,58 @@ impl PoiseState {
         });
     }
 
-    fn refresh_all_surface_fractional_scales(&self) {
-        let default_scale = f64::from(self.focused_output_scale());
-        for (&win_id, toplevel) in &self.window_toplevels {
-            let scale = self
-                .wm
-                .window_rect(win_id)
-                .and_then(|r| self.wm.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
-                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
-            Self::set_surface_preferred_scale(toplevel.wl_surface(), scale);
+    /// The output that `surface` belongs to, also while it is hidden or on its way there:
+    /// subsurfaces and popups are where their parent is. `None` without a role or an output.
+    fn surface_output(&self, surface: &WlSurface) -> Option<OutputId> {
+        let mut root = surface.clone();
+        // The bound is for clients that make popups each other's parent.
+        for _ in 0..64 {
+            let key = root.id();
+            let Some(parent) = get_parent(&root)
+                .or_else(|| self.popups.parent_of(&key))
+                .or_else(|| self.ime_popup_parent_of(&key))
+            else {
+                break;
+            };
+            root = parent;
         }
-        for layer in self.layer_surfaces.values() {
-            let scale = layer
-                .output_id
-                .map_or(default_scale, |oid| f64::from(self.output_scale(oid)));
-            Self::set_surface_preferred_scale(layer.layer_surface.wl_surface(), scale);
+        let key = root.id();
+        let output = if let Some(&window) = self.surface_to_window.get(&key) {
+            self.wm.window_output(window)
+        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            layer.output_id.or(self.primary_output_id)
+        } else if self.pending_toplevels.contains_key(&key) {
+            self.wm.focused_output.or(self.primary_output_id)
+        } else if matches!(&self.cursor_status, CursorImageStatus::Surface(c) if *c == root) {
+            self.wm.output_at(self.pointer_pos)
+        } else {
+            self.session_lock
+                .surfaces()
+                .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
+                .map(|l| l.output_id)
+        };
+        output.filter(|id| self.outputs.contains_key(id))
+    }
+
+    /// Tell `surface` which output it is on and its scale, if that is not what it was told last.
+    /// Without an output it keeps what it has.
+    pub(crate) fn update_surface_output(&self, surface: &WlSurface) {
+        let Some(output) = self.surface_output(surface) else {
+            return;
+        };
+        Self::set_surface_preferred_scale(surface, f64::from(self.output_scale(output)));
+        // Enter first, so that the surface is never on no output.
+        if let Some(out) = self.outputs.get(&output) {
+            out.smithay_output.enter(surface);
         }
-        if let Some(lock_surfaces) = self.session_lock.surfaces() {
-            for (&oid, ls) in lock_surfaces {
-                Self::set_surface_preferred_scale(
-                    ls.lock_surface.wl_surface(),
-                    f64::from(self.output_scale(oid)),
-                );
-            }
+        for out in self.outputs.values().filter(|o| o.id != output) {
+            out.smithay_output.leave(surface);
+        }
+    }
+
+    fn update_all_surface_scales(&self) {
+        for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+            self.update_surface_output(surface);
         }
     }
 
@@ -1857,6 +1898,7 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        self.telemetry.record_scene_sync();
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
@@ -1914,6 +1956,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
@@ -2025,6 +2068,8 @@ impl PoiseState {
 
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
+        // Ahead of the configures, so that a window draws once for its new output.
+        self.update_all_surface_scales();
         let now_ms = self.now_ms();
         for ev in &events {
             self.ai.translate_wm_event(ev, &self.wm, now_ms);
@@ -2210,12 +2255,7 @@ impl PoiseState {
             Ok(next) => {
                 info!(path = %path.display(), "reloaded config");
                 for w in &next.parse_warnings {
-                    warn!(
-                        line = w.line,
-                        directive = %w.directive,
-                        "config warning: {}",
-                        w.message
-                    );
+                    warn!("config warning: {w}");
                 }
                 let diff = self.config.diff(&next);
 
@@ -2233,6 +2273,7 @@ impl PoiseState {
                     self.wm.focus_wrapping = next.focus_wrapping;
                 }
                 if diff.appearance_changed {
+                    crate::update_font_description(next.appearance.font.clone());
                     self.wm.border_width = next.appearance.border_width;
                     self.wm.floating_border_width = next.appearance.floating_border_width;
                     self.wm.smart_borders = next.appearance.smart_borders;
@@ -3133,6 +3174,7 @@ impl PoiseState {
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,
+                "drag_icon": self.dnd_icon_json(),
                 "dmabuf_enabled": self.dmabuf_global.is_some(),
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
@@ -3844,6 +3886,7 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
+        self.sync_dnd_icon();
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -4044,6 +4087,7 @@ impl PoiseState {
         }
         if pressed {
             self.dismiss_popups_on_outside_press();
+            self.ping_window_under_pointer();
         }
 
         if self.is_session_locked() {
@@ -4517,10 +4561,9 @@ impl CompositorHandler for PoiseState {
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
         }
+        self.dnd_icon_committed(surface);
 
-        // Notify preferred fractional scale on commit if requested.
-        let scale = f64::from(self.focused_output_scale());
-        Self::set_surface_preferred_scale(surface, scale);
+        self.update_surface_output(surface);
 
         // Mark hardware cursor dirty if this commit updated the active client cursor surface.
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status
@@ -4848,15 +4891,11 @@ impl IdleNotifierHandler for PoiseState {
 
 impl IdleInhibitHandler for PoiseState {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_added(&surface);
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_removed(&surface);
     }
 }
 
@@ -4868,8 +4907,11 @@ impl ForeignToplevelListHandler for PoiseState {
 
 impl FractionalScaleHandler for PoiseState {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let scale = f64::from(self.focused_output_scale());
-        Self::set_surface_preferred_scale(&surface, scale);
+        // Without a role yet, it will most likely open on the focused output.
+        let scale = self
+            .surface_output(&surface)
+            .map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
+        Self::set_surface_preferred_scale(&surface, f64::from(scale));
     }
 }
 
@@ -4939,19 +4981,15 @@ impl XdgShellHandler for PoiseState {
         &mut self.xdg_shell_state
     }
 
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.xdg_client_pong(&client);
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
-        if let Some(out) = self
-            .wm
-            .focused_output
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            out.smithay_output.enter(&wl_surface);
-        }
         let _sid = self.ensure_surface_id(&wl_surface);
-        Self::set_surface_preferred_scale(&wl_surface, f64::from(self.focused_output_scale()));
         self.pending_toplevels.insert(wl_surface.id(), surface);
+        self.update_surface_output(&wl_surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -5214,6 +5252,9 @@ impl SeatHandler for PoiseState {
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
         self.cursor_dirty = true;
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            self.update_surface_output(surface);
+        }
     }
 }
 
@@ -5233,7 +5274,22 @@ impl PrimarySelectionHandler for PoiseState {
     }
 }
 
-impl ClientDndGrabHandler for PoiseState {}
+impl ClientDndGrabHandler for PoiseState {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(icon) = icon {
+            self.start_dnd_icon(icon);
+        }
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.end_dnd_icon();
+    }
+}
 impl ServerDndGrabHandler for PoiseState {}
 
 impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}

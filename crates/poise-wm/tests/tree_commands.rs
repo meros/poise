@@ -302,6 +302,31 @@ fn move_to_outputs_and_marks() {
 }
 
 #[test]
+fn windows_belong_to_an_output_also_while_hidden() {
+    let mut desk = Desk::new(2);
+    let output = |desk: &Desk, window| {
+        let id = desk.wm.window_output(window).expect("an output");
+        desk.wm.outputs[&id].name.clone()
+    };
+    let hidden = desk.open("hidden");
+    desk.run("workspace 5");
+    let parked = desk.open("parked");
+    assert_eq!(output(&desk, hidden), "O0");
+    // Workspace 5 goes away, and the focus is on the other output by then.
+    desk.run("move scratchpad; focus output O1; focus output O0; workspace 1; focus output O1");
+    assert_eq!(output(&desk, hidden), "O0");
+    assert_eq!(output(&desk, parked), "O0");
+    desk.run("scratchpad show");
+    assert_eq!(output(&desk, parked), "O1");
+    desk.run("move scratchpad; focus output O0");
+    assert_eq!(output(&desk, parked), "O1");
+    // Its output is unplugged.
+    let o1 = desk.wm.find_output_by_name("O1").unwrap();
+    desk.wm.remove_output(o1);
+    assert_eq!(output(&desk, parked), "O0");
+}
+
+#[test]
 fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);
     desk.run("open a; focus parent; move workspace to output right");

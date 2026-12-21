@@ -10,8 +10,12 @@ workspace = true
 
 [dependencies]
 poise-math = { workspace = true }
+poise-types = { workspace = true }
 poise-wm = { workspace = true }
 poise-input = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

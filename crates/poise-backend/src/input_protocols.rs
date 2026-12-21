@@ -449,6 +449,9 @@ impl PoiseState {
             self.input_protocols.suspended_inhibitors.remove(&prev.id());
         }
         self.input_protocols.keyboard_focus = focused.cloned();
+        if previous.as_ref() != focused {
+            self.ping_surface_window(focused, crate::xdg_ping::PingReason::Focus);
+        }
         self.refresh_shortcuts_inhibitors();
         self.refresh_pointer_constraint();
     }
@@ -917,6 +920,12 @@ impl PoiseState {
             .map(|p| p.scene_node)
     }
 
+    /// The surface with the text cursor that a tracked IME popup belongs to.
+    pub(crate) fn ime_popup_parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
+        let popup = self.input_protocols.ime_popups.get(surface)?;
+        popup.surface.get_parent().map(|p| p.surface.clone())
+    }
+
     /// Drop any tracked IME popup whose underlying `wl_surface` was destroyed (client disconnect
     /// or explicit `wl_surface.destroy`).
     pub(crate) fn forget_ime_popup_surface(&mut self, surface: &WlSurface) {
@@ -1068,15 +1077,6 @@ impl InputMethodHandler for PoiseState {
             self.scene.remove_node(prev.scene_node);
         }
 
-        if let Some(out) = self
-            .wm
-            .focused_output
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            out.smithay_output.enter(&wl_surface);
-        }
-
         let sid = self.ensure_surface_id(&wl_surface);
         let scene_node = self.scene.add_node(
             self.scene.root,
@@ -1100,6 +1100,7 @@ impl InputMethodHandler for PoiseState {
                 scene_node,
             },
         );
+        self.update_surface_output(&wl_surface);
         self.sync_ime_popup_rects();
     }
 

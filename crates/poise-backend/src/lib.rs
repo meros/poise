@@ -62,9 +62,12 @@ pub mod ai_ipc {
     pub fn dispatch_local_palette_intent(_state: &mut PoiseState, _query: &str) {}
 }
 pub mod child_env;
+pub mod counters;
 pub mod desktop_compat;
+pub mod dnd_icon;
 pub mod drm;
 pub mod headless;
+pub mod idle_inhibit;
 pub mod input_protocols;
 pub mod ipc;
 pub mod keys;
@@ -85,6 +88,7 @@ pub mod virtual_input {
     //! Zero-cost stub when the `ai` Cargo feature is disabled.
 }
 pub mod xcursor;
+pub mod xdg_ping;
 pub mod xwayland;
 
 pub use ai_bridge::{AiRuntimeBridge, TelemetryBridge};
@@ -93,4 +97,5 @@ pub use drm::{DrmConfig, run_drm};
 pub use headless::{HeadlessConfig, run_headless, run_headless_with_ready};
 pub use nested::{NestedConfig, run_nested, run_offscreen_gles};
 pub use poise_render::RendererPreference;
+pub use poise_render::font::{FontSettings, FontSource, configure_fonts, update_font_description};
 pub use state::PoiseState;

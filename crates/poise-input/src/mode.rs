@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
+use poise_look_fx::{AgentStatus, SceneReconciler};
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
-use poise_scene::{
-    AgentStatus, SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SceneReconciler,
-};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_wm::{
     GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
     WorkspaceKind,
@@ -3893,7 +3892,7 @@ impl CompositionModeStack {
 
 #[cfg(test)]
 mod tests {
-    use poise_scene::ReconcilerConfig;
+    use poise_look_fx::ReconcilerConfig;
 
     use super::*;
 
