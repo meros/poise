@@ -1068,6 +1068,16 @@ impl PoiseState {
             }
         }
 
+        // A surface its client made fully transparent is not painted, but it is still on screen
+        // as far as the client can tell: it may be fading in from zero.
+        for (sid, bounds, only_output) in self.scene.surfaces_hidden_by_own_alpha() {
+            if only_output.is_none_or(|o| o.approx_eq(output_rect, 1.0))
+                && bounds.intersects(output_rect)
+            {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
         // Active client cursor surface is visible on any output intersecting the cursor.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
