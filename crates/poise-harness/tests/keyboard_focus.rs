@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient, wait};
+use poise_harness::{ClientState, HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 use serde_json::Value;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -41,9 +41,8 @@ fn unlock(locker: &mut WaylandTestClient) {
     locker.pump(Duration::from_millis(60));
 }
 
-fn entered(client: &WaylandTestClient) -> bool {
-    client
-        .state
+fn entered(state: &ClientState) -> bool {
+    state
         .keyboard_events
         .contains(&RecordedKeyboardEvent::Enter)
 }
@@ -163,7 +162,8 @@ fn windows_on_other_workspaces_show_after_unlock() {
 
     let mut locker = lock(&comp);
     unlock(&mut locker);
-    for (ws, client) in [("1", &mut one), ("2", &mut two), ("1", &mut one)] {
+    for ws in ["1", "2", "1"] {
+        let client = if ws == "1" { &mut one } else { &mut two };
         comp.run_command(&format!("workspace {ws}"));
         client.clear_input_events();
         assert!(frame_comes(client), "workspace {ws}: its window is drawn");
