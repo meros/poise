@@ -41,12 +41,14 @@ const ALTGR: u32 = 100;
 const SUPER: u32 = 125;
 
 /// The workspace part of the owner's config. `@LOG@` takes the place of the task scripts, which
-/// record how they were called.
+/// record how they were called. A press is two IPC calls, which a loaded machine can take longer
+/// than a repeat delay to make: keys repeat only in the test that asks for it.
 const CONFIG: &str = r#"
 xwayland disable
 input "type:keyboard" {
   xkb_layout se
   xkb_numlock enabled
+  repeat_delay 3600000
 }
 bindsym Mod4+1 exec echo switch 1:t1a >> @LOG@
 bindsym Mod4+2 exec echo switch 2:t1b >> @LOG@
@@ -390,7 +392,8 @@ fn clients_see_the_release_of_every_key_they_saw_pressed() {
 #[test]
 fn a_held_binding_repeats_unless_told_not_to() {
     let s = Session::start(
-        "bindsym Mod4+x nop again\n\
+        "input type:keyboard repeat_delay 200\n\
+         bindsym Mod4+x nop again\n\
          bindsym --no-repeat Mod4+Shift+x nop once",
     );
     let mut events = s.comp.ipc();

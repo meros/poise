@@ -62,9 +62,10 @@ fn x11_window(comp: &HeadlessCompositor, class: &str) -> Option<(IpcTreeNode, bo
     })
 }
 
-/// `timeout` of run time, scaled by `POISE_TEST_TIMEOUT_SCALE` (see `poise_harness::wait`).
+/// `timeout` of run time scaled by `POISE_TEST_TIMEOUT_SCALE`, and never less than the harness's
+/// hang guard: Xwayland and the satellite start slowly on a loaded machine.
 fn patience(timeout: Duration) -> wait::Patience {
-    wait::Patience::with_budget(timeout.mul_f64(wait::scale()))
+    wait::Patience::with_budget(wait::guard().max(timeout.mul_f64(wait::scale())))
 }
 
 fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
