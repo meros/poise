@@ -2419,7 +2419,7 @@ fn release_frees_gpu_memory() {
     wm.add_output("HEADLESS-1", output, 1.0);
     let (win, _) = wm.open_window("term", "foot");
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         animate_layout: false,
         blur: WindowBlur {
             enabled: true,
@@ -2475,7 +2475,7 @@ fn golden_window_scaled_to_half() {
     let (w2, _) = wm.open_window("editor", "helix");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = SceneReconciler::new(ReconcilerConfig {
+    let mut reconciler = Fx::new(ReconcilerConfig {
         border_width: 6.0,
         corner_radius: 40.0,
         animate_layout: false,
