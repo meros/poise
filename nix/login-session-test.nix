@@ -79,7 +79,7 @@ pkgs.testers.runNixOSTest {
     # Every wait below waits for a condition; its timeout only guards against a hang. The VM
     # boots and logs in far slower when `nix flake check` shares the host with other builds,
     # so the guards are generous: a healthy run never comes near them.
-    def t(seconds):
+    def guard(seconds):
         return seconds * 5
 
     def user(cmd):
@@ -93,25 +93,25 @@ pkgs.testers.runNixOSTest {
 
     def session_up(compositor):
         for unit in ["sway-session.target", "probe-sway.service", "probe-graphical.service"]:
-            machine.wait_until_succeeds(user(f"systemctl --user is-active {unit}"), timeout=t(120))
+            machine.wait_until_succeeds(user(f"systemctl --user is-active {unit}"), timeout=guard(120))
         machine.succeed(f"pgrep -u alice -f '{compositor}'")
         env = manager_env()
         assert "WAYLAND_DISPLAY=" in env and "SWAYSOCK=" in env, env
         assert "XDG_SESSION_ID=" in env, env
 
     def session_down():
-        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=t(30))
+        machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=guard(30))
         for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
             # Ask for the state: a failing `is-active` could also mean there is no manager to ask.
             machine.wait_until_succeeds(
-                user(f"systemctl --user show -P ActiveState {unit}") + " | grep -qx inactive", timeout=t(30)
+                user(f"systemctl --user show -P ActiveState {unit}") + " | grep -qx inactive", timeout=guard(30)
             )
 
     def log_out(compositor):
         sock = [l for l in manager_env().splitlines() if l.startswith("SWAYSOCK=")][0]
         # sway closes the socket before it replies, so swaymsg's status says nothing.
         machine.execute(user(f"{sock} swaymsg exit"))
-        machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=t(30))
+        machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=guard(30))
         session_down()
 
     SWAY = "bin/sway( |$)"
@@ -154,7 +154,7 @@ pkgs.testers.runNixOSTest {
         login()
         session_up(POISE)
         machine.succeed("pkill -TERM -u alice -f 'bin/poise-session$'")
-        machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=t(30))
+        machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=guard(30))
         session_down()
 
     with subtest("removing the flag file restores sway"):
