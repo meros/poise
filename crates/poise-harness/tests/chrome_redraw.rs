@@ -140,10 +140,7 @@ fn open_chrome(
 /// Run `change` once to settle what is still pending from mapping the window, then arm
 /// `copy_with_damage`, run `change` again, and return the damage the compositor reports for it,
 /// in output pixels.
-fn damage_of(
-    cap: &mut CaptureClient,
-    mut change: impl FnMut(),
-) -> (Vec<(i32, i32, i32, i32)>, (u32, u32)) {
+fn damage_of(cap: &mut CaptureClient, mut change: impl FnMut()) -> Vec<(i32, i32, i32, i32)> {
     change();
     cap.capture_wlr(None).expect("settling capture");
     let frame = cap.wlr_request(false, None);
@@ -162,7 +159,7 @@ fn damage_of(
     assert!(cap.state.events.ready, "frame failed");
     let damage = cap.state.events.damage.clone();
     frame.destroy();
-    (damage, (w, h))
+    damage
 }
 
 /// Every output pixel of `want` lies inside one of the `damage` rects.
@@ -195,7 +192,7 @@ fn window_damage_is_redrawn_where_it_is_at_scale_2() {
     let surface = chrome.state.surface.clone().unwrap();
     let mut cap = CaptureClient::connect(&comp.wayland_socket);
     let (x, y, w, h) = CHANGE;
-    let (damage, _) = damage_of(&mut cap, || {
+    let damage = damage_of(&mut cap, || {
         commit(
             &mut chrome,
             &surface,
@@ -218,7 +215,7 @@ fn window_damage_is_redrawn_where_it_is_at_fractional_scale_1_5() {
     let surface = chrome.state.surface.clone().unwrap();
     let mut cap = CaptureClient::connect(&comp.wayland_socket);
     let (x, y, w, h) = CHANGE;
-    let (damage, _) = damage_of(&mut cap, || {
+    let damage = damage_of(&mut cap, || {
         commit(
             &mut chrome,
             &surface,
@@ -275,7 +272,7 @@ fn desync_subsurface_damage_is_redrawn_where_it_is_at_fractional_scale_1_5() {
     chrome.pump(Duration::from_millis(100));
 
     let mut cap = CaptureClient::connect(&comp.wayland_socket);
-    let (damage, _) = damage_of(&mut cap, || {
+    let damage = damage_of(&mut cap, || {
         commit(
             &mut chrome,
             &child,
