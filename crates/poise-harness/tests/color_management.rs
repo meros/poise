@@ -13,9 +13,8 @@ use std::io::{Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use poise_harness::HeadlessCompositor;
+use poise_harness::{HeadlessCompositor, wait};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
@@ -89,20 +88,13 @@ impl ColorClient {
         self.queue.roundtrip(&mut self.state).expect("roundtrip");
     }
 
-    fn pump_until(
-        &mut self,
-        timeout: Duration,
-        mut done: impl FnMut(&ColorClientState) -> bool,
-    ) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+    /// Roundtrip until `done` holds; false once the hang guard runs out.
+    fn pump_until(&mut self, mut done: impl FnMut(&ColorClientState) -> bool) -> bool {
+        wait::poll_for(|| {
             self.roundtrip();
-            if done(&self.state) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(8));
-        }
-        false
+            done(&self.state).then_some(())
+        })
+        .is_some()
     }
 
     fn create_committed_surface(&mut self) -> wl_surface::WlSurface {
@@ -533,7 +525,7 @@ fn wp_color_management_output_and_surface_feedback_track_hdr_toggle() {
     let pref_desc = cm_fb.get_preferred_parametric(&qh, ());
     let _pref_info = pref_desc.get_information(&qh, ());
     assert!(
-        client.pump_until(Duration::from_secs(2), |s| s.infos.len() >= 2),
+        client.pump_until(|s| s.infos.len() >= 2),
         "expected output + preferred info, got {}",
         client.state.infos.len()
     );
@@ -554,9 +546,8 @@ fn wp_color_management_output_and_surface_feedback_track_hdr_toggle() {
     assert!(reply.contains("\"success\":true"), "{reply}");
 
     assert!(
-        client.pump_until(Duration::from_secs(2), |s| {
-            s.output_changed_count >= 1 && !s.preferred_changed_ids.is_empty()
-        }),
+        client
+            .pump_until(|s| { s.output_changed_count >= 1 && !s.preferred_changed_ids.is_empty() }),
         "output & surface feedback must receive HDR change notifications"
     );
 
@@ -564,7 +555,7 @@ fn wp_color_management_output_and_surface_feedback_track_hdr_toggle() {
     let hdr_out_desc = cm_out.get_image_description(&qh, ());
     let _hdr_info = hdr_out_desc.get_information(&qh, ());
     assert!(
-        client.pump_until(Duration::from_secs(2), |s| s.infos.len() >= 3),
+        client.pump_until(|s| s.infos.len() >= 3),
         "expected HDR output info"
     );
 

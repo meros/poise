@@ -33,10 +33,7 @@ fn tier3_v04_m1_scoped_virtual_input_without_stealing_human_focus() {
         "human wl_keyboard bound"
     );
     human_client.open_toplevel("human-editor", "human.nvim");
-    assert_eq!(
-        human_client.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(human_client.wait_for_size((1280, 720)), (1280, 720));
 
     let mut admin = comp.ai();
     let snap0 = admin.get_desktop().expect("initial snapshot");
