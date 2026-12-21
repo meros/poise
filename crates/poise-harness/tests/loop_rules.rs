@@ -249,3 +249,29 @@ fn a_panel_that_draws_a_new_frame_keeps_its_place_without_a_rebuild() {
         "the window under it is not configured again"
     );
 }
+
+#[test]
+fn a_window_that_fades_in_is_drawn_to_the_end_without_help() {
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut config = poise_config::PoiseConfig::default();
+    config.appearance.animate_layout = true;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+    client.open_toplevel("fade", "loop-rules");
+    client.pump(Duration::from_millis(100));
+    let (frames, _) = counts();
+    // One buffer, then nothing: no frame callbacks, no input. The open animation is timed by
+    // the look, not a scene spring, and its first frame is at opacity 0, so it damages nothing;
+    // the loop must keep drawing it anyway.
+    client.commit_solid_shm_buffer(0xFF20_4080);
+    rest(&mut client);
+    let (frames_after, _) = counts();
+    assert!(
+        frames_after - frames >= 3,
+        "the fade is drawn over several frames, got {}",
+        frames_after - frames
+    );
+}

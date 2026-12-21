@@ -1978,7 +1978,7 @@ impl DrmRuntime {
         let mut wakeup: Option<Duration> = None;
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
-        if state.scene.has_active_animations() && !any_vblank_pending {
+        if (state.scene.has_active_animations() || state.look_animating()) && !any_vblank_pending {
             wakeup = Some(ANIMATION_TICK_INTERVAL);
         }
         // Arm the flip watchdog ONLY while a page-flip is in flight.

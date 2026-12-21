@@ -79,6 +79,19 @@ pub trait Look: Any {
         0
     }
 
+    /// Whether the look waits for a new window to settle (its first buffer or a timeout): the
+    /// engine keeps making frames meanwhile, though nothing moves. A look that jumps never waits.
+    fn is_settling(&self) -> bool {
+        false
+    }
+
+    /// Whether the look runs a timed effect of its own (an open, close or resize animation, an
+    /// animated callout): the engine keeps drawing until it ends. A look without effects has none.
+    fn has_running_effects(&self, now_ms: u64) -> bool {
+        let _ = now_ms;
+        false
+    }
+
     /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
     fn unbind_surface(&mut self, window: WindowId);

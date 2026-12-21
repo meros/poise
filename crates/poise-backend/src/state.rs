@@ -1415,6 +1415,13 @@ impl PoiseState {
         ))
     }
 
+    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
+    /// the loop wakes for frames meanwhile, though nothing moves.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.look.is_settling()
+    }
+
     #[must_use]
     pub fn now_ms(&self) -> u64 {
         self.start_time.elapsed().as_millis() as u64
@@ -2933,9 +2940,15 @@ impl PoiseState {
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        // Hits use the scene as last drawn. A motion that changes nothing draws nothing (step
-        // 7a); a key or a button settles the scene first, as before.
-        if !matches!(event, InputEvent::PointerMotion { .. }) {
+        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
+        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
+        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
+        // frames are drawn then anyway, and the pointer must find what is there now.
+        if !matches!(event, InputEvent::PointerMotion { .. })
+            || self.scene.has_active_animations()
+            || self.look_animating()
+            || self.look_settling()
+        {
             self.sync_scene(0.0);
         }
         let prev_preview = self
@@ -4246,6 +4259,13 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.look.has_running_effects(self.now_ms())
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -6019,8 +6039,10 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => Box::new(
             Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
         ),
