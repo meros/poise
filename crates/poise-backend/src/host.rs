@@ -256,11 +256,13 @@ impl PoiseState {
             looked: now,
             moved: now,
             look_again: false,
-            animate: self.reconciler.config.animate_layout,
+            animate: self.fx().is_some_and(|fx| fx.config.animate_layout),
             gone: false,
             conn,
         };
-        self.reconciler.config.animate_layout = false;
+        if let Some(fx) = self.fx_mut() {
+            fx.config.animate_layout = false;
+        }
         if let Some(data) = welcome.snapshot {
             match serde_json::from_value::<Snapshot>(data) {
                 Ok(snapshot) => link.windows = self.restore(snapshot),
@@ -491,7 +493,9 @@ impl PoiseState {
             self.refresh_keyboard_focus();
         }
         self.sync_scene(0.0);
-        self.reconciler.config.animate_layout = animate;
+        if let Some(fx) = self.fx_mut() {
+            fx.config.animate_layout = animate;
+        }
         let now = self.now_ms() as u32;
         // The pointer enters what is under it, but the focus stays where it was.
         let follows =

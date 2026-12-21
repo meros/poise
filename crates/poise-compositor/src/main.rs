@@ -80,6 +80,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut ai_socket: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
+    let mut look_override: Option<poise_config::LookKind> = None;
     let mut run_config_exec = false;
     let mut no_startup = false;
     let mut seat: Option<String> = None;
@@ -123,6 +124,13 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--ipc-socket" => ipc_socket = args.next().map(PathBuf::from),
             "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
+            "--look" => {
+                let val = args.next().ok_or("--look requires fx|win31")?;
+                look_override = Some(
+                    poise_config::LookKind::parse(&val)
+                        .ok_or_else(|| format!("unknown look {val:?}; expected fx or win31"))?,
+                );
+            }
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
                 println!(
@@ -145,6 +153,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
+                       --look <fx|win31>             Which look draws the desktop (default: config, else fx)\n  \
                        --exec <cmd>                  Command to run once compositor is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
@@ -177,7 +186,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         explicit => explicit,
     };
 
-    let (config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    let (mut config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    if let Some(look) = look_override {
+        config.appearance.look = look;
+    }
+    info!("look: {}", config.appearance.look.as_str());
     for w in &config.parse_warnings {
         warn!("config warning: {w}");
     }

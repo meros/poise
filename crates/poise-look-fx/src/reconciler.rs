@@ -87,16 +87,7 @@ impl ReconcilerConfig {
     }
 }
 
-/// What the look reads beside the [`Desktop`] and the engine's `World` until configures move
-/// into the engine (step 7) and the shell's config carries materials (step 6).
-#[derive(Debug, Clone, Copy)]
-pub struct Surroundings<'a> {
-    /// Windows that show their frozen frame while a resize is unanswered. Engine state.
-    pub frozen: &'a BTreeSet<WindowId>,
-    /// Materials for layer-shell namespaces, straight from the config, and `tab-strip` for the
-    /// titles of groups.
-    pub layer_effects: &'a BTreeMap<String, LayerEffects>,
-}
+pub use poise_desktop::Surroundings;
 
 #[derive(Debug, Clone, Copy)]
 struct WindowNodes {

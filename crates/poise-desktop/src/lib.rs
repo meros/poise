@@ -7,6 +7,7 @@
 
 mod frame;
 mod hit;
+mod look;
 
 use poise_math::{Point, Rect};
 use poise_shell::{Focus, Plan, WindowPlan};
@@ -17,6 +18,7 @@ pub use frame::{
     StyleOverrides,
 };
 pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
+pub use look::{Look, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");
 define_id!(GroupId, "group");

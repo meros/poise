@@ -1553,7 +1553,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn overlay_state(&self) -> &OverlayState {
-        self.state.reconciler.overlays()
+        self.state.look_overlays()
     }
 
     fn set_callouts(
@@ -1567,15 +1567,14 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             None
         };
         self.state
-            .reconciler
-            .overlays_mut()
+            .look_overlays_mut()
             .set_callouts(callouts, replace);
         self.state.sync_scene(0.0);
         let now = self.state.now_ms();
         let snap = build_overlay_snapshot(
-            self.state.reconciler.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.reconciler.projected_overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         );
         let payload = json!({
@@ -1608,12 +1607,11 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     ) -> Result<ClearCalloutsResult, AiBackendError> {
         let removed = self
             .state
-            .reconciler
-            .overlays_mut()
+            .look_overlays_mut()
             .clear_callouts(window_id, ids.as_deref());
         self.state.sync_scene(0.0);
-        let remaining = self.state.reconciler.overlays().callouts.len();
-        let projected_scene_nodes = self.state.reconciler.projected_overlay_node_count();
+        let remaining = self.state.look_overlays().callouts.len();
+        let projected_scene_nodes = self.state.fx_overlay_node_count();
         let payload = json!({
             "removed": removed,
             "remaining": remaining,
@@ -1639,13 +1637,13 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn list_overlays(&mut self) -> OverlaySnapshot {
         let now = self.state.now_ms();
-        if self.state.reconciler.overlays_mut().prune_expired(now) > 0 {
+        if self.state.look_overlays_mut().prune_expired(now) > 0 {
             self.state.sync_scene(0.0);
         }
         build_overlay_snapshot(
-            self.state.reconciler.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.reconciler.projected_overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         )
     }
@@ -1660,16 +1658,13 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         } else {
             None
         };
-        self.state
-            .reconciler
-            .overlays_mut()
-            .set_spotlight(spotlight);
+        self.state.look_overlays_mut().set_spotlight(spotlight);
         self.state.sync_scene(0.0);
         let now = self.state.now_ms();
         let snap = build_overlay_snapshot(
-            self.state.reconciler.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.reconciler.projected_overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         );
         let payload = json!({
@@ -1701,8 +1696,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         guide: WalkthroughGuide,
     ) -> Result<WalkthroughResult, AiBackendError> {
         self.state
-            .reconciler
-            .overlays_mut()
+            .look_overlays_mut()
             .start_walkthrough(guide)
             .map_err(AiBackendError::InvalidParams)?;
         self.state.sync_scene(0.0);
@@ -1732,14 +1726,12 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         let changed = match direction {
             WalkthroughDirection::Next => self
                 .state
-                .reconciler
-                .overlays_mut()
+                .look_overlays_mut()
                 .step_walkthrough_next()
                 .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Prev => self
                 .state
-                .reconciler
-                .overlays_mut()
+                .look_overlays_mut()
                 .step_walkthrough_prev()
                 .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Goto => {
@@ -1749,8 +1741,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                     )
                 })?;
                 self.state
-                    .reconciler
-                    .overlays_mut()
+                    .look_overlays_mut()
                     .step_walkthrough_goto(idx)
                     .map_err(AiBackendError::InvalidParams)?
             }
@@ -1777,12 +1768,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn stop_walkthrough(&mut self) -> WalkthroughResult {
-        let changed = self
-            .state
-            .reconciler
-            .overlays_mut()
-            .stop_walkthrough()
-            .is_some();
+        let changed = self.state.look_overlays_mut().stop_walkthrough().is_some();
         self.state.sync_scene(0.0);
         let overlay = self.list_overlays();
         self.state.push_ai_event(

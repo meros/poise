@@ -539,9 +539,9 @@ mod tests {
         let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
         let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
 
-        state.reconciler.bind_surface(win_a, sid_a);
-        state.reconciler.bind_surface(win_b, sid_b);
-        state.reconciler.bind_surface(win_hidden, sid_hidden);
+        state.look.bind_surface(win_a, sid_a);
+        state.look.bind_surface(win_b, sid_b);
+        state.look.bind_surface(win_hidden, sid_hidden);
         for (idx, sid) in [sid_a, sid_b, sid_hidden].into_iter().enumerate() {
             state.scene.surfaces.commit_buffer(
                 sid,

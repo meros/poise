@@ -163,7 +163,7 @@ impl PoiseState {
             .new_toplevel::<Self>(&title, &app_id);
         self.window_foreign_handles.insert(window_id, foreign);
 
-        self.reconciler.bind_surface(window_id, sid);
+        self.look.bind_surface(window_id, sid);
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
         if returned.is_some() {

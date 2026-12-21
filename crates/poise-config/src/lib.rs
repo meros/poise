@@ -366,9 +366,41 @@ impl Default for LayoutConfig {
     }
 }
 
+/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LookKind {
+    /// Borders, blur, shadows and springs, as SwayFX.
+    #[default]
+    Fx,
+    /// Grey frames, blue title bars and no motion, as Windows 3.1.
+    Win31,
+}
+
+impl LookKind {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "fx" | "swayfx" => Some(Self::Fx),
+            "win31" | "windows31" => Some(Self::Win31),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fx => "fx",
+            Self::Win31 => "win31",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
+    /// Which look draws the desktop. Chosen at start; `--look` overrides it.
+    pub look: LookKind,
     pub border_width: f32,
     /// Optional border width for floating containers (`default_floating_border`);
     /// `None` inherits `border_width`.
@@ -402,6 +434,7 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
+            look: LookKind::Fx,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,

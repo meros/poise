@@ -26,9 +26,11 @@ ENGINE = {
     "poise-input",
     "poise-render",
     "poise-backend",
+    # In front of Poise for live switch; depends on no other crate of the workspace.
+    "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
-LOOK = {"poise-look-fx"}
+LOOK = {"poise-look-fx", "poise-look-win31"}
 OTHER = {
     "poise-desktop",
     "poise-ai",

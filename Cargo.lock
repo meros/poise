@@ -1408,10 +1408,12 @@ dependencies = [
  "libc",
  "poise-ai",
  "poise-config",
+ "poise-desktop",
  "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-look-fx",
+ "poise-look-win31",
  "poise-math",
  "poise-render",
  "poise-scene",
@@ -1463,6 +1465,7 @@ name = "poise-desktop"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-scene",
  "poise-shell",
  "poise-types",
  "serde",
@@ -1543,6 +1546,19 @@ dependencies = [
  "poise-types",
  "poise-wm",
  "proptest",
+]
+
+[[package]]
+name = "poise-look-win31"
+version = "0.1.0"
+dependencies = [
+ "poise-desktop",
+ "poise-math",
+ "poise-render",
+ "poise-scene",
+ "poise-shell",
+ "poise-types",
+ "poise-wm",
 ]
 
 [[package]]

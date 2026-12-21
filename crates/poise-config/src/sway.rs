@@ -456,6 +456,18 @@ impl ParseCtx {
                         _ => LayoutMode::SplitH,
                     };
                 }
+                "poise_look" => {
+                    if let Some(look) = tokens.get(1).and_then(|v| crate::LookKind::parse(v)) {
+                        self.cfg.appearance.look = look;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "poise_look",
+                            format!("expected fx or win31: {line}"),
+                        );
+                    }
+                }
                 "hide_lone_tab" => {
                     self.cfg.appearance.hide_lone_tab = matches!(
                         tokens.get(1).map(String::as_str),

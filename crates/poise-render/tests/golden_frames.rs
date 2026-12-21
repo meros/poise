@@ -659,7 +659,7 @@ fn golden_overview_mode_live_clones() {
     let mut stack = CompositionModeStack::new();
     stack.toggle_overview();
     assert!(stack.is_overview_active());
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
@@ -1163,7 +1163,7 @@ fn golden_ghost_layout_preview_mode() {
     assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
     assert_eq!(wm.window_rect(w3).unwrap(), orig_r3);
 
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
@@ -1393,7 +1393,7 @@ fn golden_agent_hud_command_deck() {
     assert_eq!(wm.window_rect(h2).unwrap(), orig_h2);
     assert_eq!(wm.window_rect(h3).unwrap(), orig_h3);
 
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
@@ -1555,7 +1555,7 @@ fn golden_timeline_scrub_overlay() {
     assert_eq!(wm.window_rect(w2).unwrap(), live_r2);
     assert_eq!(wm.window_rect(w3).unwrap(), live_r3);
 
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
@@ -1700,7 +1700,7 @@ fn golden_command_palette_intent_preview() {
     assert_eq!(wm.window_rect(w_term).unwrap(), live_term);
     assert_eq!(wm.window_rect(w_browser).unwrap(), live_browser);
 
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
@@ -2092,7 +2092,7 @@ fn golden_approval_queue_hud_overlay() {
     ));
     assert!(stack.is_agent_hud_active());
 
-    let overrides = stack.scene_overrides(&wm, &reconciler, OUTPUT);
+    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
     scene.set_overrides(overrides);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
