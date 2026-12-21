@@ -1296,6 +1296,7 @@ mod tests {
                 text: "Poise HiDPI Typography 12345".to_string(),
                 color: LinearRgba::new(0.95, 0.98, 1.0, 1.0),
                 font_size: 24.0,
+                font: poise_scene::TextFont::default(),
             },
             Rect::new(20.0, 24.0, 440.0, 72.0),
         );
@@ -1851,6 +1852,7 @@ void main() {
                     text: "WWWWWWWWWWWW".into(),
                     color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
                     font_size: 16.0,
+                    font: poise_scene::TextFont::default(),
                 },
                 Rect::new(60.0, 28.0, 120.0, 24.0),
             );
@@ -2068,5 +2070,61 @@ void main() {
         }
         assert!(v(264, 100) < 10, "border is 4 px wide: {}", v(264, 100));
         assert!(v(300, 100) < 10, "inside the border");
+    }
+
+    /// A label with [`poise_types::TextRender::Pixel`] draws every pixel fully or not at all;
+    /// the same label antialiased has partial pixels.
+    #[test]
+    fn llvmpipe_pixel_text_draws_hard_edged_glyphs() {
+        let output = Rect::new(0.0, 0.0, 320.0, 80.0);
+        let render = |font: poise_scene::TextFont| {
+            let mut offscreen =
+                OffscreenGlesRenderer::new_software_sized(320, 80).expect("llvmpipe");
+            let mut scene = SceneGraph::new();
+            let root = scene.root;
+            let bg = scene.add_node(
+                root,
+                SceneNodeKind::SolidRect {
+                    color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+                },
+                output,
+            );
+            scene.get_mut(bg).unwrap().z_index = -1;
+            scene.add_node(
+                root,
+                SceneNodeKind::TextLabel {
+                    text: "Program Manager 3.1".into(),
+                    color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                    font_size: 13.0,
+                    font,
+                },
+                Rect::new(10.0, 20.0, 300.0, 24.0),
+            );
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
+        };
+        let count = |img: &RgbaFrame| {
+            let (mut partial, mut full) = (0, 0);
+            for y in 20..44 {
+                for x in 10..310 {
+                    match img.pixel(x, y)[0] {
+                        0..=12 => {}
+                        236..=255 => full += 1,
+                        _ => partial += 1,
+                    }
+                }
+            }
+            (partial, full)
+        };
+        let pixel =
+            render(poise_scene::TextFont::default().with_render(poise_scene::TextRender::Pixel));
+        let (partial, full) = count(&pixel);
+        assert!(full > 50, "pixel text is drawn: {full}");
+        assert_eq!(partial, 0, "pixel text has no partial pixels");
+        let (partial, _) = count(&render(poise_scene::TextFont::default()));
+        assert!(
+            partial > 50,
+            "antialiased text has partial pixels: {partial}"
+        );
     }
 }
