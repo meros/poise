@@ -130,10 +130,7 @@ impl EngineIpc<'_> {
         match gles.render_graph(&graph) {
             Ok((frame, stats)) => {
                 let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                state
-                    .shell
-                    .telemetry
-                    .record_frame(frame_us, stats.direct_scanout);
+                state.record_frame(frame_us, stats.direct_scanout);
                 match frame.save_png(path) {
                     Ok(()) => json!({
                         "success": true,
