@@ -95,7 +95,7 @@ impl PoiseState {
         }
         self.xdg_ping.sent += 1;
         self.xdg_ping.pending.insert(
-            id,
+            id.clone(),
             PendingPing {
                 shell,
                 sent: Instant::now(),
