@@ -13,7 +13,7 @@
 //!   render finish fence signals, preventing premature `linux-drm-syncobj-v1` release signals.
 
 use std::os::fd::{AsFd, AsRawFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
@@ -50,9 +50,19 @@ use tracing::{debug, trace, warn};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::mode_refresh_mhz;
+use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
+
+/// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameSteps {
+    /// Importing client buffers into GL.
+    pub import: Duration,
+    /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
+    pub draw: Duration,
+}
 
 /// Result of presenting one frame on a KMS CRTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,9 +158,10 @@ pub struct KmsOutputPresenter {
     pub cursor_dirty: bool,
     /// Per-output accumulated scene damage (immune to multi-output damage clobber).
     pub pending_damage: DamageTracker,
-    pub powered: bool,
-    /// Draw although `powered` is off: the screen still shows a frame from before a pending lock.
-    pub lock_frame_due: bool,
+    /// Wanted power state and whether the CRTC is really on.
+    pub power: OutputPower,
+    /// The gamma ramp changed while the CRTC was off; write it once it is on.
+    pub gamma_stale: bool,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -159,10 +170,23 @@ pub struct KmsOutputPresenter {
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
+    /// Where the time of the last `render_and_present` went, for the slow frame log.
+    pub frame_steps: FrameSteps,
+    /// When a slow frame was last logged, and how many were not logged since.
+    pub slow_frames: (Option<Instant>, u32),
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
     /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
     pub hdr: ConnectorHdrState,
+    /// When the last flip completed.
+    last_vblank_at: Option<Instant>,
+    /// When frame callbacks were last answered without a frame (step 7a pacing).
+    idle_callbacks_at: Option<Instant>,
+}
+
+/// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
+fn crtc_is_lit(surface: &DrmSurface) -> bool {
+    surface.current_connectors().into_iter().next().is_some()
 }
 
 impl KmsOutputPresenter {
@@ -251,6 +275,7 @@ impl KmsOutputPresenter {
                 != 0
         };
 
+        let power = OutputPower::new(crtc_is_lit(&surface));
         Self {
             surface,
             crtc,
@@ -282,31 +307,50 @@ impl KmsOutputPresenter {
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
-            powered: true,
-            lock_frame_due: false,
+            power,
+            gamma_stale: false,
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
             last_async_flip: false,
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
+            frame_steps: FrameSteps::default(),
+            slow_frames: (None, 0),
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
+            last_vblank_at: None,
+            idle_callbacks_at: None,
         }
+    }
+
+    /// The earliest time frame callbacks of this output may be answered without a frame: one
+    /// refresh period after the last flip or the last such answer, so a client that only asks
+    /// for frames is paced at the refresh rate, as a drawn frame would pace it (niri does the
+    /// same from an estimated vblank).
+    #[must_use]
+    pub fn idle_callback_slot(&self, now: Instant) -> Instant {
+        let period = crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode));
+        idle_callback_slot(self.last_vblank_at, self.idle_callbacks_at, period, now)
+    }
+
+    /// Frame callbacks of this output were answered at `now` without a frame.
+    pub fn record_idle_callbacks(&mut self, now: Instant) {
+        self.idle_callbacks_at = Some(now);
     }
 
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
-        (self.powered || self.lock_frame_due)
-            && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+        (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+            && self.power.may_render(Instant::now())
     }
 
-    /// Whether the screen can show a frame. `powered` is only what was asked for: `power off`
-    /// leaves the CRTC on with its last frame.
+    /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
+    /// `power off` the last frame stays visible until the CRTC is disabled.
     #[must_use]
-    pub fn can_show_content(&self) -> bool {
-        self.powered || self.active_frame.is_some() || self.pending_frame.is_some()
+    pub const fn can_show_content(&self) -> bool {
+        self.power.lit()
     }
 
     /// Whether a lock requested at `since` must wait for this output.
@@ -314,6 +358,33 @@ impl KmsOutputPresenter {
     pub fn holds_back_lock(&self, since: Instant) -> bool {
         let on_screen = self.active_frame.as_ref().map(|f| f.rendered);
         crate::session_lock::holds_back_lock(since, self.can_show_content(), on_screen)
+    }
+
+    /// Disable the CRTC and all its planes if `power off` asked for it and no flip is in flight.
+    /// Mode, VRR and connector stay recorded in the surface, so the next frame restores them.
+    /// Returns `true` when the screen went dark. On an error it is still lit, and stays in use.
+    pub fn turn_off_if_due(&mut self) -> Result<bool, String> {
+        if !self.power.must_turn_off(self.vblank_pending) {
+            return Ok(false);
+        }
+        // A blocking commit: the kernel is done with our buffers when it returns.
+        let result = self.surface.clear();
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        self.cursor_dirty = true;
+        if let Err(err) = result {
+            self.power.set_wanted(true);
+            return Err(format!("disabling the CRTC failed: {err}"));
+        }
+        self.power.turned_off();
+        self.active_frame = None;
+        self.pending_frame = None;
+        self.last_direct_scanout = false;
+        self.last_hardware_cursor = false;
+        self.last_overlay_count = 0;
+        self.last_async_flip = false;
+        self.swapchain.reset_buffer_ages();
+        Ok(true)
     }
 
     /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
@@ -411,10 +482,9 @@ impl KmsOutputPresenter {
         }
         let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
-        if self
-            .stats
-            .record_vblank(Instant::now(), mode_refresh_mhz(&self.mode))
-        {
+        let now = Instant::now();
+        self.last_vblank_at = Some(now);
+        if self.stats.record_vblank(now, mode_refresh_mhz(&self.mode)) {
             trace!(
                 output = %self.name,
                 latency_ms = self.stats.last_flip_latency_ms,
@@ -453,7 +523,8 @@ impl KmsOutputPresenter {
             "connector": u32::from(self.connector),
             "mode": format!("{w}x{h}@{:.3}", f64::from(mode_refresh_mhz(&self.mode)) / 1000.0),
             "scale": self.scale,
-            "powered": self.powered,
+            "powered": self.power.wanted(),
+            "lit": self.power.lit(),
             "atomic": !self.surface.is_legacy(),
             "direct_scanout_enabled": self.direct_scanout_enabled,
             "hardware_cursor_enabled": self.hardware_cursor_enabled,
@@ -491,6 +562,7 @@ impl KmsOutputPresenter {
         if let Err(err) = self.surface.reset_state() {
             warn!(output = %self.name, "drm reset_state failed after VT switch: {err}");
         }
+        self.power.kernel_state_reset(crtc_is_lit(&self.surface));
         self.vblank_pending = false;
         self.pending_frame = None;
         self.active_frame = None;
@@ -606,10 +678,8 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         gles_backend: &mut GlesRenderBackend,
     ) -> Result<PresentOutcome, String> {
-        if !self.powered && !self.lock_frame_due {
-            self.needs_redraw = false;
-            self.cursor_dirty = false;
-            self.pending_damage.clear();
+        self.frame_steps = FrameSteps::default();
+        if !self.power.may_render(Instant::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
         if self.vblank_pending {
@@ -781,6 +851,7 @@ impl KmsOutputPresenter {
                         });
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
+                        self.power.committed();
                         self.stats.record_submit(Instant::now(), true);
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
@@ -1109,6 +1180,7 @@ impl KmsOutputPresenter {
         });
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
+        self.power.committed();
         self.stats.record_submit(Instant::now(), false);
         self.needs_redraw = false;
         self.cursor_dirty = false;
@@ -1135,7 +1207,10 @@ impl KmsOutputPresenter {
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let started = Instant::now();
         ensure_graph_dmabufs_imported(renderer, state, graph);
+        let imported = Instant::now();
+        self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
 
         let sw_cursor_tex = if matches!(
@@ -1180,6 +1255,7 @@ impl KmsOutputPresenter {
                 is_10bit_target,
             )
             .map_err(|e| e.to_string())?;
+        self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 
@@ -1813,5 +1889,56 @@ mod format_tests {
         let sdr_only = vec![f(Fourcc::Xrgb8888, Modifier::Linear)];
         let (code_fb, _) = choose_swapchain_format(&sdr_only, &sdr_only, true);
         assert_eq!(code_fb, Fourcc::Xrgb8888);
+    }
+}
+
+/// See [`KmsOutputPresenter::idle_callback_slot`]: one `period` after the later of the last flip
+/// and the last answer without a frame, or `now` when there was neither.
+fn idle_callback_slot(
+    last_vblank: Option<Instant>,
+    last_idle: Option<Instant>,
+    period: std::time::Duration,
+    now: Instant,
+) -> Instant {
+    match last_vblank.max(last_idle) {
+        Some(last) => last + period,
+        None => now,
+    }
+}
+
+#[cfg(test)]
+mod idle_callback_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn answers_at_once_when_nothing_was_shown_or_answered() {
+        let now = Instant::now();
+        assert_eq!(
+            idle_callback_slot(None, None, Duration::from_millis(16), now),
+            now
+        );
+    }
+
+    #[test]
+    fn answers_one_period_after_the_last_flip_or_answer() {
+        let t0 = Instant::now();
+        let period = Duration::from_millis(16);
+        let later = t0 + Duration::from_millis(5);
+        assert_eq!(
+            idle_callback_slot(Some(t0), None, period, later),
+            t0 + period
+        );
+        assert_eq!(
+            idle_callback_slot(Some(t0), Some(later), period, later),
+            later + period,
+            "an answer without a frame also counts as a frame shown"
+        );
+        let long_after = t0 + Duration::from_secs(1);
+        assert!(
+            idle_callback_slot(Some(t0), Some(later), period, long_after) <= long_after,
+            "after a long pause the answer is due at once"
+        );
     }
 }

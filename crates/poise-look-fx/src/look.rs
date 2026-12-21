@@ -32,6 +32,25 @@ impl Look for SceneReconciler {
         self.reconcile(desktop, around, scene, now_ms);
     }
 
+    fn draw_if_changed(
+        &mut self,
+        desktop_rev: u64,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        self.reconcile_if_changed(desktop_rev, desktop, around, scene, now_ms)
+    }
+
+    fn invalidate(&mut self) {
+        Self::invalidate(self);
+    }
+
+    fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        Self::surface_facts(self, scene)
+    }
+
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         Self::bind_surface(self, window, surface);
     }

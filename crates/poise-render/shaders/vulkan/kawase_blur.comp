@@ -8,6 +8,7 @@ layout(set = 0, binding = 1) uniform sampler2D u_src;
 layout(push_constant) uniform KawasePush {
     vec4 u_params; // (halfpixel_x, halfpixel_y, offset, mode: 0=down, 1=up, 2=encode_srgb)
     uvec4 u_size;  // (dst_w, dst_h, 0, 0)
+    vec4 u_clip_uv; // (u0, v0, u1, v1): down/up taps stay inside (a clip, else the image)
 } pc;
 
 vec3 linear_to_srgb(vec3 c) {
@@ -37,23 +38,23 @@ void main() {
     vec2 hp = pc.u_params.xy * pc.u_params.z;
     if (mode < 0.5) {
         // 5-tap Dual-Kawase downsample.
-        vec4 sum = texture(u_src, uv) * 4.0;
-        sum += texture(u_src, clamp(uv - hp, vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + hp, vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + vec2(hp.x, -hp.y), vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv - vec2(hp.x, -hp.y), vec2(0.0), vec2(1.0)));
+        vec4 sum = texture(u_src, clamp(uv, pc.u_clip_uv.xy, pc.u_clip_uv.zw)) * 4.0;
+        sum += texture(u_src, clamp(uv - hp, pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + hp, pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + vec2(hp.x, -hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv - vec2(hp.x, -hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
         imageStore(u_dst, px, sum * 0.125);
     } else {
         // 8-tap Dual-Kawase tent upsample.
         vec4 sum = vec4(0.0);
-        sum += texture(u_src, clamp(uv + vec2(-hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + vec2(-hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-        sum += texture(u_src, clamp(uv + vec2(0.0,  hp.y * 2.0), vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + vec2( hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-        sum += texture(u_src, clamp(uv + vec2( hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + vec2( hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-        sum += texture(u_src, clamp(uv + vec2(0.0, -hp.y * 2.0), vec2(0.0), vec2(1.0)));
-        sum += texture(u_src, clamp(uv + vec2(-hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2(-hp.x * 2.0, 0.0), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + vec2(-hp.x,  hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw)) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2(0.0,  hp.y * 2.0), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + vec2( hp.x,  hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw)) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2( hp.x * 2.0, 0.0), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + vec2( hp.x, -hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw)) * 2.0;
+        sum += texture(u_src, clamp(uv + vec2(0.0, -hp.y * 2.0), pc.u_clip_uv.xy, pc.u_clip_uv.zw));
+        sum += texture(u_src, clamp(uv + vec2(-hp.x, -hp.y), pc.u_clip_uv.xy, pc.u_clip_uv.zw)) * 2.0;
         imageStore(u_dst, px, sum / 12.0);
     }
 }

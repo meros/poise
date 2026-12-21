@@ -162,15 +162,18 @@ fn ensure_slot(surface: &WlSurface) -> Arc<LayerSurfaceSlot> {
 ///
 /// Returns `Some(config)` if the surface currently has an active layer-shell role,
 /// or `None` if it is not an active layer surface (or its role was already destroyed).
-pub fn commit_layer_surface_state(surface: &WlSurface) -> Option<LayerSurfaceConfig> {
+/// Apply the pending state of a layer surface on commit. Returns whether anything is new for
+/// the layout: the state changed, or the surface has not been configured yet.
+pub fn commit_layer_surface_state(surface: &WlSurface) -> Option<bool> {
     with_states(surface, |states| {
         let slot = states.data_map.get::<Arc<LayerSurfaceSlot>>()?;
         let mut guard = slot.0.lock().ok()?;
         if !guard.active {
             return None;
         }
+        let changed = guard.current != guard.pending || !guard.initial_configure_sent;
         guard.current = guard.pending;
-        Some(guard.current)
+        Some(changed)
     })
 }
 

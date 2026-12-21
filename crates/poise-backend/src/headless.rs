@@ -126,9 +126,21 @@ impl BackendLoopHooks for HeadlessHooks {
         if !self.force_tick && elapsed < HEADLESS_FRAME_INTERVAL && !state.scene.damage.is_dirty() {
             return;
         }
+        let only_callbacks = !self.force_tick
+            && !state.scene.damage.is_dirty()
+            && !state.scene.has_active_animations()
+            && state.screencopy.pending_count() == 0
+            && !state.is_session_locked();
         self.force_tick = false;
         let dt = elapsed.as_secs_f32();
         self.last_tick = Instant::now();
+        if only_callbacks {
+            // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
+            // the scene (step 7a).
+            state.send_frame_callbacks();
+            state.send_presentation_feedback();
+            return;
+        }
         let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
         state.sync_scene(tick_dt);
         match self.offscreen_gles.as_mut() {
@@ -354,9 +366,11 @@ pub(crate) fn debug_dump_json(
         "wayland_display": state.wayland_display_name,
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,
+        "keyboard_leds": state.keyboard_leds_json(),
         "tree": tree,
         "outputs": outputs,
         "workspaces": workspaces,
+        "idle_inhibit": state.idle_inhibit_json(),
         "backend": backend_debug.map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
     })
 }

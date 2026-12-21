@@ -53,6 +53,32 @@ pub trait Look: Any {
         now_ms: u64,
     );
 
+    /// [`Look::draw`], but only when it could change something; returns whether it drew.
+    /// `desktop_rev` changes whenever the desktop was made anew. A look that keeps no record of
+    /// what it drew last draws every time.
+    fn draw_if_changed(
+        &mut self,
+        desktop_rev: u64,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let _ = desktop_rev;
+        self.draw(desktop, around, scene, now_ms);
+        true
+    }
+
+    /// Forget what was drawn last, so that the next [`Look::draw_if_changed`] draws.
+    fn invalidate(&mut self) {}
+
+    /// What the look reads of the windows' surfaces, folded into one number that changes when
+    /// that does. 0 for a look that does not tell.
+    fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        let _ = scene;
+        0
+    }
+
     /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
     fn unbind_surface(&mut self, window: WindowId);

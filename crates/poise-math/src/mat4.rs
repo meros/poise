@@ -533,6 +533,20 @@ impl Mat4 {
         self.approx_eq(Self::IDENTITY, 1e-5)
     }
 
+    /// True if this matrix maps the z = 0 plane by a 2D scale and translation only: edges that
+    /// are axis-aligned stay axis-aligned on screen (no rotation, skew or perspective).
+    #[must_use]
+    pub fn is_axis_aligned_2d(self) -> bool {
+        let eps = 1e-5;
+        self.cols[0][1].abs() <= eps
+            && self.cols[1][0].abs() <= eps
+            && self.cols[0][3].abs() <= eps
+            && self.cols[1][3].abs() <= eps
+            && (self.cols[3][3] - 1.0).abs() <= eps
+            && self.cols[0][0].abs() > eps
+            && self.cols[1][1].abs() > eps
+    }
+
     /// True if this matrix is strictly a 2D translation (no scale, rotation, skew, or perspective).
     #[must_use]
     pub fn is_pure_2d_translation(self) -> bool {
@@ -600,6 +614,20 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn axis_aligned_2d_accepts_scale_and_translation_only() {
+        assert!(Mat4::IDENTITY.is_axis_aligned_2d());
+        assert!(
+            (Mat4::translation(3.5, -2.0, 0.0) * Mat4::scale(1.5, 0.5, 1.0)).is_axis_aligned_2d()
+        );
+        assert!(Mat4::scale(-1.0, 1.0, 1.0).is_axis_aligned_2d());
+        assert!(!Mat4::rotation_z(FRAC_PI_6).is_axis_aligned_2d());
+        // Perspective alone leaves the z = 0 plane as it is.
+        assert!(Mat4::perspective_z(800.0).is_axis_aligned_2d());
+        assert!(!(Mat4::perspective_z(800.0) * Mat4::rotation_y(FRAC_PI_6)).is_axis_aligned_2d());
+        assert!(!Mat4::scale(0.0, 1.0, 1.0).is_axis_aligned_2d());
+    }
 
     #[test]
     fn transform_and_inverse_roundtrip() {

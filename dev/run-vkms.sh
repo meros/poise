@@ -23,6 +23,8 @@
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
 #   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
+#   VKMS_RESTORE_DELAY_MS=10000  how long the GPU restore helper sleeps on each return to the
+#                        session, so the checks see Poise answer while it waits (0: no delay)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,6 +103,8 @@ export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=noop
 export POISE_SYSTEMD_SESSION=0
 export POISE_LOG_JOURNAL=0
+RESTORE_DELAY_MS="${VKMS_RESTORE_DELAY_MS:-10000}"
+((RESTORE_DELAY_MS > 0)) && export POISE_TEST_GPU_RESTORE_DELAY_MS="$RESTORE_DELAY_MS"
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK I3SOCK POISE_AI_SOCK
 
@@ -234,13 +238,150 @@ else
     say "skip client load: foot or alacritty not on PATH"
 fi
 
+# Output power: `power off` must disable the CRTC in the kernel (bare-metal bug: the screen stayed
+# lit with its last frame while IPC said it was off), keep the layout, and come back on request.
+NAMES=($(jq -r "$outputs[].name" "$OUT/dump.json"))
+dpms() { cat "/sys/class/drm/$(basename "$CARD")-$1/dpms"; }
+active() { # active <output>: the CRTC's ACTIVE property, as the kernel reports it
+    dump | jq -r --arg n "$1" '.backend.gpus[0] as $g | $g.outputs[] | select(.name == $n) | .crtc as $c
+        | $g.crtcs[] | select(.crtc == $c) | .active'
+}
+planes_on() { # planes_on <output>: planes the kernel shows on its CRTC
+    dump | jq -r --arg n "$1" '.backend.gpus[0] as $g | $g.outputs[] | select(.name == $n) | .crtc as $c
+        | [$g.planes[] | select(.bound_crtc == $c) | .plane] | unique | length'
+}
+frames() { dump | jq -r --arg n "$1" '.backend.gpus[0].outputs[] | select(.name == $n) | .stats.frames_presented'; }
+layout() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -cS '[.[] | {name, rect, scale, current_mode, current_workspace}]'; }
+ipc_power() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -r --arg n "$1" '.[] | select(.name == $n) | "\(.power) \(.dpms)"'; }
+expect() { # expect <description> <wanted> <got>
+    if [[ "$2" == "$3" ]]; then
+        say "ok   $1"
+    else
+        say "FAIL $1: wanted '$2', got '$3'"
+        FAILS=$((FAILS + 1))
+    fi
+}
+is_off() { expect "$2" "Off false 0 false false" "$(dpms "$1") $(active "$1") $(planes_on "$1") $(ipc_power "$1")"; }
+is_on() { expect "$2" "On true true true" "$(dpms "$1") $(active "$1") $(ipc_power "$1")"; }
+cpu_ticks() { awk '{print $14 + $15}' "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/stat"; }
+
+last="${NAMES[-1]}"
+before="$(layout)"
+ipc output "$last" power off
+sleep 1
+is_off "$last" "power off disables the CRTC and its planes"
+((${#NAMES[@]} > 1)) && is_on "${NAMES[0]}" "the other output stays lit"
+expect "power off keeps the layout" "$before" "$(layout)"
+
+dark_frames="$(frames "$last")"
+for i in $(seq 1 10); do ipc seat - cursor move 90 5; done
+ipc reload
+sleep 1
+is_off "$last" "pointer motion and reload do not light it"
+expect "nothing is presented while it is off" "$dark_frames" "$(frames "$last")"
+
+ipc output "$last" power on
+sleep 1
+is_on "$last" "power on lights it again"
+expect "power on restores mode, position and workspace" "$before" "$(layout)"
+(($(frames "$last") > dark_frames)) && say "ok   power on draws a new frame" ||
+    { say "FAIL power on drew no frame"; FAILS=$((FAILS + 1)); }
+
+# Off while a busy client has a flip in flight, on again right away, several times.
+if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
+    env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$TERM_BIN" \
+        -e sh -c 'while :; do seq 1 200; done' >>"$OUT/clients.log" 2>&1 &
+    BUSY=$!
+    sleep 2
+fi
+for _ in $(seq 1 8); do
+    ipc 'output * power off'
+    ipc 'output * power on'
+done
+ipc 'output * power off'
+sleep 1.5
+for n in "${NAMES[@]}"; do is_off "$n" "$n is off after fast toggles under load"; done
+t0="$(cpu_ticks)"
+sleep 3
+ticks=$(($(cpu_ticks) - t0))
+((ticks < 60)) && say "ok   idle while every output is off ($ticks CPU ticks in 3 s)" ||
+    { say "FAIL busy while every output is off ($ticks CPU ticks in 3 s)"; FAILS=$((FAILS + 1)); }
+
+# Capture of an output that is off completes and does not light it (see 5 for grim).
+find_grim() {
+    command -v grim && return
+    local p
+    p="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#grim 2>/dev/null || true)"
+    [[ -n "$p" ]] && echo "$p/bin/grim"
+}
+GRIM="$(find_grim || true)"
+if [[ -n "$WAYLAND_NAME" && -x "$GRIM" ]]; then
+    WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -o "$last" "$OUT/screen-off.png" 2>>"$OUT/grim.log" &&
+        say "ok   capture of an output that is off completes" ||
+        { say "FAIL capture of an output that is off"; FAILS=$((FAILS + 1)); }
+    is_off "$last" "capture does not light it"
+fi
+
+ipc 'output * power on'
+sleep 1.5
+for n in "${NAMES[@]}"; do is_on "$n" "$n is lit again"; done
+expect "the layout is the same after all of it" "$before" "$(layout)"
+[[ -n "${BUSY:-}" ]] && { kill "$BUSY" 2>/dev/null || true; wait "$BUSY" 2>/dev/null || true; }
+dump >"$OUT/dump.json"
+cp "$OUT/dump.json" "$OUT/dump-power.json"
+check "no flip timeouts or present errors after power changes" \
+    "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+
+# Return to the session (a VT switch away and back, through the noop seat). Coming back, a helper
+# thread brings GPU memory back before anything is drawn (bare-metal bug: the first frame after a
+# return blocked the main loop for 13 s, and run-tty's watchdog would have killed Poise). The
+# helper sleeps VKMS_RESTORE_DELAY_MS each time, so Poise must keep answering IPC meanwhile.
+restored() { grep -c 'GPU memory restored' "$LOG" || true; }
+total_frames() { dump | jq '[.backend.gpus[].outputs[].stats.frames_presented] | add'; }
+return_check() { # return_check <label> <restored count to wait for> <seconds limit>
+    local pings=0 failed=0 start=$SECONDS
+    while (($(restored) < $2)) && ((SECONDS - start < $3)); do
+        timeout 3 "$CTL" -s "$IPC_SOCK" ping >/dev/null 2>&1 || failed=$((failed + 1))
+        pings=$((pings + 1))
+        sleep 1
+    done
+    expect "$1: GPU memory restored" "$2" "$(restored)"
+    expect "$1: IPC answered every ping while restoring ($pings pings)" 0 "$failed"
+}
+if ((RESTORE_DELAY_MS > 0)); then
+    restore_round() { # restore_round <label>: away, back, away before the helper is done, back
+        local before frames_wait
+        before="$(restored)"
+        ipc poise_test_session pause
+        sleep 0.5
+        ipc poise_test_session resume
+        sleep 1
+        frames_wait="$(total_frames)"
+        ipc poise_test_session pause
+        sleep 0.5
+        ipc poise_test_session resume
+        sleep 1
+        expect "$1: nothing is drawn while GPU memory comes back" "$frames_wait" "$(total_frames)"
+        dump >"$OUT/dump.json"
+        check "$1: debug dump says it waits for the GPU with input held" \
+            ".backend.state.gpu_restoring == true and .backend.state.input_held == true"
+        # The first run is no longer waited for; the second waits behind it.
+        return_check "$1" $((before + 1)) $((RESTORE_DELAY_MS * 3 / 1000 + 20))
+        sleep 1
+        (($(total_frames) > frames_wait)) && say "ok   $1: drawing resumes" ||
+            { say "FAIL $1: nothing drawn after the restore"; FAILS=$((FAILS + 1)); }
+        dump >"$OUT/dump.json"
+        check "$1: session active, input let through, no flip timeouts or present errors" \
+            ".backend.state.session_active == true and .backend.state.input_held == false and ($outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0))"
+    }
+    restore_round "return"
+    expect "the layout is the same after a return" "$before" "$(layout)"
+else
+    say "skip return to the session: VKMS_RESTORE_DELAY_MS=0"
+fi
+
 # 5. Screenshots through the compositor's capture path (wlr-screencopy / ext-image-copy-capture).
 if [[ -n "$WAYLAND_NAME" ]]; then
-    GRIM="$(command -v grim || true)"
-    if [[ -z "$GRIM" ]]; then
-        GRIM="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#grim 2>/dev/null || true)"
-        [[ -n "$GRIM" ]] && GRIM="$GRIM/bin/grim"
-    fi
     if [[ -x "$GRIM" ]]; then
         for name in $(jq -r "$outputs[].name" "$OUT/dump.json"); do
             if WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -o "$name" "$OUT/screen-$name.png" 2>>"$OUT/grim.log"; then
@@ -255,9 +396,9 @@ if [[ -n "$WAYLAND_NAME" ]]; then
     fi
 fi
 
-# 6. Session lock, last because it stays locked. One output is off, which leaves its last frame on
-# the screen; then a second locker takes over from a killed one with every output off. `locked` must
-# come after a lock frame on each, not from the timeout that covers broken outputs.
+# 6. Session lock, last because it stays locked. One output is off; then a second locker takes over
+# from a killed one with every output off, and a third while the outputs go off and on. `locked` must
+# come after a lock frame on each lit output, not from the timeout that covers broken outputs.
 SWAYLOCK="$(command -v swaylock || true)"
 if [[ -z "$SWAYLOCK" ]]; then
     SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)"
@@ -281,23 +422,31 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         kill -KILL "$LOCKER" 2>/dev/null || true
         wait "$LOCKER" 2>/dev/null || true
     }
-    # Frames on outputs that are off: only a lock draws there.
-    dark_frames() { dump | jq -c "$outputs | map(select(.powered | not).stats.frames_presented)"; }
-    dark_drawn() { # dark_drawn <frames before> <description>
-        dump >"$OUT/dump.json"
-        check "$2" "$outputs | map(select(.powered | not).stats.frames_presented) | length > 0 and ([., $1] | transpose | all(.[0] > .[1]))"
-    }
     ipc output "$(jq -r "$outputs[0].name" "$OUT/dump.json")" power off
     sleep 0.3
-    before="$(dark_frames)"
     lock_check 1 "lock is confirmed with one output off"
-    dark_drawn "$before" "the output that is off shows a lock frame"
+    is_off "$(jq -r "$outputs[0].name" "$OUT/dump.json")" "the output that is off stays dark while locking"
     ipc output '*' power off
     sleep 0.3
-    before="$(dark_frames)"
     lock_check 2 "lock is confirmed with every output off"
-    dark_drawn "$before" "every output that is off shows a lock frame"
+    for n in "${NAMES[@]}"; do is_off "$n" "$n stays off while the session locks"; done
+    (for _ in $(seq 1 12); do ipc output '*' power toggle; sleep 0.02; done) &
+    TOGGLER=$!
+    lock_check 3 "lock is confirmed while outputs go off and on"
+    wait "$TOGGLER"
+    ipc output '*' power off
+    sleep 0.5
+    ipc output '*' power on
+    sleep 1
+    for n in "${NAMES[@]}"; do is_on "$n" "$n lights up while locked"; done
+    dump >"$OUT/dump.json"
     check "still locked after the locker was killed" ".session_locked == true"
+    check "no flip timeouts or present errors while locked" \
+        "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+    if ((RESTORE_DELAY_MS > 0)); then
+        restore_round "locked return"
+        check "locked return: still locked" ".session_locked == true"
+    fi
 else
     say "skip session lock: swaylock not available"
 fi
