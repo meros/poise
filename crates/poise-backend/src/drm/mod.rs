@@ -250,7 +250,11 @@ impl BackendLoopHooks for DrmHooks {
             info!("skipping config exec/exec_always (--no-startup)");
         }
         // A Poise that the host started again finds its apps already running.
-        if let Some(cmd) = self.exec_on_start.as_ref().filter(|_| state.is_first_start()) {
+        if let Some(cmd) = self
+            .exec_on_start
+            .as_ref()
+            .filter(|_| state.is_first_start())
+        {
             state.spawn_command(cmd);
         }
     }
