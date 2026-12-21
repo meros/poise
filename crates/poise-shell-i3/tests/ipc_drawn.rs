@@ -5,7 +5,7 @@
 //! - (b) an agent window with the 2 px theme border draws 3 and says 3;
 //! - (c) `window_rect` is where the client draws inside of the container, relative to `rect`.
 //!
-//! The values are those of a real headless sway 1.10 with `default_border pixel 2` and two tiles
+//! The values are those of a real headless swayfx 0.6.1 (sway 1.12) with `default_border pixel 2` and two tiles
 //! on 1280×720: `"border": "pixel"`, `"current_border_width": 2`, `rect` 640×720 and
 //! `window_rect` `{x: 2, y: 2, width: 636, height: 716}` (see `dev/run-sway-parity.sh`).
 //! Everything is decoded with the types of `swayipc`.
