@@ -99,7 +99,8 @@ impl HeadlessHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_tick
             || state.scene.damage.is_dirty()
-            || (!self.manual_clock && state.scene.has_active_animations())
+            || (!self.manual_clock
+                && (state.scene.has_active_animations() || state.look_settling()))
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
