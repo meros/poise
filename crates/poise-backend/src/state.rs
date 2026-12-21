@@ -2211,6 +2211,7 @@ impl PoiseState {
                 WmEvent::WindowCloseRequested { window } => {
                     if let Some(toplevel) = self.window_toplevels.get(window) {
                         toplevel.send_close();
+                        self.ping_window(*window, crate::xdg_ping::PingReason::Close);
                     } else {
                         let closed = self.wm.close_window(*window);
                         for c_ev in &closed {
