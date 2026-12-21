@@ -51,6 +51,14 @@ impl Look for SceneReconciler {
         Self::surface_facts(self, scene)
     }
 
+    fn is_settling(&self) -> bool {
+        Self::is_settling(self)
+    }
+
+    fn has_running_effects(&self, now_ms: u64) -> bool {
+        Self::has_running_effects(self, now_ms)
+    }
+
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         Self::bind_surface(self, window, surface);
     }

@@ -268,6 +268,10 @@ pub struct SurfaceSource {
     pub live_buffer: Option<BufferHandle>,
     /// Retained last valid frame so resizing, minimized, or off-workspace clones never render blank.
     pub frozen_snapshot: Option<BufferHandle>,
+    /// `frozen_snapshot` is held on purpose (a window waiting for a configure, a closing ghost)
+    /// instead of following each commit. Unpinned, it follows: a snapshot left on an old frame
+    /// keeps that client buffer from ever being released.
+    pub snapshot_pinned: bool,
     /// Pre-resize snapshot retained across an active resize crossfade animation.
     pub resize_snapshot: Option<ResizeSnapshot>,
     /// Dominant edge color of the latest committed frame (when sampled from CPU pixels).
@@ -308,6 +312,7 @@ impl SurfaceSource {
             id,
             live_buffer: None,
             frozen_snapshot: None,
+            snapshot_pinned: false,
             resize_snapshot: None,
             edge_color: None,
             commit_count: 0,
@@ -578,6 +583,14 @@ impl SurfaceStore {
         self.sources.get(&id)
     }
 
+    /// Surfaces their client made fully transparent with `wp_alpha_modifier_v1`.
+    pub fn transparent_ids(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        self.sources
+            .values()
+            .filter(|s| s.alpha_multiplier <= 0.001)
+            .map(|s| s.id)
+    }
+
     pub fn get_mut(&mut self, id: SurfaceId) -> Option<&mut SurfaceSource> {
         self.bump();
         self.sources.get_mut(&id)
@@ -585,9 +598,8 @@ impl SurfaceStore {
 
     /// Commit a new buffer for `id`.
     ///
-    /// Automatically updates `frozen_snapshot` to hold the last known good frame whenever
-    /// `buffer` is `Some` and the caller has not pinned an older snapshot, or preserves the
-    /// previous live buffer when `buffer` is `None`.
+    /// Moves `frozen_snapshot` to `buffer` unless a freeze pinned an older frame, or keeps the
+    /// previous live buffer as the snapshot when `buffer` is `None`.
     pub fn commit_buffer(
         &mut self,
         id: SurfaceId,
@@ -599,7 +611,7 @@ impl SurfaceStore {
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
         if let Some(buf) = buffer {
-            if entry.frozen_snapshot.is_none() {
+            if !entry.snapshot_pinned || entry.frozen_snapshot.is_none() {
                 entry.frozen_snapshot = Some(buf);
             }
             entry.live_buffer = Some(buf);
@@ -617,10 +629,12 @@ impl SurfaceStore {
     pub fn freeze_current_frame(&mut self, id: SurfaceId) {
         if let Some(entry) = self.sources.get_mut(&id)
             && entry.live_buffer.is_some()
-            && entry.frozen_snapshot != entry.live_buffer
         {
-            entry.frozen_snapshot = entry.live_buffer;
-            self.bump();
+            entry.snapshot_pinned = true;
+            if entry.frozen_snapshot != entry.live_buffer {
+                entry.frozen_snapshot = entry.live_buffer;
+                self.bump();
+            }
         }
     }
 
@@ -628,10 +642,12 @@ impl SurfaceStore {
     pub fn sync_snapshot_to_live(&mut self, id: SurfaceId) {
         if let Some(entry) = self.sources.get_mut(&id)
             && entry.live_buffer.is_some()
-            && entry.frozen_snapshot != entry.live_buffer
         {
-            entry.frozen_snapshot = entry.live_buffer;
-            self.bump();
+            entry.snapshot_pinned = false;
+            if entry.frozen_snapshot != entry.live_buffer {
+                entry.frozen_snapshot = entry.live_buffer;
+                self.bump();
+            }
         }
     }
 
@@ -818,6 +834,7 @@ impl SurfaceStore {
         {
             entry.live_buffer = None;
             entry.frozen_snapshot = None;
+            entry.snapshot_pinned = false;
             entry.resize_snapshot = None;
             self.bump();
         }
@@ -981,6 +998,35 @@ mod tests {
             store.get(surf).unwrap().effective_buffer(true),
             Some(frame2)
         );
+    }
+
+    #[test]
+    fn unpinned_snapshot_follows_each_commit_so_old_buffers_can_be_released() {
+        // A popup or subsurface: nothing freezes it, so no older frame may stay referenced (the
+        // client would never get that buffer back).
+        let mut store = SurfaceStore::new();
+        let surf = store.create_surface();
+        let frame = |id| BufferHandle {
+            id,
+            width: 438,
+            height: 824,
+            opaque: false,
+            generation: id,
+        };
+        store.commit_buffer(surf, Some(frame(1)), vec![]);
+        store.commit_buffer(surf, Some(frame(2)), vec![]);
+        assert_eq!(store.get(surf).unwrap().frozen_snapshot, Some(frame(2)));
+
+        // A freeze pins the frame until the window answers; later commits do not move it.
+        store.freeze_current_frame(surf);
+        store.commit_buffer(surf, Some(frame(3)), vec![]);
+        assert_eq!(store.get(surf).unwrap().frozen_snapshot, Some(frame(2)));
+        store.sync_snapshot_to_live(surf);
+        assert_eq!(store.get(surf).unwrap().frozen_snapshot, Some(frame(3)));
+
+        // Unpinned again: the snapshot follows commits.
+        store.commit_buffer(surf, Some(frame(4)), vec![]);
+        assert_eq!(store.get(surf).unwrap().frozen_snapshot, Some(frame(4)));
     }
 
     #[test]

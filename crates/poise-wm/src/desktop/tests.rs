@@ -366,3 +366,68 @@ mod window_scale {
         assert_eq!(scale(&wm), 1.0);
     }
 }
+
+/// swaypplet's switcher fades out the workspace it came from while that one is still shown, then
+/// switches. A plain switch back later shows every window of it at full opacity, and the grow of
+/// the picked workspace after the switch still has its transform to settle from.
+#[test]
+fn a_switch_shows_a_workspace_that_a_transform_faded_out() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    wm.run_commands("workspace 2");
+    let (c, _) = wm.open_window("c", "spotify");
+    wm.run_commands("workspace 1");
+    let mut cache = DesktopCache::default();
+    let all_live = |cache: &mut DesktopCache, wm: &WmState, windows: &[WindowId]| {
+        let desktop = cache.desktop(wm, &metrics(wm), &BTreeMap::new()).clone();
+        windows.iter().all(|&w| {
+            let p = desktop.placement(w).expect("placed");
+            let space = desktop.space(p.space.expect("on a space")).expect("space");
+            p.plan.live && space.view.opacity == 1.0
+        })
+    };
+    assert!(all_live(&mut cache, &wm, &[a, b]));
+
+    for cmd in [
+        r#"workspace_transform "2" 0.8 0 1061 0"#,
+        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
+        r#"workspace_transform "1" 0.8 0 -1061 0"#,
+        "workspace 2",
+    ] {
+        let (_, res) = wm.run_commands(cmd);
+        assert!(res.iter().all(Result::is_ok), "{cmd}");
+    }
+    // The picked one is still at 0.8 until the switcher grows it.
+    let ws2 = wm.containers[&wm.window_to_node[&c]].workspace;
+    assert!(wm.workspace_transforms[&ws2].active);
+    wm.run_commands(r#"workspace_transform "2" 1 1 0 0"#);
+    assert!(all_live(&mut cache, &wm, &[c]));
+    assert!(!all_live(&mut cache, &wm, &[a]));
+
+    wm.run_commands("workspace 1");
+    assert!(all_live(&mut cache, &wm, &[a, b]), "workspace 1 is drawn");
+    assert!(!all_live(&mut cache, &wm, &[c]));
+}
+
+/// A workspace faded out while it stays shown, as when the focus went to another output after
+/// the fade, is shown again by `workspace N` for it.
+#[test]
+fn switching_to_a_shown_workspace_that_a_transform_faded_out_shows_it() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let mut cache = DesktopCache::default();
+    let opacity = |cache: &mut DesktopCache, wm: &WmState| {
+        let desktop = cache.desktop(wm, &metrics(wm), &BTreeMap::new());
+        let p = desktop.placement(a).expect("placed");
+        desktop
+            .space(p.space.expect("on a space"))
+            .expect("space")
+            .view
+            .opacity
+    };
+    wm.run_commands("workspace_transform current 0.8 0 -500 0");
+    assert_eq!(opacity(&mut cache, &wm), 0.0);
+    wm.run_commands("workspace 1");
+    assert_eq!(opacity(&mut cache, &wm), 1.0);
+}

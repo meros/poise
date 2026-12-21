@@ -190,14 +190,16 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - **Drags:** a shell that has the pointer captured gets at most one motion event per frame. While resizing, each window has at most one unanswered configure, and windows do not wait for each other.
 - With nothing animating, the loop sleeps.
 
+**Settle, first cut (dogfood #2, `poise-look-fx/src/settle.rs`).** A window that opens is not drawn (content, border, focus ring, shadow and blur together) until its client has committed a first buffer, or until 200 ms have passed (sway's transaction timeout) for a client that never commits. Until then the tiled windows of its space keep the rect they last had, so the old layout stays on screen whole. When the new window commits or the timeout passes, the held windows take their new rects, and the new window shows once no shown tiled window of its space that is still held or moving covers its rect (springs settle, so the wait is bounded). A held window that commits during the hold leaves it, because its content then has its new size. The look reports `is_settling` while a window waits, and the loop wakes each frame for it even when nothing moves: it counts as moving for `reconcile_if_changed`. The gap step 7 closes: sway's transaction waits for **every** affected client to ack and commit its new size, up to the timeout, and applies the whole layout change at once. This cut waits only for the new client and lets the old windows' frozen frames and cross-fades cover the rest. Step 7 grows `Settle` into that rule and moves it from the look to the loop's settle phase, where configures and commits are known.
+
 ### Example: Mod+Enter until the terminal is on screen
 
 1. Key → `shell.event(Key)`. The binding matches: `Handled`, effect `Spawn`.
 2. The terminal makes its initial commit → `World` gets the window → `event(WindowOpened)`. The WM applies its rules and puts it in the tree.
 3. Settle → `plan`: the new window and its shrunken neighbour get configures, and focus moves.
-4. Draw → the look sees a new item without content and reserves its place. The neighbour shows its frozen frame.
+4. Draw → the look sees a new item without content and draws nothing of it yet, not even its frame. The neighbour keeps its old rect and frozen frame (settle, up to 200 ms).
 5. The terminal commits its first buffer → `event(WindowChanged: has content)`.
-6. Draw → the look adds the window node with an opening transition. The engine runs it, and then sleeps.
+6. Draw → the neighbour moves to its new rect; once it no longer covers the new rect, the look shows the window, frame and ring with its content, with an opening transition. The engine runs it, and then sleeps.
 
 ## Who decides what
 

@@ -753,7 +753,7 @@ impl WmState {
             out.active_workspace = ws_id;
         }
         if let Some(t) = self.workspace_transforms.get_mut(&ws_id) {
-            t.staged = None;
+            t.on_shown();
         }
         self.relayout_workspace(ws_id, events);
     }
@@ -2799,6 +2799,13 @@ impl WmState {
             .is_some_and(|w| !w.kind.is_agent())
         {
             self.focus_workspace_by_id(ws_id, events);
+            // Focus that stays where it is does not show the workspace again, and `workspace N`
+            // asks to see it.
+            if self.is_workspace_shown(ws_id)
+                && let Some(t) = self.workspace_transforms.get_mut(&ws_id)
+            {
+                t.on_shown();
+            }
         }
     }
 

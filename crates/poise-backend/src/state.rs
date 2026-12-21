@@ -86,7 +86,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -1102,6 +1102,16 @@ impl PoiseState {
             }
         }
 
+        // A surface its client made fully transparent is not painted, but it is still on screen
+        // as far as the client can tell: it may be fading in from zero.
+        for (sid, bounds, only_output) in self.scene.surfaces_hidden_by_own_alpha() {
+            if only_output.is_none_or(|o| o.approx_eq(output_rect, 1.0))
+                && bounds.intersects(output_rect)
+            {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
         // Active client cursor surface is visible on any output intersecting the cursor.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
@@ -1404,6 +1414,13 @@ impl PoiseState {
             "window {} has no readable CPU buffer snapshot (unmapped or GPU-only DMA-BUF)",
             window.raw()
         ))
+    }
+
+    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
+    /// the loop wakes for frames meanwhile, though nothing moves.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.look.is_settling()
     }
 
     #[must_use]
@@ -2925,9 +2942,15 @@ impl PoiseState {
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        // Hits use the scene as last drawn. A motion that changes nothing draws nothing (step
-        // 7a); a key or a button settles the scene first, as before.
-        if !matches!(event, InputEvent::PointerMotion { .. }) {
+        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
+        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
+        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
+        // frames are drawn then anyway, and the pointer must find what is there now.
+        if !matches!(event, InputEvent::PointerMotion { .. })
+            || self.scene.has_active_animations()
+            || self.look_animating()
+            || self.look_settling()
+        {
             self.sync_scene(0.0);
         }
         let prev_preview = self
@@ -3915,28 +3938,23 @@ impl PoiseState {
                 world_damage.push(node.world_bounds);
                 continue;
             }
-            let sx = node.local_rect.w / (buf_w as f32);
-            let sy = node.local_rect.h / (buf_h as f32);
-            let mut added_sub = false;
-            for d in buffer_damage {
-                if d.size.w <= 0 || d.size.h <= 0 {
-                    continue;
-                }
-                let local_r = Rect::new(
-                    node.local_rect.x + (d.loc.x.max(0) as f32) * sx,
-                    node.local_rect.y + (d.loc.y.max(0) as f32) * sy,
-                    (d.size.w as f32) * sx,
-                    (d.size.h as f32) * sy,
-                );
-                let world_r = node.world_transform.transform_rect_aabb(local_r);
-                if let Some(clipped) = world_r.intersection(node.world_bounds) {
-                    world_damage.push(clipped);
-                    added_sub = true;
-                }
-            }
-            if !added_sub {
+            if node
+                .buffer
+                .is_none_or(|b| b.width != buf_w || b.height != buf_h)
+            {
+                // The node still shows an older buffer of another size: redraw all of it.
                 world_damage.push(node.world_bounds);
+                continue;
             }
+            // Through the node's crop of the buffer (window geometry, viewport), as drawn.
+            world_damage.extend(buffer_damage.iter().filter_map(|d| {
+                node.buffer_damage_to_world(Rect::new(
+                    d.loc.x as f32,
+                    d.loc.y as f32,
+                    d.size.w as f32,
+                    d.size.h as f32,
+                ))
+            }));
         }
 
         if matched_any {
@@ -4002,25 +4020,30 @@ impl PoiseState {
             .copied()
             .or_else(|| self.popups.window_for(&root_key));
 
+        // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
+        // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
+        // parent passed down, so both add the surface's own location to it.
+        let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
+            if surf == root_surface {
+                return *parent_off;
+            }
+            let loc = states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location;
+            Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32)
+        };
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
             root_surface,
             Point::ZERO,
             |surf, states, parent_off| {
-                if surf == root_surface {
-                    return TraversalAction::DoChildren(*parent_off);
-                }
-                let loc = states
-                    .cached_state
-                    .get::<SubsurfaceCachedState>()
-                    .current()
-                    .location;
-                let off = Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32);
-                TraversalAction::DoChildren(off)
+                TraversalAction::DoChildren(own_offset(surf, states, parent_off))
             },
-            |surf, _states, off| {
+            |surf, states, parent_off| {
                 if surf != root_surface {
-                    collected.push((surf.clone(), *off));
+                    collected.push((surf.clone(), own_offset(surf, states, parent_off)));
                 }
             },
             |_, _, _| true,
@@ -4238,6 +4261,13 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.look.has_running_effects(self.now_ms())
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -4852,11 +4882,23 @@ impl CompositorHandler for PoiseState {
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
-        if with_states(surface, |states| {
-            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-            !attrs.current().frame_callbacks.is_empty()
-        }) {
-            self.frame_callbacks_waiting = true;
+        // The DRM idle timer answers frame callbacks only while this is set. A synchronized
+        // subsurface's callback becomes current with its parent's commit, so look at the tree.
+        if !self.frame_callbacks_waiting {
+            let any = std::cell::Cell::new(false);
+            with_surface_tree_downward(
+                surface,
+                (),
+                |_, _, ()| TraversalAction::DoChildren(()),
+                |_, states, ()| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    if !attrs.current().frame_callbacks.is_empty() {
+                        any.set(true);
+                    }
+                },
+                |_, _, ()| !any.get(),
+            );
+            self.frame_callbacks_waiting = any.get();
         }
         let sid = self.ensure_surface_id(surface);
         // Step 7a: a commit that changes nothing in the world goes to the surface store and
@@ -5531,6 +5573,16 @@ impl PoiseState {
 }
 
 impl PoiseLayerShellHandler for PoiseState {
+    fn new_layer_popup(
+        &mut self,
+        parent: WlSurface,
+        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
+    ) {
+        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
+            self.adopt_layer_popup(parent, &surface);
+        }
+    }
+
     fn new_layer_surface(
         &mut self,
         surface: PoiseLayerSurface,
@@ -5989,8 +6041,10 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => Box::new(
             Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width)),
         ),

@@ -54,7 +54,7 @@ fn a_commit_that_only_asks_for_a_frame_draws_nothing_and_is_answered() {
     for n in 1..=20 {
         client.request_frame();
         assert_eq!(
-            client.wait_for_frames(n, Duration::from_secs(2)),
+            client.wait_for_frames(n),
             n,
             "frame callback {n} was not answered"
         );
@@ -166,14 +166,14 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
     assert_eq!(frames_after - frames, 0, "nothing of it is on screen");
     assert_eq!(syncs_after - syncs, 0, "nothing in the world changed");
     assert_eq!(
-        client.wait_for_frames(1, Duration::from_millis(300)),
+        client.frames_after(Duration::from_millis(300)),
         0,
         "frame callbacks go only to windows that are drawn"
     );
 
     // Shown again: drawn, and its callback is answered.
     let _ = comp.run_command("workspace 1");
-    assert_eq!(client.wait_for_frames(1, Duration::from_secs(2)), 1);
+    assert_eq!(client.wait_for_frames(1), 1);
     let (frames_shown, _) = counts();
     assert!(frames_shown > frames_after, "the switch is drawn");
 }
@@ -247,5 +247,31 @@ fn a_panel_that_draws_a_new_frame_keeps_its_place_without_a_rebuild() {
     assert_eq!(
         client.state.configure_count, configures,
         "the window under it is not configured again"
+    );
+}
+
+#[test]
+fn a_window_that_fades_in_is_drawn_to_the_end_without_help() {
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut config = poise_config::PoiseConfig::default();
+    config.appearance.animate_layout = true;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+    client.open_toplevel("fade", "loop-rules");
+    client.pump(Duration::from_millis(100));
+    let (frames, _) = counts();
+    // One buffer, then nothing: no frame callbacks, no input. The open animation is timed by
+    // the look, not a scene spring, and its first frame is at opacity 0, so it damages nothing;
+    // the loop must keep drawing it anyway.
+    client.commit_solid_shm_buffer(0xFF20_4080);
+    rest(&mut client);
+    let (frames_after, _) = counts();
+    assert!(
+        frames_after - frames >= 3,
+        "the fade is drawn over several frames, got {}",
+        frames_after - frames
     );
 }

@@ -99,7 +99,10 @@ impl HeadlessHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_tick
             || state.scene.damage.is_dirty()
-            || (!self.manual_clock && state.scene.has_active_animations())
+            || (!self.manual_clock
+                && (state.scene.has_active_animations()
+                    || state.look_animating()
+                    || state.look_settling()))
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
@@ -129,6 +132,8 @@ impl BackendLoopHooks for HeadlessHooks {
         let only_callbacks = !self.force_tick
             && !state.scene.damage.is_dirty()
             && !state.scene.has_active_animations()
+            && !state.look_animating()
+            && !state.look_settling()
             && state.screencopy.pending_count() == 0
             && !state.is_session_locked();
         self.force_tick = false;
@@ -359,6 +364,7 @@ pub(crate) fn debug_dump_json(
     let tree = query(MessageType::GetTree);
     let outputs = query(MessageType::GetOutputs);
     let workspaces = query(MessageType::GetWorkspaces);
+    let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
@@ -367,6 +373,8 @@ pub(crate) fn debug_dump_json(
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,
         "keyboard_leds": state.keyboard_leds_json(),
+        "keyboard_focus": keyboard_focus,
+        "keyboard_grab": keyboard_grab,
         "tree": tree,
         "outputs": outputs,
         "workspaces": workspaces,
