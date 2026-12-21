@@ -536,12 +536,30 @@ fn compare(
             }
         }
     }
-    prop_assert_eq!(
-        &listed_windows,
-        &drawn_windows,
-        "drawing order, {}",
+    // Tiles next to each other share a height and never overlap: among them, any order is
+    // right. So compare the heights in the listed order, and the windows as sets.
+    let height_of = |w: &WindowId| {
+        let node = reconciler.group_node_for_window(*w).expect("drawn");
+        let n = scene.get(node).expect("node");
+        let space = n
+            .parent
+            .filter(|&p| p != scene.root)
+            .map_or(i32::MAX, |p| scene.get(p).expect("space group").z_index);
+        (space, n.z_index)
+    };
+    let heights: Vec<(i32, i32)> = listed_windows.iter().map(height_of).collect();
+    prop_assert!(
+        heights.windows(2).all(|pair| pair[0] <= pair[1]),
+        "heights in drawing order {:?} of {:?}, {}",
+        heights,
+        listed_windows,
         context
     );
+    let drawn_heights: Vec<(i32, i32)> = drawn_windows.iter().map(height_of).collect();
+    prop_assert_eq!(&drawn_heights, &heights, "drawing order, {}", context);
+    let listed_set: BTreeSet<WindowId> = listed_windows.iter().copied().collect();
+    let drawn_set: BTreeSet<WindowId> = drawn_windows.iter().copied().collect();
+    prop_assert_eq!(listed_set, drawn_set, "drawn windows, {}", context);
     drawn_slots.sort_unstable();
     listed_slots.sort_unstable();
     prop_assert_eq!(

@@ -288,7 +288,7 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 - **Styles.** `poise_ai::presence::Presence` turns annotations, provenance pulses and the spotlight into `StyleOverrides`. It holds the pulses that the look held before. The backend builds the map each time it draws and passes it to `desktop()`. `AgentStatus` and its colours live in `poise-wm` (`tree.rs`) until step 6, because `poise-input`'s walkthrough HUD needs them and must not depend on `poise-ai`. The look never sees the word agent. The spotlight raises only windows of a shown workspace that are not inside something fullscreen, as before.
 - **Configures.** `send_toplevel_configure` and the other configures take the size from `metrics_of(plan.output).content_rect(frame)`, rounded: the one content computation.
 - **Spaces.** A space that shows moved, scaled or faded gets a group node (z -80 to -11, above `bottom`). `move_view` moves it, and `only_output` clips it to `Space.clip`. When it is back at rest and settled, the group gives its windows back to the root. `space_group(id)` and `space_at_rest(id)` let the backend ask, for example to hide layers under a fullscreen window.
-- **Heights.** Items sit in three bands at the root: tiles 10 to 249, raised 270 to 389 (between the veil at 250 and the callouts at 390), and fullscreen and above 500 to 599, 4 apart. No item takes a lower band than one before it in `items`, so the drawing order is the order of `items`, as it was.
+- **Heights.** Items sit in three bands at the root: tiles 10 to 249, raised 270 to 389 (between the veil at 250 and the callouts at 390), and fullscreen and above 500 to 599, 4 apart. No item takes a lower band than one before it in `items`, so the drawing order is the order of `items`, as it was. Tiles next to each other share one height (10, as before, so a hidden tab's ghost at 8 stays under them), and what is not drawn takes no rank.
 - **Motion.** `Follow` follows 1:1 when the size changes (a pointer resize, without a crossfade), `SettleFast` uses the snappy spring and short crossfade of resize keys, and `Jump` places at once. `set_interactive_resize` is gone.
 - **Tests.** The new crate `poise-testkit` (dev-dependencies only) holds `Fx`: a look plus `DesktopCache` plus `Presence`, wired as the backend wires them. `crates/poise-look-fx/tests/desktop.rs` compares the desktop with what the look drew before 3b (borders and content, worked out from the WM in the test) and with the scene (visibility, and drawing order with moved spaces first).
 
@@ -300,13 +300,16 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 
 **Differences from before 3b that we accept.** All are small and need unusual states to see:
 
-1. Heights are ranks within a band, not the old numbers. The order is the same.
+1. Heights are ranks within a band, not the old numbers. The order is the same. Opening or closing a visible float or title bar renumbers those above it.
 2. Windows inside a fullscreen split container are not `FrameKind::Fullscreen` in `Desktop` (their own border stays). They are drawn in the right order, but in the tiles band, so a spotlight's veil and callouts are above them, where before they were below.
 3. In a space that shows moved (a workspace switcher), the veil is at the root and above the space group. A raised window of that space is therefore dimmed too.
 4. Titles in a scaled space are scaled by the group's matrix. Their text is laid out at full size and clamped, not laid out again at the smaller size.
 5. Overlays (callout anchors) use the outer rect of each visible window without its space's view, also for a peeking space.
 6. A hidden space that goes back to the identity fades out as it grows (case 7 of 3a), instead of vanishing at the end.
 7. A space group starts its spring one frame after it is made: the scene steps it from the next tick, where the old look stepped in the same frame.
+8. A space that was out of sight and is shown with a transform (a switch to a workspace that is still transformed) fades in at its place, where before it grew from the identity. A space new to the desktop takes its view at once (`Motion::Jump`).
+9. `Motion::Follow` covers every window of a dragged floating container, not only the grabbed one.
+10. When the last window of a moved space closes, its close animation goes back to the root and jumps by the space's view.
 
 **What step 4 (the Windows 3.1 look) must know.** A look implements the same input: `&Desktop`, `&Surroundings` and the scene. Use `poise_testkit::Fx` as the model for the glue. A second look needs its own `LookMetrics` (frames, title height per group kind). Layout reads only `groups[Tabs].per_slot` today, through `take_look_metrics`. `Desktop` has no fullscreen signal for windows inside a fullscreen split, and no group item for split containers. Window 3.1 minimised icons need `Shown::Minimised`, which the i3 WM never sets.
 

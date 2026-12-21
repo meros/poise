@@ -131,6 +131,13 @@ struct SpaceSeen {
     visible: bool,
 }
 
+/// The title bars as last drawn, with the hovered slot and the colours they were drawn with.
+type LastBars = (
+    Vec<BarDraw>,
+    Option<(GroupId, ItemKey)>,
+    (Oklch, Oklch, f32),
+);
+
 /// One title bar as drawn, to know when it has to be drawn anew.
 #[derive(Debug, Clone, PartialEq)]
 struct BarDraw {
@@ -338,11 +345,7 @@ pub struct SceneReconciler {
     overlay_nodes: OverlayNodes,
     tab_bar_nodes: Vec<SceneNodeId>,
     hovered_tab: Option<(GroupId, ItemKey)>,
-    last_bars: Option<(
-        Vec<BarDraw>,
-        Option<(GroupId, ItemKey)>,
-        (Oklch, Oklch, f32),
-    )>,
+    last_bars: Option<LastBars>,
     last_tab_glass: Option<LayerEffects>,
 }
 
@@ -696,8 +699,9 @@ impl SceneReconciler {
                 if !has_items || back {
                     self.space_groups.remove(&space.id);
                     ungroup(scene, group);
-                } else {
-                    // Drawn only where its output is, as long as it shows moved.
+                } else if moved {
+                    // Drawn only where its output is, until it is back at rest: on the way
+                    // back the desktop already says all outputs.
                     let only_output = Some(space.clip);
                     if let Some(n) = scene.get_mut(group)
                         && (n.only_output != only_output || n.local_rect != space.clip)
@@ -741,12 +745,17 @@ impl SceneReconciler {
     /// The height of each item, in the order of `desktop.items`: by its place in that order,
     /// within the band of tiles, of what a spotlight raises, or of what is fullscreen and above.
     /// The items are in the order they are drawn in, so no item takes a lower band than one
-    /// before it: what comes after something fullscreen is above it too.
+    /// before it: what comes after something fullscreen is above it too. Tiles next to each other
+    /// in that order never overlap and share one height, as they always did, so that a hidden
+    /// tab's ghost (two below) stays under all of them. What is not drawn takes no rank, so that
+    /// windows on other workspaces neither use up a band nor move what is on screen.
     fn update_heights(&mut self, desktop: &Desktop) {
         self.heights.clear();
         let mut next = [Z_TILES.0, Z_RAISED.0, Z_FULLSCREEN.0];
         let tops = [Z_TILES.1, Z_RAISED.1, Z_FULLSCREEN.1];
         let mut floor = 0;
+        // The height of the run of tiles that the last ranked item belongs to.
+        let mut tiles_at: Option<i32> = None;
         for item in &desktop.items {
             let fullscreen = match item {
                 Item::Window(p) => {
@@ -768,9 +777,22 @@ impl SceneReconciler {
                 0
             };
             let band = own.max(floor);
+            if !desktop.is_visible(item) {
+                self.heights.push(next[band]);
+                continue;
+            }
             floor = band;
-            let z = next[band];
-            next[band] = (z + Z_STEP).min(tops[band] - (Z_STEP - 1));
+            let tile =
+                band == 0 && matches!(item, Item::Window(p) if p.plan.states.tiled == Edges::ALL);
+            let z = match tiles_at {
+                Some(z) if tile => z,
+                _ => {
+                    let z = next[band];
+                    next[band] = (z + Z_STEP).min(tops[band] - (Z_STEP - 1));
+                    z
+                }
+            };
+            tiles_at = tile.then_some(z);
             self.heights.push(z);
         }
     }
@@ -1138,7 +1160,8 @@ impl SceneReconciler {
             let current_anim_rect = scene
                 .get(entry.surface_node)
                 .map_or(content_rect, |n| n.local_rect);
-            let resized_by_key = p.motion == Motion::SettleFast;
+            let resized_by_key = p.motion == Motion::SettleFast
+                && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
 
             if animate_node && visible && !is_fullscreen && rect_size_changed && has_buffer {
                 if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
@@ -1455,12 +1478,7 @@ impl SceneReconciler {
         if let Some(badge) = style.badge.as_ref().filter(|_| !is_fullscreen) {
             let show_pill = visible && content_rect.w >= 72.0 && content_rect.h >= 40.0;
             let pill_h = 20.0_f32;
-            // Room for a short word when the sign has no text.
-            let label_chars = if badge.text.is_empty() {
-                4
-            } else {
-                badge.text.len()
-            };
+            let label_chars = badge.text.len();
             let desired_w = (36.0 + (label_chars.min(12) as f32) * 4.5).clamp(52.0, 92.0);
             let pill_w = desired_w.min((content_rect.w - 16.0).max(44.0));
             let margin = if content_rect.w < 180.0 { 6.0 } else { 8.0 };
@@ -2891,14 +2909,13 @@ mod tests {
             .expect("w2 visible");
         assert!((settled_w1.opacity - 0.85).abs() < 0.01);
         assert!((settled_w2.opacity - 1.0).abs() < 0.01);
-        // Active workspace WindowGroup renders above peeking workspace WindowGroup.
-        let g1 = scene
-            .get(reconciler.group_node_for_window(w1).unwrap())
-            .unwrap();
-        let g2 = scene
-            .get(reconciler.group_node_for_window(w2).unwrap())
-            .unwrap();
-        assert!(g1.z_index > g2.z_index);
+        // The active workspace's space group renders above the peeking one's.
+        let space_z = |w: WindowId| {
+            let ws = wm.containers[&wm.window_to_node[&w]].workspace;
+            let group = reconciler.space_group(ws.into()).expect("moved space");
+            scene.get(group).unwrap().z_index
+        };
+        assert!(space_z(w1) > space_z(w2));
         // w2 is centered at 80% of 1280x720 (inset by 2px border scaled by 0.8 via Mat4).
         let expected_w2_w = (1280.0 - 4.0) * 0.8;
         assert!(
