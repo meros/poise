@@ -509,7 +509,21 @@ fn compare(
     // The order things are drawn in: windows, and how many windows come before each slot.
     let mut drawn_windows = Vec::new();
     let mut drawn_slots = Vec::new();
+    // A title and a window never share a height, so a fresh scene and a long-lived one draw them
+    // in the same order (3a case 14).
+    let slot_height = |node: &poise_scene::ResolvedNode| {
+        let n = scene.get(node.id).expect("node");
+        let space = n
+            .parent
+            .filter(|&p| p != scene.root)
+            .map_or(i32::MAX, |p| scene.get(p).expect("space group").z_index);
+        (space, n.z_index)
+    };
+    let mut slot_heights = BTreeSet::new();
     for node in scene.collect_paint_order().iter() {
+        if matches!(node.kind, SceneNodeKind::TabSlot { .. }) {
+            slot_heights.insert(slot_height(node));
+        }
         match &node.kind {
             SceneNodeKind::SurfaceInstance {
                 window: Some(w), ..
@@ -569,6 +583,14 @@ fn compare(
         context
     );
     let drawn_heights: Vec<(i32, i32)> = drawn_windows.iter().map(height_of).collect();
+    for h in &drawn_heights {
+        prop_assert!(
+            !slot_heights.contains(h),
+            "a title shares the height {:?} with a window, {}",
+            h,
+            context
+        );
+    }
     prop_assert_eq!(&drawn_heights, &heights, "drawing order, {}", context);
     let listed_set: BTreeSet<WindowId> = listed_windows.iter().copied().collect();
     let drawn_set: BTreeSet<WindowId> = drawn_windows.iter().copied().collect();
