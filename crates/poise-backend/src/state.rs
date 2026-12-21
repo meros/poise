@@ -5264,6 +5264,16 @@ impl PoiseState {
 }
 
 impl PoiseLayerShellHandler for PoiseState {
+    fn new_layer_popup(
+        &mut self,
+        parent: WlSurface,
+        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
+    ) {
+        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
+            self.adopt_layer_popup(parent, &surface);
+        }
+    }
+
     fn new_layer_surface(
         &mut self,
         surface: PoiseLayerSurface,
