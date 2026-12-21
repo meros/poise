@@ -85,6 +85,7 @@ pub mod virtual_input {
     //! Zero-cost stub when the `ai` Cargo feature is disabled.
 }
 pub mod xcursor;
+pub mod xdg_ping;
 pub mod xwayland;
 
 pub use ai_bridge::{AiRuntimeBridge, TelemetryBridge};

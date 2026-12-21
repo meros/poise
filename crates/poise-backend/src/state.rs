@@ -384,6 +384,8 @@ pub struct PoiseState {
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
+    pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
@@ -662,6 +664,7 @@ impl PoiseState {
             ai_socket_path,
             compositor_state,
             xdg_shell_state,
+            xdg_ping: crate::xdg_ping::XdgPing::default(),
             xdg_decoration_state,
             layer_shell_state,
             shm_state,
@@ -4031,6 +4034,7 @@ impl PoiseState {
         }
         if pressed {
             self.dismiss_popups_on_outside_press();
+            self.ping_window_under_pointer();
         }
 
         if self.is_session_locked() {
@@ -4925,6 +4929,10 @@ impl XdgDecorationHandler for PoiseState {
 impl XdgShellHandler for PoiseState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.xdg_client_pong(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
