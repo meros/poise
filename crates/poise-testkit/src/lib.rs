@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
-use poise_ai::presence::{Presence, ProvenanceKind};
 use poise_desktop::{GroupId, ItemKey};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
+use poise_presence::{Presence, ProvenanceKind};
 use poise_scene::SceneGraph;
 use poise_shell::{OutputInfo, World};
 use poise_types::WindowId;

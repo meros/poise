@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
-use poise_ai::presence::ProvenanceKind;
+use poise_presence::ProvenanceKind;
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
     AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
@@ -28,8 +28,7 @@ use poise_ai::{
     dhash_hamming_distance, diff_rgba_frames, dispatch_session_rpc_with_identity,
     dispatch_session_rpc_with_identity_line, format_dhash64,
 };
-use poise_input::AgentPeekStyle;
-use poise_shell_i3::AgentHudMode;
+use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_math::Rect;
 use poise_wm::{
     LayerAnchor, LayerExclusiveZone, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
@@ -882,23 +881,20 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         let runtime = RuntimeDesktopInfo {
             window_buffers,
             layer_surfaces,
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
-            pip_window: self.state.shell.mode_stack.clone_preview_window(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            pip_window: self.state.mode_stack.clone_preview_window(),
             peek_workspace: self
                 .state
-                .shell
                 .mode_stack
                 .peek_workspace()
                 .map(ToOwned::to_owned),
             peek_style: self
                 .state
-                .shell
                 .mode_stack
                 .peek_style()
                 .map(|s| s.as_str().to_string()),
             preview_label: self
                 .state
-                .shell
                 .mode_stack
                 .active_layout_preview()
                 .map(|p| p.label.clone()),
@@ -1155,16 +1151,15 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn toggle_overview(&mut self, enabled: Option<bool>) -> ModeToggleResult {
         match enabled {
-            Some(on) => self.state.shell.mode_stack.set_overview(on),
-            None => self.state.shell.mode_stack.toggle_overview(),
+            Some(on) => self.state.mode_stack.set_overview(on),
+            None => self.state.mode_stack.toggle_overview(),
         }
         self.state.sync_scene(0.0);
         let res = ModeToggleResult {
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
-            overview_active: self.state.shell.mode_stack.is_overview_active(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            overview_active: self.state.mode_stack.is_overview_active(),
             pip_window: self
                 .state
-                .shell
                 .mode_stack
                 .clone_preview_window()
                 .map(WindowId::raw),
@@ -1176,7 +1171,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 "composition_mode": res.composition_mode,
                 "overview_active": res.overview_active,
                 "pip_window": res.pip_window,
-                "peek_workspace": self.state.shell.mode_stack.peek_workspace(),
+                "peek_workspace": self.state.mode_stack.peek_workspace(),
             }),
         );
         res
@@ -1193,22 +1188,21 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                     win.raw()
                 )));
             }
-            if self.state.shell.mode_stack.clone_preview_window() == Some(win) {
-                self.state.shell.mode_stack.set_clone_preview(None);
+            if self.state.mode_stack.clone_preview_window() == Some(win) {
+                self.state.mode_stack.set_clone_preview(None);
             } else {
-                self.state.shell.mode_stack.set_clone_preview(Some(win));
+                self.state.mode_stack.set_clone_preview(Some(win));
             }
         } else {
             let focused = self.state.wm.focused_window();
-            self.state.shell.mode_stack.toggle_clone_preview(focused);
+            self.state.mode_stack.toggle_clone_preview(focused);
         }
         self.state.sync_scene(0.0);
         let res = ModeToggleResult {
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
-            overview_active: self.state.shell.mode_stack.is_overview_active(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
+            overview_active: self.state.mode_stack.is_overview_active(),
             pip_window: self
                 .state
-                .shell
                 .mode_stack
                 .clone_preview_window()
                 .map(WindowId::raw),
@@ -1220,7 +1214,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 "composition_mode": res.composition_mode,
                 "overview_active": res.overview_active,
                 "pip_window": res.pip_window,
-                "peek_workspace": self.state.shell.mode_stack.peek_workspace(),
+                "peek_workspace": self.state.mode_stack.peek_workspace(),
             }),
         );
         Ok(res)
@@ -1247,7 +1241,6 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                     )));
                 }
                 self.state
-                    .shell
                     .mode_stack
                     .set_agent_peek(Some(ws_name.clone()), parsed_style);
                 self.state.sync_scene(0.0);
@@ -1255,7 +1248,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                     workspace: Some(ws_name),
                     style: Some(parsed_style.as_str().to_string()),
                     active: true,
-                    composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+                    composition_mode: self.state.mode_stack.active_mode_name().to_string(),
                 };
                 self.state.push_ai_event(
                     EventTopic::Mode,
@@ -1270,13 +1263,13 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 Ok(res)
             }
             None => {
-                self.state.shell.mode_stack.clear_agent_peek();
+                self.state.mode_stack.clear_agent_peek();
                 self.state.sync_scene(0.0);
                 let res = PeekWorkspaceResult {
                     workspace: None,
                     style: None,
                     active: false,
-                    composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+                    composition_mode: self.state.mode_stack.active_mode_name().to_string(),
                 };
                 self.state.push_ai_event(
                     EventTopic::Mode,
@@ -1304,7 +1297,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         Ok(LayoutPreviewResult {
             active: true,
             label,
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             command_count,
             diff,
         })
@@ -1314,7 +1307,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         match self.state.commit_layout_preview() {
             Some(outcome) => Ok(PreviewCommitResult {
                 committed: true,
-                composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+                composition_mode: self.state.mode_stack.active_mode_name().to_string(),
                 label: Some(outcome.label),
                 applied_commands: outcome.applied_commands,
                 checkpoint_id: outcome.checkpoint_id,
@@ -1322,7 +1315,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             }),
             None => Ok(PreviewCommitResult {
                 committed: false,
-                composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+                composition_mode: self.state.mode_stack.active_mode_name().to_string(),
                 label: None,
                 applied_commands: 0,
                 checkpoint_id: None,
@@ -1335,7 +1328,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         let label = self.state.cancel_layout_preview();
         PreviewCancelResult {
             cancelled: label.is_some(),
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             label,
         }
     }
@@ -1390,16 +1383,15 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult {
         match enabled {
-            Some(on) => self.state.shell.mode_stack.set_agent_hud(on),
-            None => self.state.shell.mode_stack.toggle_agent_hud(),
+            Some(on) => self.state.mode_stack.set_agent_hud(on),
+            None => self.state.mode_stack.toggle_agent_hud(),
         }
         self.state.sync_agent_hud_state();
         self.state.sync_scene(0.0);
-        let active = self.state.shell.mode_stack.is_agent_hud_active();
+        let active = self.state.mode_stack.is_agent_hud_active();
         let raw_cards = AgentHudMode::collect_cards(&self.state.wm);
         let selected_index = self
             .state
-            .shell
             .mode_stack
             .active_agent_hud()
             .map_or(0, |hud| hud.selected_index)
@@ -1420,7 +1412,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         let focus_guard_active = self.state.ai.focus_guard.enabled;
         let res = AgentHudResult {
             active,
-            composition_mode: self.state.shell.mode_stack.active_mode_name().to_string(),
+            composition_mode: self.state.mode_stack.active_mode_name().to_string(),
             card_count: cards.len(),
             selected_index,
             cards,
@@ -1516,7 +1508,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                 preview: true,
                 restored: false,
                 checkpoint_id: None,
-                composition_mode: Some(self.state.shell.mode_stack.active_mode_name().to_string()),
+                composition_mode: Some(self.state.mode_stack.active_mode_name().to_string()),
                 diff,
             });
         }
@@ -1561,7 +1553,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn overlay_state(&self) -> &OverlayState {
-        self.state.shell.overlays()
+        self.state.look_overlays()
     }
 
     fn set_callouts(
@@ -1575,14 +1567,14 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
             None
         };
         self.state
-            .shell.overlays_mut()
+            .look_overlays_mut()
             .set_callouts(callouts, replace);
         self.state.sync_scene(0.0);
         let now = self.state.now_ms();
         let snap = build_overlay_snapshot(
-            self.state.shell.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.shell.overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         );
         let payload = json!({
@@ -1615,11 +1607,11 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     ) -> Result<ClearCalloutsResult, AiBackendError> {
         let removed = self
             .state
-            .shell.overlays_mut()
+            .look_overlays_mut()
             .clear_callouts(window_id, ids.as_deref());
         self.state.sync_scene(0.0);
-        let remaining = self.state.shell.overlays().callouts.len();
-        let projected_scene_nodes = self.state.shell.overlay_node_count();
+        let remaining = self.state.look_overlays().callouts.len();
+        let projected_scene_nodes = self.state.fx_overlay_node_count();
         let payload = json!({
             "removed": removed,
             "remaining": remaining,
@@ -1645,13 +1637,13 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
 
     fn list_overlays(&mut self) -> OverlaySnapshot {
         let now = self.state.now_ms();
-        if self.state.shell.overlays_mut().prune_expired(now) > 0 {
+        if self.state.look_overlays_mut().prune_expired(now) > 0 {
             self.state.sync_scene(0.0);
         }
         build_overlay_snapshot(
-            self.state.shell.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.shell.overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         )
     }
@@ -1666,13 +1658,13 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         } else {
             None
         };
-        self.state.shell.overlays_mut().set_spotlight(spotlight);
+        self.state.look_overlays_mut().set_spotlight(spotlight);
         self.state.sync_scene(0.0);
         let now = self.state.now_ms();
         let snap = build_overlay_snapshot(
-            self.state.shell.overlays(),
+            self.state.look_overlays(),
             &self.state.wm,
-            self.state.shell.overlay_node_count(),
+            self.state.fx_overlay_node_count(),
             now,
         );
         let payload = json!({
@@ -1704,7 +1696,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         guide: WalkthroughGuide,
     ) -> Result<WalkthroughResult, AiBackendError> {
         self.state
-            .shell.overlays_mut()
+            .look_overlays_mut()
             .start_walkthrough(guide)
             .map_err(AiBackendError::InvalidParams)?;
         self.state.sync_scene(0.0);
@@ -1734,12 +1726,12 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
         let changed = match direction {
             WalkthroughDirection::Next => self
                 .state
-                .shell.overlays_mut()
+                .look_overlays_mut()
                 .step_walkthrough_next()
                 .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Prev => self
                 .state
-                .shell.overlays_mut()
+                .look_overlays_mut()
                 .step_walkthrough_prev()
                 .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Goto => {
@@ -1749,7 +1741,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
                     )
                 })?;
                 self.state
-                    .shell.overlays_mut()
+                    .look_overlays_mut()
                     .step_walkthrough_goto(idx)
                     .map_err(AiBackendError::InvalidParams)?
             }
@@ -1776,7 +1768,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 
     fn stop_walkthrough(&mut self) -> WalkthroughResult {
-        let changed = self.state.shell.overlays_mut().stop_walkthrough().is_some();
+        let changed = self.state.look_overlays_mut().stop_walkthrough().is_some();
         self.state.sync_scene(0.0);
         let overlay = self.list_overlays();
         self.state.push_ai_event(
@@ -1944,7 +1936,7 @@ impl AiControlBackend for PoiseAiAdapter<'_> {
     }
 }
 
-/// Dispatch an interactive [`poise_shell_i3::AgentHudMode`] approval (`a`) or rejection (`x`) locally
+/// Dispatch an interactive [`poise_input::AgentHudMode`] approval (`a`) or rejection (`x`) locally
 /// through the full `ai.approve_request` / `ai.reject_request` pipeline so it inherits undo
 /// checkpoints, audit logging, tag cleanup, and live event emission.
 pub(crate) fn dispatch_local_approval_action(
@@ -1996,7 +1988,7 @@ pub(crate) fn dispatch_local_approval_action(
     }
 }
 
-/// Dispatch an interactive [`poise_shell_i3::CommandPaletteMode`] intent locally through the full
+/// Dispatch an interactive [`poise_input::CommandPaletteMode`] intent locally through the full
 /// `ai.compile_intent` pipeline so it inherits audit logging, undo checkpoints, timeline keyframes,
 /// provenance pulses, and telemetry counters.
 pub(crate) fn dispatch_local_palette_intent(state: &mut PoiseState, query: &str) {

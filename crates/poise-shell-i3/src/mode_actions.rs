@@ -11,21 +11,9 @@ use crate::ShellI3;
 use crate::mode::LayoutPreviewMode;
 use crate::pointer::{Notice, ShellAction};
 
-/// What the agent HUD shows of the AI runtime, which the shell does not own yet.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AgentStatusInfo {
-    pub pending_approvals: usize,
-    pub focus_guard_active: bool,
-}
-
 impl ShellI3 {
     /// A mode binding: overview, agent HUD, peek, clone preview. `None` for any other action.
-    pub fn mode_action(
-        &mut self,
-        action: &InputAction,
-        wm: &WmState,
-        agents: AgentStatusInfo,
-    ) -> Option<Vec<ShellAction>> {
+    pub fn mode_action(&mut self, action: &InputAction, wm: &WmState) -> Option<Vec<ShellAction>> {
         let modes = &mut self.mode_stack;
         let payload = match action {
             InputAction::ToggleOverview => {
@@ -40,7 +28,7 @@ impl ShellI3 {
             }
             InputAction::ToggleAgentHud => {
                 modes.toggle_agent_hud();
-                self.sync_agent_hud(agents);
+                self.sync_agent_hud();
                 let modes = &self.mode_stack;
                 json!({
                     "composition_mode": modes.active_mode_name(),
@@ -48,8 +36,8 @@ impl ShellI3 {
                     "agent_hud_active": modes.is_agent_hud_active(),
                     "pip_window": modes.clone_preview_window().map(WindowId::raw),
                     "peek_workspace": modes.peek_workspace(),
-                    "pending_approvals": agents.pending_approvals,
-                    "focus_guard_active": agents.focus_guard_active,
+                    "pending_approvals": self.ai.pending_approvals(),
+                    "focus_guard_active": self.ai.focus_guard_enabled(),
                 })
             }
             InputAction::PeekWorkspace { workspace, style } => {
@@ -78,14 +66,19 @@ impl ShellI3 {
             }
             _ => return None,
         };
-        Some(vec![ShellAction::Redraw, ShellAction::Notify(Notice::mode(payload))])
+        Some(vec![
+            ShellAction::Redraw,
+            ShellAction::Notify(Notice::mode(payload)),
+        ])
     }
 
     /// Keep an open agent HUD in step with the live approvals and the focus guard.
-    pub fn sync_agent_hud(&mut self, agents: AgentStatusInfo) {
+    pub fn sync_agent_hud(&mut self) {
+        let pending = self.ai.pending_approvals();
+        let guard = self.ai.focus_guard_enabled();
         if let Some(hud) = self.mode_stack.active_agent_hud_mut() {
-            hud.pending_approvals = agents.pending_approvals;
-            hud.focus_guard_active = agents.focus_guard_active;
+            hud.pending_approvals = pending;
+            hud.focus_guard_active = guard;
         }
     }
 
@@ -123,7 +116,10 @@ impl ShellI3 {
         if let Some(seq) = restore_seq {
             payload["restore_seq"] = json!(seq);
         }
-        vec![ShellAction::Redraw, ShellAction::Notify(Notice::mode(payload))]
+        vec![
+            ShellAction::Redraw,
+            ShellAction::Notify(Notice::mode(payload)),
+        ]
     }
 
     /// Drop the layout preview, with no change to the WM. Its label, and what the engine does.
@@ -137,7 +133,10 @@ impl ShellI3 {
         });
         Some((
             preview.label,
-            vec![ShellAction::Redraw, ShellAction::Notify(Notice::mode(payload))],
+            vec![
+                ShellAction::Redraw,
+                ShellAction::Notify(Notice::mode(payload)),
+            ],
         ))
     }
 }

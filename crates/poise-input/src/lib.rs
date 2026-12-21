@@ -19,7 +19,7 @@ pub use hit_test::{HitResult, SceneHit, TabHit, hit_test, hit_test_scene};
 pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };
-pub use peek::AgentPeekStyle;
 pub use keymap::{
     InputAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
 };
+pub use peek::AgentPeekStyle;

@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
+use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
-use poise_wm::AgentStatus;
 use poise_wm::{
-    GlassSurfaceKind, NodeId, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
+    GlassSurfaceKind, LayerEffects, LayoutDiff, NodeId, WindowId, WmCommand, WmSnapshot, WmState,
     WorkspaceKind,
 };
 use serde::{Deserialize, Serialize};
 
-use poise_input::{AgentPeekStyle, HitResult, TabHit, InputAction, Keymap, Modifiers, SceneHit, hit_test, hit_test_scene};
+use poise_input::{
+    AgentPeekStyle, HitResult, InputAction, Keymap, Modifiers, SceneHit, TabHit, hit_test,
+    hit_test_scene,
+};
 
 /// The WM node that a tab slot stands for. The look names a window by its id and a group by its
 /// node, as an opaque number, and the shell turns them back.

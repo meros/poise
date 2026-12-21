@@ -14,7 +14,6 @@ pub mod handoff;
 pub mod intent;
 pub mod mcp;
 pub mod overlay;
-pub mod presence;
 pub mod profile;
 pub mod protocol;
 pub mod recipe;

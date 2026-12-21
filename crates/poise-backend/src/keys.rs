@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ai_bridge::EventTopic;
+use poise_shell_i3::ai::EventTopic;
 use poise_config::PoiseConfig;
 use poise_input::{
     InhibitRoute, InputAction, KeyReading, Keybinding, Keymap, Modifiers, keycode_key,
@@ -210,7 +210,7 @@ impl PoiseState {
     pub fn forward_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
