@@ -74,10 +74,19 @@ pub struct AiClient {
 }
 
 impl AiClient {
+    /// Connect with the 10 s read and write timeout real clients use.
     pub fn connect(path: impl AsRef<Path>) -> Result<Self, AiClientError> {
+        Self::connect_with_timeout(path, Duration::from_secs(10))
+    }
+
+    /// Connect with another read and write timeout (the test harness waits longer).
+    pub fn connect_with_timeout(
+        path: impl AsRef<Path>,
+        timeout: Duration,
+    ) -> Result<Self, AiClientError> {
         let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         Ok(Self {
             reader: BufReader::new(stream),
             next_id: 1,
@@ -152,6 +161,13 @@ impl AiClient {
     }
 
     pub fn call_raw(&mut self, method: &str, params: Value) -> Result<Value, AiClientError> {
+        self.send_request(method, params)?;
+        self.read_reply()
+    }
+
+    /// Send a request without waiting for its reply; [`Self::read_reply`] reads it. Lets a caller
+    /// know a request (a wait, say) is on its way before it does the next thing.
+    pub fn send_request(&mut self, method: &str, params: Value) -> Result<(), AiClientError> {
         let id = self.next_id;
         self.next_id += 1;
         let req = JsonRpcRequest {
@@ -164,7 +180,12 @@ impl AiClient {
         encoded.push('\n');
         self.reader.get_mut().write_all(encoded.as_bytes())?;
         self.reader.get_mut().flush()?;
+        Ok(())
+    }
 
+    /// Read the reply to the request [`Self::send_request`] sent, keeping notifications for
+    /// [`Self::next_event`].
+    pub fn read_reply(&mut self) -> Result<Value, AiClientError> {
         let mut line = String::new();
         loop {
             line.clear();

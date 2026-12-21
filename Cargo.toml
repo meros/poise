@@ -20,6 +20,7 @@ members = [
     "crates/poise-host",
     "crates/poise-harness",
     "crates/poise-testkit",
+    "dev/compare/client",
 ]
 
 [workspace.package]
@@ -85,7 +86,8 @@ smithay = { version = "0.7", default-features = false, features = [
     "desktop",
 ] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+unicode-script = "0.5"
 calloop = "0.14"
 wayland-server = "0.31"
 wayland-client = "0.31"

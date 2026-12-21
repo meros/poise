@@ -9,7 +9,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::{IpcMessage, MessageType};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor,
@@ -124,26 +124,25 @@ fn slow_ipc_subscriber_never_stalls_concurrent_ipc_requests() {
     // Give the compositor a moment to accept the subscription, then spam workspace switches so
     // broadcast events pile up on the stalled subscriber's socket.
     std::thread::sleep(Duration::from_millis(30));
+    // A compositor that blocked on the stalled socket would make every command slow. The median
+    // is what counts: a stopped or loaded test process makes a few of them slow, not most.
+    let mut took = Vec::new();
     for i in 1..=30 {
         let ws = (i % 5) + 1;
         let started = Instant::now();
         let reply = comp.run_command(&format!("workspace {ws}"));
         assert!(reply.contains("\"success\":true"), "reply: {reply}");
-        assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "IPC command stalled behind slow subscriber: {:?}",
-            started.elapsed()
-        );
+        took.push(started.elapsed());
     }
-
-    // Normal IPC queries remain fast while the stalled subscriber is still connected.
     let started = Instant::now();
     let workspaces = comp.get_workspaces();
     assert!(!workspaces.is_empty());
+    took.push(started.elapsed());
+    took.sort();
+    let median = took[took.len() / 2];
     assert!(
-        started.elapsed() < Duration::from_millis(200),
-        "GET_WORKSPACES stalled: {:?}",
-        started.elapsed()
+        median < Duration::from_millis(200).mul_f64(wait::scale()),
+        "IPC stalled behind slow subscriber: median {median:?} of {took:?}"
     );
     drop(stalled);
 }
@@ -241,7 +240,8 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
         let top = xdg.get_toplevel(&qh, ());
         top.set_title(title.to_string());
         surf.commit();
-        for _ in 0..40 {
+        let mut patience = wait::Patience::new();
+        while !patience.exhausted() {
             queue.roundtrip(&mut state).unwrap();
             if state.configured {
                 break;
@@ -283,8 +283,18 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
     surf_b.frame(&qh_b, ());
     surf_b.commit();
 
-    let deadline = Instant::now() + Duration::from_millis(120);
-    while Instant::now() < deadline {
+    // Wait for the visible window's callback; then a few more loop turns give the hidden one
+    // every chance to get one too.
+    let mut patience = wait::Patience::new();
+    while st_b.frames == before_b && !patience.exhausted() {
+        q_a.roundtrip(&mut st_a).unwrap();
+        q_b.roundtrip(&mut st_b).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let deadline = Instant::now() + Duration::from_millis(60);
+    let mut left = wait::min_roundtrips(Duration::from_millis(60));
+    while left > 0 || Instant::now() < deadline {
+        left = left.saturating_sub(1);
         q_a.roundtrip(&mut st_a).unwrap();
         q_b.roundtrip(&mut st_b).unwrap();
         std::thread::sleep(Duration::from_millis(10));
@@ -302,8 +312,8 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
     // Switching back to workspace 1 wakes Window A and delivers its pending frame callback.
     let reply = comp.run_command("workspace 1");
     assert!(reply.contains("\"success\":true"));
-    let deadline = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < deadline && st_a.frames == before_a {
+    let mut patience = wait::Patience::new();
+    while !patience.exhausted() && st_a.frames == before_a {
         q_a.roundtrip(&mut st_a).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }

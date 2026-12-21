@@ -7,12 +7,13 @@
 //! - `SWAYSOCK` `SEND_TICK` -> `EventType::Tick`, `"old"` workspace node in `workspace` events,
 //!   and real `GET_INPUTS` / `GET_SEATS` metadata.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_ai::TimelineListParams;
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
 use poise_ipc::{EventType, MessageType};
 use serde_json::Value;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
@@ -34,13 +35,13 @@ fn find_node(node: &Value, app_id: &str) -> Option<Value> {
 }
 
 fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     loop {
         let tree = serde_json::to_value(comp.get_tree()).expect("tree");
         if let Some(node) = find_node(&tree, app_id) {
             return node;
         }
-        assert!(Instant::now() < deadline, "{app_id} did not appear in tree");
+        assert!(!patience.exhausted(), "{app_id} did not appear in tree");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -331,8 +332,8 @@ for_window [app_id="^toggle-me$"] floating toggle
 
     let mut saw_tick = false;
     let mut saw_ws_old = false;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while (!saw_tick || !saw_ws_old) && Instant::now() < deadline {
+    let mut patience = wait::Patience::new();
+    while (!saw_tick || !saw_ws_old) && !patience.exhausted() {
         let ev = sub.next_event().expect("ipc event");
         if ev.msg_type == EventType::Tick as u32 {
             let v: Value = serde_json::from_slice(&ev.payload).unwrap();
