@@ -1406,6 +1406,13 @@ impl PoiseState {
         ))
     }
 
+    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
+    /// the loop wakes for frames meanwhile, though nothing moves.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.fx().is_some_and(SceneReconciler::is_settling)
+    }
+
     #[must_use]
     pub fn now_ms(&self) -> u64 {
         self.start_time.elapsed().as_millis() as u64
@@ -3884,28 +3891,23 @@ impl PoiseState {
                 world_damage.push(node.world_bounds);
                 continue;
             }
-            let sx = node.local_rect.w / (buf_w as f32);
-            let sy = node.local_rect.h / (buf_h as f32);
-            let mut added_sub = false;
-            for d in buffer_damage {
-                if d.size.w <= 0 || d.size.h <= 0 {
-                    continue;
-                }
-                let local_r = Rect::new(
-                    node.local_rect.x + (d.loc.x.max(0) as f32) * sx,
-                    node.local_rect.y + (d.loc.y.max(0) as f32) * sy,
-                    (d.size.w as f32) * sx,
-                    (d.size.h as f32) * sy,
-                );
-                let world_r = node.world_transform.transform_rect_aabb(local_r);
-                if let Some(clipped) = world_r.intersection(node.world_bounds) {
-                    world_damage.push(clipped);
-                    added_sub = true;
-                }
-            }
-            if !added_sub {
+            if node
+                .buffer
+                .is_none_or(|b| b.width != buf_w || b.height != buf_h)
+            {
+                // The node still shows an older buffer of another size: redraw all of it.
                 world_damage.push(node.world_bounds);
+                continue;
             }
+            // Through the node's crop of the buffer (window geometry, viewport), as drawn.
+            world_damage.extend(buffer_damage.iter().filter_map(|d| {
+                node.buffer_damage_to_world(Rect::new(
+                    d.loc.x as f32,
+                    d.loc.y as f32,
+                    d.size.w as f32,
+                    d.size.h as f32,
+                ))
+            }));
         }
 
         if matched_any {
@@ -5364,6 +5366,16 @@ impl PoiseState {
 }
 
 impl PoiseLayerShellHandler for PoiseState {
+    fn new_layer_popup(
+        &mut self,
+        parent: WlSurface,
+        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
+    ) {
+        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
+            self.adopt_layer_popup(parent, &surface);
+        }
+    }
+
     fn new_layer_surface(
         &mut self,
         surface: PoiseLayerSurface,
@@ -5822,6 +5834,7 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })),
         LookKind::Win31 => Box::new(

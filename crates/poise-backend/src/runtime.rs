@@ -30,6 +30,9 @@ use crate::ipc::IpcServer;
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
 
+/// How often the loop wakes while the look waits for a new window to settle.
+const SETTLE_TICK_INTERVAL: Duration = Duration::from_millis(16);
+
 /// How the Wayland listening socket should be bound.
 pub enum WaylandSocketSpec {
     /// Auto-select `<prefix>-<n>` in `range` via Smithay's `ListeningSocket::bind_auto`.
@@ -272,6 +275,11 @@ impl SharedRuntime {
             }
         };
         consider(&mut earliest, state.next_key_repeat_deadline());
+        // A new window settling: wake each frame until it commits or its timeout passes.
+        consider(
+            &mut earliest,
+            state.look_settling().then_some(SETTLE_TICK_INTERVAL),
+        );
         consider(
             &mut earliest,
             self.ai_server

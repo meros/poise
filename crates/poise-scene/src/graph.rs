@@ -196,6 +196,9 @@ pub struct ResolvedNode {
     /// World-space bounds actually covered by the surface buffer when rendered 1:1 (equals
     /// `world_bounds` for clones, non-surface nodes, and surfaces that fill their node).
     pub surface_bounds: Rect,
+    /// Local-space rect `src_rect` of `buffer` is drawn into (`local_rect` unless the surface is
+    /// smaller than its node); `surface_bounds` is its world-space bound.
+    pub draw_rect: Rect,
     pub opacity: f32,
     pub desaturation: f32,
     /// Effective world-scaled $C^2$ squircle clip (for renderers drawing `world_bounds`).
@@ -226,6 +229,35 @@ pub struct ResolvedNode {
 }
 
 impl ResolvedNode {
+    /// World-space rect where `damage`, a rect of `buffer` in buffer pixels, is drawn: the part
+    /// of it inside `src_rect` (the crop that `xdg_surface.set_window_geometry` and
+    /// `wp_viewporter` make) mapped onto `draw_rect`, clipped to what of the node is drawn.
+    /// `None` when none of it is on screen.
+    #[must_use]
+    pub fn buffer_damage_to_world(&self, damage: Rect) -> Option<Rect> {
+        let buf = self.buffer?;
+        let src = self
+            .src_rect
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32));
+        if src.w <= 0.0 || src.h <= 0.0 {
+            return None;
+        }
+        let hit = damage.intersection(src)?;
+        let dst = self.draw_rect;
+        let (sx, sy) = (dst.w / src.w, dst.h / src.h);
+        let local = Rect::new(
+            dst.x + (hit.x - src.x) * sx,
+            dst.y + (hit.y - src.y) * sy,
+            hit.w * sx,
+            hit.h * sy,
+        );
+        let world = self.world_transform.transform_rect_aabb(local);
+        let visible = self.clip_rect.map_or(Some(self.world_bounds), |c| {
+            c.intersection(self.world_bounds)
+        })?;
+        world.intersection(visible)
+    }
+
     #[must_use]
     pub fn window_id(&self) -> Option<WindowId> {
         match self.kind {
@@ -833,24 +865,11 @@ impl SceneGraph {
                 if buf.width == 0 || buf.height == 0 {
                     return None;
                 }
-                let sx = node.local_rect.w / (buf.width as f32);
-                let sy = node.local_rect.h / (buf.height as f32);
-                let mut world_rects = Vec::with_capacity(src.pending_damage.len());
-                for &d in &src.pending_damage {
-                    let local_sub = Rect::new(
-                        node.local_rect.x + d.x.max(0.0) * sx,
-                        node.local_rect.y + d.y.max(0.0) * sy,
-                        d.w.max(0.0) * sx,
-                        d.h.max(0.0) * sy,
-                    );
-                    let world_sub = node.world_transform.transform_rect_aabb(local_sub);
-                    let visible = node.clip_rect.map_or(Some(node.world_bounds), |c| {
-                        c.intersection(node.world_bounds)
-                    });
-                    if let Some(clipped) = visible.and_then(|v| world_sub.intersection(v)) {
-                        world_rects.push(clipped);
-                    }
-                }
+                let world_rects: Vec<Rect> = src
+                    .pending_damage
+                    .iter()
+                    .filter_map(|&d| node.buffer_damage_to_world(d))
+                    .collect();
                 consumed_surfaces.push(sid);
                 // Empty when the client damaged only what is not seen: nothing to redraw.
                 Some(world_rects)
@@ -917,6 +936,7 @@ impl SceneGraph {
                 world_transform: Mat4::IDENTITY,
                 world_bounds: root_rect,
                 surface_bounds: root_rect,
+                draw_rect: root_rect,
                 opacity: 1.0,
                 desaturation: 0.0,
                 clip: None,
@@ -984,6 +1004,7 @@ impl SceneGraph {
                     world_transform: *transform,
                     world_bounds,
                     surface_bounds,
+                    draw_rect: resolved.draw_rect,
                     opacity: (*opacity * resolved.surf_alpha).clamp(0.0, 1.0),
                     desaturation: 0.0,
                     clip: world_clip,
@@ -1092,6 +1113,7 @@ impl SceneGraph {
                     world_transform,
                     world_bounds,
                     surface_bounds,
+                    draw_rect: resolved.draw_rect,
                     opacity: final_opacity,
                     desaturation,
                     clip: world_clip,
@@ -2174,5 +2196,62 @@ mod tests {
         let sub = graph.commit_damage_diff();
         assert_eq!(sub.len(), 1);
         assert!(sub[0].approx_eq(Rect::new(50.0, 30.0, 10.0, 10.0), 0.1));
+    }
+
+    /// A window with a 10 px shadow margin cropped by `set_window_geometry`, drawn at scale 2:
+    /// damage lands where the changed pixels are drawn, not where they would be if the node
+    /// showed the whole buffer.
+    #[test]
+    fn commit_damage_diff_maps_buffer_damage_through_the_window_geometry_crop() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let buf1 = BufferHandle {
+            id: 1,
+            width: 440,
+            height: 240,
+            opaque: false,
+            generation: 1,
+        };
+        graph.surfaces.set_buffer_scale(surf, 2);
+        graph
+            .surfaces
+            .set_window_geometry(surf, Some(Rect::new(10.0, 10.0, 200.0, 100.0)));
+        graph.surfaces.commit_buffer(surf, Some(buf1), vec![]);
+        let _node = graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(100.0, 50.0, 200.0, 100.0),
+        );
+        let _ = graph.commit_damage_diff();
+        graph.damage.clear();
+
+        // 40x20 logical at (30, 30) in the window: buffer pixels ((30 + 10) * 2, ...).
+        let buf2 = BufferHandle {
+            generation: 2,
+            ..buf1
+        };
+        graph
+            .surfaces
+            .commit_buffer(surf, Some(buf2), vec![Rect::new(80.0, 80.0, 80.0, 40.0)]);
+        let rects = graph.commit_damage_diff();
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        assert!(
+            rects[0].approx_eq(Rect::new(130.0, 80.0, 40.0, 20.0), 0.1),
+            "{rects:?}"
+        );
+
+        // Damage only in the shadow margin is not on screen.
+        let buf3 = BufferHandle {
+            generation: 3,
+            ..buf1
+        };
+        graph
+            .surfaces
+            .commit_buffer(surf, Some(buf3), vec![Rect::new(0.0, 0.0, 440.0, 10.0)]);
+        assert!(graph.commit_damage_diff().is_empty());
     }
 }
