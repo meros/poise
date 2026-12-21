@@ -109,8 +109,8 @@ pub struct Snap {
     pub snapped: Option<NodeId>,
     /// The rect of the drag in progress when it began.
     start: Option<Rect>,
-    /// The sizes that snapped windows had before they were snapped.
-    before: BTreeMap<NodeId, Size>,
+    /// The sizes that snapped windows had before they were snapped, and the size they snapped to.
+    before: BTreeMap<NodeId, (Size, Size)>,
     /// The drag in progress took a snapped window away: it has its old size again.
     unsnap: Option<Unsnap>,
 }
@@ -137,8 +137,11 @@ impl WmState {
             return rect;
         };
         // A snapped window that is dragged away gets its old size back, under the pointer.
+        // Only while it still has the snapped size: resized or floated anew since, it keeps that.
         if self.snap.unsnap.is_none()
-            && let Some(size) = self.snap.before.remove(&top)
+            && let Some((size, snapped)) = self.snap.before.remove(&top)
+            && (snapped.w - rect.w).abs() < 0.5
+            && (snapped.h - rect.h).abs() < 0.5
             && rect.w > 0.0
             && rect.h > 0.0
         {
@@ -192,7 +195,9 @@ impl WmState {
             Some(preview) => {
                 // Dragged from one snapped place to another: keep the size from before the first.
                 let before = unsnapped.map_or(Size::new(rect.w, rect.h), |u| u.size);
-                self.snap.before.insert(top, before);
+                self.snap
+                    .before
+                    .insert(top, (before, Size::new(preview.rect.w, preview.rect.h)));
                 self.snap.snapped = Some(top);
                 preview.rect
             }

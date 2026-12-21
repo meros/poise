@@ -139,3 +139,14 @@ fn a_snapped_window_settles_into_place() {
     let desktop = cache.desktop(&wm, &BTreeMap::new(), &BTreeMap::new());
     assert_eq!(desktop.placement(w).expect("placed").motion, Motion::Jump);
 }
+
+#[test]
+fn a_snapped_window_resized_since_keeps_its_size() {
+    let (mut wm, w) = desk();
+    wm.run_commands("floating_snap on");
+    drag(&mut wm, w, Point::new(1.0, 300.0));
+    wm.run_commands("resize set 300 200");
+    drag(&mut wm, w, Point::new(600.0, 300.0));
+    let r = floating_rect(&wm, w);
+    assert_eq!((r.w, r.h), (300.0, 200.0));
+}
