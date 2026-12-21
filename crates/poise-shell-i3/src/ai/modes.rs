@@ -205,8 +205,7 @@ pub fn palette_spatial_preview(
                 .iter()
                 .filter_map(|(&win, &nid)| {
                     let c = wm.containers.get(&nid)?;
-                    if c.workspace != ws_id || wm.is_scratchpad_hidden(nid) || wm.is_floating(nid)
-                    {
+                    if c.workspace != ws_id || wm.is_scratchpad_hidden(nid) || wm.is_floating(nid) {
                         return None;
                     }
                     (!explicit.contains(&win)).then_some(win)

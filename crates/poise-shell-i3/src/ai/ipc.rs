@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
-use poise_presence::ProvenanceKind;
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
     AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
@@ -31,9 +30,8 @@ use poise_ai::{
 };
 use poise_input::{AgentHudMode, AgentPeekStyle};
 use poise_math::Rect;
-use poise_wm::{
-    LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState,
-};
+use poise_presence::ProvenanceKind;
+use poise_wm::{LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
@@ -291,8 +289,16 @@ impl<D: 'static> AiIpcServer<D> {
             let done_after_eof = client.eof_read && !client.has_pending_writes();
             if failed || done_after_eof {
                 client.detach_loop(handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
                 return false;
             }
             if let Some(h) = handle.as_ref() {
@@ -307,13 +313,20 @@ impl<D: 'static> AiIpcServer<D> {
         &self.socket_path
     }
 
-    pub fn drain_requests<E: AiEngine>(&mut self, state: &mut E) -> Vec<(AiIpcClient, Vec<String>)> {
+    pub fn drain_requests<E: AiEngine>(
+        &mut self,
+        state: &mut E,
+    ) -> Vec<(AiIpcClient, Vec<String>)> {
         let handle = self.loop_handle.clone();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     let now_ms = state.now_ms();
-                    let session = state.shell_mut().ai.session_registry.register_session(now_ms);
+                    let session = state
+                        .shell_mut()
+                        .ai
+                        .session_registry
+                        .register_session(now_ms);
                     let mut client = AiIpcClient::new(stream, session);
                     if let Some(h) = handle.as_ref() {
                         client.sync_loop_interest(h);
@@ -333,8 +346,16 @@ impl<D: 'static> AiIpcServer<D> {
         for mut client in std::mem::take(&mut self.clients) {
             if client.has_pending_writes() && client.flush_writes().is_err() {
                 client.detach_loop(handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
                 continue;
             }
             let alive = client.pump_read();
@@ -353,8 +374,16 @@ impl<D: 'static> AiIpcServer<D> {
                 idle.push(client);
             } else {
                 client.detach_loop(handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = idle;
@@ -386,7 +415,12 @@ impl<D: 'static> AiIpcServer<D> {
 
             // Do not deliver live events or wait resolutions to revoked/expired token sessions.
             let token_active = client.session.token_id.as_deref().is_none_or(|tid| {
-                state.shell().ai.session_registry.check_token_active(tid, now_ms).is_ok()
+                state
+                    .shell()
+                    .ai
+                    .session_registry
+                    .check_token_active(tid, now_ms)
+                    .is_ok()
             });
 
             if token_active {
@@ -463,8 +497,16 @@ impl<D: 'static> AiIpcServer<D> {
                 alive_clients.push(client);
             } else {
                 client.detach_loop(self.loop_handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -487,7 +529,12 @@ impl<D: 'static> AiIpcServer<D> {
         for mut client in std::mem::take(&mut self.clients) {
             let mut keep_alive = true;
             let token_active = client.session.token_id.as_deref().is_none_or(|tid| {
-                state.shell().ai.session_registry.check_token_active(tid, now_ms).is_ok()
+                state
+                    .shell()
+                    .ai
+                    .session_registry
+                    .check_token_active(tid, now_ms)
+                    .is_ok()
             });
 
             if token_active && !client.pending_visual_waits.is_empty() {
@@ -497,7 +544,10 @@ impl<D: 'static> AiIpcServer<D> {
                         remaining.push(wait);
                         continue;
                     }
-                    let ws_allowed = state.wm().window_workspace(wait.window_id).and_then(|wid| state.wm().workspaces.get(&wid))
+                    let ws_allowed = state
+                        .wm()
+                        .window_workspace(wait.window_id)
+                        .and_then(|wid| state.wm().workspaces.get(&wid))
                         .is_none_or(|w| client.session.capabilities.allows_workspace(&w.name));
                     if !ws_allowed {
                         remaining.push(wait);
@@ -505,7 +555,10 @@ impl<D: 'static> AiIpcServer<D> {
                     }
 
                     let captured = frame_cache.entry(wait.window_id).or_insert_with(|| {
-                        state.capture_window_rgba(wait.window_id).ok().map(|(f, _)| {
+                        state
+                            .capture_window_rgba(wait.window_id)
+                            .ok()
+                            .map(|(f, _)| {
                                 let hash = compute_dhash64(f.width, f.height, &f.data);
                                 (RgbaBuffer::new(f.width, f.height, f.data), hash)
                             })
@@ -549,7 +602,11 @@ impl<D: 'static> AiIpcServer<D> {
                     };
 
                     if triggered {
-                        state.shell_mut().telemetry.as_collector_mut().record_visual_diff_wakeup();
+                        state
+                            .shell_mut()
+                            .telemetry
+                            .as_collector_mut()
+                            .record_visual_diff_wakeup();
                         state.shell_mut().ai.session_last_frames.insert(
                             (client.session.session_id, wait.window_id),
                             next_buf.clone(),
@@ -586,8 +643,16 @@ impl<D: 'static> AiIpcServer<D> {
                 alive_clients.push(client);
             } else {
                 client.detach_loop(self.loop_handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -637,7 +702,10 @@ impl<D: 'static> AiIpcServer<D> {
                             let err = AiBackendError::SessionLocked(err);
                             JsonRpcResponse::err(wait.id, err.rpc_code(), err.to_string())
                         } else {
-                            let current_hash = state.capture_window_rgba(wait.window_id).ok().map(|(f, _)| {
+                            let current_hash = state
+                                .capture_window_rgba(wait.window_id)
+                                .ok()
+                                .map(|(f, _)| {
                                     format_dhash64(compute_dhash64(f.width, f.height, &f.data))
                                 })
                                 .or_else(|| wait.baseline_hash.map(format_dhash64));
@@ -672,8 +740,16 @@ impl<D: 'static> AiIpcServer<D> {
                 alive_clients.push(client);
             } else {
                 client.detach_loop(self.loop_handle.as_ref());
-                state.shell_mut().ai.session_registry.unregister_session(client.session.session_id);
-                state.shell_mut().ai.session_last_frames.retain(|&(sid, _), _| sid != client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_registry
+                    .unregister_session(client.session.session_id);
+                state
+                    .shell_mut()
+                    .ai
+                    .session_last_frames
+                    .retain(|&(sid, _), _| sid != client.session.session_id);
             }
         }
         self.clients = alive_clients;
@@ -790,11 +866,20 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             composition_mode: self.state.mode_stack().active_mode_name().to_string(),
             pip_window: self.state.mode_stack().clone_preview_window(),
             peek_workspace: self
-                .state.mode_stack().peek_workspace().map(ToOwned::to_owned),
+                .state
+                .mode_stack()
+                .peek_workspace()
+                .map(ToOwned::to_owned),
             peek_style: self
-                .state.mode_stack().peek_style().map(|s| s.as_str().to_string()),
+                .state
+                .mode_stack()
+                .peek_style()
+                .map(|s| s.as_str().to_string()),
             preview_label: self
-                .state.mode_stack().active_layout_preview().map(|p| p.label.clone()),
+                .state
+                .mode_stack()
+                .active_layout_preview()
+                .map(|p| p.label.clone()),
             session_locked: self.state.is_session_locked(),
             now_ms,
             pending_approvals: self.state.shell().ai.approval_queue.pending_count(),
@@ -818,7 +903,9 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         max_width: Option<u32>,
         if_changed_since_hash: Option<u64>,
     ) -> Result<WindowCaptureResult, AiBackendError> {
-        self.state.refuse_while_locked("window capture").map_err(AiBackendError::SessionLocked)?;
+        self.state
+            .refuse_while_locked("window capture")
+            .map_err(AiBackendError::SessionLocked)?;
         if !self.state.wm().window_to_node.contains_key(&window_id) {
             return Err(AiBackendError::NotFound(format!(
                 "window {} not found",
@@ -826,7 +913,9 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             )));
         }
         let (frame, from_frozen_snapshot) = self
-            .state.capture_window_rgba(window_id).map_err(AiBackendError::CaptureUnavailable)?;
+            .state
+            .capture_window_rgba(window_id)
+            .map_err(AiBackendError::CaptureUnavailable)?;
         let original_width = frame.width;
         let original_height = frame.height;
         let live_hash = compute_dhash64(frame.width, frame.height, &frame.data);
@@ -870,7 +959,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         };
         let png_bytes = scaled.encode_png();
         // Trigger a deterministic Visual Provenance Pulse so the human sees AI observation in real time.
-        self.state.trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
+        self.state
+            .trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
         self.state.sync_scene();
         Ok(WindowCaptureResult {
             window_id: window_id.raw(),
@@ -894,7 +984,9 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         include_png: bool,
         tile_size: u32,
     ) -> Result<WindowCaptureDiffResult, AiBackendError> {
-        self.state.refuse_while_locked("window capture").map_err(AiBackendError::SessionLocked)?;
+        self.state
+            .refuse_while_locked("window capture")
+            .map_err(AiBackendError::SessionLocked)?;
         if !self.state.wm().window_to_node.contains_key(&window_id) {
             return Err(AiBackendError::NotFound(format!(
                 "window {} not found",
@@ -902,12 +994,18 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             )));
         }
         let (frame, from_frozen_snapshot) = self
-            .state.capture_window_rgba(window_id).map_err(AiBackendError::CaptureUnavailable)?;
+            .state
+            .capture_window_rgba(window_id)
+            .map_err(AiBackendError::CaptureUnavailable)?;
         let original_width = frame.width;
         let original_height = frame.height;
         let next_buf = RgbaBuffer::new(frame.width, frame.height, frame.data.clone());
         let prev_opt = self
-            .state.shell_mut().ai.session_last_frames.insert((session_id, window_id), next_buf.clone());
+            .state
+            .shell_mut()
+            .ai
+            .session_last_frames
+            .insert((session_id, window_id), next_buf.clone());
 
         let (has_previous, diff) = match prev_opt {
             Some(prev_buf) => (true, diff_rgba_frames(&prev_buf, &next_buf, tile_size)),
@@ -945,7 +1043,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             (out_w, out_h, None, None)
         };
 
-        self.state.trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
+        self.state
+            .trigger_provenance_pulse(window_id, ProvenanceKind::Capture);
         self.state.sync_scene();
 
         Ok(WindowCaptureDiffResult {
@@ -975,8 +1074,12 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         label: String,
         commands: Vec<WmCommand>,
     ) -> Result<TransactionResult, AiBackendError> {
-        let outcome = self.state.wm_mut().apply_transaction(label, commands.clone());
-        self.state.trigger_arrange_provenance(&outcome.diff, &commands);
+        let outcome = self
+            .state
+            .wm_mut()
+            .apply_transaction(label, commands.clone());
+        self.state
+            .trigger_arrange_provenance(&outcome.diff, &commands);
         self.state.process_wm_events(outcome.events);
         Ok(TransactionResult {
             label: outcome.label,
@@ -1046,7 +1149,10 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             composition_mode: self.state.mode_stack().active_mode_name().to_string(),
             overview_active: self.state.mode_stack().is_overview_active(),
             pip_window: self
-                .state.mode_stack().clone_preview_window().map(WindowId::raw),
+                .state
+                .mode_stack()
+                .clone_preview_window()
+                .map(WindowId::raw),
         };
         self.state.push_ai_event(
             EventTopic::Mode,
@@ -1086,7 +1192,10 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             composition_mode: self.state.mode_stack().active_mode_name().to_string(),
             overview_active: self.state.mode_stack().is_overview_active(),
             pip_window: self
-                .state.mode_stack().clone_preview_window().map(WindowId::raw),
+                .state
+                .mode_stack()
+                .clone_preview_window()
+                .map(WindowId::raw),
         };
         self.state.push_ai_event(
             EventTopic::Mode,
@@ -1121,7 +1230,9 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                         "workspace `{ws_name}` not found"
                     )));
                 }
-                self.state.mode_stack_mut().set_agent_peek(Some(ws_name.clone()), parsed_style);
+                self.state
+                    .mode_stack_mut()
+                    .set_agent_peek(Some(ws_name.clone()), parsed_style);
                 self.state.sync_scene();
                 let res = PeekWorkspaceResult {
                     workspace: Some(ws_name),
@@ -1171,7 +1282,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         diff: LayoutDiff,
     ) -> Result<LayoutPreviewResult, AiBackendError> {
         let command_count = commands.len();
-        self.state.enter_layout_preview(label.clone(), commands, diff.clone());
+        self.state
+            .enter_layout_preview(label.clone(), commands, diff.clone());
         Ok(LayoutPreviewResult {
             active: true,
             label,
@@ -1224,9 +1336,17 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         self.state.process_wm_events(events);
         let now_ms = self.state.now_ms();
         let actor = self
-            .state.shell().ai.active_ai_actor.clone().unwrap_or_else(|| "system".to_string());
+            .state
+            .shell()
+            .ai
+            .active_ai_actor
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
         let (shell, wm) = self.state.shell_and_wm();
-        shell.ai.timeline.record_if_changed(now_ms, label, actor, wm);
+        shell
+            .ai
+            .timeline
+            .record_if_changed(now_ms, label, actor, wm);
         self.state.sync_scene();
     }
 
@@ -1239,14 +1359,24 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         let profile =
             ProfileStore::build_from_wm(self.state.wm(), name, description, workspace.as_deref())
                 .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
-        self.state.shell_mut().ai.profiles.save(profile).map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+        self.state
+            .shell_mut()
+            .ai
+            .profiles
+            .save(profile)
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
     }
 
     fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError> {
-        self.state.shell_mut().ai.profiles.delete(&name).map_err(|e| match e {
-            ProfileError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
-            _ => AiBackendError::InvalidParams(e.to_string()),
-        })
+        self.state
+            .shell_mut()
+            .ai
+            .profiles
+            .delete(&name)
+            .map_err(|e| match e {
+                ProfileError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
+                _ => AiBackendError::InvalidParams(e.to_string()),
+            })
     }
 
     fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult {
@@ -1259,7 +1389,11 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         let active = self.state.mode_stack().is_agent_hud_active();
         let raw_cards = AgentHudMode::collect_cards(self.state.wm());
         let selected_index = self
-            .state.mode_stack().active_agent_hud().map_or(0, |hud| hud.selected_index).min(raw_cards.len().saturating_sub(1));
+            .state
+            .mode_stack()
+            .active_agent_hud()
+            .map_or(0, |hud| hud.selected_index)
+            .min(raw_cards.len().saturating_sub(1));
         let cards: Vec<AgentHudCardSummary> = raw_cards
             .into_iter()
             .enumerate()
@@ -1303,11 +1437,19 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
     }
 
     fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError> {
-        self.state.shell_mut().semantic_rules.add_rule(rule).map_err(|e| AiBackendError::InvalidParams(e.to_string()))
+        self.state
+            .shell_mut()
+            .semantic_rules
+            .add_rule(rule)
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
     }
 
     fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError> {
-        self.state.shell_mut().semantic_rules.remove_rule(&id).map_err(|e| match e {
+        self.state
+            .shell_mut()
+            .semantic_rules
+            .remove_rule(&id)
+            .map_err(|e| match e {
                 RuleError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
                 _ => AiBackendError::InvalidParams(e.to_string()),
             })
@@ -1319,11 +1461,22 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         replace: bool,
     ) -> Result<ConfigImportResult, AiBackendError> {
         let imported_profiles = self
-            .state.shell_mut().ai.profiles.import_profiles(bundle.profiles, replace).map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
+            .state
+            .shell_mut()
+            .ai
+            .profiles
+            .import_profiles(bundle.profiles, replace)
+            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
         let imported_rules = if replace {
-            self.state.shell_mut().semantic_rules.replace_all(bundle.rules)
+            self.state
+                .shell_mut()
+                .semantic_rules
+                .replace_all(bundle.rules)
         } else {
-            self.state.shell_mut().semantic_rules.merge_rules(bundle.rules)
+            self.state
+                .shell_mut()
+                .semantic_rules
+                .merge_rules(bundle.rules)
         }
         .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
         Ok(ConfigImportResult {
@@ -1343,12 +1496,18 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         preview: bool,
     ) -> Result<TimelineRestoreResult, AiBackendError> {
         let entry = self
-            .state.shell().ai.timeline.get(seq).ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
+            .state
+            .shell()
+            .ai
+            .timeline
+            .get(seq)
+            .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
             .clone();
         if preview {
             let diff = self.state.wm().dry_run_restore_snapshot(&entry.snapshot);
             let label = format!("timeline:restore:{seq}");
-            self.state.enter_timeline_restore_preview(seq, label, diff.clone());
+            self.state
+                .enter_timeline_restore_preview(seq, label, diff.clone());
             return Ok(TimelineRestoreResult {
                 keyframe: entry.keyframe,
                 dry_run: false,
@@ -1371,7 +1530,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 diff,
             });
         }
-        let (keyframe, outcome) = super::modes::restore_timeline_keyframe_live(self.state, seq, actor)?;
+        let (keyframe, outcome) =
+            super::modes::restore_timeline_keyframe_live(self.state, seq, actor)?;
         Ok(TimelineRestoreResult {
             keyframe,
             dry_run: false,
@@ -1435,7 +1595,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 payload,
             );
         } else {
-            self.state.push_ai_event(EventTopic::Overlay, "overlay.callouts_updated", payload);
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.callouts_updated", payload);
         }
         Ok(SetCalloutsResult {
             active_count: snap.callouts.len(),
@@ -1450,7 +1611,9 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         ids: Option<Vec<String>>,
     ) -> Result<ClearCalloutsResult, AiBackendError> {
         let removed = self
-            .state.overlays_mut().clear_callouts(window_id, ids.as_deref());
+            .state
+            .overlays_mut()
+            .clear_callouts(window_id, ids.as_deref());
         self.state.sync_scene();
         let remaining = self.state.overlays().callouts.len();
         let projected_scene_nodes = self.state.overlay_node_count();
@@ -1467,7 +1630,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 payload,
             );
         } else {
-            self.state.push_ai_event(EventTopic::Overlay, "overlay.callouts_cleared", payload);
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.callouts_cleared", payload);
         }
         Ok(ClearCalloutsResult {
             removed,
@@ -1522,7 +1686,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 payload,
             );
         } else {
-            self.state.push_ai_event(EventTopic::Overlay, "overlay.spotlight_updated", payload);
+            self.state
+                .push_ai_event(EventTopic::Overlay, "overlay.spotlight_updated", payload);
         }
         Ok(SetSpotlightResult {
             spotlight: snap.spotlight,
@@ -1535,7 +1700,10 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         &mut self,
         guide: WalkthroughGuide,
     ) -> Result<WalkthroughResult, AiBackendError> {
-        self.state.overlays_mut().start_walkthrough(guide).map_err(AiBackendError::InvalidParams)?;
+        self.state
+            .overlays_mut()
+            .start_walkthrough(guide)
+            .map_err(AiBackendError::InvalidParams)?;
         self.state.sync_scene();
         let overlay = self.list_overlays();
         self.state.push_ai_event(
@@ -1562,16 +1730,25 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
     ) -> Result<WalkthroughResult, AiBackendError> {
         let changed = match direction {
             WalkthroughDirection::Next => self
-                .state.overlays_mut().step_walkthrough_next().map_err(AiBackendError::NotFound)?,
+                .state
+                .overlays_mut()
+                .step_walkthrough_next()
+                .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Prev => self
-                .state.overlays_mut().step_walkthrough_prev().map_err(AiBackendError::NotFound)?,
+                .state
+                .overlays_mut()
+                .step_walkthrough_prev()
+                .map_err(AiBackendError::NotFound)?,
             WalkthroughDirection::Goto => {
                 let idx = index.ok_or_else(|| {
                     AiBackendError::InvalidParams(
                         "step_walkthrough with direction `goto` requires `index`".into(),
                     )
                 })?;
-                self.state.overlays_mut().step_walkthrough_goto(idx).map_err(AiBackendError::InvalidParams)?
+                self.state
+                    .overlays_mut()
+                    .step_walkthrough_goto(idx)
+                    .map_err(AiBackendError::InvalidParams)?
             }
         };
         self.state.sync_scene();
@@ -1632,9 +1809,18 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             self.state.shell_mut().ai.focus_guard.protect_focused_window = pfw;
         }
         if let Some(workspaces) = params.protected_workspaces {
-            self.state.shell_mut().ai.focus_guard.set_protected_workspaces(workspaces);
+            self.state
+                .shell_mut()
+                .ai
+                .focus_guard
+                .set_protected_workspaces(workspaces);
         }
-        let status = self.state.shell().ai.focus_guard.status(self.state.now_ms());
+        let status = self
+            .state
+            .shell()
+            .ai
+            .focus_guard
+            .status(self.state.now_ms());
         self.state.sync_agent_hud_state();
         self.state.sync_scene();
         self.state.push_ai_event(
@@ -1684,10 +1870,18 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         let mut all_events = Vec::new();
         for (&wid, ann) in previous {
             if !self
-                .state.shell().ai.approval_queue.has_other_pending_for_window(wid, exclude_id)
+                .state
+                .shell()
+                .ai
+                .approval_queue
+                .has_other_pending_for_window(wid, exclude_id)
                 && self.state.wm().window_to_node.contains_key(&WindowId(wid))
             {
-                all_events.extend(self.state.wm_mut().annotate_window(WindowId(wid), ann.clone()));
+                all_events.extend(
+                    self.state
+                        .wm_mut()
+                        .annotate_window(WindowId(wid), ann.clone()),
+                );
             }
         }
         if !all_events.is_empty() {
@@ -1721,7 +1915,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 payload,
             );
         } else {
-            self.state.push_ai_event(EventTopic::Approval, kind, payload);
+            self.state
+                .push_ai_event(EventTopic::Approval, kind, payload);
         }
     }
 
@@ -1767,11 +1962,21 @@ pub fn dispatch_local_approval_action<E: AiEngine>(
     window: Option<WindowId>,
 ) {
     let target_id = window
-        .and_then(|w| state.shell().ai.approval_queue.latest_pending_for_window(w.raw()))
+        .and_then(|w| {
+            state
+                .shell()
+                .ai
+                .approval_queue
+                .latest_pending_for_window(w.raw())
+        })
         .or_else(|| {
-            workspace
-                .as_deref()
-                .and_then(|ws| state.shell().ai.approval_queue.latest_pending_for_workspace(ws))
+            workspace.as_deref().and_then(|ws| {
+                state
+                    .shell()
+                    .ai
+                    .approval_queue
+                    .latest_pending_for_workspace(ws)
+            })
         })
         .or_else(|| state.shell().ai.approval_queue.latest_pending())
         .map(|r| r.id.clone());
@@ -1958,8 +2163,16 @@ pub fn poll_ai_ipc<D: 'static, E: AiEngine>(ai_server: &mut AiIpcServer<D>, stat
         } else {
             let sid = client.session.session_id;
             ai_server.drop_client(client);
-            state.shell_mut().ai.session_registry.unregister_session(sid);
-            state.shell_mut().ai.session_last_frames.retain(|&(s, _), _| s != sid);
+            state
+                .shell_mut()
+                .ai
+                .session_registry
+                .unregister_session(sid);
+            state
+                .shell_mut()
+                .ai
+                .session_last_frames
+                .retain(|&(s, _), _| s != sid);
         }
     }
 

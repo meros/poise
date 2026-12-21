@@ -143,7 +143,12 @@ pub fn inject_virtual_input<E: AiEngine>(
     // A provenance pulse, so the human sees the agent act.
     state.trigger_provenance_pulse(window_id, ProvenanceKind::Input);
     state.sync_scene();
-    state.push_window_ai_event(EventTopic::Input, "input.injected", window_id, event_payload);
+    state.push_window_ai_event(
+        EventTopic::Input,
+        "input.injected",
+        window_id,
+        event_payload,
+    );
 
     Ok(VirtualInputResult {
         window_id: window_id.raw(),

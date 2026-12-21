@@ -30,7 +30,10 @@ pub enum PointerInjection {
     Click(u32),
     DoubleClick(u32),
     /// Wheel scroll, in the units of `wl_pointer.axis`.
-    Scroll { dx: f64, dy: f64 },
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
 }
 
 /// One key. `evdev_code` is a Linux evdev code; `depressed_mods` the xkb modifier mask to hold.

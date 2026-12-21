@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_ai::{
     AgentHandoffStore, AgentSessionRegistry, AiEvent, ApprovalQueue, AuditJournal, EventTopic,
-    FocusGuard, ProfileStore, RgbaBuffer, TelemetryCollector, TimelineRecorder,
-    translate_wm_event,
+    FocusGuard, ProfileStore, RgbaBuffer, TelemetryCollector, TimelineRecorder, translate_wm_event,
 };
 use poise_wm::{WindowId, WmEvent, WmState};
 
@@ -282,7 +281,10 @@ impl AiRuntimeBridge {
             .get(&window)
             .and_then(|nid| wm.containers.get(nid))
             .map(|container| {
-                let ws_name = wm.workspaces.get(&container.workspace).map(|w| w.name.clone());
+                let ws_name = wm
+                    .workspaces
+                    .get(&container.workspace)
+                    .map(|w| w.name.clone());
                 match container.as_leaf() {
                     Some(meta) => (
                         Some(meta.app_id.clone()),
@@ -311,6 +313,10 @@ impl AiRuntimeBridge {
 
     /// The names of the saved profiles, for the command palette's suggestions.
     pub fn profile_names(&self) -> Vec<String> {
-        self.profiles.list().into_iter().map(|p| p.name.clone()).collect()
+        self.profiles
+            .list()
+            .into_iter()
+            .map(|p| p.name.clone())
+            .collect()
     }
 }

@@ -2270,7 +2270,8 @@ impl PoiseState {
         }
         self.sync_toplevel_fullscreen();
         let timeline_now = self.now_ms();
-        self.shell.ai
+        self.shell
+            .ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);

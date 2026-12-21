@@ -20,8 +20,8 @@ use poise_presence::ProvenanceKind;
 use poise_render::RgbaFrame;
 use poise_scene::OverlayState;
 use poise_shell::{Delivered, InjectRefused, Injection};
-use serde_json::Value;
 use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmCommand, WmEvent, WmState};
+use serde_json::Value;
 
 pub use bridge::{AiRuntimeBridge, TelemetryBridge};
 pub use ipc::{

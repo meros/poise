@@ -10,7 +10,6 @@
 
 use std::path::PathBuf;
 
-use poise_presence::ProvenanceKind;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
@@ -20,6 +19,7 @@ use poise_input::{
 };
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Size, Srgba};
+use poise_presence::ProvenanceKind;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{

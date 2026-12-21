@@ -11,9 +11,7 @@ pub mod inject;
 mod world;
 
 pub use event::{Event, Request};
-pub use inject::{
-    Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection,
-};
+pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
 pub use world::{
     DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,
     X11Properties,

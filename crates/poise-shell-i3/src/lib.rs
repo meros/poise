@@ -105,7 +105,12 @@ impl ShellI3 {
     }
 
     /// A provenance pulse on `window`.
-    pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind, now_ms: u64) {
+    pub fn trigger_provenance_pulse(
+        &mut self,
+        window: WindowId,
+        kind: ProvenanceKind,
+        now_ms: u64,
+    ) {
         self.presence.trigger(window, kind, now_ms);
     }
 

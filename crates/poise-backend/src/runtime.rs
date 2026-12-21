@@ -23,12 +23,12 @@ use poise_config::PoiseConfig;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
-use poise_shell_i3::ai::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::poll_ipc_full;
 use crate::host::{HostConnection, Pretend};
 use crate::ipc::IpcServer;
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
+use poise_shell_i3::ai::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 
 /// How the Wayland listening socket should be bound.
 pub enum WaylandSocketSpec {
