@@ -2041,9 +2041,7 @@ impl PoiseState {
         };
         self.wm.is_output_covered(output)
             && self.wm.outputs.get(&output).is_some_and(|o| {
-                // A look that never moves its spaces always has them at rest.
-                self.fx()
-                    .is_none_or(|fx| fx.space_at_rest(o.active_workspace.into(), &self.scene))
+                self.shell.space_at_rest(o.active_workspace, &self.scene)
             })
     }
 
@@ -3893,6 +3891,12 @@ impl PoiseState {
         if self.shell.pointer_motion(&self.scene, self.pointer_pos) {
             self.sync_scene(0.0);
         }
+        // The shell's menu takes the pointer from the window below it.
+        let outcome = if self.shell.pointer_over_menu(&self.scene, self.pointer_pos) {
+            ModeOutcome::Consumed
+        } else {
+            outcome
+        };
         if let ModeOutcome::ForwardToClient { hit } = outcome {
             // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
             if self.config.focus_follows_mouse.is_enabled() && self.focused_layer_surface.is_none()

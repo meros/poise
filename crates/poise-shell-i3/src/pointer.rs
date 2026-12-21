@@ -246,6 +246,8 @@ impl ShellI3 {
 
     /// The pointer moved to `pos`: the tab slot under it, and the entry of an open menu. Returns
     /// whether something the look shows changed.
+    ///
+    /// While it is over an open menu, clients get no motion: see [`Self::pointer_over_menu`].
     pub fn pointer_motion(&mut self, scene: &SceneGraph, pos: Point) -> bool {
         let hovered_tab = match poise_input::hit_test_scene(scene, pos) {
             Some(SceneHit::Tab(tab)) => Some(SceneReconciler::slot_of(
@@ -273,6 +275,17 @@ impl ShellI3 {
             }
         }
         changed
+    }
+
+    /// Whether `pos` is on the open system menu, which takes the pointer from the window below
+    /// it (and from focus that follows the mouse).
+    #[must_use]
+    pub fn pointer_over_menu(&self, scene: &SceneGraph, pos: Point) -> bool {
+        self.system_menu.is_some()
+            && matches!(
+                self.win31().and_then(|l| l.hit_at(scene, pos)),
+                Some(Target::Menu | Target::MenuEntry(_))
+            )
     }
 
     /// Whether the wheel may cycle tabs: only while no mode is up.

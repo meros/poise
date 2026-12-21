@@ -169,6 +169,27 @@ impl ShellI3 {
             .map_or(0, SceneReconciler::projected_overlay_node_count)
     }
 
+    /// Whether the space `workspace` shows is where it belongs on screen, not moving. A look that
+    /// never moves its spaces always has them at rest.
+    #[must_use]
+    pub fn space_at_rest(&self, workspace: poise_wm::WorkspaceId, scene: &SceneGraph) -> bool {
+        self.fx()
+            .is_none_or(|fx| fx.space_at_rest(workspace.into(), scene))
+    }
+
+    /// Whether the look animates layout changes.
+    #[must_use]
+    pub fn animates_layout(&self) -> bool {
+        self.fx().is_some_and(|fx| fx.config.animate_layout)
+    }
+
+    /// Turn the look's layout animation on or off, as for a restore after a live switch.
+    pub fn set_animate_layout(&mut self, animate: bool) {
+        if let Some(fx) = self.fx_mut() {
+            fx.config.animate_layout = animate;
+        }
+    }
+
     /// The 3.1 look, when it is the one chosen: for the system menu.
     fn win31(&self) -> Option<&Win31Look> {
         self.look.as_any().downcast_ref()
