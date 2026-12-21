@@ -151,3 +151,86 @@ impl Session for HostSession {
         self.seat.clone()
     }
 }
+
+/// The DRM backend's session: libseat directly, or the host's seat.
+#[derive(Debug, Clone)]
+pub enum SeatSession {
+    Libseat(smithay::backend::session::libseat::LibSeatSession),
+    Host(HostSession),
+}
+
+/// An error from either session.
+#[derive(Debug)]
+pub enum SeatSessionError {
+    Libseat(smithay::backend::session::libseat::Error),
+    Host(HostSessionError),
+}
+
+impl fmt::Display for SeatSessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Libseat(e) => e.fmt(f),
+            Self::Host(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SeatSessionError {}
+
+impl AsErrno for SeatSessionError {
+    fn as_errno(&self) -> Option<i32> {
+        match self {
+            Self::Libseat(e) => e.as_errno(),
+            Self::Host(e) => e.as_errno(),
+        }
+    }
+}
+
+impl SeatSession {
+    #[must_use]
+    pub const fn host(&self) -> Option<&HostSession> {
+        match self {
+            Self::Host(h) => Some(h),
+            Self::Libseat(_) => None,
+        }
+    }
+}
+
+impl Session for SeatSession {
+    type Error = SeatSessionError;
+
+    fn open(&mut self, path: &Path, flags: OFlags) -> Result<OwnedFd, Self::Error> {
+        match self {
+            Self::Libseat(s) => s.open(path, flags).map_err(SeatSessionError::Libseat),
+            Self::Host(s) => s.open(path, flags).map_err(SeatSessionError::Host),
+        }
+    }
+
+    fn close(&mut self, fd: OwnedFd) -> Result<(), Self::Error> {
+        match self {
+            Self::Libseat(s) => s.close(fd).map_err(SeatSessionError::Libseat),
+            Self::Host(s) => s.close(fd).map_err(SeatSessionError::Host),
+        }
+    }
+
+    fn change_vt(&mut self, vt: i32) -> Result<(), Self::Error> {
+        match self {
+            Self::Libseat(s) => s.change_vt(vt).map_err(SeatSessionError::Libseat),
+            Self::Host(s) => s.change_vt(vt).map_err(SeatSessionError::Host),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Libseat(s) => s.is_active(),
+            Self::Host(s) => s.is_active(),
+        }
+    }
+
+    fn seat(&self) -> String {
+        match self {
+            Self::Libseat(s) => s.seat(),
+            Self::Host(s) => s.seat(),
+        }
+    }
+}

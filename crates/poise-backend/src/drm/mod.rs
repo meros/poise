@@ -49,6 +49,9 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::LibSeatSession;
+
+use crate::drm::host_session::{HostSession, SeatSession};
+use crate::host::SeatSignal;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
@@ -167,7 +170,7 @@ struct ConnectorMeta {
 }
 
 struct DrmRuntime {
-    session: LibSeatSession,
+    session: SeatSession,
     libinput: Libinput,
     gpus: HashMap<libc::dev_t, GpuDevice>,
     primary_gpu_id: Option<libc::dev_t>,
@@ -201,6 +204,9 @@ struct DrmRuntime {
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
+    /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
+    /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
+    takeover: bool,
 }
 
 struct DrmHooks {
@@ -269,17 +275,55 @@ impl BackendLoopHooks for DrmHooks {
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
 pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (session, session_notifier) = LibSeatSession::new()
-        .map_err(|e| format!("failed to open libseat session (is seatd/logind running?): {e}"))?;
+    let own_socket = || match &cfg.wayland_socket {
+        Some(name) => WaylandSocketSpec::Named(name.clone()),
+        None => WaylandSocketSpec::Auto {
+            prefix: "wayland",
+            range: 1..32,
+        },
+    };
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        &cfg.config,
+        &Pretend::default(),
+        own_socket,
+    )?;
+    // Under `poise-host --seat` the host holds the seat and its devices, so they outlive this
+    // process; a Poise after the first takes over the screens as they are.
+    let (session, session_notifier, takeover) = match &wayland_spec {
+        WaylandSocketSpec::Host(host) => {
+            let Some(seat) = &host.welcome.seat else {
+                return Err("poise --drm under poise-host needs `poise-host --seat`".into());
+            };
+            if !seat.active {
+                // The host starts the next Poise when the session is back.
+                return Err("the session is not active; poise-host starts Poise on return".into());
+            }
+            let session = SeatSession::Host(HostSession::new(host.channel(), seat));
+            (session, None, host.welcome.generation > 1)
+        }
+        _ => {
+            let (session, notifier) = LibSeatSession::new().map_err(|e| {
+                format!("failed to open libseat session (is seatd/logind running?): {e}")
+            })?;
+            (SeatSession::Libseat(session), Some(notifier), false)
+        }
+    };
     let session_seat = session.seat();
     let seat_name = cfg.seat.clone().unwrap_or_else(|| session_seat.clone());
-    info!(seat = %session_seat, udev_seat = %seat_name, "opened libseat session");
+    info!(
+        seat = %session_seat,
+        udev_seat = %seat_name,
+        hosted = session.host().is_some(),
+        takeover,
+        "opened the seat session"
+    );
     let device_allowlist = canonical_device_list(&cfg.devices)?;
 
     let udev_backend = UdevBackend::new(&seat_name)
         .map_err(|e| format!("failed to initialize udev DRM monitor: {e}"))?;
 
-    let interface: LibinputSessionInterface<LibSeatSession> = session.clone().into();
+    let interface: LibinputSessionInterface<SeatSession> = session.clone().into();
     let libinput = if cfg.libinput {
         let mut libinput = Libinput::new_with_udev(interface);
         libinput
@@ -309,19 +353,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let own_socket = || match &cfg.wayland_socket {
-        Some(name) => WaylandSocketSpec::Named(name.clone()),
-        None => WaylandSocketSpec::Auto {
-            prefix: "wayland",
-            range: 1..32,
-        },
-    };
-    let wayland_spec = WaylandSocketSpec::host_or(
-        cfg.host.as_ref(),
-        &cfg.config,
-        &Pretend::default(),
-        own_socket,
-    )?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
     let loop_handle = runtime.loop_handle.clone();
 
@@ -344,6 +375,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let preferred_primary = udev::primary_gpu(&seat_name).ok().flatten();
 
+    let hosted = session.host().is_some();
     let drm_rt = Rc::new(RefCell::new(DrmRuntime {
         session,
         libinput,
@@ -365,19 +397,29 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         gamma_tables: HashMap::new(),
         last_dark_frame: Instant::now(),
         gpu_restore: None,
-        test_session_switches: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        // The host refuses itself when its seat is a real one.
+        test_session_switches: hosted
+            || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        takeover,
     }));
 
     // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
+    // Under the host, `Pause` and `Activate` come over the control socket (`post_dispatch`).
     let session_weak = Rc::downgrade(&drm_rt);
-    let session_token = loop_handle.insert_source(session_notifier, move |event, _, state| {
-        if let Some(rt) = session_weak.upgrade() {
-            match event {
-                SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
-                SessionEvent::ActivateSession => rt.borrow_mut().on_activate_session(state),
-            }
-        }
-    })?;
+    let session_token = session_notifier
+        .map(|notifier| {
+            loop_handle.insert_source(notifier, move |event, _, state| {
+                if let Some(rt) = session_weak.upgrade() {
+                    match event {
+                        SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
+                        SessionEvent::ActivateSession => {
+                            rt.borrow_mut().on_activate_session(state);
+                        }
+                    }
+                }
+            })
+        })
+        .transpose()?;
 
     // 2. Register libinput bare-metal input source on the single main loop.
     let input_weak = Rc::downgrade(&drm_rt);
@@ -469,7 +511,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     poise.stop_systemd_session();
     // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
     // still hold the libseat session), then drop the session to hand the VT back to logind/seatd.
-    loop_handle.remove(session_token);
+    if let Some(token) = session_token {
+        loop_handle.remove(token);
+    }
     loop_handle.remove(input_token);
     loop_handle.remove(udev_token);
     {
@@ -486,6 +530,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
                 warn!("GPU restore still running at exit; leaving the GPU objects to the kernel");
                 std::mem::forget(std::mem::take(&mut rt.gpus));
             }
+        }
+        if rt.session.host().is_some() {
+            // The host keeps the cards open for the next Poise. Dropping the DRM objects would
+            // turn the CRTCs off, restore the state from before this Poise and drop DRM master
+            // on the shared file: a dark screen and a broken next Poise. Leave the screen as it
+            // is, as a crash would; the kernel frees what was this process's own.
+            std::mem::forget(std::mem::take(&mut rt.gpus));
         }
         rt.gpus.clear();
     }
@@ -612,7 +663,9 @@ impl DrmRuntime {
         };
         let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
 
-        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), true) {
+        // A takeover keeps the CRTCs lit with the last Poise's frame; Smithay then reads the
+        // kernel's mode as current, so the same mode needs no modeset.
+        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), !rt.takeover) {
             Ok(pair) => pair,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
@@ -1505,6 +1558,11 @@ impl DrmRuntime {
             warn!("poise_test_session needs LIBSEAT_BACKEND=noop; ignored");
             return;
         }
+        if let Some(host) = self.session.host() {
+            // The host plays the seat; it answers with `Pause` or `Activate`.
+            host.test_session(active);
+            return;
+        }
         match (self.session_active, active) {
             (true, false) => self.on_pause_session(state),
             (false, true) => self.on_activate_session(state),
@@ -1858,6 +1916,22 @@ impl DrmRuntime {
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
+        if let Some(host) = self.session.host().cloned() {
+            for signal in host.take_signals() {
+                match signal {
+                    SeatSignal::Pause if self.session_active => {
+                        self.on_pause_session(state);
+                        host.paused();
+                    }
+                    // Already paused (a test switch): the host still waits for the answer.
+                    SeatSignal::Pause => host.paused(),
+                    SeatSignal::Activate if !self.session_active => {
+                        self.on_activate_session(state);
+                    }
+                    SeatSignal::Activate => {}
+                }
+            }
+        }
         if let Some(active) = state.test_session_switch.take() {
             self.test_session_switch(state, active);
         }
