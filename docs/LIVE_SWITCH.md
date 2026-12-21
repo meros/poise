@@ -337,6 +337,24 @@ by number (cannot reach the driver's contexts).
   (`outputs_off`); the next Poise takes those outputs over with power off, until `power on` (or
   input wakes them).
 
+### Measured on vkms (`dev/run-vkms-hosted.sh`)
+
+Release build, two vkms outputs, Alacritty twice and gnome-calculator, `kms-watch` sampling the
+card every millisecond. Each run: 10 `kill -9`, 2 `ctl switch`, a VT switch (noop seat), a kill
+with one output powered off, a kill with the lock pending and one while locked.
+
+| | quiet machine | loaded machine |
+|---|---|---|
+| Freeze at a kill (old frame until the new Poise's first flip) | 147 to 342 ms, median ~180 | 0.4 to 2.2 s |
+| Freeze at `ctl switch` | 11 to 15 ms | 33 to 75 ms |
+| Modesets at a takeover | 0 | 0 |
+| Dark moments outside the pending lock, the VT switch and power off | 0 | 0 |
+| Apps and windows back | 3/3 and 3/3 at every step | same |
+
+The freeze at a kill is mostly the new Poise starting (GPU init, fonts, the first frame); under
+load even loading fonts took up to 250 ms. At the pending lock the planes went off 27 ms after the
+kill and the next Poise drew the lock colour.
+
 ### Lock
 
 - A Poise started while the lock was `Pending` or `Locked` starts locked (`Locked{owner: None}`):
