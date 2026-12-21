@@ -25,8 +25,8 @@ use poise_render::RgbaFrame;
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
-    wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -372,7 +372,8 @@ pub struct ClientState {
     pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
-    /// `wl_surface.frame` callbacks that came back `done`.
+    /// `wl_callback.done` events of frame callbacks asked for with
+    /// [`WaylandTestClient::request_frame`].
     pub frames_done: usize,
 }
 
@@ -641,15 +642,14 @@ impl WaylandTestClient {
         alpha_obj.set_multiplier(raw);
     }
 
-    /// Ask for a `wl_surface.frame` callback on the main surface and commit, as a client that
-    /// draws its next frame only when the compositor says so (GTK, Chromium).
+    /// Ask for a frame callback and commit nothing else: no buffer, no damage.
     pub fn request_frame(&mut self) {
         let qh = self.queue.handle();
         if let Some(surface) = &self.state.surface {
             surface.frame(&qh, ());
             surface.commit();
         }
-        let _ = self.queue.roundtrip(&mut self.state);
+        let _ = self.queue.flush();
     }
 
     pub fn commit_surface(&mut self) {
@@ -1215,6 +1215,21 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
     }
 }
 
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frames_done += 1;
+        }
+    }
+}
+
 impl Dispatch<wl_output::WlOutput, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -1232,20 +1247,6 @@ impl Dispatch<wl_output::WlOutput, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: ignore wl_region::WlRegion);
-impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        _: &wl_callback::WlCallback,
-        event: wl_callback::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_callback::Event::Done { .. } = event {
-            state.frames_done += 1;
-        }
-    }
-}
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
