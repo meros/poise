@@ -2197,4 +2197,61 @@ mod tests {
         assert_eq!(sub.len(), 1);
         assert!(sub[0].approx_eq(Rect::new(50.0, 30.0, 10.0, 10.0), 0.1));
     }
+
+    /// A window with a 10 px shadow margin cropped by `set_window_geometry`, drawn at scale 2:
+    /// damage lands where the changed pixels are drawn, not where they would be if the node
+    /// showed the whole buffer.
+    #[test]
+    fn commit_damage_diff_maps_buffer_damage_through_the_window_geometry_crop() {
+        let mut graph = SceneGraph::new();
+        let surf = graph.surfaces.create_surface();
+        let buf1 = BufferHandle {
+            id: 1,
+            width: 440,
+            height: 240,
+            opaque: false,
+            generation: 1,
+        };
+        graph.surfaces.set_buffer_scale(surf, 2);
+        graph
+            .surfaces
+            .set_window_geometry(surf, Some(Rect::new(10.0, 10.0, 200.0, 100.0)));
+        graph.surfaces.commit_buffer(surf, Some(buf1), vec![]);
+        let _node = graph.add_node(
+            graph.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(100.0, 50.0, 200.0, 100.0),
+        );
+        let _ = graph.commit_damage_diff();
+        graph.damage.clear();
+
+        // 40x20 logical at (30, 30) in the window: buffer pixels ((30 + 10) * 2, ...).
+        let buf2 = BufferHandle {
+            generation: 2,
+            ..buf1
+        };
+        graph
+            .surfaces
+            .commit_buffer(surf, Some(buf2), vec![Rect::new(80.0, 80.0, 80.0, 40.0)]);
+        let rects = graph.commit_damage_diff();
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        assert!(
+            rects[0].approx_eq(Rect::new(130.0, 80.0, 40.0, 20.0), 0.1),
+            "{rects:?}"
+        );
+
+        // Damage only in the shadow margin is not on screen.
+        let buf3 = BufferHandle {
+            generation: 3,
+            ..buf1
+        };
+        graph
+            .surfaces
+            .commit_buffer(surf, Some(buf3), vec![Rect::new(0.0, 0.0, 440.0, 10.0)]);
+        assert!(graph.commit_damage_diff().is_empty());
+    }
 }
