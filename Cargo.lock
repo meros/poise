@@ -1426,6 +1426,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-compare"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "poise-compositor"
 version = "0.1.0"
 dependencies = [

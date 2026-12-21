@@ -17,6 +17,7 @@ members = [
     "crates/poise-compositor",
     "crates/poisectl",
     "crates/poise-harness",
+    "dev/compare/client",
 ]
 
 [workspace.package]
