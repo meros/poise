@@ -64,6 +64,7 @@ pub mod ai_ipc {
 pub mod child_env;
 pub mod counters;
 pub mod desktop_compat;
+pub mod dnd_icon;
 pub mod drm;
 pub mod headless;
 pub mod idle_inhibit;
