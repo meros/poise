@@ -573,8 +573,10 @@ impl SceneReconciler {
         })
     }
 
-    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`): the loop
-    /// must keep making frames, even when nothing moves, until it commits or its timeout passes.
+    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`), or a
+    /// resized one still shows its old snapshot while it waits for its buffer at the new size:
+    /// the loop must keep making frames, even when nothing moves, until the client commits or
+    /// the timeout passes.
     #[must_use]
     pub fn is_settling(&self) -> bool {
         self.settle.is_settling()
