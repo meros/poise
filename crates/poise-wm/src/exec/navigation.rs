@@ -205,7 +205,7 @@ impl WmState {
         let ws = self.workspace_of(id)?;
         let into = |id: NodeId| self.focus_inactive_window(id).unwrap_or(id);
         let mut wrap_to = None;
-        let step = if self.is_floating(id) {
+        let step = if self.is_floating(id) || !self.is_flat(ws) {
             FocusStep::Tree
         } else {
             self.ask_engine(ws, |engine, view| engine.focus(view, id, dir))

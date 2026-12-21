@@ -169,7 +169,14 @@ fn space(wm: &WmState, ws: &Workspace) -> Space {
         .filter(|_| presented == Presented::Peeking)
         .and_then(|t| t.entry_origin)
         .map(|place| view_at(place, 0.0));
-    let clip = if away.is_some() || output.is_none() {
+    // An engine with a strip wider than the output scrolls the whole space: windows keep their
+    // rects, and what is off to the side is not drawn on the next output.
+    let viewport = viewport_of(ws);
+    let (view, enter_from) = match viewport {
+        Some(x) => (scrolled(view, x), enter_from.map(|v| scrolled(v, x))),
+        None => (view, enter_from),
+    };
+    let clip = if away.is_some() || output.is_none() || viewport.is_some() {
         full
     } else {
         wm.total_output_bounds().unwrap_or(full)
@@ -181,6 +188,22 @@ fn space(wm: &WmState, ws: &Workspace) -> Space {
         pivot: full.center(),
         view,
         enter_from,
+    }
+}
+
+/// How far the engine of `ws` has scrolled its strip, if it has one.
+pub(super) fn viewport_of(ws: &Workspace) -> Option<f32> {
+    ws.engine_state
+        .engine(ws.layout_engine)
+        .viewport()
+        .map(|v| v.x)
+}
+
+/// `view` with its content moved `x` to the left, before the scale.
+pub(super) fn scrolled(view: View, x: f32) -> View {
+    View {
+        offset: Point::new(view.offset.x - x * view.scale, view.offset.y),
+        ..view
     }
 }
 
@@ -229,6 +252,22 @@ impl Builder<'_> {
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
+        // Floating and fullscreen windows stay where they are on the output while the strip
+        // under them scrolls.
+        let pinned = floating
+            || std::iter::successors(Some(id), |n| wm.parent(*n)).any(|n| {
+                wm.containers
+                    .get(&n)
+                    .is_some_and(|c| c.fullscreen.is_fullscreen())
+            });
+        let view = pinned
+            .then(|| wm.workspaces.get(&container.workspace))
+            .flatten()
+            .and_then(viewport_of)
+            .map(|x| View {
+                offset: Point::new(x, 0.0),
+                ..View::REST
+            });
         Placement {
             window: meta.window,
             space,
@@ -239,7 +278,7 @@ impl Builder<'_> {
             outer,
             content,
             shown,
-            view: None,
+            view,
             motion: Motion::Jump,
             in_focus: wm
                 .focused_node

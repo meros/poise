@@ -71,3 +71,193 @@ fn master_stack_focus_move_and_resize_go_through_the_engine() {
     let err = run(&mut wm, "resize grow height 10 ppt").unwrap_err();
     assert!(err.contains("master-stack"), "{err}");
 }
+
+fn rects(wm: &WmState, windows: &[WindowId]) -> Vec<Rect> {
+    windows
+        .iter()
+        .map(|w| wm.window_rect(*w).expect("placed"))
+        .collect()
+}
+
+fn configured(events: &[poise_wm::WmEvent]) -> Vec<WindowId> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            poise_wm::WmEvent::ConfigureRequested { window, .. } => Some(*window),
+            _ => None,
+        })
+        .collect()
+}
+
+fn strip(wm: &WmState) -> &poise_wm::ScrollingLayout {
+    &active_workspace(wm).engine_state.scrolling
+}
+
+#[test]
+fn master_count_and_ratio_are_state_of_the_engine() {
+    let (mut wm, w) = desk(4);
+    run(&mut wm, "poise_engine master-stack").unwrap();
+    run(&mut wm, "poise_layout master_count +1").unwrap();
+    let r = rects(&wm, &w);
+    // Two masters share the left column, two windows the right one.
+    assert_eq!(r[0].x, r[1].x);
+    assert!(r[1].y > r[0].y);
+    assert_eq!(r[2].x, r[3].x);
+    assert!(r[2].x > r[0].x);
+    run(&mut wm, "poise_layout master_ratio 70").unwrap();
+    let ratio = active_workspace(&wm).engine_state.master_stack.master_ratio;
+    assert!((ratio - 0.7).abs() < 1e-6, "{ratio}");
+    assert!((wm.window_rect(w[0]).unwrap().w - 700.0).abs() < 1.0);
+    // `resize` of a master window moves the edge between the columns.
+    run(&mut wm, "[title=w0] focus").unwrap();
+    run(&mut wm, "resize shrink width 10 ppt").unwrap();
+    let ratio = active_workspace(&wm).engine_state.master_stack.master_ratio;
+    assert!((ratio - 0.6).abs() < 1e-5, "{ratio}");
+    // The state is kept when the workspace goes back to the manual tree and returns.
+    run(&mut wm, "poise_engine manual").unwrap();
+    run(&mut wm, "poise_engine master-stack").unwrap();
+    assert_eq!(
+        active_workspace(&wm).engine_state.master_stack.master_count,
+        2
+    );
+    // Commands of another engine are refused.
+    assert!(run(&mut wm, "poise_layout scroll 100").is_err());
+}
+
+#[test]
+fn engine_state_is_undone_with_the_rest() {
+    let (mut wm, _) = desk(3);
+    run(&mut wm, "poise_engine master-stack").unwrap();
+    run(&mut wm, "poise_layout master_count 2").unwrap();
+    let three = poise_wm::parse_sway_commands("poise_layout master_count 3").unwrap();
+    wm.apply_transaction("three masters", three);
+    assert_eq!(
+        active_workspace(&wm).engine_state.master_stack.master_count,
+        3
+    );
+    wm.undo().expect("a checkpoint");
+    assert_eq!(
+        active_workspace(&wm).engine_state.master_stack.master_count,
+        2
+    );
+}
+
+#[test]
+fn the_strip_gives_windows_their_own_width() {
+    let (mut wm, w) = desk(3);
+    run(&mut wm, "poise_engine scrolling").unwrap();
+    // Half the output each, side by side, wider together than the output.
+    let r = rects(&wm, &w);
+    assert_eq!(r.iter().map(|r| r.w).collect::<Vec<_>>(), [500.0; 3]);
+    assert_eq!(
+        r.iter().map(|r| r.x).collect::<Vec<_>>(),
+        [0.0, 500.0, 1000.0]
+    );
+    // The focused last column is in view.
+    assert_eq!(strip(&wm).viewport, 500.0);
+
+    // A new window opens right of the focused one; nobody else changes size.
+    run(&mut wm, "focus left").unwrap();
+    run(&mut wm, "focus left").unwrap();
+    assert_eq!(strip(&wm).viewport, 0.0);
+    let (new, events) = wm.open_window("new", "app");
+    assert_eq!(configured(&events), [new]);
+    let order: Vec<WindowId> = strip(&wm).columns.iter().map(|c| c.windows[0]).collect();
+    assert_eq!(order, [w[0], new, w[1], w[2]]);
+    assert_eq!(wm.window_rect(new).unwrap().x, 500.0);
+    assert_eq!(wm.window_rect(w[2]).unwrap().x, 1500.0);
+}
+
+#[test]
+fn scrolling_changes_no_rect_and_settles_on_a_column() {
+    let (mut wm, w) = desk(4);
+    run(&mut wm, "poise_engine scrolling").unwrap();
+    run(&mut wm, "[title=w0] focus").unwrap();
+    let before = rects(&wm, &w);
+    let (events, results) = wm.run_commands("poise_layout scroll 300");
+    assert!(results.iter().all(Result::is_ok));
+    assert!(configured(&events).is_empty());
+    assert!(strip(&wm).held);
+    assert_eq!(strip(&wm).viewport, 300.0);
+    let (events, _) = wm.run_commands("poise_layout scroll 400");
+    assert!(configured(&events).is_empty());
+    assert_eq!(rects(&wm, &w), before);
+    // Let go at 700: column 1 starts at 500 and column 2 at 1000; 500 is nearer.
+    run(&mut wm, "poise_layout scroll end").unwrap();
+    assert!(!strip(&wm).held);
+    assert_eq!(strip(&wm).viewport, 500.0);
+    // w0 scrolled out of view, so the column that is in view now has the focus.
+    assert_eq!(wm.focused_window(), Some(w[1]));
+    assert_eq!(rects(&wm, &w), before);
+}
+
+#[test]
+fn columns_change_width_and_take_windows_in() {
+    let (mut wm, w) = desk(3);
+    run(&mut wm, "poise_engine scrolling").unwrap();
+    run(&mut wm, "poise_layout column_width cycle").unwrap();
+    assert!((wm.window_rect(w[2]).unwrap().w - 666.666).abs() < 0.1);
+    run(&mut wm, "poise_layout column_width 800px").unwrap();
+    assert_eq!(wm.window_rect(w[2]).unwrap().w, 800.0);
+    run(&mut wm, "resize grow width 10 ppt").unwrap();
+    assert_eq!(wm.window_rect(w[2]).unwrap().w, 900.0);
+    // w2 joins the column of w1, below it.
+    run(&mut wm, "poise_layout consume left").unwrap();
+    assert_eq!(strip(&wm).columns.len(), 2);
+    let (a, b) = (wm.window_rect(w[1]).unwrap(), wm.window_rect(w[2]).unwrap());
+    assert_eq!(a.x, b.x);
+    assert!(b.y > a.y);
+    run(&mut wm, "focus up").unwrap();
+    assert_eq!(wm.focused_window(), Some(w[1]));
+    run(&mut wm, "poise_layout expel").unwrap();
+    let order = |wm: &WmState| -> Vec<WindowId> {
+        strip(wm).columns.iter().map(|c| c.windows[0]).collect()
+    };
+    assert_eq!(order(&wm), [w[0], w[2], w[1]]);
+    // `move` reorders columns in the strip only.
+    run(&mut wm, "move left").unwrap();
+    assert_eq!(order(&wm), [w[0], w[1], w[2]]);
+    assert!(wm.window_rect(w[1]).unwrap().x < wm.window_rect(w[2]).unwrap().x);
+}
+
+#[test]
+fn engine_commands_parse() {
+    use poise_wm::{
+        Adjust, ColumnWidth, EngineCommand, ScrollCommand, WidthChange, parse_sway_commands,
+    };
+    let one = |s: &str| parse_sway_commands(s).map(|mut v| v.remove(0));
+    let layout = |c: EngineCommand| Ok(WmCommand::Layout(c));
+    assert_eq!(
+        one("poise_layout master_count +1"),
+        layout(EngineCommand::MasterCount(Adjust::By(1.0)))
+    );
+    assert_eq!(
+        one("poise_layout master_ratio 60"),
+        layout(EngineCommand::MasterRatio(Adjust::Set(60.0)))
+    );
+    assert_eq!(
+        one("poise_layout column_width 50ppt"),
+        layout(EngineCommand::ColumnWidth(WidthChange::Set(
+            ColumnWidth::Proportion(0.5)
+        )))
+    );
+    assert_eq!(
+        one("poise_layout column_width -10"),
+        layout(EngineCommand::ColumnWidth(WidthChange::Grow(-10.0)))
+    );
+    assert_eq!(
+        one("poise_layout scroll -80"),
+        layout(EngineCommand::Scroll(ScrollCommand::By(-80.0)))
+    );
+    assert_eq!(
+        one("poise_layout scroll end"),
+        layout(EngineCommand::Scroll(ScrollCommand::End))
+    );
+    assert_eq!(
+        one("poise_engine scrolling"),
+        Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
+    );
+    assert!(one("poise_layout column_width 0").is_err());
+    assert!(one("poise_layout scroll nan").is_err());
+    assert!(one("poise_layout dance").is_err());
+}

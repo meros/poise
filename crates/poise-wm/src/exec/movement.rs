@@ -40,7 +40,7 @@ impl WmState {
             return Ok(());
         }
         let old_parent = self.parent(id);
-        let moved = if !self.is_floating(id) {
+        let moved = if self.is_flat(target.workspace) && !self.is_floating(id) {
             self.move_in_flat_order(id, dir)
         } else {
             self.move_in_tree(id, dir)
@@ -91,7 +91,7 @@ impl WmState {
     }
 
     /// Whether the workspace's engine places its tiled windows instead of the manual tree.
-    pub(super) fn is_flat(&self, ws: WorkspaceId) -> bool {
+    pub(crate) fn is_flat(&self, ws: WorkspaceId) -> bool {
         self.workspaces
             .get(&ws)
             .is_some_and(|w| w.layout_engine.is_automatic())

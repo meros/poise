@@ -1,8 +1,9 @@
 //! How the WM asks a workspace's [`LayoutEngine`] about its tiled windows.
 
+use crate::command::CommandError;
 use crate::id::{NodeId, WorkspaceId};
-use crate::layout::{EngineView, LayoutEngine};
-use crate::state::WmState;
+use crate::layout::{EngineCommand, EngineView, LayoutEngine};
+use crate::state::{WmEvent, WmState};
 
 impl WmState {
     /// The tiled windows of `ws` in tree pre-order: what an engine places.
@@ -59,5 +60,43 @@ impl WmState {
             workspace.engine_state = state;
         }
         Some(result)
+    }
+
+    /// `poise_layout ...` on the focused workspace.
+    pub(crate) fn engine_command(
+        &mut self,
+        cmd: &EngineCommand,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let ws = self
+            .active_workspace_id()
+            .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+        let outcome = self
+            .with_engine(ws, |engine, view| engine.command(view, cmd))
+            .unwrap_or_else(|| Err("No workspace is focused".into()))
+            .map_err(CommandError::failed)?;
+        if outcome.relayout {
+            self.mark_dirty(ws);
+        }
+        if let Some(id) = outcome.focus {
+            self.set_focus(id, events);
+        }
+        Ok(())
+    }
+
+    /// Tell the engine of the workspace of the focused tiled window that it has the focus.
+    pub(crate) fn engine_focus_changed(&mut self) {
+        let Some(id) = self
+            .focused_node
+            .filter(|id| self.is_window(*id) && !self.is_floating(*id))
+        else {
+            return;
+        };
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        if self.is_flat(ws) {
+            self.with_engine(ws, |engine, view| engine.focus_changed(view, id));
+        }
     }
 }

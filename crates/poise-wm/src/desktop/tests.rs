@@ -166,3 +166,112 @@ fn the_plan_has_every_window_and_the_focus() {
     assert!(!plan.windows[&b].live);
     assert_eq!(plan.focus, poise_shell::Focus::Window(WindowId(1)));
 }
+
+mod scrolling {
+    use super::*;
+    use poise_desktop::Desktop;
+    use poise_math::Point;
+
+    fn space_of<'a>(desktop: &'a Desktop, wm: &WmState) -> &'a poise_desktop::Space {
+        let ws = wm.active_workspace_id().expect("a workspace");
+        desktop.space(ws.into()).expect("its space")
+    }
+
+    #[test]
+    fn the_viewport_scrolls_the_space_and_is_clipped_to_its_output() {
+        let mut wm = wm();
+        wm.add_output("O1", Rect::new(1000.0, 0.0, 1000.0, 600.0), 1.0);
+        let windows: Vec<WindowId> = (0..3)
+            .map(|i| wm.open_window(format!("w{i}"), "foot").0)
+            .collect();
+        wm.run_commands("poise_engine scrolling");
+        let mut cache = DesktopCache::default();
+        let desktop = cache.desktop(&wm, &metrics(&wm), &BTreeMap::new());
+        let space = space_of(desktop, &wm);
+        // The last column is focused: the strip is scrolled by 500.
+        assert_eq!(space.view.offset, Point::new(-500.0, 0.0));
+        assert_eq!(space.clip, Rect::new(0.0, 0.0, 1000.0, 600.0));
+        // A column off to the side keeps its real rect and stays live.
+        let first = desktop.placement(windows[0]).expect("placed");
+        assert_eq!(first.outer.x, 0.0);
+        assert!(first.plan.live);
+        let last = desktop.placement(windows[2]).expect("placed");
+        assert_eq!(last.outer.x, 1000.0);
+    }
+
+    #[test]
+    fn a_held_viewport_follows_and_settles_when_let_go() {
+        let mut wm = wm();
+        for i in 0..4 {
+            wm.open_window(format!("w{i}"), "foot");
+        }
+        wm.run_commands("poise_engine scrolling; [title=w0] focus");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("poise_layout scroll 300");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Follow);
+        assert_eq!(space.view.offset.x, -300.0);
+        wm.run_commands("poise_layout scroll end");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Settle);
+        assert_eq!(space.view.offset.x, -500.0);
+        // Focus that scrolls the strip settles too.
+        wm.run_commands("focus right; focus right");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Settle);
+    }
+
+    #[test]
+    fn switching_to_a_scrolled_workspace_has_no_motion() {
+        let mut wm = wm();
+        for i in 0..3 {
+            wm.open_window(format!("w{i}"), "foot");
+        }
+        wm.run_commands("poise_engine scrolling");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("workspace 2");
+        wm.open_window("other", "foot");
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("workspace 1");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let space = space_of(desktop, &wm);
+        assert_eq!(space.view.offset.x, -500.0);
+        assert_eq!(space.view.motion, Motion::Jump);
+    }
+
+    #[test]
+    fn floating_and_fullscreen_windows_do_not_scroll() {
+        let mut wm = wm();
+        let windows: Vec<WindowId> = (0..4)
+            .map(|i| wm.open_window(format!("w{i}"), "foot").0)
+            .collect();
+        wm.run_commands("poise_engine scrolling; [title=w0] floating enable; [title=w1] focus");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("[title=w2] focus; poise_layout scroll 200");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let space = space_of(desktop, &wm);
+        let x = -space.view.offset.x;
+        assert!(x > 0.0);
+        let floating = desktop.placement(windows[0]).expect("placed");
+        let view = floating.view.expect("moves against the strip");
+        assert_eq!(view.offset, Point::new(x, 0.0));
+        assert_eq!(view.motion, space.view.motion);
+        assert_eq!(desktop.placement(windows[1]).expect("placed").view, None);
+        wm.run_commands("poise_layout scroll end; [title=w2] fullscreen enable");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let full = desktop.placement(windows[2]).expect("placed");
+        assert_eq!(
+            full.view.map(|v| v.offset.x),
+            Some(-space_of(desktop, &wm).view.offset.x)
+        );
+    }
+}

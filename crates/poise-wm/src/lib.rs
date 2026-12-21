@@ -43,9 +43,10 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{
-    DEFAULT_TAB_BAR_HEIGHT, EngineState, EngineView, FocusStep, LayoutEngine, LayoutEngineKind,
-    LayoutTreeNode, ManualTreeLayout, MasterStackLayout, MoveStep, ResizeStep, Spacing,
-    arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
+    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
+    MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport,
+    WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,

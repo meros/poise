@@ -2410,10 +2410,13 @@ impl WmState {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
+                        // Nothing holds a strip that is not shown.
+                        ws.engine_state.scrolling.held = false;
                     }
                     self.mark_dirty(ws_id);
                 }
             }
+            WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
             WmCommand::FocusWorkspace(name) => {
                 self.focus_workspace(&name, false, true, events)?;
             }
@@ -2792,6 +2795,10 @@ impl WmState {
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
             arrange_workspace(ws, area, spacing, &mut self.containers);
         }
+        // An engine that scrolls keeps the focused window in view, also right after it took over.
+        if self.focused_node.and_then(|id| self.workspace_of(id)) == Some(ws_id) {
+            self.engine_focus_changed();
+        }
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }
@@ -2806,14 +2813,21 @@ impl WmState {
         self.pending.dirty_layout.remove(&ws_id);
         self.layout_rev = self.layout_rev.wrapping_add(1);
 
+        // A configure carries a size, not a place. On a strip, windows that only move along when
+        // a column opens or closes next to them are not told anything.
+        let size_only = ws.layout_engine == LayoutEngineKind::Scrolling;
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
             if c.workspace == ws_id
                 && let ContainerKind::Leaf(meta) = &c.kind
             {
-                let changed = before
-                    .get(&meta.window)
-                    .is_none_or(|prev| !prev.approx_eq(c.rect, 0.5));
+                let changed = before.get(&meta.window).is_none_or(|prev| {
+                    if size_only && !c.floating {
+                        (prev.w - c.rect.w).abs() > 0.5 || (prev.h - c.rect.h).abs() > 0.5
+                    } else {
+                        !prev.approx_eq(c.rect, 0.5)
+                    }
+                });
                 if changed && !c.rect.is_empty() {
                     configures_to_emit.push((meta.window, c.rect));
                 }

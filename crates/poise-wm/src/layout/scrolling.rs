@@ -1,0 +1,576 @@
+//! The scrolling strip: columns side by side on a strip that may be much wider than the output,
+//! and a viewport that shows part of it (niri, PaperWM).
+//!
+//! Windows keep their size when others open: a new window becomes a new column next to the focused
+//! one instead of squeezing everything. Container rects are in strip coordinates, so scrolling
+//! changes no rect and sends no configure. The viewport reaches the look as `Space.view` of the
+//! workspace (`crate::desktop`); a window off to the side stays in `Desktop.items` with its real
+//! rect, so the engine works out output enter and frame callbacks from where it is drawn.
+//!
+//! Sway IPC reports the layout rects, not where a window is on screen after scrolling. That
+//! differs from niri on purpose: IPC clients get the same geometry as `resize set` takes.
+
+use std::collections::BTreeMap;
+
+use poise_math::Rect;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    EngineCommand, EngineOutcome, EngineView, FocusStep, LayoutEngine, MoveStep, ResizeStep,
+    ScrollCommand, Spacing, Viewport, WidthChange, collect_leaves,
+};
+use crate::command::{Direction, ResizeEdge};
+use crate::id::{NodeId, WindowId};
+use crate::tree::{Container, Workspace};
+
+/// No column gets narrower than this many pixels.
+const MIN_WIDTH: f32 = 100.0;
+
+/// The widths that `column_width cycle` goes through, as parts of the output's width.
+const PRESETS: [f32; 3] = [1.0 / 3.0, 0.5, 2.0 / 3.0];
+
+/// How wide a column is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnWidth {
+    /// A part of the width of the workspace's usable area.
+    Proportion(f32),
+    /// Logical pixels, whatever the output.
+    Fixed(f32),
+}
+
+impl Default for ColumnWidth {
+    fn default() -> Self {
+        Self::Proportion(0.5)
+    }
+}
+
+impl ColumnWidth {
+    /// The width in pixels in an area `area_w` wide. Never wider than the area.
+    #[must_use]
+    pub fn resolve(self, area_w: f32) -> f32 {
+        let px = match self {
+            Self::Proportion(p) => area_w * p,
+            Self::Fixed(px) => px,
+        };
+        px.max(MIN_WIDTH).min(area_w.max(MIN_WIDTH))
+    }
+
+    /// Wider by `ppt` percent of the area (narrower when negative).
+    #[must_use]
+    fn grow(self, ppt: f32, area_w: f32) -> Self {
+        let max = 1.0;
+        let min = if area_w > 0.0 {
+            MIN_WIDTH / area_w
+        } else {
+            0.1
+        };
+        match self {
+            Self::Proportion(p) => Self::Proportion((p + ppt / 100.0).clamp(min.min(max), max)),
+            Self::Fixed(px) => Self::Fixed((px + area_w * ppt / 100.0).max(MIN_WIDTH)),
+        }
+    }
+
+    /// The next preset after the current width.
+    #[must_use]
+    fn cycle(self, area_w: f32) -> Self {
+        let now = if area_w > 0.0 {
+            self.resolve(area_w) / area_w
+        } else {
+            0.5
+        };
+        let next = PRESETS
+            .iter()
+            .copied()
+            .find(|p| *p > now + 0.01)
+            .unwrap_or(PRESETS[0]);
+        Self::Proportion(next)
+    }
+}
+
+/// Windows stacked in one column, all of its width and equal heights.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub windows: Vec<WindowId>,
+    pub width: ColumnWidth,
+    /// The window of this column that focus goes to when it enters the column.
+    #[serde(default)]
+    pub active: usize,
+}
+
+impl Column {
+    fn new(window: WindowId, width: ColumnWidth) -> Self {
+        Self {
+            windows: vec![window],
+            width,
+            active: 0,
+        }
+    }
+
+    fn active_window(&self) -> Option<WindowId> {
+        self.windows
+            .get(self.active)
+            .or_else(|| self.windows.last())
+            .copied()
+    }
+}
+
+/// The state of the scrolling strip of one workspace.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScrollingLayout {
+    /// Left to right.
+    pub columns: Vec<Column>,
+    /// How far the strip is scrolled: the strip's x at the left edge of the area, from the start of
+    /// the strip.
+    pub viewport: f32,
+    /// A key or a finger moves the viewport right now.
+    pub held: bool,
+    /// The width that new columns get.
+    pub default_width: ColumnWidth,
+    /// The window that had the focus last; new windows open in a column right of its column.
+    pub focus: Option<WindowId>,
+    /// The area of the last arrange. The strip starts at its left edge.
+    pub area: Rect,
+    /// The inner gap of the last arrange, between columns and between windows in one.
+    pub gap: f32,
+}
+
+impl ScrollingLayout {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Column and row of `window`.
+    #[must_use]
+    pub fn position(&self, window: WindowId) -> Option<(usize, usize)> {
+        self.columns.iter().enumerate().find_map(|(c, col)| {
+            col.windows
+                .iter()
+                .position(|w| *w == window)
+                .map(|row| (c, row))
+        })
+    }
+
+    /// Left edge and width of column `c`, from the start of the strip.
+    #[must_use]
+    pub fn column_span(&self, c: usize) -> (f32, f32) {
+        let mut x = 0.0;
+        for (i, col) in self.columns.iter().enumerate() {
+            let w = col.width.resolve(self.area.w);
+            if i == c {
+                return (x, w);
+            }
+            x += w + self.gap;
+        }
+        (x, 0.0)
+    }
+
+    /// The width of the whole strip.
+    #[must_use]
+    pub fn strip_width(&self) -> f32 {
+        match self.columns.len() {
+            0 => 0.0,
+            n => {
+                let (x, w) = self.column_span(n - 1);
+                x + w
+            }
+        }
+    }
+
+    fn max_viewport(&self) -> f32 {
+        (self.strip_width() - self.area.w).max(0.0)
+    }
+
+    fn clamp_viewport(&mut self) {
+        self.viewport = self.viewport.clamp(0.0, self.max_viewport());
+    }
+
+    /// Scroll as little as it takes to show all of column `c`.
+    fn show_column(&mut self, c: usize) {
+        let (x, w) = self.column_span(c);
+        if x < self.viewport {
+            self.viewport = x;
+        } else if x + w > self.viewport + self.area.w {
+            self.viewport = x + w - self.area.w;
+        }
+        self.clamp_viewport();
+    }
+
+    /// Put column `c` in the middle of the area.
+    fn center_column(&mut self, c: usize) {
+        let (x, w) = self.column_span(c);
+        self.viewport = x + w / 2.0 - self.area.w / 2.0;
+        self.clamp_viewport();
+    }
+
+    fn focused_column(&self) -> Option<usize> {
+        self.focus.and_then(|w| self.position(w)).map(|(c, _)| c)
+    }
+
+    /// A new column for `window`, right of the focused one.
+    fn insert(&mut self, window: WindowId) {
+        let at = self.focused_column().map_or(self.columns.len(), |c| c + 1);
+        self.columns
+            .insert(at, Column::new(window, self.default_width));
+    }
+
+    /// Take in the windows that are there now: forget those that went, add those that came.
+    fn reconcile(&mut self, present: &[WindowId]) {
+        for col in &mut self.columns {
+            col.windows.retain(|w| present.contains(w));
+            col.active = col.active.min(col.windows.len().saturating_sub(1));
+        }
+        self.columns.retain(|col| !col.windows.is_empty());
+        if self.focus.is_some_and(|w| self.position(w).is_none()) {
+            self.focus = None;
+        }
+        for &window in present {
+            if self.position(window).is_none() {
+                self.insert(window);
+            }
+        }
+    }
+
+    /// The column whose left edge is nearest to the viewport, the one scrolling settles on.
+    fn nearest_column(&self) -> Option<usize> {
+        (0..self.columns.len()).min_by(|a, b| {
+            let da = (self.column_span(*a).0 - self.viewport).abs();
+            let db = (self.column_span(*b).0 - self.viewport).abs();
+            da.total_cmp(&db)
+        })
+    }
+
+    fn node_of(view: &EngineView<'_>, window: WindowId) -> Option<NodeId> {
+        view.windows
+            .iter()
+            .copied()
+            .find(|n| view.window_of(*n) == Some(window))
+    }
+
+    fn focus_target(&self, view: &EngineView<'_>, c: usize) -> Option<NodeId> {
+        self.columns
+            .get(c)
+            .and_then(Column::active_window)
+            .and_then(|w| Self::node_of(view, w))
+    }
+
+    fn scroll(&mut self, view: &EngineView<'_>, cmd: ScrollCommand) -> EngineOutcome {
+        match cmd {
+            ScrollCommand::By(dx) => {
+                self.held = true;
+                self.viewport += dx;
+                self.clamp_viewport();
+                EngineOutcome::default()
+            }
+            ScrollCommand::End => {
+                self.held = false;
+                let Some(c) = self.nearest_column() else {
+                    return EngineOutcome::default();
+                };
+                self.viewport = self.column_span(c).0;
+                self.clamp_viewport();
+                // What scrolled into view gets the focus, unless the focus is still in view.
+                let (fx, fw) = self
+                    .focused_column()
+                    .map_or((0.0, 0.0), |f| self.column_span(f));
+                let in_view = self.focused_column().is_some()
+                    && fx >= self.viewport - 0.5
+                    && fx + fw <= self.viewport + self.area.w + 0.5;
+                EngineOutcome {
+                    relayout: false,
+                    focus: if in_view {
+                        None
+                    } else {
+                        self.focus_target(view, c)
+                    },
+                }
+            }
+            ScrollCommand::Center => {
+                if let Some(c) = self.focused_column() {
+                    self.center_column(c);
+                }
+                EngineOutcome::default()
+            }
+        }
+    }
+}
+
+impl LayoutEngine for ScrollingLayout {
+    fn name(&self) -> &'static str {
+        "scrolling"
+    }
+
+    fn arrange(
+        &mut self,
+        workspace: &Workspace,
+        area: Rect,
+        spacing: Spacing,
+        containers: &mut BTreeMap<NodeId, Container>,
+    ) {
+        if let Some(root) = containers.get_mut(&workspace.root) {
+            root.rect = area;
+        }
+        let mut leaves = Vec::new();
+        collect_leaves(workspace.root, containers, &mut leaves);
+        let by_window: BTreeMap<WindowId, NodeId> = leaves
+            .iter()
+            .filter_map(|n| {
+                containers
+                    .get(n)
+                    .and_then(Container::as_leaf)
+                    .map(|m| (m.window, *n))
+            })
+            .collect();
+        let present: Vec<WindowId> = leaves
+            .iter()
+            .filter_map(|n| containers.get(n).and_then(Container::as_leaf))
+            .map(|m| m.window)
+            .collect();
+        self.reconcile(&present);
+        self.area = area;
+        self.gap = spacing.inner_gap;
+
+        for c in 0..self.columns.len() {
+            let (x, w) = self.column_span(c);
+            let col = &self.columns[c];
+            let n = col.windows.len();
+            let usable = (area.h - self.gap * n.saturating_sub(1) as f32).max(0.0);
+            let mut y = area.y;
+            for (row, window) in col.windows.iter().enumerate() {
+                let h = if row + 1 == n {
+                    (area.bottom() - y).max(0.0)
+                } else {
+                    usable / n as f32
+                };
+                if let Some(leaf) = by_window.get(window).and_then(|n| containers.get_mut(n)) {
+                    leaf.rect = Rect::new(area.x + x, y, w, h);
+                }
+                y += h + self.gap;
+            }
+        }
+        if self.held {
+            self.clamp_viewport();
+        } else if let Some(c) = self.focused_column() {
+            self.show_column(c);
+        } else {
+            self.clamp_viewport();
+        }
+    }
+
+    fn focus(&self, view: &EngineView<'_>, from: NodeId, dir: Direction) -> FocusStep {
+        let Some((c, row)) = view.window_of(from).and_then(|w| self.position(w)) else {
+            return FocusStep::Edge;
+        };
+        let target = match dir {
+            Direction::Left => c.checked_sub(1).and_then(|c| self.focus_target(view, c)),
+            Direction::Right => self.focus_target(view, c + 1),
+            Direction::Up => row
+                .checked_sub(1)
+                .and_then(|r| self.columns[c].windows.get(r))
+                .and_then(|w| Self::node_of(view, *w)),
+            Direction::Down => self.columns[c]
+                .windows
+                .get(row + 1)
+                .and_then(|w| Self::node_of(view, *w)),
+        };
+        target.map_or(FocusStep::Edge, FocusStep::To)
+    }
+
+    fn move_window(&mut self, view: &EngineView<'_>, id: NodeId, dir: Direction) -> MoveStep {
+        let Some((c, row)) = view.window_of(id).and_then(|w| self.position(w)) else {
+            return MoveStep::Edge;
+        };
+        match dir {
+            Direction::Left if c > 0 => self.columns.swap(c, c - 1),
+            Direction::Right if c + 1 < self.columns.len() => self.columns.swap(c, c + 1),
+            Direction::Up if row > 0 => {
+                self.columns[c].windows.swap(row, row - 1);
+                self.columns[c].active = row - 1;
+            }
+            Direction::Down if row + 1 < self.columns[c].windows.len() => {
+                self.columns[c].windows.swap(row, row + 1);
+                self.columns[c].active = row + 1;
+            }
+            _ => return MoveStep::Edge,
+        }
+        MoveStep::Moved
+    }
+
+    fn resize(
+        &mut self,
+        view: &EngineView<'_>,
+        id: NodeId,
+        edge: ResizeEdge,
+        ppt: f32,
+    ) -> ResizeStep {
+        let Some((c, _)) = view.window_of(id).and_then(|w| self.position(w)) else {
+            return ResizeStep::Refused("The window is not in the strip");
+        };
+        match edge {
+            ResizeEdge::Width | ResizeEdge::Left | ResizeEdge::Right => {
+                let col = &mut self.columns[c];
+                col.width = col.width.grow(ppt, self.area.w);
+                ResizeStep::Done
+            }
+            ResizeEdge::Height | ResizeEdge::Up | ResizeEdge::Down => {
+                ResizeStep::Refused("The scrolling layout gives the windows of a column one height")
+            }
+        }
+    }
+
+    fn focus_changed(&mut self, view: &EngineView<'_>, focused: NodeId) {
+        let Some(window) = view.window_of(focused) else {
+            return;
+        };
+        if self.position(window).is_none() {
+            self.insert(window);
+        }
+        self.focus = Some(window);
+        if let Some((c, row)) = self.position(window) {
+            self.columns[c].active = row;
+            if !self.held {
+                self.show_column(c);
+            }
+        }
+    }
+
+    fn command(
+        &mut self,
+        view: &EngineView<'_>,
+        cmd: &EngineCommand,
+    ) -> Result<EngineOutcome, String> {
+        let focused = view.focused.and_then(|n| view.window_of(n));
+        let column = focused.and_then(|w| self.position(w));
+        match cmd {
+            EngineCommand::Scroll(scroll) => Ok(self.scroll(view, *scroll)),
+            EngineCommand::ColumnWidth(change) => {
+                let (c, _) = column.ok_or("No column is focused")?;
+                let area_w = self.area.w;
+                let col = &mut self.columns[c];
+                col.width = match *change {
+                    WidthChange::Cycle => col.width.cycle(area_w),
+                    WidthChange::Set(width) => width,
+                    WidthChange::Grow(ppt) => col.width.grow(ppt, area_w),
+                };
+                Ok(EngineOutcome::relayout())
+            }
+            EngineCommand::Consume(dir) => {
+                let (c, row) = column.ok_or("No column is focused")?;
+                let window = self.columns[c].windows[row];
+                let into = match dir {
+                    Direction::Left => c.checked_sub(1),
+                    Direction::Right => (c + 1 < self.columns.len()).then_some(c + 1),
+                    Direction::Up | Direction::Down => {
+                        return Err("Windows join a column to the left or the right".into());
+                    }
+                }
+                .ok_or("There is no column there")?;
+                self.columns[c].windows.remove(row);
+                let target = &mut self.columns[into];
+                target.windows.push(window);
+                target.active = target.windows.len() - 1;
+                if self.columns[c].windows.is_empty() {
+                    self.columns.remove(c);
+                } else {
+                    let col = &mut self.columns[c];
+                    col.active = col.active.min(col.windows.len() - 1);
+                }
+                Ok(EngineOutcome::relayout())
+            }
+            EngineCommand::Expel => {
+                let (c, row) = column.ok_or("No column is focused")?;
+                if self.columns[c].windows.len() < 2 {
+                    return Ok(EngineOutcome::default());
+                }
+                let window = self.columns[c].windows.remove(row);
+                let col = &mut self.columns[c];
+                col.active = col.active.min(col.windows.len() - 1);
+                let width = col.width;
+                self.columns.insert(c + 1, Column::new(window, width));
+                Ok(EngineOutcome::relayout())
+            }
+            EngineCommand::MasterCount(_) | EngineCommand::MasterRatio(_) => {
+                Err(format!("The {} layout has no master column", self.name()))
+            }
+        }
+    }
+
+    fn viewport(&self) -> Option<Viewport> {
+        Some(Viewport {
+            x: self.viewport,
+            held: self.held,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strip(widths: &[f32]) -> ScrollingLayout {
+        ScrollingLayout {
+            columns: widths
+                .iter()
+                .enumerate()
+                .map(|(i, w)| Column::new(WindowId(i as u64 + 1), ColumnWidth::Proportion(*w)))
+                .collect(),
+            area: Rect::new(0.0, 0.0, 1000.0, 500.0),
+            gap: 10.0,
+            ..ScrollingLayout::default()
+        }
+    }
+
+    #[test]
+    fn columns_lie_side_by_side_with_gaps() {
+        let s = strip(&[0.5, 0.5, 1.0]);
+        assert_eq!(s.column_span(0), (0.0, 500.0));
+        assert_eq!(s.column_span(1), (510.0, 500.0));
+        assert_eq!(s.column_span(2), (1020.0, 1000.0));
+        assert_eq!(s.strip_width(), 2020.0);
+    }
+
+    #[test]
+    fn showing_a_column_scrolls_as_little_as_it_takes() {
+        let mut s = strip(&[0.5, 0.5, 1.0]);
+        s.show_column(1);
+        assert_eq!(s.viewport, 10.0);
+        s.show_column(2);
+        assert_eq!(s.viewport, 1020.0);
+        s.show_column(0);
+        assert_eq!(s.viewport, 0.0);
+    }
+
+    #[test]
+    fn the_viewport_stays_on_the_strip() {
+        let mut s = strip(&[0.5]);
+        s.viewport = 300.0;
+        s.clamp_viewport();
+        assert_eq!(s.viewport, 0.0);
+    }
+
+    #[test]
+    fn new_windows_open_right_of_the_focused_column() {
+        let mut s = strip(&[0.5, 0.5]);
+        s.focus = Some(WindowId(1));
+        s.reconcile(&[WindowId(1), WindowId(2), WindowId(9)]);
+        let order: Vec<_> = s.columns.iter().map(|c| c.windows[0]).collect();
+        assert_eq!(order, [WindowId(1), WindowId(9), WindowId(2)]);
+        s.reconcile(&[WindowId(9)]);
+        assert_eq!(s.columns.len(), 1);
+        assert_eq!(s.focus, None);
+    }
+
+    #[test]
+    fn widths_cycle_through_the_presets() {
+        let w = ColumnWidth::Proportion(0.5);
+        assert_eq!(w.cycle(1000.0), ColumnWidth::Proportion(2.0 / 3.0));
+        assert_eq!(
+            ColumnWidth::Proportion(2.0 / 3.0).cycle(1000.0),
+            ColumnWidth::Proportion(1.0 / 3.0)
+        );
+        assert_eq!(ColumnWidth::Fixed(5000.0).resolve(1000.0), 1000.0);
+        assert_eq!(ColumnWidth::Fixed(10.0).resolve(1000.0), MIN_WIDTH);
+    }
+}
