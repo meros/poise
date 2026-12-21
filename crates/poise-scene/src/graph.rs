@@ -420,6 +420,65 @@ impl SceneGraph {
         None
     }
 
+    /// Surfaces that are left out of the paint order only because their own client set their
+    /// alpha to zero (`wp_alpha_modifier_v1`), with their world bounds and `only_output`.
+    ///
+    /// They still take frame callbacks. A client that fades a surface in from zero, or out to
+    /// zero, draws each step on a `wl_surface.frame` callback (GTK's frame clock does), so
+    /// without one the fade never moves: a surface that maps at alpha 0 would stay invisible,
+    /// and with `keyboard_interactivity` it would keep the keyboard from every window.
+    #[must_use]
+    pub fn surfaces_hidden_by_own_alpha(&self) -> Vec<(SurfaceId, Rect, Option<Rect>)> {
+        let transparent: std::collections::HashSet<SurfaceId> =
+            self.surfaces.transparent_ids().collect();
+        if transparent.is_empty()
+            || self
+                .overrides
+                .iter()
+                .any(|ov| matches!(ov, SceneOverride::HideBaseLayer { .. }))
+        {
+            return Vec::new();
+        }
+        self.nodes
+            .values()
+            .filter_map(|node| match node.kind {
+                SceneNodeKind::SurfaceInstance { surface, .. }
+                | SceneNodeKind::CrossfadeSurface { surface, .. }
+                | SceneNodeKind::LayerSurface { surface, .. }
+                | SceneNodeKind::CloneNode {
+                    source: surface, ..
+                } if transparent.contains(&surface) => Some((node.id, surface)),
+                _ => None,
+            })
+            .filter(|&(id, _)| self.is_drawn_but_for_alpha(id))
+            .filter_map(|(id, surface)| {
+                Some((
+                    surface,
+                    self.world_bounds(id)?,
+                    self.effective_only_output(id),
+                ))
+            })
+            .collect()
+    }
+
+    /// `id` and every ancestor up to the root are visible and not faded out by Poise.
+    fn is_drawn_but_for_alpha(&self, id: SceneNodeId) -> bool {
+        let mut cur = id;
+        for _ in 0..64 {
+            let Some(node) = self.nodes.get(&cur) else {
+                return false;
+            };
+            if !node.visible || node.opacity <= 0.001 {
+                return false;
+            }
+            match node.parent {
+                Some(parent) => cur = parent,
+                None => return cur == self.root,
+            }
+        }
+        false
+    }
+
     /// True if `id` and all of its ancestors are visible.
     #[must_use]
     pub fn is_effectively_visible(&self, id: SceneNodeId) -> bool {

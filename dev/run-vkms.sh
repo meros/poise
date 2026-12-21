@@ -441,6 +441,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     for n in "${NAMES[@]}"; do is_on "$n" "$n lights up while locked"; done
     dump >"$OUT/dump.json"
     check "still locked after the locker was killed" ".session_locked == true"
+    # Locked and idle: nothing changes, so nothing is drawn (it redrew every output on every turn).
+    locked_frames="$(jq "[$outputs[].stats.frames_presented] | add" "$OUT/dump.json")"
+    sleep 3
+    dump >"$OUT/dump.json"
+    check "locked and idle draws nothing ($locked_frames frames before 3 s)" \
+        "[$outputs[].stats.frames_presented] | add <= $locked_frames + 2"
     check "no flip timeouts or present errors while locked" \
         "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
     if ((RESTORE_DELAY_MS > 0)); then

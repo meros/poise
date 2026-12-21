@@ -79,6 +79,23 @@ impl WorkspaceTransform {
             && (self.dy - dy).abs() <= 1e-3
     }
 
+    /// The workspace is now the shown one of its output, by a switch to it and not by this
+    /// command (also when it was shown already). A transform that faded it out is done with:
+    /// the workspace is shown plainly, as in sway. swaypplet's switcher leaves every workspace it
+    /// did not pick faded out, the one it came from included, and a later `workspace N` from a
+    /// binding must show its windows. A transform that still shows the workspace stays, so the
+    /// switcher can grow the one it picked back to full size after the switch.
+    pub fn on_shown(&mut self) {
+        self.staged = None;
+        if self.active && self.alpha <= 0.001 {
+            *self = Self {
+                entry_id: self.entry_id,
+                revision: self.revision,
+                ..Self::identity()
+            };
+        }
+    }
+
     /// Apply a new `workspace_transform` request for a workspace that is currently `shown` (or
     /// hidden when `!shown`).
     ///
