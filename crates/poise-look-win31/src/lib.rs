@@ -12,9 +12,10 @@
 //! the last drawn scene back into the [`Hit`] that the WM acts on.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod draw;
+mod look;
 mod sync;
 mod theme;
 
@@ -113,6 +114,12 @@ pub struct Win31Look {
     measure: Measure,
     widths: RefCell<HashMap<(String, u32), f32>>,
     synced: Synced,
+    /// What [`poise_desktop::Look`] keeps: the surfaces of windows, the scale of each output and
+    /// the metrics made for it, and those at scale 1.
+    surfaces: BTreeMap<WindowId, SurfaceId>,
+    scales: BTreeMap<OutputId, f32>,
+    by_output: BTreeMap<OutputId, LookMetrics>,
+    base: LookMetrics,
 }
 
 impl Default for Win31Look {
@@ -133,12 +140,18 @@ impl Win31Look {
     /// Without a way to measure text, titles are centred on a guess of their width.
     #[must_use]
     pub fn new(theme: Theme) -> Self {
-        Self {
+        let mut look = Self {
             theme,
             measure: Box::new(|text, size| text.chars().count() as f32 * size * 0.55),
             widths: RefCell::default(),
             synced: Synced::default(),
-        }
+            surfaces: BTreeMap::new(),
+            scales: BTreeMap::new(),
+            by_output: BTreeMap::new(),
+            base: LookMetrics::default(),
+        };
+        look.base = look.metrics(1.0);
+        look
     }
 
     /// Text can be measured outside of drawing (through `World` from step 5); until then the

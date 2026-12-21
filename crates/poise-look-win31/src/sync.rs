@@ -159,6 +159,16 @@ impl Synced {
         self.tags.get(&id).copied()
     }
 
+    /// The node that draws `window`'s surface.
+    pub fn surface_node(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.held.values().find_map(|h| match h.want.kind {
+            SceneNodeKind::SurfaceInstance {
+                window: Some(w), ..
+            } if w == window => Some(h.id),
+            _ => None,
+        })
+    }
+
     /// Takes every node of the look out of the scene.
     pub fn clear(&mut self, scene: &mut SceneGraph) {
         for (_, held) in self.held.drain() {

@@ -354,6 +354,19 @@ The tests in `crates/poise-look-win31/tests/win31.rs` draw the i3 WM's `Desktop`
 
 Not measured: whether one scene for all outputs costs too much (see Second opinion). This look writes nodes only when the desktop changes, so it gives no new evidence either way.
 
+**Choosing the look in the compositor.** `poise --look win31`, or `poise_look win31` in a sway config (`[appearance] look = "win31"` in TOML), runs the i3 WM with the 3.1 look; `fx` is the default. The backend holds the look as one `Box<dyn poise_desktop::Look>`, made once at start in `make_look`, the only place that names a look. In step 6 that function and the trait object move to the shell as its look half. The trait:
+
+- `output_metrics(scales)` and `metrics_of(output)`: layout, configures and `take_look_metrics` all read the chosen look's metrics, so a 3.1 tile is told its size inside the 18 px title bar and the 4 px border.
+- `draw(&Desktop, &Surroundings, scene, now)`. `Surroundings` moved from `poise-look-fx` to `poise-desktop`; look-fx re-exports it.
+- `bind_surface`, `surface_for_window`, `anchor_node` (where popups attach) and `retained_buffer_ids`: engine state that the looks keep until `World` (step 5).
+- `part_at(scene, point) -> PartAt { item, part, rect }`. The backend turns a part into a WM command until the shell does (step 6): a press on a title focuses the window and moves it when it floats, a press on an edge resizes a floating window, a slot activates its tab, a middle click on a slot closes it, and a double click on the box closes the window. The FX look answers `None`; its tab slots still go through `poise-input`.
+- `set_hovered_tab`, and `overlays` / `overlays_mut` for the spotlight, callouts and walkthrough, which only the FX look draws. With the 3.1 look the AI tools still change the overlay state, and nothing draws it.
+- `as_any` for what only one look has: the backend's `fx()` gives the FX look's config on reload and its agent-visual diagnostics, and is `None` for the 3.1 look. A change of `appearance.look` takes effect at the next start.
+
+`poise-input`'s modes took `&SceneReconciler` only to find surfaces; they now take a `Fn(WindowId) -> Option<SurfaceId>`, so `poise-input` uses `poise-look-fx` only for `badge_glass_material`.
+
+**Additions for choosing the look:** one, in `poise-desktop`: the `Look` trait with `PartAt`, and with it a dependency of `poise-desktop` on `poise-scene` (allowed: below the line on above it). The backend gains `poise-desktop` and `poise-look-win31` as dependencies, an engine-on-look edge like the one to `poise-look-fx` that step 6 removes. `crates/poise-harness/tests/look_win31.rs` runs the compositor with the 3.1 look: the configure size, a title click that focuses, one click on the box that does nothing and a double click that closes, and the drawn title bars.
+
 ## Second opinion
 
 A clean-room thread (Gemini Neon) got the problem and not this design. It arrived at the same skeleton: one synchronous loop, `dyn Shell`,

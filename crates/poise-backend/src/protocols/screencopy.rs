@@ -249,7 +249,7 @@ fn source_geometry(
                 return None;
             }
             let buffer = state
-                .reconciler
+                .look
                 .surface_for_window(win)
                 .and_then(|sid| state.scene.surfaces.get(sid))
                 .and_then(|s| s.effective_buffer(false));
@@ -420,7 +420,7 @@ fn compile_capture(
             backdrop_color: LinearRgba::BLACK,
         }])
     } else if let CaptureSource::Toplevel(win) = source {
-        let sid = state.reconciler.surface_for_window(win);
+        let sid = state.look.surface_for_window(win);
         let mut overrides = vec![SceneOverride::HideBaseLayer {
             backdrop_color: transparent,
         }];

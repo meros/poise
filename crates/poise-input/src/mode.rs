@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use poise_look_fx::SceneReconciler;
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, Squircle};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
 use poise_wm::AgentStatus;
 use poise_wm::{
     GlassSurfaceKind, LayerEffects, LayoutDiff, WindowId, WmCommand, WmSnapshot, WmState,
@@ -99,6 +98,9 @@ pub enum ModeOutcome {
 ///
 /// Modes override scene presentation via `scene_overrides` and intercept input without
 /// mutating `poise-wm` until the user commits an action.
+/// The surface of a window, as the look keeps it until `World` (step 5).
+pub type Surfaces<'a> = &'a dyn Fn(WindowId) -> Option<SurfaceId>;
+
 pub trait CompositionMode {
     fn name(&self) -> &'static str;
 
@@ -141,7 +143,7 @@ pub trait CompositionMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride>;
 }
@@ -169,7 +171,7 @@ impl NormalMode {
     fn agent_peek_overrides(
         peek: &AgentPeekState,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         let Some(ws_id) = wm.find_workspace_by_name(&peek.workspace) else {
@@ -240,7 +242,7 @@ impl NormalMode {
         let count = ws_windows.len();
 
         for (i, (win, win_rect)) in ws_windows.into_iter().enumerate() {
-            let Some(surface) = reconciler.surface_for_window(win) else {
+            let Some(surface) = surfaces(win) else {
                 continue;
             };
             let tile_rect = if !win_rect.is_empty() {
@@ -362,24 +364,19 @@ impl CompositionMode for NormalMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         let mut overrides = Vec::new();
 
         // Optional non-destructive Agent Peek overlay mirroring an offscreen Agent Workspace.
         if let Some(peek) = &self.agent_peek {
-            overrides.extend(Self::agent_peek_overrides(
-                peek,
-                wm,
-                reconciler,
-                output_rect,
-            ));
+            overrides.extend(Self::agent_peek_overrides(peek, wm, surfaces, output_rect));
         }
 
         // Optional Picture-in-Picture zero-copy live clone preview in bottom-right corner.
         if let Some(win) = self.clone_preview_window
-            && let Some(surface) = reconciler.surface_for_window(win)
+            && let Some(surface) = surfaces(win)
         {
             let pip_w = (output_rect.w * 0.24).clamp(180.0, 360.0);
             let pip_h = (output_rect.h * 0.24).clamp(110.0, 220.0);
@@ -515,7 +512,7 @@ impl CompositionMode for OverviewMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         let mut overrides = vec![SceneOverride::HideBaseLayer {
@@ -546,7 +543,7 @@ impl CompositionMode for OverviewMode {
         let subtle = Oklch::new(0.32, 0.02, 240.0, 1.0).to_linear_rgba();
 
         for (i, win) in windows.into_iter().enumerate() {
-            let Some(surface) = reconciler.surface_for_window(win) else {
+            let Some(surface) = surfaces(win) else {
                 continue;
             };
             let col = i % cols;
@@ -678,7 +675,7 @@ impl CompositionMode for LayoutPreviewMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         // 1. Dim the live desktop underneath without hiding it so the human can compare
@@ -791,7 +788,7 @@ impl CompositionMode for LayoutPreviewMode {
             });
 
             // Translucent zero-copy CloneNode showing live client pixels at the proposed rect.
-            if let Some(surface) = reconciler.surface_for_window(win) {
+            if let Some(surface) = surfaces(win) {
                 let ghost_rect = target_rect.inset(3.0);
                 if !ghost_rect.is_empty() {
                     overrides.push(SceneOverride::InjectNode {
@@ -1269,7 +1266,7 @@ impl CompositionMode for AgentHudMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         let mut overrides = Vec::new();
@@ -1695,7 +1692,7 @@ impl CompositionMode for AgentHudMode {
                     .map(|ws_id| wm.workspace_area(ws_id));
                 let win_count = card.windows.len();
                 for (wi, &win) in card.windows.iter().take(6).enumerate() {
-                    let Some(surface) = reconciler.surface_for_window(win) else {
+                    let Some(surface) = surfaces(win) else {
                         continue;
                     };
                     let tile_rect = if win_count == 1 {
@@ -2209,7 +2206,7 @@ impl CompositionMode for TimelineScrubMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         // 1. Dim the live desktop underneath without hiding it so the user sees live geometry
@@ -2287,7 +2284,7 @@ impl CompositionMode for TimelineScrubMode {
 
                     // Translucent zero-copy CloneNode displaying live window texture at the
                     // historical keyframe's geometry.
-                    if let Some(surface) = reconciler.surface_for_window(win) {
+                    if let Some(surface) = surfaces(win) {
                         let ghost_rect = target_rect.inset(3.0);
                         if !ghost_rect.is_empty() {
                             overrides.push(SceneOverride::InjectNode {
@@ -3026,7 +3023,7 @@ impl CompositionMode for CommandPaletteMode {
     fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         // 1. Subtle linear dark veil over the live desktop so the Liquid Glass palette
@@ -3126,7 +3123,7 @@ impl CompositionMode for CommandPaletteMode {
                 });
 
                 // Translucent zero-copy CloneNode at the target layout rectangle
-                if let Some(surface) = reconciler.surface_for_window(win) {
+                if let Some(surface) = surfaces(win) {
                     let ghost_rect = target_rect.inset(3.0);
                     if !ghost_rect.is_empty() {
                         overrides.push(SceneOverride::InjectNode {
@@ -3883,13 +3880,13 @@ impl CompositionModeStack {
     pub fn scene_overrides(
         &self,
         wm: &WmState,
-        reconciler: &SceneReconciler,
+        surfaces: Surfaces<'_>,
         output_rect: Rect,
     ) -> Vec<SceneOverride> {
         if let Some(top) = self.overlays.last() {
-            top.scene_overrides(wm, reconciler, output_rect)
+            top.scene_overrides(wm, surfaces, output_rect)
         } else {
-            self.base.scene_overrides(wm, reconciler, output_rect)
+            self.base.scene_overrides(wm, surfaces, output_rect)
         }
     }
 }
@@ -3919,7 +3916,11 @@ mod tests {
         assert!(stack.is_overview_active());
 
         // Apply non-destructive overrides to scene; WM state is completely untouched.
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
         assert_eq!(wm.focused_window(), Some(w2));
 
@@ -3971,7 +3972,11 @@ mod tests {
         assert_eq!(stack.peek_workspace(), Some("agent-1"));
         assert_eq!(stack.peek_style(), Some(AgentPeekStyle::Pip));
 
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
 
         let paint = scene.collect_paint_order();
@@ -4006,8 +4011,11 @@ mod tests {
 
         // Switch style to Split mirror and confirm right-edge layout dimensions.
         stack.set_agent_peek(Some("agent-1".to_string()), AgentPeekStyle::Split);
-        let split_overrides =
-            stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let split_overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(split_overrides);
         let split_paint = scene.collect_paint_order();
         let split_clones: Vec<_> = split_paint.iter().filter(|n| n.is_clone()).collect();
@@ -4019,7 +4027,7 @@ mod tests {
         stack.clear_agent_peek();
         scene.set_overrides(stack.scene_overrides(
             &wm,
-            &reconciler,
+            &|w| reconciler.surface_for_window(w),
             Rect::new(0.0, 0.0, 1280.0, 720.0),
         ));
         assert_eq!(
@@ -4066,7 +4074,11 @@ mod tests {
         assert_eq!(wm.window_rect(w2).unwrap(), orig_r2);
 
         // Apply overrides and verify translucent CloneNode ghost tiles + HaloOutline rings + Liquid Glass HUD.
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
         let paint = scene.collect_paint_order();
         let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
@@ -4180,7 +4192,11 @@ mod tests {
         assert!(stack.is_agent_hud_active());
         assert_eq!(stack.active_mode_name(), "agent_hud");
 
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
         let paint = scene.collect_paint_order();
         let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
@@ -4342,7 +4358,11 @@ mod tests {
         assert_eq!(wm.window_rect(w1).unwrap(), r1_splitv);
 
         // Verify scene overrides project translucent zero-copy CloneNodes + Liquid Glass scrubber bar.
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
         let paint = scene.collect_paint_order();
         let clones: Vec<_> = paint.iter().filter(|n| n.is_clone()).collect();
@@ -4436,7 +4456,11 @@ mod tests {
         assert_eq!(stack.active_mode_name(), "command_palette");
 
         // Scene overrides emit both translucent ghost CloneNodes AND Liquid Glass palette card!
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         scene.set_overrides(overrides);
         let paint = scene.collect_paint_order();
         assert_eq!(paint.iter().filter(|n| n.is_clone()).count(), 2);
@@ -4560,7 +4584,11 @@ mod tests {
                 .with_focus_guard(true),
         ));
 
-        let overrides = stack.scene_overrides(&wm, &reconciler, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let overrides = stack.scene_overrides(
+            &wm,
+            &|w| reconciler.surface_for_window(w),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        );
         // Should emit Liquid Glass nodes for Deck + Focus Guard pill + card + Approval Action Bar.
         let glass_count = overrides
             .iter()
