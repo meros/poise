@@ -56,7 +56,7 @@ impl PoiseState {
     pub(crate) fn deliver(&mut self, event: &Event) -> Vec<WmEvent> {
         self.sync_world_seat();
         if let Event::WindowClosed { window, .. } = event {
-            self.ai.on_window_closed(*window);
+            self.shell.ai.on_window_closed(*window);
         }
         let events = self.shell.event(&mut self.wm, &self.world, event);
         self.adopt_stand_in_outputs(&events);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
-use poise_ai::presence::ProvenanceKind;
+use poise_presence::ProvenanceKind;
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
     AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,

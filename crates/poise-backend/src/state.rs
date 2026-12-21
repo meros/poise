@@ -9,7 +9,6 @@ use std::time::Instant;
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
-use poise_ai::presence::{Presence, ProvenanceKind};
 use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
 use poise_desktop::Surroundings;
 use poise_input::{
@@ -31,7 +30,7 @@ use poise_wm::{
 };
 use serde_json::json;
 
-use crate::ai_bridge::{AiRuntimeBridge, EventTopic, TelemetryBridge};
+use poise_shell_i3::ai::EventTopic;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{
@@ -395,7 +394,6 @@ pub struct PoiseState {
     pub config_path: Option<PathBuf>,
     pub wayland_display_name: String,
     pub ipc_socket_path: PathBuf,
-    pub ai_socket_path: PathBuf,
 
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
@@ -456,8 +454,6 @@ pub struct PoiseState {
     pub shell: ShellI3,
     /// What the WM shows the look, kept while nothing in it changes.
     pub desktop_cache: poise_wm::desktop::DesktopCache,
-    /// Agent pulses, and the styles that agents and the spotlight give windows.
-    pub presence: Presence,
     /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
     /// and the look read it; only the protocol handlers change it (`world.rs`).
     pub world: poise_shell::World,
@@ -510,10 +506,6 @@ pub struct PoiseState {
     /// explicitly captured); live `wl_shm` buffers are decoded on demand without commit-time clones.
     pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
     pub queued_ipc_events: Vec<WmEvent>,
-    /// Cohesive AI control-plane runtime bridge (zero-sized no-op when `--no-default-features`).
-    pub ai: AiRuntimeBridge,
-    /// Real-time compositor and AI control-plane telemetry hook (zero-sized no-op when `ai` off).
-    pub telemetry: TelemetryBridge,
     pub pending_screenshot_path: Option<PathBuf>,
 
     /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
@@ -575,7 +567,7 @@ impl PoiseState {
         state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
         let init_ts = state.now_ms();
-        state.ai.record_initial_timeline(init_ts, &state.wm);
+        state.shell.ai.record_initial_timeline(init_ts, &state.wm);
         state
     }
 
@@ -679,11 +671,10 @@ impl PoiseState {
         look.output_metrics(&look_scales);
         wm.take_look_metrics(look.metrics_of(None));
         let mut desktop_cache = poise_wm::desktop::DesktopCache::default();
-        let presence = Presence::default();
         {
             let no_spotlight = poise_scene::SpotlightConfig::default();
             let spotlight = look.overlays().map_or(&no_spotlight, |o| &o.spotlight);
-            let styles = presence.styles(&wm, spotlight, 0);
+            let styles = shell.presence.styles(&wm, spotlight, 0);
             let metrics = look.output_metrics(&look_scales).clone();
             let desktop = desktop_cache.desktop(&wm, &metrics, &styles);
             let around = Surroundings {
@@ -697,7 +688,7 @@ impl PoiseState {
         let config_raw = config.to_toml_string();
         let wallpaper = config.wallpaper.wallpaper();
 
-        let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
+        shell.ai_socket_path = poise_shell_i3::ai::default_ai_socket_for_ipc(&ipc_socket_path);
 
         Self {
             start_time: Instant::now(),
@@ -706,7 +697,6 @@ impl PoiseState {
             config_path,
             wayland_display_name,
             ipc_socket_path,
-            ai_socket_path,
             compositor_state,
             xdg_shell_state,
             xdg_ping: crate::xdg_ping::XdgPing::default(),
@@ -753,7 +743,6 @@ impl PoiseState {
             scene,
             shell,
             desktop_cache,
-            presence,
             world,
             look_scales,
             no_overlays: OverlayState::default(),
@@ -789,8 +778,6 @@ impl PoiseState {
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             queued_ipc_events: Vec::new(),
-            ai: AiRuntimeBridge::new(),
-            telemetry: TelemetryBridge::new(),
             pending_screenshot_path: None,
             xwayland: Default::default(),
             host: None,
@@ -1029,7 +1016,7 @@ impl PoiseState {
             .env("WAYLAND_DISPLAY", &self.wayland_display_name)
             .env("SWAYSOCK", &self.ipc_socket_path)
             .env("I3SOCK", &self.ipc_socket_path)
-            .env("POISE_AI_SOCK", &self.ai_socket_path)
+            .env("POISE_AI_SOCK", &self.shell.ai_socket_path)
             .env(
                 "XDG_CURRENT_DESKTOP",
                 crate::session_env::XDG_CURRENT_DESKTOP,
@@ -1909,7 +1896,7 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
-        self.telemetry.record_scene_sync();
+        crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
@@ -1975,8 +1962,9 @@ impl PoiseState {
     /// the look draw it. Styles change every frame while an agent status breathes or a pulse
     /// fades, and only then.
     fn draw_desktop(&mut self, now: u64) {
-        self.presence.prune(&self.wm, now);
+        self.shell.presence.prune(&self.wm, now);
         let styles = self
+            .shell
             .presence
             .styles(&self.wm, &self.look_overlays().spotlight, now);
         self.sync_world_seat();
@@ -2053,6 +2041,7 @@ impl PoiseState {
         let now = self.now_ms();
         self.refresh_look_scales();
         let styles = self
+            .shell
             .presence
             .styles(&self.wm, &self.look_overlays().spotlight, now);
         let metrics = self.shell.look.output_metrics(&self.look_scales);
@@ -2186,7 +2175,7 @@ impl PoiseState {
         self.update_all_surface_scales();
         let now_ms = self.now_ms();
         for ev in &events {
-            self.ai.translate_wm_event(ev, &self.wm, now_ms);
+            self.shell.ai.translate_wm_event(ev, &self.wm, now_ms);
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
                     if let Some(sid) = self.shell.look.surface_for_window(*window) {
@@ -2205,7 +2194,7 @@ impl PoiseState {
                     } else {
                         let closed = self.wm.close_window(*window);
                         for c_ev in &closed {
-                            self.ai.translate_wm_event(c_ev, &self.wm, now_ms);
+                            self.shell.ai.translate_wm_event(c_ev, &self.wm, now_ms);
                         }
                         self.queued_ipc_events.extend(closed);
                     }
@@ -2230,7 +2219,7 @@ impl PoiseState {
                         .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
                 }
                 WmEvent::WindowClosed { window, .. } => {
-                    self.ai.on_window_closed(*window);
+                    self.shell.ai.on_window_closed(*window);
                 }
                 WmEvent::WorkspaceDestroyed { name, .. } => {
                     if self.mode_stack.peek_workspace() == Some(name.as_str()) {
@@ -2281,7 +2270,7 @@ impl PoiseState {
         }
         self.sync_toplevel_fullscreen();
         let timeline_now = self.now_ms();
-        self.ai
+        self.shell.ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
         self.queued_ipc_events.extend(events);
         self.sync_scene(0.0);
@@ -2703,44 +2692,16 @@ impl PoiseState {
         set_primary_focus(&self.display_handle, &self.seat, None);
     }
 
-    /// Trigger a visual provenance pulse on `window` in `SceneReconciler`.
-    pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind) {
-        let now = self.now_ms();
-        self.presence.trigger(window, kind, now);
-    }
-
-    /// Trigger visual provenance pulses on all windows affected by an AI arrangement transaction.
+    /// Pulses on every window an arrangement touched (the shell's presence).
     pub fn trigger_arrange_provenance(&mut self, diff: &LayoutDiff, commands: &[WmCommand]) {
         let now = self.now_ms();
-        let mut windows = HashSet::new();
-        for wc in &diff.window_changes {
-            windows.insert(wc.window);
-        }
-        if diff.focus_after != diff.focus_before
-            && let Some(fw) = diff.focus_after
-        {
-            windows.insert(fw);
-        }
-        for cmd in commands {
-            match cmd {
-                WmCommand::AnnotateWindow { window, .. }
-                | WmCommand::FocusWindow(window)
-                | WmCommand::AssignWindowToWorkspace { window, .. } => {
-                    windows.insert(*window);
-                }
-                WmCommand::ApplyLayoutTree {
-                    root: Some(tree), ..
-                } => {
-                    for win in tree.window_ids() {
-                        windows.insert(win);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for win in windows {
-            self.presence.trigger(win, ProvenanceKind::Arrange, now);
-        }
+        self.shell.trigger_arrange_provenance(diff, commands, now);
+    }
+
+    /// Count a presented frame (the engine's counter) and hand its time to the shell's telemetry.
+    pub fn record_frame(&mut self, frame_us: u64, direct_scanout: bool) {
+        crate::counters::FRAMES.fetch_add(1, Ordering::Relaxed);
+        self.shell.telemetry.record_frame(frame_us, direct_scanout);
     }
 
     /// Enter non-destructive Ghost Layout Preview Mode without mutating `poise-wm`.
@@ -2932,7 +2893,7 @@ impl PoiseState {
                 self.toggle_command_palette_action();
             }
             InputAction::SubmitPaletteIntent { query } => {
-                crate::ai_ipc::dispatch_local_palette_intent(self, &query);
+                poise_shell_i3::ai::dispatch_local_palette_intent(self, &query);
                 self.sync_scene(0.0);
                 self.push_ai_event(
                     EventTopic::Mode,
@@ -2946,12 +2907,12 @@ impl PoiseState {
                 );
             }
             InputAction::ApprovePendingRequest { workspace, window } => {
-                crate::ai_ipc::dispatch_local_approval_action(self, true, workspace, window);
+                poise_shell_i3::ai::dispatch_local_approval_action(self, true, workspace, window);
                 self.sync_agent_hud_state();
                 self.sync_scene(0.0);
             }
             InputAction::RejectPendingRequest { workspace, window } => {
-                crate::ai_ipc::dispatch_local_approval_action(self, false, workspace, window);
+                poise_shell_i3::ai::dispatch_local_approval_action(self, false, workspace, window);
                 self.sync_agent_hud_state();
                 self.sync_scene(0.0);
             }
@@ -2984,8 +2945,8 @@ impl PoiseState {
                         "agent_hud_active": self.mode_stack.is_agent_hud_active(),
                         "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
                         "peek_workspace": self.mode_stack.peek_workspace(),
-                        "pending_approvals": self.ai.pending_approvals(),
-                        "focus_guard_active": self.ai.focus_guard_enabled(),
+                        "pending_approvals": self.shell.ai.pending_approvals(),
+                        "focus_guard_active": self.shell.ai.focus_guard_enabled(),
                     }),
                 );
             }
@@ -3243,7 +3204,7 @@ impl PoiseState {
                     .and_then(|fx| fx.pulse_node_for_window(win))
                     .and_then(|id| self.scene.get(id))
                     .is_some_and(|n| n.visible);
-                let pulse = self.presence.active_pulse(win, now);
+                let pulse = self.shell.presence.active_pulse(win, now);
                 windows.push(json!({
                     "window_id": win.raw(),
                     "status": status.map(poise_wm::AgentStatus::as_str),
@@ -3998,8 +3959,8 @@ impl PoiseState {
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     /// Keep any active `AgentHudMode` synchronized with live pending approvals & Focus Guard state.
     pub fn sync_agent_hud_state(&mut self) {
-        let pending = self.ai.pending_approvals();
-        let fg_active = self.ai.focus_guard_enabled();
+        let pending = self.shell.ai.pending_approvals();
+        let fg_active = self.shell.ai.focus_guard_enabled();
         if let Some(hud) = self.mode_stack.active_agent_hud_mut() {
             hud.pending_approvals = pending;
             hud.focus_guard_active = fg_active;
@@ -4009,7 +3970,7 @@ impl PoiseState {
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
 
@@ -4273,7 +4234,7 @@ impl PoiseState {
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
 
         if !pressed && let Some(drag) = self.floating_drag.take() {
             // A drag that a part of the look started ends here too.
@@ -4423,7 +4384,7 @@ impl PoiseState {
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
 
         // Scroll wheel / touchpad swipe over a tab bar cycles active tabs without scrolling clients.
         if !self.is_session_locked() && self.mode_stack.active_mode_name() == "normal" {
@@ -4815,7 +4776,7 @@ impl CompositorHandler for PoiseState {
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
-                    self.ai.mark_window_visually_dirty(window_id);
+                    self.shell.ai.mark_window_visually_dirty(window_id);
                 }
             }
         }

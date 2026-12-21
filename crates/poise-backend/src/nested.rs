@@ -448,7 +448,7 @@ impl BackendLoopHooks for NestedHooks {
             );
             let submitted = self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.telemetry.record_frame(frame_us, false);
+            state.record_frame(frame_us, false);
             state.confirm_session_lock(rendered && submitted);
             state.send_frame_callbacks();
             state.send_presentation_feedback();
@@ -507,7 +507,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
     if let Some(id) = state.primary_output_id {
         let caps = crate::outputs::HeadCaps {
@@ -688,7 +688,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
                 Ok((stats, img)) => {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                    state.telemetry.record_frame(frame_us, stats.direct_scanout);
+                    state.record_frame(frame_us, stats.direct_scanout);
                     state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
                         if let Err(err) = img.save_png(&path) {
@@ -754,7 +754,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
     runtime.start_session(&mut state);
 

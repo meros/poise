@@ -163,7 +163,7 @@ impl AgentAnnotation {
 }
 
 /// What an agent says it is doing in a window, read from its [`AgentAnnotation`]. How that looks
-/// is the shell's business (`poise_ai::presence`); the look never sees it.
+/// is the shell's business (`poise_presence`); the look never sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {

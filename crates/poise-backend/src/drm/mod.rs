@@ -281,7 +281,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.ipc_socket.clone(),
         cfg.config.appearance.animate_layout,
     );
-    poise.ai_socket_path = runtime.ai_socket_path.clone();
+    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1674,10 +1674,10 @@ impl DrmRuntime {
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
-                state.telemetry.record_frame(frame_us, true);
+                state.record_frame(frame_us, true);
             }
             Ok(scanout::PresentOutcome::Composited { .. }) => {
-                state.telemetry.record_frame(frame_us, false);
+                state.record_frame(frame_us, false);
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
             Err(err) => {

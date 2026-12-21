@@ -23,7 +23,7 @@ use poise_config::PoiseConfig;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
-use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
+use poise_shell_i3::ai::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 use crate::headless::poll_ipc_full;
 use crate::host::{HostConnection, Pretend};
 use crate::ipc::IpcServer;
@@ -99,7 +99,7 @@ pub struct SharedRuntime {
     pub loop_handle: LoopHandle<'static, PoiseState>,
     pub display: Display<PoiseState>,
     pub ipc_server: IpcServer,
-    pub ai_server: AiIpcServer,
+    pub ai_server: AiIpcServer<PoiseState>,
     pub wayland_label: String,
     pub ai_socket_path: PathBuf,
     host: Option<HostConnection>,
@@ -338,7 +338,7 @@ impl SharedRuntime {
                 let queued = std::mem::take(&mut state.queued_ipc_events);
                 self.ipc_server.broadcast(&queued, &state.wm);
             }
-            if state.ai.has_pending_work() {
+            if state.shell.ai.has_pending_work() {
                 poll_ai_ipc(&mut self.ai_server, state);
             }
             self.ipc_server.sync_loop_sources();

@@ -10,11 +10,19 @@ workspace = true
 
 [features]
 default = ["ai"]
-# The semantic window rules of `poise-ai`. Without it the shell passes every event to the WM.
-ai = []
+# The AI control plane: the agents' socket and tools, and the semantic window rules of
+# `poise-ai`. Without it `poise-ai` is not compiled and the shell passes every event to the WM.
+ai = ["dep:poise-ai"]
 
 [dependencies]
-poise-ai = { workspace = true }
+poise-ai = { workspace = true, optional = true }
+calloop = { workspace = true }
+poise-input = { workspace = true }
+poise-math = { workspace = true }
+poise-presence = { workspace = true }
+poise-scene = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
 poise-config = { workspace = true }
 poise-desktop = { workspace = true }
 poise-look-fx = { workspace = true }

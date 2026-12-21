@@ -25,13 +25,6 @@ impl fmt::Display for SessionLocked {
 
 impl std::error::Error for SessionLocked {}
 
-#[cfg(feature = "ai")]
-impl From<SessionLocked> for poise_ai::AiBackendError {
-    fn from(err: SessionLocked) -> Self {
-        Self::SessionLocked(err.to_string())
-    }
-}
-
 /// Whether an output holds back the confirmation of a lock requested at `since`: it can show
 /// something (is not dark), and the frame on it, rendered at `on_screen`, is not from after that.
 pub(crate) fn holds_back_lock(

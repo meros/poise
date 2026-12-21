@@ -158,7 +158,7 @@ impl BackendLoopHooks for HeadlessHooks {
             let shown = result.is_ok();
             let direct_scanout = result.map_or(graph.direct_scanout, |stats| stats.direct_scanout);
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.telemetry.record_frame(frame_us, direct_scanout);
+            state.record_frame(frame_us, direct_scanout);
             state.confirm_session_lock(shown);
         }
         state.send_frame_callbacks();
@@ -229,7 +229,7 @@ where
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,
@@ -425,7 +425,7 @@ pub(crate) fn poll_ipc_full(
                                     let frame_us =
                                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX))
                                             as u64;
-                                    state.telemetry.record_frame(frame_us, stats.direct_scanout);
+                                    state.record_frame(frame_us, stats.direct_scanout);
                                     match frame.save_png(path) {
                                         Ok(()) => json!({
                                             "success": true,

@@ -3,8 +3,18 @@
 //!
 //! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
 //! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
-//! that names a look, and the downcast to the FX look). The WM itself, bindings, IPC, the AI
-//! tools and the modes are still in the backend; the step 6 branches move them here.
+//! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
+//! ([`ai`]), the agents' presence on windows and the telemetry. The WM itself, bindings, IPC
+//! and the modes are still in the backend; the other step 6 branches move them here.
+
+#[cfg(feature = "ai")]
+pub mod ai;
+#[cfg(not(feature = "ai"))]
+#[path = "ai_stub.rs"]
+pub mod ai;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 use poise_config::{LookKind, PoiseConfig};
 use poise_desktop::Look;
@@ -13,7 +23,10 @@ use poise_look_win31::Win31Look;
 #[cfg(feature = "ai")]
 use poise_shell::WindowChanges;
 use poise_shell::{Event, World};
-use poise_wm::{WmEvent, WmState};
+use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
+
+pub use poise_presence as presence;
+use poise_presence::{Presence, ProvenanceKind};
 
 #[cfg(feature = "ai")]
 pub use poise_ai::SemanticRuleEngine;
@@ -26,6 +39,15 @@ pub struct ShellI3 {
     /// opened window or a new title or app id.
     #[cfg(feature = "ai")]
     pub semantic_rules: SemanticRuleEngine,
+    /// Agent pulses, and the styles that agents and the spotlight give windows. Also without
+    /// the `ai` feature: annotations come over sway IPC too.
+    pub presence: Presence,
+    /// The AI runtime state (zero-sized without the `ai` feature).
+    pub ai: ai::AiRuntimeBridge,
+    /// The agents' frame and control-plane telemetry (zero-sized without the `ai` feature).
+    pub telemetry: ai::TelemetryBridge,
+    /// Where the agents' socket is, for `POISE_AI_SOCK` in spawned clients.
+    pub ai_socket_path: PathBuf,
 }
 
 impl ShellI3 {
@@ -36,7 +58,55 @@ impl ShellI3 {
             look: make_look(config, animate_layout),
             #[cfg(feature = "ai")]
             semantic_rules: SemanticRuleEngine::new(),
+            presence: Presence::default(),
+            ai: ai::AiRuntimeBridge::new(),
+            telemetry: ai::TelemetryBridge::new(),
+            ai_socket_path: PathBuf::new(),
         }
+    }
+
+    /// Arrange pulses on every window an arrangement touched: those it moved or resized, the
+    /// one it focused, and those its commands name.
+    pub fn trigger_arrange_provenance(
+        &mut self,
+        diff: &LayoutDiff,
+        commands: &[WmCommand],
+        now_ms: u64,
+    ) {
+        let mut windows = HashSet::new();
+        for wc in &diff.window_changes {
+            windows.insert(wc.window);
+        }
+        if diff.focus_after != diff.focus_before
+            && let Some(fw) = diff.focus_after
+        {
+            windows.insert(fw);
+        }
+        for cmd in commands {
+            match cmd {
+                WmCommand::AnnotateWindow { window, .. }
+                | WmCommand::FocusWindow(window)
+                | WmCommand::AssignWindowToWorkspace { window, .. } => {
+                    windows.insert(*window);
+                }
+                WmCommand::ApplyLayoutTree {
+                    root: Some(tree), ..
+                } => {
+                    for win in tree.window_ids() {
+                        windows.insert(win);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for win in windows {
+            self.presence.trigger(win, ProvenanceKind::Arrange, now_ms);
+        }
+    }
+
+    /// A provenance pulse on `window`.
+    pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind, now_ms: u64) {
+        self.presence.trigger(window, kind, now_ms);
     }
 
     /// The FX look, when it is the one chosen: for its own settings and diagnostics.
