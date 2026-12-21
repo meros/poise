@@ -578,6 +578,14 @@ impl SurfaceStore {
         self.sources.get(&id)
     }
 
+    /// Surfaces their client made fully transparent with `wp_alpha_modifier_v1`.
+    pub fn transparent_ids(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        self.sources
+            .values()
+            .filter(|s| s.alpha_multiplier <= 0.001)
+            .map(|s| s.id)
+    }
+
     pub fn get_mut(&mut self, id: SurfaceId) -> Option<&mut SurfaceSource> {
         self.bump();
         self.sources.get_mut(&id)
