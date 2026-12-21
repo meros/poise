@@ -1147,6 +1147,38 @@ impl PoiseState {
         }
     }
 
+    /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
+    #[must_use]
+    pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
+        self.visible_surfaces_on_output(output_id)
+            .into_iter()
+            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
+            .filter(|wl_surf| wl_surf.is_alive())
+            .any(|wl_surf| {
+                with_states(wl_surf, |states| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    !attrs.current().frame_callbacks.is_empty()
+                })
+            })
+    }
+
+    /// Power state that IPC reports for an output.
+    #[must_use]
+    pub fn output_power(&self, output_id: OutputId) -> bool {
+        self.wm.outputs.get(&output_id).is_none_or(|o| o.power)
+    }
+
+    /// The hardware refused a power change, or took it after all: correct what IPC reports.
+    pub fn report_output_power(&mut self, output: OutputId, power: bool) {
+        if let Some(out) = self.wm.outputs.get_mut(&output)
+            && out.power != power
+        {
+            out.power = power;
+            self.queued_ipc_events
+                .push(WmEvent::OutputPowerChanged { output, power });
+        }
+    }
+
     /// Fire `wl_surface.frame` callbacks across outputs (used by headless/nested/offscreen loops).
     pub fn send_frame_callbacks(&self) {
         let time_ms = self.now_ms() as u32;

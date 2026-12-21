@@ -38,6 +38,7 @@ OTHER = {
     "poise-shell-i3",
     "poise-compositor",
     "poisectl",
+    "poise-compare",
     "poise-harness",
     "poise-testkit",
     "poise-compare",
