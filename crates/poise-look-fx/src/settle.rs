@@ -6,8 +6,8 @@
 //! passed for a client that never does. Until then the tiled windows of its space keep the rect they had, so the old layout stays
 //! on screen whole, as in sway's transactions. When the new window commits, or the timeout passes,
 //! the held windows take their new rects. The new window shows only once no shown tiled window of
-//! its space still covers its rect, so its ring is never drawn over a window that has not yet
-//! moved out of the way. [`REVEAL_CAP_MS`] bounds that wait.
+//! its space that is still held or moving covers its rect, so its ring is never drawn over a
+//! window that has not yet moved out of the way. Springs settle, so that wait is bounded.
 //!
 //! What step 7 adds: wait for every affected window to ack and commit its new size, not only for
 //! the new one, with the same timeout, and apply the whole layout change at once. A held window
@@ -23,10 +23,6 @@ use poise_types::WindowId;
 /// How long a new window may make the layout wait for its first buffer: sway's transaction
 /// timeout.
 pub const SETTLE_TIMEOUT_MS: u64 = 200;
-
-/// How much longer than the timeout a new window may stay hidden while the windows it pushes
-/// aside move out of its rect.
-pub const REVEAL_CAP_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Opening {
@@ -144,14 +140,20 @@ impl Settle {
         (!held.released).then_some((held.target, held.content))
     }
 
+    /// Whether `window` keeps its old rect this frame for a new window of its space.
+    #[must_use]
+    pub fn is_held(&self, window: WindowId) -> bool {
+        self.held.get(&window).is_some_and(|h| !h.released)
+    }
+
     /// Whether the new `window` may be drawn this frame. `covered` says whether a shown tiled
-    /// window of its space still covers its rect. Drawn once means drawn from then on.
-    pub fn reveal(&mut self, window: WindowId, covered: bool, now_ms: u64) -> bool {
+    /// window of its space, held or moving, still covers its rect. Drawn once means drawn from
+    /// then on.
+    pub fn reveal(&mut self, window: WindowId, covered: bool) -> bool {
         let Some(o) = self.opening.get(&window) else {
             return true;
         };
-        let capped = now_ms.saturating_sub(o.since_ms) >= o.timeout_ms + REVEAL_CAP_MS;
-        let clear = !o.tiled || !covered || capped;
+        let clear = !o.tiled || !covered;
         if o.committed && clear {
             self.opening.remove(&window);
             true
