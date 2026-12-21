@@ -283,6 +283,7 @@ pub struct SceneGraph {
     paint_cache: Mutex<PaintOrderCache>,
     last_damage_snapshot: Option<BTreeMap<SceneNodeId, NodeDamageState>>,
     last_damage_key: Option<PaintCacheKey>,
+    pub(crate) motion: crate::motion::Motions,
 }
 
 impl Clone for SceneGraph {
@@ -312,6 +313,7 @@ impl Clone for SceneGraph {
             paint_cache,
             last_damage_snapshot: self.last_damage_snapshot.clone(),
             last_damage_key: self.last_damage_key,
+            motion: self.motion.clone(),
         }
     }
 }
@@ -481,6 +483,7 @@ impl SceneGraph {
             paint_cache: Mutex::new(PaintOrderCache::default()),
             last_damage_snapshot: None,
             last_damage_key: None,
+            motion: crate::motion::Motions::default(),
         }
     }
 
@@ -544,6 +547,7 @@ impl SceneGraph {
             return;
         }
         let removed_world_aabb = self.world_bounds(id);
+        self.motion.forget(id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
             if let Some(aabb) = removed_world_aabb {
@@ -625,10 +629,11 @@ impl SceneGraph {
     /// Returns `true` if any node in the graph currently has an unsettled spring animation.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
-        self.nodes.values().any(|n| {
-            n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
-                || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
-        })
+        self.motion.is_animating()
+            || self.nodes.values().any(|n| {
+                n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
+                    || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
+            })
     }
 
     /// Advance all analytical `f64` spring animations by `dt_secs`.
@@ -640,7 +645,7 @@ impl SceneGraph {
     /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
     /// Returns `true` if any animation is still running.
     pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
-        let mut animating = false;
+        let mut animating = self.step_views(dt_secs);
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         for node in self.nodes.values_mut() {
             if let Some(spring) = &mut node.anim_rect {

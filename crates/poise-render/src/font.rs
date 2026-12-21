@@ -1,17 +1,29 @@
 //! Real vector HiDPI typography powered by `cosmic-text` + `swash` with a dynamic
 //! shelf-packed GPU glyph atlas texture.
 //!
-//! Embeds a compact, permissive-licensed sans-serif font (`Inter Regular`, SIL OFL 1.1) so
-//! offline/sandboxed `nix flake check` builds and Mesa `llvmpipe` golden-frame tests produce
-//! 100% deterministic, razor-sharp anti-aliased text with zero host font dependency.
+//! Two font sources ([`FontSource`]):
+//!
+//! - **Embedded**: only `Inter Regular` (SIL OFL 1.1), compiled in. The default, and what every
+//!   test and golden frame uses, so `nix flake check` and `llvmpipe` goldens never depend on the
+//!   host's fonts.
+//! - **System**: the fonts fontconfig's configuration names (read by `fontdb`, no libfontconfig),
+//!   plus Inter as the last resort, with per-glyph fallback to colour emoji and CJK fonts. The
+//!   compositor selects it at startup with [`configure_fonts`]; the database loads on a helper
+//!   thread while the backend starts.
+//!
+//! The family, weight, style and size come from a [`FontDescription`] (sway's `font` directive).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Once};
 
 use cosmic_text::fontdb::{Database, Source};
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap,
+    Attrs, Buffer, CacheKey, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping,
+    Style, SwashCache, SwashContent, Weight, Wrap,
 };
+use poise_types::{FontDescription, FontStyle};
+use unicode_script::Script;
 
 /// Embedded SIL OFL 1.1 `Inter Regular` vector font bytes (deterministic, zero host dependency).
 pub const EMBEDDED_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
@@ -36,6 +48,8 @@ pub struct PositionedGlyph {
     pub h: f32,
     /// Normalized `(u0, v0, u_span, v_span)` inside the dynamic glyph atlas texture.
     pub uv: [f32; 4],
+    /// `true` for a colour glyph (emoji): draw its texels, not the text colour.
+    pub color: bool,
 }
 
 /// Dirty sub-rectangle of the RGBA8 glyph atlas pending upload to the GPU texture.
@@ -78,11 +92,368 @@ struct CachedGlyph {
     placement_left: i32,
     placement_top: i32,
     is_empty: bool,
+    color: bool,
+}
+
+/// Where the atlas finds its fonts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FontSource {
+    /// Inter only: deterministic, independent of the host. Tests and goldens use this.
+    #[default]
+    Embedded,
+    /// The host's fontconfig fonts, Inter last, with emoji and CJK fallback per glyph.
+    System,
+}
+
+/// The font source and the configured font for titles and tabs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FontSettings {
+    pub source: FontSource,
+    /// Sway's `font`; `None` is the source's sans-serif at the size each label asks for.
+    pub description: Option<FontDescription>,
+}
+
+/// `(generation, settings)` every atlas built with [`GlyphAtlas::new`] follows.
+static GLOBAL_SETTINGS: Mutex<(u64, Option<FontSettings>)> = Mutex::new((0, None));
+/// The generation in [`GLOBAL_SETTINGS`], readable without the lock on every label drawn.
+static GLOBAL_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Set the fonts every [`GlyphAtlas::new`] atlas uses, now and when they next lay out text.
+/// With [`FontSource::System`] the system font database starts loading on a helper thread.
+/// Nothing calls this in tests: they keep the embedded font.
+pub fn configure_fonts(settings: FontSettings) {
+    if settings.source == FontSource::System {
+        preload_system_fonts();
+    }
+    let mut guard = GLOBAL_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.1.as_ref() != Some(&settings) {
+        guard.0 += 1;
+        guard.1 = Some(settings);
+        GLOBAL_GENERATION.store(guard.0, Ordering::Release);
+    }
+}
+
+/// Change the configured font (a config reload) and keep the source. Does nothing until
+/// [`configure_fonts`] has run, so tests that reload configs keep the embedded font.
+pub fn update_font_description(description: Option<FontDescription>) {
+    let mut guard = GLOBAL_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (generation, settings) = &mut *guard;
+    if let Some(settings) = settings
+        && settings.description != description
+    {
+        settings.description = description;
+        *generation += 1;
+        GLOBAL_GENERATION.store(*generation, Ordering::Release);
+    }
+}
+
+fn global_settings() -> (u64, FontSettings) {
+    let guard = GLOBAL_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.0, guard.1.clone().unwrap_or_default())
+}
+
+/// Start loading the system font database on a helper thread (once per process). The first
+/// layout with [`FontSource::System`] waits for it if it has not finished.
+pub fn preload_system_fonts() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("poise-fonts".into())
+            .spawn(|| {
+                LazyLock::force(&SYSTEM_DATABASE);
+            });
+        if let Err(err) = spawned {
+            tracing::warn!("could not start the font loading thread, loading on first use: {err}");
+        }
+    });
+}
+
+/// The host's fonts as fontconfig's configuration lists them, read once per process.
+static SYSTEM_DATABASE: LazyLock<Database> = LazyLock::new(|| {
+    let started = std::time::Instant::now();
+    let mut db = Database::new();
+    db.load_system_fonts();
+    tracing::info!(
+        faces = db.len(),
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        "loaded system fonts"
+    );
+    db
+});
+
+/// Families tried, in order, when fontconfig's alias names no installed family.
+const SANS_CANDIDATES: &[&str] = &[
+    "Noto Sans",
+    "DejaVu Sans",
+    "Cantarell",
+    "Liberation Sans",
+    "Roboto",
+    "Ubuntu",
+    "Inter",
+];
+const SERIF_CANDIDATES: &[&str] = &["Noto Serif", "DejaVu Serif", "Liberation Serif", "Inter"];
+const MONO_CANDIDATES: &[&str] = &[
+    "Noto Sans Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Inter",
+];
+
+/// Common fallbacks: sans text fonts first, then colour emoji before the monochrome symbol fonts,
+/// so 🎵 is drawn in colour and not as a `Noto Sans Symbols2` outline.
+const COMMON_FALLBACK: &[&str] = &[
+    "Noto Sans",
+    "DejaVu Sans",
+    "FreeSans",
+    "Noto Color Emoji",
+    "Twemoji",
+    "Twitter Color Emoji",
+    "JoyPixels",
+    "Apple Color Emoji",
+    "Noto Emoji",
+    "Noto Sans Mono",
+    "DejaVu Sans Mono",
+    "FreeMono",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols2",
+    "Symbola",
+    "Inter",
+];
+
+/// cosmic-text's Unix per-script lists (CJK by locale, and so on) with Poise's common list:
+/// the configured families after the first, then [`COMMON_FALLBACK`].
+struct PoiseFallback {
+    common: Vec<&'static str>,
+}
+
+impl Fallback for PoiseFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        &self.common
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        &[]
+    }
+
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        // cosmic-text picks the Han font by exact locale: `ja` and `ko`, not `ja-JP`.
+        let locale = match locale.split('-').next() {
+            Some("ja") => "ja",
+            Some("ko") => "ko",
+            _ => locale,
+        };
+        PlatformFallback.script_fallback(script, locale)
+    }
+}
+
+/// Interned family names for fallback lists, which cosmic-text wants as `&'static str`. Only
+/// configured families land here, so it grows with config reloads that name new families.
+fn intern_family(name: &str) -> &'static str {
+    static INTERNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut list = INTERNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&found) = list.iter().find(|&&n| n == name) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    list.push(leaked);
+    leaked
+}
+
+/// The family, weight and style labels are shaped with, owned so `Attrs` can borrow it.
+#[derive(Debug, Clone, PartialEq)]
+enum FamilyChoice {
+    SansSerif,
+    Serif,
+    Monospace,
+    Named(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TextStyle {
+    family: FamilyChoice,
+    weight: u16,
+    style: FontStyle,
+    /// Configured size in logical pixels, if the description gave one.
+    size_px: Option<f32>,
+}
+
+impl TextStyle {
+    const EMBEDDED_DEFAULT: Self = Self {
+        family: FamilyChoice::SansSerif,
+        weight: 400,
+        style: FontStyle::Normal,
+        size_px: None,
+    };
+
+    fn attrs(&self) -> Attrs<'_> {
+        let family = match &self.family {
+            FamilyChoice::SansSerif => Family::SansSerif,
+            FamilyChoice::Serif => Family::Serif,
+            FamilyChoice::Monospace => Family::Monospace,
+            FamilyChoice::Named(name) => Family::Name(name),
+        };
+        let attrs = Attrs::new().family(family);
+        if *self == Self::EMBEDDED_DEFAULT {
+            // Exactly the attributes the goldens were drawn with.
+            return attrs;
+        }
+        attrs.weight(Weight(self.weight)).style(match self.style {
+            FontStyle::Normal => Style::Normal,
+            FontStyle::Italic => Style::Italic,
+            FontStyle::Oblique => Style::Oblique,
+        })
+    }
+}
+
+fn generic_family(name: &str) -> Option<FamilyChoice> {
+    match name.to_ascii_lowercase().as_str() {
+        "sans" | "sans-serif" | "sans serif" | "system-ui" | "ui-sans-serif" => {
+            Some(FamilyChoice::SansSerif)
+        }
+        "serif" | "ui-serif" => Some(FamilyChoice::Serif),
+        "monospace" | "mono" | "ui-monospace" => Some(FamilyChoice::Monospace),
+        _ => None,
+    }
+}
+
+fn has_family(db: &Database, name: &str) -> bool {
+    db.faces()
+        .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+}
+
+/// The installed spelling of `name`, matched without regard to case as fontconfig does.
+fn installed_family(db: &Database, name: &str) -> Option<String> {
+    db.faces().find_map(|f| {
+        f.families
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(n, _)| n.clone())
+    })
+}
+
+/// Point a generic family at an installed one: keep fontconfig's choice if installed, else the
+/// first installed candidate.
+fn settle_generic(db: &Database, current: Option<String>, candidates: &[&str]) -> String {
+    current
+        .filter(|n| has_family(db, n))
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|c| has_family(db, c))
+                .map(|c| (*c).to_string())
+        })
+        .unwrap_or_else(|| "Inter".to_string())
+}
+
+/// A `ll-CC` locale from `LC_ALL`, `LC_CTYPE` or `LANG` (`ja_JP.UTF-8` is `ja-JP`), for
+/// cosmic-text's Han fallback; `en-US` when none is set.
+fn system_locale() -> String {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+        .and_then(|v| {
+            let base = v.split(['.', '@']).next()?.replace('_', "-");
+            (!base.is_empty()).then_some(base)
+        })
+        .unwrap_or_else(|| "en-US".to_string())
+}
+
+/// Build the font system and label style for `settings`.
+fn build_font_system(settings: &FontSettings) -> (FontSystem, TextStyle) {
+    match settings.source {
+        FontSource::Embedded => {
+            let mut style = TextStyle::EMBEDDED_DEFAULT;
+            if let Some(desc) = &settings.description {
+                style.weight = desc.weight;
+                style.style = desc.style;
+                style.size_px = desc.size_px();
+            }
+            (build_embedded_font_system(), style)
+        }
+        FontSource::System => build_system_font_system(settings.description.as_ref()),
+    }
+}
+
+fn build_system_font_system(desc: Option<&FontDescription>) -> (FontSystem, TextStyle) {
+    let mut db = SYSTEM_DATABASE.clone();
+    db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
+
+    // `Database` has no getters for its generic families, so re-resolve fontconfig's aliases
+    // by asking which family a generic query names.
+    let current = |db: &Database, f: Family<'_>| Some(db.family_name(&f).to_string());
+    let sans = settle_generic(
+        &db,
+        current(&SYSTEM_DATABASE, Family::SansSerif),
+        SANS_CANDIDATES,
+    );
+    let serif = settle_generic(
+        &db,
+        current(&SYSTEM_DATABASE, Family::Serif),
+        SERIF_CANDIDATES,
+    );
+    let mono = settle_generic(
+        &db,
+        current(&SYSTEM_DATABASE, Family::Monospace),
+        MONO_CANDIDATES,
+    );
+    db.set_sans_serif_family(sans);
+    db.set_serif_family(serif);
+    db.set_monospace_family(mono);
+
+    let mut style = TextStyle {
+        family: FamilyChoice::SansSerif,
+        weight: 400,
+        style: FontStyle::Normal,
+        size_px: None,
+    };
+    let mut extra: Vec<&'static str> = Vec::new();
+    if let Some(desc) = desc {
+        style.weight = desc.weight;
+        style.style = desc.style;
+        style.size_px = desc.size_px();
+        // The first installed family (or generic) leads; the others become fallbacks, in order.
+        let mut primary: Option<FamilyChoice> = None;
+        for name in &desc.families {
+            let choice = generic_family(name)
+                .or_else(|| installed_family(&db, name).map(FamilyChoice::Named));
+            match (choice, &primary) {
+                (Some(c), None) => primary = Some(c),
+                (Some(FamilyChoice::Named(n)), Some(_)) => extra.push(intern_family(&n)),
+                (Some(_), Some(_)) => {}
+                (None, _) => tracing::warn!(family = %name, "font family is not installed"),
+            }
+        }
+        if let Some(p) = primary {
+            style.family = p;
+        }
+    }
+    extra.extend_from_slice(COMMON_FALLBACK);
+    let fallback = PoiseFallback { common: extra };
+    (
+        FontSystem::new_with_locale_and_db_and_fallback(system_locale(), db, fallback),
+        style,
+    )
 }
 
 /// Dynamic shelf-packed RGBA8 glyph atlas backed by `cosmic-text` shaping & `swash` rasterization.
+///
+/// Glyphs are white with coverage in alpha, except colour glyphs (emoji), which keep their colour:
+/// [`PositionedGlyph::color`] tells them apart.
 pub struct GlyphAtlas {
     font_system: FontSystem,
+    text_style: TextStyle,
+    /// `Some(generation)` when the atlas follows [`configure_fonts`]; `None` when its fonts were
+    /// given to it.
+    settings_generation: Option<u64>,
     swash_cache: SwashCache,
     width: u32,
     height: u32,
@@ -107,15 +478,34 @@ impl GlyphAtlas {
         Self::with_dimensions(DEFAULT_ATLAS_W, DEFAULT_ATLAS_H)
     }
 
-    /// Create a new dynamic shelf-packed glyph atlas with explicit dimensions.
+    /// Create a new dynamic shelf-packed glyph atlas with explicit dimensions. It uses the fonts
+    /// [`configure_fonts`] set (the embedded font until something calls it) and follows changes.
     #[must_use]
     pub fn with_dimensions(width: u32, height: u32) -> Self {
+        let (generation, settings) = global_settings();
+        let mut atlas = Self::with_dimensions_and_fonts(width, height, &settings);
+        atlas.settings_generation = Some(generation);
+        atlas
+    }
+
+    /// Create an atlas with these fonts, which [`configure_fonts`] does not change.
+    #[must_use]
+    pub fn with_fonts(settings: &FontSettings) -> Self {
+        Self::with_dimensions_and_fonts(DEFAULT_ATLAS_W, DEFAULT_ATLAS_H, settings)
+    }
+
+    /// Create an atlas with explicit dimensions and these fonts, which [`configure_fonts`] does
+    /// not change.
+    #[must_use]
+    pub fn with_dimensions_and_fonts(width: u32, height: u32, settings: &FontSettings) -> Self {
         let width = width.max(64);
         let height = height.max(64);
-        let font_system = build_embedded_font_system();
+        let (font_system, text_style) = build_font_system(settings);
         let swash_cache = SwashCache::new();
         Self {
             font_system,
+            text_style,
+            settings_generation: None,
             swash_cache,
             width,
             height,
@@ -177,8 +567,35 @@ impl GlyphAtlas {
         out
     }
 
+    /// The configured font size in logical pixels (sway's `font … 10` is `13.33`), if any.
+    /// Callers scale it to physical pixels and pass it as `font_size_px`.
+    pub fn configured_size_px(&mut self) -> Option<f32> {
+        self.follow_global_settings();
+        self.text_style.size_px
+    }
+
+    /// Rebuild the font system when [`configure_fonts`] changed the settings this atlas follows.
+    /// Clears the atlas, so glyph UVs from before are stale (the generation says so).
+    fn follow_global_settings(&mut self) {
+        let Some(mine) = self.settings_generation else {
+            return;
+        };
+        if GLOBAL_GENERATION.load(Ordering::Acquire) == mine {
+            return;
+        }
+        let (generation, settings) = global_settings();
+        let (font_system, text_style) = build_font_system(&settings);
+        self.font_system = font_system;
+        self.text_style = text_style;
+        self.swash_cache = SwashCache::new();
+        self.settings_generation = Some(generation);
+        self.reset_atlas();
+    }
+
     /// Measure the shaped horizontal advance width of `text` at `font_size_px` physical pixels.
+    /// Uses the same fonts and fallback as [`GlyphAtlas::layout_text_line`].
     pub fn measure_text_width(&mut self, text: &str, font_size_px: f32) -> f32 {
+        self.follow_global_settings();
         if text.is_empty() {
             return 0.0;
         }
@@ -196,6 +613,7 @@ impl GlyphAtlas {
         max_width_px: f32,
         font_size_px: f32,
     ) -> (Vec<PositionedGlyph>, f32, f32) {
+        self.follow_global_settings();
         let font_size = font_size_px.clamp(6.0, 256.0);
         let line_height = (font_size * 1.25).ceil().max(font_size + 2.0);
         if text.is_empty() || max_width_px <= 1.0 {
@@ -250,6 +668,7 @@ impl GlyphAtlas {
                     w: entry.width as f32,
                     h: entry.height as f32,
                     uv: [u0, v0, u_span, v_span],
+                    color: entry.color,
                 });
             }
 
@@ -265,10 +684,31 @@ impl GlyphAtlas {
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, Some(line_height * 2.0));
-        let attrs = Attrs::new().family(Family::SansSerif);
+        let attrs = self.text_style.attrs();
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
         buffer
+    }
+
+    /// `(glyph id, font family)` of each shaped glyph in `text`; glyph id `0` is a missing glyph.
+    #[cfg(test)]
+    fn shaped_glyphs(&mut self, text: &str) -> Vec<(u16, String)> {
+        let buf = self.shape_single_line(text, 16.0, 20.0);
+        let ids: Vec<(u16, cosmic_text::fontdb::ID)> = buf
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| (g.glyph_id, g.font_id)))
+            .collect();
+        ids.into_iter()
+            .map(|(glyph, font)| {
+                let family = self
+                    .font_system
+                    .db()
+                    .face(font)
+                    .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+                    .unwrap_or_default();
+                (glyph, family)
+            })
+            .collect()
     }
 
     fn shape_truncated_line(
@@ -338,6 +778,7 @@ impl GlyphAtlas {
                 placement_left: 0,
                 placement_top: 0,
                 is_empty: true,
+                color: false,
             };
             self.cache.insert(key, empty);
             return empty;
@@ -354,6 +795,7 @@ impl GlyphAtlas {
                 placement_left: image.placement.left,
                 placement_top: image.placement.top,
                 is_empty: true,
+                color: false,
             };
             self.cache.insert(key, empty);
             return empty;
@@ -375,6 +817,7 @@ impl GlyphAtlas {
                             placement_left: 0,
                             placement_top: 0,
                             is_empty: true,
+                            color: false,
                         };
                         return empty;
                     }
@@ -400,13 +843,21 @@ impl GlyphAtlas {
                 }
             }
             SwashContent::Color => {
+                // Straight sRGB from swash, stored premultiplied so bilinear sampling at glyph
+                // edges does not bleed the transparent black around it. The shader undoes it.
                 for row in 0..gh {
                     let dst_y = (ay + row) as usize;
                     let src_row = (row * gw * 4) as usize;
-                    let dst_off = dst_y * stride + (ax as usize) * 4;
-                    let row_bytes = (gw as usize) * 4;
-                    self.pixels[dst_off..dst_off + row_bytes]
-                        .copy_from_slice(&image.data[src_row..src_row + row_bytes]);
+                    for col in 0..gw {
+                        let s = src_row + (col as usize) * 4;
+                        let a = u16::from(image.data[s + 3]);
+                        let dst_off = dst_y * stride + ((ax + col) as usize) * 4;
+                        for c in 0..3 {
+                            let v = u16::from(image.data[s + c]);
+                            self.pixels[dst_off + c] = ((v * a + 127) / 255) as u8;
+                        }
+                        self.pixels[dst_off + 3] = a as u8;
+                    }
                 }
             }
             SwashContent::SubpixelMask => {
@@ -448,6 +899,7 @@ impl GlyphAtlas {
             placement_left: image.placement.left,
             placement_top: image.placement.top,
             is_empty: false,
+            color: matches!(image.content, SwashContent::Color),
         };
         self.cache.insert(key, cached);
         cached
@@ -611,6 +1063,154 @@ mod tests {
         let (glyphs, width, _) = atlas.layout_text_line("ÅÄÖ åäö Øø Éé — – … •", 500.0, 16.0);
         assert!(glyphs.len() >= 12);
         assert!(width > 80.0);
+    }
+
+    fn system_settings(description: Option<&str>) -> FontSettings {
+        FontSettings {
+            source: FontSource::System,
+            description: description.and_then(FontDescription::parse),
+        }
+    }
+
+    /// Whether any font the atlas can reach has a glyph for `c`.
+    fn any_font_covers(atlas: &mut GlyphAtlas, c: char) -> bool {
+        let ids: Vec<_> = atlas.font_system.db().faces().map(|f| f.id).collect();
+        ids.into_iter().any(|id| {
+            atlas
+                .font_system
+                .get_font(id, Weight::NORMAL)
+                .is_some_and(|f| f.as_swash().charmap().map(c) != 0)
+        })
+    }
+
+    #[test]
+    fn embedded_is_the_default_and_has_no_emoji_or_cjk() {
+        let mut atlas = GlyphAtlas::new();
+        assert_eq!(atlas.text_style, TextStyle::EMBEDDED_DEFAULT);
+        assert_eq!(atlas.font_system.db().len(), 1, "only Inter");
+        let glyphs = atlas.shaped_glyphs("a🎵日");
+        assert!(glyphs[0].0 != 0);
+        assert!(glyphs[1..].iter().all(|(g, _)| *g == 0), "{glyphs:?}");
+    }
+
+    #[test]
+    fn system_fonts_keep_inter_as_last_resort() {
+        // Holds on any machine, the Nix sandbox with no fonts included.
+        let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("pango:No Such Family 10")));
+        let glyphs = atlas.shaped_glyphs("Poise");
+        assert!(glyphs.iter().all(|(g, _)| *g != 0), "{glyphs:?}");
+        assert_eq!(atlas.configured_size_px().map(f32::round), Some(13.0));
+    }
+
+    #[test]
+    fn system_fonts_find_emoji_and_cjk_glyphs_when_installed() {
+        let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("pango:Sans Medium 10")));
+        for text in ["🎵", "📧", "日本語", "한국어"] {
+            let first = text.chars().next().unwrap();
+            if !any_font_covers(&mut atlas, first) {
+                eprintln!(
+                    "skipped {text}: no installed font has U+{:04X}",
+                    first as u32
+                );
+                continue;
+            }
+            let glyphs = atlas.shaped_glyphs(&format!("Mail {text} x"));
+            assert!(
+                glyphs.iter().all(|(g, _)| *g != 0),
+                "{text} has missing glyphs: {glyphs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn colour_emoji_rasterize_in_colour_when_a_colour_font_is_installed() {
+        let mut atlas = GlyphAtlas::with_fonts(&system_settings(None));
+        let has_colour_font = atlas
+            .font_system
+            .db()
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| n.contains("Color Emoji")));
+        if !has_colour_font {
+            eprintln!("skipped: no colour emoji font installed");
+            return;
+        }
+        let (glyphs, _, line_h) = atlas.layout_text_line("🎵 a", 400.0, 16.0);
+        let emoji = glyphs.first().expect("emoji glyph");
+        assert!(emoji.color, "the emoji is a colour glyph: {glyphs:?}");
+        assert!(!glyphs.last().unwrap().color, "text stays a coverage mask");
+        assert!(
+            emoji.h <= line_h * 1.5,
+            "bitmap strike scaled to the text size: {} vs line {line_h}",
+            emoji.h
+        );
+        // Colour texels are premultiplied: no channel above alpha.
+        let px = atlas.pixels();
+        let w = atlas.width() as usize;
+        let (u0, v0) = (
+            (emoji.uv[0] * atlas.width() as f32).round() as usize,
+            (emoji.uv[1] * atlas.height() as f32).round() as usize,
+        );
+        let mut coloured = false;
+        for y in v0..v0 + emoji.h as usize {
+            for x in u0..u0 + emoji.w as usize {
+                let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]);
+                coloured |= p[3] > 200 && (p[0] != p[1] || p[1] != p[2]);
+            }
+        }
+        assert!(coloured, "the emoji has non-grey texels");
+    }
+
+    #[test]
+    fn measuring_and_drawing_use_the_same_fallback_fonts() {
+        let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("Sans 10")));
+        let text = "🎵 Spotify — 日本語 📧";
+        let measured = atlas.measure_text_width(text, 14.0);
+        let (_, drawn, _) = atlas.layout_text_line(text, 10_000.0, 14.0);
+        assert!((measured - drawn).abs() < 0.01, "{measured} vs {drawn}");
+        let (_, truncated, _) = atlas.layout_text_line(text, measured * 0.5, 14.0);
+        assert!(truncated <= measured * 0.5 + 0.5);
+    }
+
+    fn rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmRSS:"))
+                    .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+            })
+            .unwrap_or(0)
+    }
+
+    /// Startup and memory cost of the system font source on this machine:
+    /// `cargo nextest run -p poise-render font::tests::measure_system_font_cost --run-ignored only --no-capture`
+    #[test]
+    #[ignore = "measurement, depends on the host's fonts"]
+    fn measure_system_font_cost() {
+        let rss0 = rss_kib();
+        let t = std::time::Instant::now();
+        let faces = SYSTEM_DATABASE.len();
+        let load = t.elapsed();
+        let rss_db = rss_kib();
+        let t = std::time::Instant::now();
+        let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("pango:Sans Medium 10")));
+        let build = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = atlas.layout_text_line("🎵 Spotify — 日本語 📧 Inbox", 600.0, 14.0);
+        let first = t.elapsed();
+        let rss_text = rss_kib();
+        let t = std::time::Instant::now();
+        let mut embedded = GlyphAtlas::with_fonts(&FontSettings::default());
+        let _ = embedded.layout_text_line("Spotify — Inbox", 600.0, 14.0);
+        let embedded_first = t.elapsed();
+        eprintln!(
+            "faces {faces}; load {load:?}; font system {build:?}; first emoji+CJK title {first:?} \
+             (embedded first title {embedded_first:?}); RSS +{} KiB after load, +{} KiB after \
+             first title",
+            rss_db.saturating_sub(rss0),
+            rss_text.saturating_sub(rss0)
+        );
     }
 
     #[test]

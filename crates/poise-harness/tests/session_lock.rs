@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use poise_ai::{
     AiClient, AiClientError, ERR_SESSION_LOCKED, KeyAction, PointerAction, VirtualPointerButton,
+    VisualChangeWaitResult,
 };
 use poise_config::sway::parse_sway_config;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{
-    HeadlessCompositor, RecordedKeyboardEvent, RecordedPointerEvent, WaylandTestClient,
+    HeadlessCompositor, RecordedKeyboardEvent, RecordedPointerEvent, WaylandTestClient, wait,
 };
 use serde_json::{Value, json};
 
@@ -26,8 +27,10 @@ fn lock(comp: &HeadlessCompositor) -> WaylandTestClient {
     state.surface = Some(surface);
     state.session_lock = Some(lock);
     state.lock_surface = Some(lock_surface);
-    locker.pump(Duration::from_millis(120));
-    assert!(locker.state.session_locked_event, "session must lock");
+    assert!(
+        locker.pump_until(|s| s.session_locked_event && s.pending_lock_configure.is_some()),
+        "session must lock"
+    );
     let (serial, _, _) = locker.state.pending_lock_configure.take().unwrap();
     let lock_surface = locker.state.lock_surface.as_ref().unwrap();
     lock_surface.ack_configure(serial);
@@ -122,12 +125,13 @@ fn locked_session_refuses_every_capture() {
 fn visual_wait_is_silent_while_locked_and_wakes_after_unlock() {
     let comp = HeadlessCompositor::start(640, 360);
     let (mut app, win) = open_app(&comp);
-    let path = comp.ai_socket.clone();
-    let waiter = std::thread::spawn(move || {
-        let mut ai = AiClient::connect(path).unwrap();
-        ai.wait_for_visual_change(win, None, None, Some(10_000))
-    });
-    std::thread::sleep(Duration::from_millis(100));
+    // Armed when `ai_call_armed` returns; the deadline only guards against a hang.
+    let guard = wait::guard();
+    let waiter = comp.ai_call_armed(
+        "ai.wait_for_visual_change",
+        json!({ "window_id": win, "timeout_ms": guard.as_millis() as u64 }),
+        guard,
+    );
 
     let mut locker = lock(&comp);
     app.commit_solid_shm_buffer(0xFFEE_DD22);
@@ -135,26 +139,39 @@ fn visual_wait_is_silent_while_locked_and_wakes_after_unlock() {
     assert!(!waiter.is_finished(), "the wait answered while locked");
 
     unlock(&mut locker);
-    let res = waiter.join().unwrap().expect("wait result");
+    let res: VisualChangeWaitResult =
+        serde_json::from_value(waiter.join().unwrap().expect("wait result")).unwrap();
     assert!(res.changed && !res.timed_out, "{res:?}");
 }
 
 /// At its deadline a wait is refused too: no hash of the window, and no claim that nothing changed.
 #[test]
 fn visual_wait_that_ends_while_locked_is_refused() {
-    let comp = HeadlessCompositor::start(640, 360);
-    let (mut app, win) = open_app(&comp);
-    let path = comp.ai_socket.clone();
-    let waiter = std::thread::spawn(move || {
-        let mut ai = AiClient::connect(path).unwrap();
-        ai.wait_for_visual_change(win, None, None, Some(600))
-    });
-    std::thread::sleep(Duration::from_millis(100));
-
-    let _locker = lock(&comp);
-    app.commit_solid_shm_buffer(0xFFEE_DD22);
-    app.pump(Duration::from_millis(20));
-    assert_refused("wait at its deadline", waiter.join().unwrap());
+    // The wait must outlast the lock. A loaded machine can take longer than the deadline to
+    // lock; then the wait timed out before the lock, which tests nothing, so try a longer one.
+    let mut deadline_ms = 600;
+    loop {
+        let comp = HeadlessCompositor::start(640, 360);
+        let (mut app, win) = open_app(&comp);
+        let waiter = comp.ai_call_armed(
+            "ai.wait_for_visual_change",
+            json!({ "window_id": win, "timeout_ms": deadline_ms }),
+            Duration::from_millis(deadline_ms),
+        );
+        let _locker = lock(&comp);
+        app.commit_solid_shm_buffer(0xFFEE_DD22);
+        app.pump(Duration::from_millis(20));
+        let result = waiter.join().unwrap();
+        let ended_before_the_lock = result
+            .as_ref()
+            .is_ok_and(|v| v["timed_out"] == true && v["changed"] == false);
+        if ended_before_the_lock && deadline_ms < 60_000 {
+            deadline_ms *= 4;
+            continue;
+        }
+        assert_refused("wait at its deadline", result);
+        break;
+    }
 }
 
 #[test]
@@ -250,19 +267,18 @@ fn lock_cancels_a_drag_and_drop() {
     vnc.create_virtual_pointer();
     vnc.virtual_pointer_motion_absolute(320, 180, 640, 360);
     vnc.virtual_pointer_button(BTN_LEFT, true);
-    let wait = Duration::from_secs(2);
-    assert!(app.wait_until(wait, |s| s.last_button_serial.is_some()));
+    assert!(app.wait_until(|s| s.last_button_serial.is_some()));
     app.start_drag();
     vnc.virtual_pointer_motion_absolute(330, 190, 640, 360);
     // The drop would be taken from here on.
     assert!(
-        app.wait_until(wait, |s| s.drag_events.contains(&"action")),
+        app.wait_until(|s| s.drag_events.contains(&"action")),
         "{:?}",
         app.state.drag_events
     );
 
     let _locker = lock(&comp);
-    app.wait_until(wait, |s| {
+    app.wait_until(|s| {
         s.drag_events
             .iter()
             .any(|e| ["cancelled", "performed"].contains(e))

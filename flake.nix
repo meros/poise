@@ -174,6 +174,7 @@
                 rustfmt
                 cargo-nextest
                 just
+                python3
                 wayland-protocols
               ])
               ++ (xwaylandDepsFor pkgs);
@@ -265,6 +266,27 @@
             version = "0.2.0";
           };
 
+          # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
+          crate-deps =
+            pkgs.runCommand "poise-crate-deps"
+              {
+                nativeBuildInputs = [
+                  pkgs.cargo
+                  pkgs.python3
+                ];
+              }
+              ''
+                export CARGO_HOME=$(mktemp -d)
+                cargo metadata --no-deps --offline --format-version 1 \
+                  --manifest-path ${src}/Cargo.toml > metadata.json
+                cp ${./dev/check-crate-deps.py} check-crate-deps.py
+                cp ${./dev/test-check-crate-deps.py} test-check-crate-deps.py
+                python3 test-check-crate-deps.py
+                python3 check-crate-deps.py --metadata metadata.json \
+                  --allowlist ${./dev/crate-deps-allowlist.txt}
+                touch $out
+              '';
+
           clippy = craneLib.cargoClippy (
             devCommonArgs
             // {
@@ -349,6 +371,10 @@
               # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
               POISE_REQUIRE_XWAYLAND = "1";
+              # The check shares the machine with other builds: stretch the harness's hang guards
+              # (crates/poise-harness/src/wait.rs). Tests wait for conditions, so this costs
+              # nothing unless something really hangs.
+              POISE_TEST_TIMEOUT_SCALE = "2";
               # The two loader variables below are for Poise only, not for Xwayland (child_env.rs).
               POISE_ORIG_LD_LIBRARY_PATH = "";
               POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";

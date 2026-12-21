@@ -1,0 +1,264 @@
+//! Contract 2, between a window manager and a look. See `docs/ENGINE_AND_SHELL.md`.
+//!
+//! A [`Desktop`] says which windows exist where, how they are grouped and what their frames say.
+//! It is state only, never "what just happened": a look compares it with what it drew last. It is
+//! not neutral: it describes desktops with framed windows in movable spaces. The engine never
+//! sees it, only the [`Plan`](poise_shell::Plan) that [`Desktop::plan`] derives from it.
+
+mod frame;
+mod hit;
+
+use poise_math::{Point, Rect};
+use poise_shell::{Focus, Plan, WindowPlan};
+use poise_types::{OutputId, WindowId, define_id};
+
+pub use frame::{
+    Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Halo, Insets, LookMetrics, Pulse, Rim,
+    StyleOverrides,
+};
+pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
+
+define_id!(SpaceId, "space");
+define_id!(GroupId, "group");
+
+/// Opacity up to which a space counts as not on screen.
+const INVISIBLE: f32 = 0.001;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Desktop {
+    /// Also the ones that are not on screen.
+    pub spaces: Vec<Space>,
+    /// Every open window and every group, also hidden ones, bottom to top.
+    pub items: Vec<Item>,
+    /// Who should get the keys.
+    pub focus: Focus,
+}
+
+/// A plane that windows live on and move with, such as a workspace.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Space {
+    pub id: SpaceId,
+    /// `None`: it is on no output and never drawn.
+    pub output: Option<OutputId>,
+    /// What is in the space is not drawn outside of this, after `view` is applied. All outputs
+    /// while the space is at rest, so that a window can lie across two of them.
+    pub clip: Rect,
+    /// The point that `view.scale` scales around.
+    pub pivot: Point,
+    pub view: View,
+    /// Where a space that was out of sight comes in from. Start here when it is drawn now and was
+    /// not drawn last time.
+    pub enter_from: Option<View>,
+}
+
+/// How something is shown compared with where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub offset: Point,
+    pub scale: f32,
+    /// `0`: not on screen.
+    pub opacity: f32,
+    /// How a change of this view should feel.
+    pub motion: Motion,
+}
+
+impl View {
+    pub const REST: Self = Self {
+        offset: Point::ZERO,
+        scale: 1.0,
+        opacity: 1.0,
+        motion: Motion::Jump,
+    };
+    pub const HIDDEN: Self = Self {
+        opacity: 0.0,
+        ..Self::REST
+    };
+
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.opacity > INVISIBLE
+    }
+
+    /// The same place, whatever the motion.
+    #[must_use]
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.offset == other.offset && self.scale == other.scale && self.opacity == other.opacity
+    }
+}
+
+/// Why something moves. The look picks the curve. Nobody here handles a velocity: the scene
+/// measures it while something follows, and what settles next starts with it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Motion {
+    /// Held by a finger or the pointer.
+    Follow,
+    /// Finds its place.
+    Settle,
+    /// The same, after a key that is pressed many times in a row, such as a resize key.
+    SettleFast,
+    /// No motion.
+    #[default]
+    Jump,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Window(Placement),
+    Group(Group),
+}
+
+impl Item {
+    #[must_use]
+    pub const fn key(&self) -> ItemKey {
+        match self {
+            Self::Window(p) => ItemKey::Window(p.window),
+            Self::Group(g) => ItemKey::Group(g.id),
+        }
+    }
+
+    #[must_use]
+    pub const fn space(&self) -> Option<SpaceId> {
+        match self {
+            Self::Window(p) => p.space,
+            Self::Group(g) => g.space,
+        }
+    }
+
+    #[must_use]
+    pub const fn shown(&self) -> Shown {
+        match self {
+            Self::Window(p) => p.shown,
+            Self::Group(g) => g.shown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ItemKey {
+    Window(WindowId),
+    /// A group, or in a [`Slot`] any container of the WM, such as a split inside of a tab.
+    Group(GroupId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placement {
+    pub window: WindowId,
+    /// `None`: on no space, as in the scratchpad.
+    pub space: Option<SpaceId>,
+    /// The group that has this window as a slot, also when the slots are not shown.
+    pub group: Option<GroupId>,
+    pub outer: Rect,
+    /// Where the client draws: `outer` without the frame. Not rounded; `plan.size` is.
+    pub content: Rect,
+    pub shown: Shown,
+    /// An overview moves single windows with this.
+    pub view: Option<View>,
+    /// How a change of `outer` should feel.
+    pub motion: Motion,
+    /// The window, or a container around it, is what the user has selected. With a whole
+    /// container selected this holds for all of its windows and `plan.states.activated` for none.
+    pub in_focus: bool,
+    pub plan: WindowPlan,
+    pub frame: Frame,
+}
+
+/// Whether something would be drawn if its space were on screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shown {
+    #[default]
+    Normal,
+    Minimised,
+    /// Behind another tab, covered by something fullscreen, or in the scratchpad.
+    Hidden,
+}
+
+/// Windows, or containers of them, that share a place and one set of titles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub id: GroupId,
+    pub space: Option<SpaceId>,
+    pub outer: Rect,
+    /// `outer` without the slots.
+    pub body: Rect,
+    pub shown: Shown,
+    /// How a change of `outer` should feel.
+    pub motion: Motion,
+    pub frame: Frame,
+    pub kind: GroupKind,
+    /// Empty when the group shows no titles.
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GroupKind {
+    /// Titles side by side.
+    Tabs,
+    /// Titles below each other.
+    Stack,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    pub item: ItemKey,
+    /// The window that the slot stands for: itself, or what was last used inside of it.
+    pub window: Option<WindowId>,
+    pub rect: Rect,
+    pub label: String,
+    /// The one that shows its content.
+    pub active: bool,
+    pub focused: bool,
+    pub urgent: bool,
+    /// Those of `window`.
+    pub style: StyleOverrides,
+}
+
+impl Desktop {
+    /// What to tell the clients and the keyboard. The only way from a `Desktop` to a `Plan`.
+    #[must_use]
+    pub fn plan(&self) -> Plan {
+        Plan {
+            windows: self.placements().map(|p| (p.window, p.plan)).collect(),
+            focus: self.focus,
+        }
+    }
+
+    /// The windows, bottom to top.
+    pub fn placements(&self) -> impl Iterator<Item = &Placement> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Window(p) => Some(p),
+            Item::Group(_) => None,
+        })
+    }
+
+    /// The groups, bottom to top.
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Group(g) => Some(g),
+            Item::Window(_) => None,
+        })
+    }
+
+    #[must_use]
+    pub fn space(&self, id: SpaceId) -> Option<&Space> {
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    #[must_use]
+    pub fn placement(&self, window: WindowId) -> Option<&Placement> {
+        self.placements().find(|p| p.window == window)
+    }
+
+    /// Whether `item` is on screen: shown, in a space that is.
+    #[must_use]
+    pub fn is_visible(&self, item: &Item) -> bool {
+        let own_view = match item {
+            Item::Window(p) => p.view,
+            Item::Group(_) => None,
+        };
+        item.shown() == Shown::Normal
+            && own_view.is_none_or(|v| v.is_visible())
+            && item
+                .space()
+                .is_none_or(|id| self.space(id).is_some_and(|s| s.view.is_visible()))
+    }
+}

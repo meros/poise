@@ -274,7 +274,6 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
 #[test]
 fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
     use std::io::Cursor;
-    use std::thread;
 
     use poise_ai::{
         AgentCapabilities, AiClientError, ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer,
@@ -289,16 +288,13 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
         .subscribe(&["window", "workspace", "focus", "annotation", "mode"])
         .expect("ai.subscribe");
     assert_eq!(sub_res.topics.len(), 5);
-    sub.set_read_timeout(Some(Duration::from_secs(3)))
+    sub.set_read_timeout(Some(poise_harness::wait::ipc_timeout()))
         .expect("set_read_timeout");
 
     // Open user's primary Wayland client on workspace "1".
     let mut user_client = WaylandTestClient::connect(&comp.wayland_socket);
     user_client.open_toplevel("src/main.rs - Neovim", "nvim");
-    assert_eq!(
-        user_client.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(user_client.wait_for_size((1280, 720)), (1280, 720));
 
     // Drain live notifications from subscriber and assert window.opened + focus.changed arrived!
     let mut seen_kinds: Vec<String> = Vec::new();
@@ -332,21 +328,20 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
     assert_eq!(initial_snap.focused_window, Some(user_win_id));
 
     // 2. Arm ai.wait_for_window on a background thread BEFORE the matching Wayland client maps.
-    let ai_sock_for_wait = comp.ai_socket.clone();
-    let waiter_handle = thread::spawn(move || {
-        let mut waiter = poise_ai::AiClient::connect(&ai_sock_for_wait).expect("waiter connect");
-        waiter
-            .wait_for_window(&WaitForWindowParams {
-                app_id: Some("agent-browser".to_string()),
-                title_contains: Some("Dashboard".to_string()),
-                timeout_ms: Some(4_000),
-                ..WaitForWindowParams::default()
-            })
-            .expect("wait_for_window")
-    });
+    // The wait is armed when `ai_call_armed` returns; its deadline only guards against a hang.
+    let wait_ms = poise_harness::wait::guard().as_millis() as u64;
+    let waiter_handle = comp.ai_call_armed(
+        "ai.wait_for_window",
+        serde_json::to_value(WaitForWindowParams {
+            app_id: Some("agent-browser".to_string()),
+            title_contains: Some("Dashboard".to_string()),
+            timeout_ms: Some(wait_ms),
+            ..WaitForWindowParams::default()
+        })
+        .unwrap(),
+        Duration::from_millis(wait_ms),
+    );
 
-    // Give the waiter a brief moment to register on POISE_AI_SOCK, then map the matching client.
-    thread::sleep(Duration::from_millis(60));
     let mut agent_client = WaylandTestClient::connect(&comp.wayland_socket);
     agent_client.open_toplevel("Agent Dashboard", "agent-browser");
     let crimson = [215u8, 42u8, 86u8, 255u8];
@@ -356,7 +351,9 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
     }
     agent_client.commit_rgba_shm_buffer(120, 80, &pixels);
 
-    let wait_res = waiter_handle.join().expect("waiter thread joined");
+    let wait_res: poise_ai::WaitResult =
+        serde_json::from_value(waiter_handle.join().unwrap().expect("wait_for_window"))
+            .expect("wait result");
     assert!(
         wait_res.matched && !wait_res.timed_out && !wait_res.from_existing,
         "expected immediate wait match: {wait_res:?}"
@@ -390,10 +387,7 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
 
     // Agent Wayland client receives 800x600 configure from the offscreen Agent Workspace
     // (independent of the 1280x720 physical output!).
-    assert_eq!(
-        agent_client.wait_for_size((800, 600), Duration::from_secs(2)),
-        (800, 600)
-    );
+    assert_eq!(agent_client.wait_for_size((800, 600)), (800, 600));
 
     let after_move = ai.get_desktop().expect("desktop after move");
     assert_eq!(after_move.active_workspace.as_deref(), Some("1"));
@@ -553,7 +547,7 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
     let mut sub = comp.ai();
     sub.subscribe(&["mode", "annotation", "layout"])
         .expect("subscribe");
-    sub.set_read_timeout(Some(Duration::from_secs(3)))
+    sub.set_read_timeout(Some(poise_harness::wait::ipc_timeout()))
         .expect("set_read_timeout");
 
     // Open two real Wayland clients tiled side-by-side on workspace "1" with SHM buffers.
@@ -575,14 +569,8 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
     }
     client_b.commit_rgba_shm_buffer(160, 100, &pixels_b);
 
-    assert_eq!(
-        client_a.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
-    assert_eq!(
-        client_b.wait_for_size((640, 720), Duration::from_secs(2)),
-        (640, 720)
-    );
+    assert_eq!(client_a.wait_for_size((640, 720)), (640, 720));
+    assert_eq!(client_b.wait_for_size((640, 720)), (640, 720));
 
     let mut ai = comp.ai();
     let snap0 = ai.get_desktop().expect("initial desktop snapshot");
@@ -886,10 +874,7 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     let mut human_client = WaylandTestClient::connect(&comp.wayland_socket);
     human_client.open_toplevel("human-notes.md - Neovim", "human-nvim");
     human_client.commit_rgba_shm_buffer(120, 80, &solid_buf(120, 80, sapphire));
-    assert_eq!(
-        human_client.wait_for_size((1280, 720), Duration::from_secs(2)),
-        (1280, 720)
-    );
+    assert_eq!(human_client.wait_for_size((1280, 720)), (1280, 720));
 
     let mut admin = comp.ai();
     let snap0 = admin.get_desktop().expect("initial snapshot");
@@ -1000,7 +985,9 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     let beta_secret = tok_beta.token.clone();
 
     let alpha_thread = thread::spawn(move || -> AiClient {
-        let mut client = AiClient::connect(&sock_alpha).expect("alpha connect");
+        let mut client =
+            AiClient::connect_with_timeout(&sock_alpha, poise_harness::wait::ipc_timeout())
+                .expect("alpha connect");
         let auth = client.authenticate(&alpha_secret).expect("alpha auth");
         assert!(auth.authenticated);
         assert_eq!(auth.agent_id, "alpha");
@@ -1108,7 +1095,9 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     });
 
     let beta_thread = thread::spawn(move || -> AiClient {
-        let mut client = AiClient::connect(&sock_beta).expect("beta connect");
+        let mut client =
+            AiClient::connect_with_timeout(&sock_beta, poise_harness::wait::ipc_timeout())
+                .expect("beta connect");
         let auth = client.authenticate(&beta_secret).expect("beta auth");
         assert!(auth.authenticated);
         assert_eq!(auth.agent_id, "beta");

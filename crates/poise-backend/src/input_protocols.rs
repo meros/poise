@@ -449,6 +449,9 @@ impl PoiseState {
             self.input_protocols.suspended_inhibitors.remove(&prev.id());
         }
         self.input_protocols.keyboard_focus = focused.cloned();
+        if previous.as_ref() != focused {
+            self.ping_surface_window(focused, crate::xdg_ping::PingReason::Focus);
+        }
         self.refresh_shortcuts_inhibitors();
         self.refresh_pointer_constraint();
     }
