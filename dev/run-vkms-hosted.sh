@@ -294,11 +294,15 @@ for s in samples:
             dark.append((s["t_ms"], f"CRTC {s['crtc']} inactive"))
         active[s["crtc"]] = s["active"]
 print("event               freeze_ms  ready_ms  dark")
-for what, t_kill, t_ready in events:
+for n, (what, t_kill, t_ready) in enumerate(events):
     t_kill, t_ready = int(t_kill), int(t_ready)
     later = [c for c in changes if c[0] > t_kill and c[2] is not None]
     freeze = later[0][0] - t_kill if later else -1
-    window = [d for d in dark if t_kill <= d[0] <= t_ready + 3000 and not meant(d[0])]
+    # Up to 3 s after it is ready, but not into the next event.
+    end = t_ready + 3000
+    if n + 1 < len(events):
+        end = min(end, int(events[n + 1][1]))
+    window = [d for d in dark if t_kill <= d[0] < end and not meant(d[0])]
     print(f"{what:18} {freeze:9} {t_ready - t_kill:9}  {len(window)}")
 EOF
 cat "$OUT/freeze.txt"
