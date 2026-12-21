@@ -979,11 +979,17 @@ impl SceneReconciler {
                 continue;
             }
             placed.push(space);
-            let stacked = self.space_clips.get(&space).copied().unwrap_or(group);
-            if let Some(n) = scene.get_mut(stacked)
-                && n.z_index != z
+            // The clip parent stacks among the root's children; the group keeps the same
+            // height so that it reads as the space's.
+            for node in [Some(group), self.space_clips.get(&space).copied()]
+                .into_iter()
+                .flatten()
             {
-                n.z_index = z;
+                if let Some(n) = scene.get_mut(node)
+                    && n.z_index != z
+                {
+                    n.z_index = z;
+                }
             }
             z = (z + 1).min(Z_SPACES.1);
         }
