@@ -162,6 +162,8 @@ pub struct KmsOutputPresenter {
     pub power: OutputPower,
     /// The gamma ramp changed while the CRTC was off; write it once it is on.
     pub gamma_stale: bool,
+    /// When this output's clients last got their frame callbacks (vblank or idle tick).
+    pub frame_done_at: Instant,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -305,6 +307,7 @@ impl KmsOutputPresenter {
             pending_damage: DamageTracker::new(),
             power,
             gamma_stale: false,
+            frame_done_at: Instant::now(),
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -323,6 +326,18 @@ impl KmsOutputPresenter {
     pub fn needs_work(&self) -> bool {
         (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
             && self.power.may_render(Instant::now())
+    }
+
+    /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
+    /// dark output, one refresh period on a lit one that has nothing to draw. `None` while a flip
+    /// is in flight or a frame is about to be drawn: that vblank sends them.
+    #[must_use]
+    pub fn idle_frame_interval(&self, dark: std::time::Duration) -> Option<std::time::Duration> {
+        if !self.power.lit() {
+            return Some(dark);
+        }
+        (!self.vblank_pending && !self.needs_work())
+            .then(|| crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode)))
     }
 
     /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
@@ -454,6 +469,7 @@ impl KmsOutputPresenter {
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
     /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
     pub fn on_vblank(&mut self) -> bool {
+        self.frame_done_at = Instant::now();
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).

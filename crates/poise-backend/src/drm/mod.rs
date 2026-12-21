@@ -186,8 +186,6 @@ struct DrmRuntime {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
-    /// Last [`DARK_FRAME_INTERVAL`] tick.
-    last_dark_frame: Instant,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -345,7 +343,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
-        last_dark_frame: Instant::now(),
         gpu_restore: None,
         test_session_switches: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
     }));
@@ -1268,19 +1265,22 @@ impl DrmRuntime {
         }
     }
 
-    /// Keep clients on dark outputs going, slowly (see [`DARK_FRAME_INTERVAL`]).
-    fn tick_dark_outputs(&mut self, state: &PoiseState) {
-        if self.last_dark_frame.elapsed() < DARK_FRAME_INTERVAL {
-            return;
-        }
+    /// Frame callbacks for outputs that have no flip coming: a client that asks for a frame
+    /// without new content gets one when the next vblank would have been (once a second on a dark
+    /// output), instead of the output redrawing to make a vblank.
+    fn send_idle_frame_callbacks(&mut self, state: &PoiseState) {
+        let now = Instant::now();
         let time_ms = state.now_ms() as u32;
-        let mut ticked = false;
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            state.send_frame_callbacks_for_output(p.output_id, time_ms);
-            ticked = true;
-        }
-        if ticked {
-            self.last_dark_frame = Instant::now();
+        for p in self.presenters_mut() {
+            let Some(interval) = p.idle_frame_interval(DARK_FRAME_INTERVAL) else {
+                continue;
+            };
+            if now.saturating_duration_since(p.frame_done_at) >= interval
+                && state.has_frame_callbacks_waiting(p.output_id)
+            {
+                state.send_frame_callbacks_for_output(p.output_id, time_ms);
+                p.frame_done_at = now;
+            }
         }
     }
 
@@ -1790,8 +1790,12 @@ impl DrmRuntime {
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
         if state.is_session_locked() {
-            self.mark_all_outputs_full_redraw();
-            state.scene.damage.clear();
+            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
+            // but only when something changed (the lock surface, an output), not every turn.
+            if state.scene.damage.is_dirty() {
+                self.mark_all_outputs_full_redraw();
+                state.scene.damage.clear();
+            }
             return;
         }
         if !state.scene.damage.is_dirty() {
@@ -1913,7 +1917,7 @@ impl DrmRuntime {
 
         if self.gpu_restoring() {
             // No GL on this thread until the helper is done: it would block behind it.
-            self.tick_dark_outputs(state);
+            self.send_idle_frame_callbacks(state);
             return;
         }
         self.upload_pending_shm_textures(state);
@@ -1930,7 +1934,7 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
-        self.tick_dark_outputs(state);
+        self.send_idle_frame_callbacks(state);
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -1960,11 +1964,12 @@ impl DrmRuntime {
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }
-        // Only outputs that are dark need these: a failed power-on, or a client waiting there.
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            let tick = state
-                .has_frame_callbacks_waiting(p.output_id)
-                .then(|| DARK_FRAME_INTERVAL.saturating_sub(self.last_dark_frame.elapsed()));
+        // A failed power-on, and clients waiting for a frame on an output with no flip coming.
+        for p in self.presenters() {
+            let tick = p
+                .idle_frame_interval(DARK_FRAME_INTERVAL)
+                .filter(|_| state.has_frame_callbacks_waiting(p.output_id))
+                .map(|i| i.saturating_sub(now.saturating_duration_since(p.frame_done_at)));
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))
