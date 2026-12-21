@@ -11,7 +11,7 @@ pub mod drm;
 pub mod headless;
 pub mod host;
 pub mod input_protocols;
-pub mod ipc;
+pub mod ipc_host;
 pub mod keys;
 pub mod nested;
 pub mod outputs;

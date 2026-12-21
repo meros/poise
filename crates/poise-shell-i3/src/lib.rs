@@ -6,8 +6,9 @@
 //! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
 //! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
 //! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
-//! 3.1 system menu ([`system_menu`]). The WM itself, bindings and IPC are still in the backend;
-//! the other step 6 branches move them here.
+//! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
+//! the routing of requests, the subscriptions and the queued events. The WM itself and the
+//! bindings are still in the backend; step 6a moves the bindings here.
 
 #[cfg(feature = "ai")]
 pub mod ai;
@@ -15,6 +16,7 @@ pub mod ai;
 #[path = "ai_stub.rs"]
 pub mod ai;
 pub mod input;
+pub mod ipc;
 pub mod mode;
 pub mod mode_actions;
 pub mod palette;
@@ -78,6 +80,8 @@ pub struct ShellI3 {
     pointer: pointer::PointerState,
     /// The 3.1 system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
+    /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
+    pub ipc: ipc::ShellIpc,
 }
 
 impl ShellI3 {
@@ -96,6 +100,7 @@ impl ShellI3 {
             no_overlays: OverlayState::default(),
             pointer: pointer::PointerState::default(),
             system_menu: None,
+            ipc: ipc::ShellIpc::default(),
         }
     }
 

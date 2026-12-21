@@ -66,9 +66,8 @@ use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
-use crate::headless::poll_ipc_full;
 use crate::host::Pretend;
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
@@ -198,7 +197,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc_full(ipc_server, state, None, Some(&snapshot));
+        poll_ipc(ipc_server, state, None, Some(&snapshot));
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {

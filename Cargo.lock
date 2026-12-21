@@ -1419,7 +1419,6 @@ dependencies = [
  "poise-config",
  "poise-host",
  "poise-input",
- "poise-ipc",
  "poise-look-fx",
  "poise-math",
  "poise-render",
@@ -1650,6 +1649,7 @@ dependencies = [
  "poise-config",
  "poise-desktop",
  "poise-input",
+ "poise-ipc",
  "poise-look-fx",
  "poise-look-win31",
  "poise-math",
@@ -1662,6 +1662,7 @@ dependencies = [
  "poise-wm",
  "serde",
  "serde_json",
+ "swayipc-types",
  "tracing",
 ]
 
