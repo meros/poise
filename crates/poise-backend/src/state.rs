@@ -402,6 +402,8 @@ pub struct PoiseState {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
+    /// Which inhibitors are visible (`idle_inhibit.rs`).
+    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
     pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -681,6 +683,7 @@ impl PoiseState {
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
+            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
             foreign_toplevel_list,
             seat_state,
             data_device_state,
@@ -1940,6 +1943,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
@@ -4871,15 +4875,11 @@ impl IdleNotifierHandler for PoiseState {
 
 impl IdleInhibitHandler for PoiseState {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_added(&surface);
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_removed(&surface);
     }
 }
 

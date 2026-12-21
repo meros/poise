@@ -323,6 +323,7 @@ pub(crate) fn debug_dump_json(
         "tree": tree,
         "outputs": outputs,
         "workspaces": workspaces,
+        "idle_inhibit": state.idle_inhibit_json(),
         "backend": backend_debug.map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
     })
 }

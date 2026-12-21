@@ -66,6 +66,7 @@ pub mod counters;
 pub mod desktop_compat;
 pub mod drm;
 pub mod headless;
+pub mod idle_inhibit;
 pub mod input_protocols;
 pub mod ipc;
 pub mod keys;
