@@ -123,6 +123,52 @@ In the Alacritty in the nested window (`poise-host` is on its `PATH`; `H=poise-h
 5. Report anything that closed, flickered, lost its place or got stuck keys. The host logs to the
    terminal it was started from; Poise logs as usual (`journalctl -t poise`).
 
+## Recipe: apps survive a Poise crash on the real screens (`POISE_HOST=1 poise-try`)
+
+Live switch phase 2 ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-2-the-host-owns-the-seat-built-checked-on-vkms)):
+`poise-host` owns the seat and the screens, and Poise gets the devices from it. A killed or replaced
+Poise leaves its last frame on the screens, and every app stays open. Opt-in: the login session and
+plain `poise-try` do not change.
+
+**Before you start**
+- Sway stays on VT1 as the way back. Build while `poise-try` is not running:
+  `cargo build --release --bin poise --bin poisectl --bin poise-host`.
+- Linux 6.8 or newer (`uname -r`): older kernels lose the frozen frame at a kill (Poise logs
+  `the kernel has no CLOSEFB`). Apps still survive.
+- Ctrl+Alt+F3, log in, then: `POISE_HOST=1 poise-try`. The host's control socket is
+  `$XDG_RUNTIME_DIR/wayland-poise-host.host` inside the trial's runtime directory; in the trial's
+  Alacritty: `H="$HOME/git/personal/poise/target/release/poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host"`, then
+  `$H ctl status` shows `seat.active: true`, Poise's pid and the apps.
+
+**Apps to open first:** Alacritty (already there), a GTK4 app (`gnome-calculator &`), Chrome
+(`google-chrome-stable --ozone-platform=wayland --user-data-dir=/tmp/poise-try-chrome &`: its own
+profile, or it opens in sway), an X11 app (`google-chrome-stable --ozone-platform=x11
+--user-data-dir=/tmp/poise-try-x11 &`), swaypplet (already there). Copy some text in Chrome; put
+a window on a second workspace and one floating.
+
+| Step | Command (in the trial's Alacritty) | What you should see |
+|---|---|---|
+| Crash | `pkill -9 -x poise` (only the trial runs a process named `poise`) | Every screen keeps its last picture; the cursor stays where it was and does not move. On vkms the new Poise's first frame came 150 to 350 ms later (up to 2 s on a loaded machine); on the laptop it may differ, note it. Then every window is back in place, typing works, paste gives the copied text, swaypplet's bar still shows the workspaces. No black screen, no mode change (no flicker or monitor resync). |
+| Deliberate switch | `$H ctl switch`, then `$H ctl back` | The same, with a freeze of a few tens of ms; `ctl switch` answers with `freeze_ms`. |
+| Locked | Lock with swaypplet (or the lock key) and wait for the lock screen. Ctrl+Alt+F1, in sway `pkill -9 -x poise`, then Ctrl+Alt+F3 | The lock screen stays; no window shows at any moment; unlocking works afterwards. `$H ctl switch` is refused while locked. |
+| VT away and back | Ctrl+Alt+F1 (sway), then Ctrl+Alt+F3 | Sway shows normally; back on VT3 Poise draws again and every app is there. A Poise killed while you are away (`pkill -9 -x poise` in sway) comes back when you return. |
+| Screen off | `swaymsg output <name> power off` in the trial (its `SWAYSOCK` is Poise's), then `pkill -9 -x poise` | That screen stays off after the crash; `power on` brings it back. |
+
+**If it goes wrong**
+- Frozen: the host restarts a Poise that does not answer for 20 s. After 4 Poises in a row that
+  die within 10 s it gives up, and the trial ends on the text console. Ctrl+Alt+Shift+Escape quits
+  Poise and, with it, the trial.
+- Keyboard dead: Ctrl+Alt+F1 still works (the kernel does it); from sway,
+  `pkill -TERM poise-host` ends the trial cleanly.
+- Black screens that stay: Ctrl+Alt+F1, then back; if they are still black, `pkill -TERM poise-host`.
+
+**Logs to keep** (`dev/collect-logs.sh` bundles the Poise ones):
+- `~/.local/state/poise/run-tty-latest.log`: the host's lines (`poise-host: ...`) and every
+  Poise's, in order. The interesting ones: `took the last Poise's framebuffers off the shared file`,
+  `apps moved to the new Poise, N ms after the old one ended`, `lock pending at the end of Poise`.
+- `~/.local/state/poise/crash-*.log`, and `$H ctl status` right after a step that went wrong.
+- For a flicker or a dark moment: what you saw, on which screen, and the time.
+
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
 
 `dev/run-vkms.sh` runs the real `poise --drm` path (udev, libseat, DRM/KMS atomic commits, GBM,

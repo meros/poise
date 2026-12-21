@@ -263,7 +263,7 @@ microseconds.
   content before the lock surface.
 - Freeze today is mostly Poise start; on DRM add GPU setup and connectors (1.0 to 1.6 s measured).
 
-## Phase 2: the host owns the seat (built; vkms check pending)
+## Phase 2: the host owns the seat (built; checked on vkms)
 
 On the real DRM backend `poise-host --seat` opens the libseat session and the devices, and Poise
 gets them over the control socket (`PROTOCOL = 2`). A killed or replaced Poise leaves its last
