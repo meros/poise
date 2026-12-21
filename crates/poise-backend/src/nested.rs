@@ -341,6 +341,7 @@ impl NestedHooks {
             || state.scene.damage.is_dirty()
             || state.scene.has_active_animations()
             || state.look_animating()
+            || state.look_settling()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
@@ -618,6 +619,7 @@ impl OffscreenGlesHooks {
             || state.scene.damage.is_dirty()
             || state.scene.has_active_animations()
             || state.look_animating()
+            || state.look_settling()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
