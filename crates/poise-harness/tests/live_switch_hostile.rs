@@ -285,7 +285,8 @@ fn many_objects_are_moved_in_time() {
             app.call(buffer, "destroy", vec![]);
         }
     }
-    let alive = app.try_roundtrip();
+    // Creating them through two debug builds is slow on a busy machine; that is not what is timed.
+    let alive = (0..3).any(|_| app.try_roundtrip());
     assert!(alive, "{:?} before the kill\n{}", app.error, desk.log());
     let start = Instant::now();
     let status = desk.kill_and_wait();

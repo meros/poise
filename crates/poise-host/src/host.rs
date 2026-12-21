@@ -1038,6 +1038,15 @@ impl Host {
                 }
             }
         }
+        let backlogged: Vec<u64> = self
+            .apps
+            .iter()
+            .filter(|(_, a)| a.backlogged())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in backlogged {
+            self.remove_app(id, &End::Fault("does not read its events".into()));
+        }
         self.admins.retain(|_, c| c.flush() == Link::Open);
     }
 
