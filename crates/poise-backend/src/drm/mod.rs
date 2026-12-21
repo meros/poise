@@ -14,6 +14,7 @@ pub mod edid;
 pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
+pub mod host_session;
 pub mod output;
 pub mod power;
 pub mod scanout;
@@ -45,15 +46,16 @@ use smithay::backend::input::{
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
+
+use crate::drm::host_session::{HostSession, SeatSession};
+use crate::host::SeatSignal;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
-use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, ResourceHandles, connector, crtc,
-};
+use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
@@ -149,7 +151,11 @@ struct GpuDevice {
     node: DrmNode,
     render_node: Option<DrmNode>,
     drm: DrmDevice,
+    /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
     gbm: GbmDevice<DrmDeviceFd>,
+    /// Under `poise-host`: `gbm` is on Poise's own file, and nothing but framebuffers goes on the
+    /// shared KMS file (no GBM device there: its driver screen would outlive a killed Poise).
+    split: bool,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
     renderer_formats: Vec<DrmFormat>,
@@ -166,7 +172,7 @@ struct ConnectorMeta {
 }
 
 struct DrmRuntime {
-    session: LibSeatSession,
+    session: SeatSession,
     libinput: Libinput,
     gpus: HashMap<libc::dev_t, GpuDevice>,
     primary_gpu_id: Option<libc::dev_t>,
@@ -198,6 +204,16 @@ struct DrmRuntime {
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
+    /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
+    /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
+    takeover: Option<Takeover>,
+}
+
+/// What a Poise after the first under `poise-host` keeps from the last one.
+#[derive(Debug, Default)]
+struct Takeover {
+    /// Outputs that were powered off, by connector name: they stay off.
+    outputs_off: HashSet<String>,
 }
 
 struct DrmHooks {
@@ -266,17 +282,60 @@ impl BackendLoopHooks for DrmHooks {
 
 /// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
 pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (session, session_notifier) = LibSeatSession::new()
-        .map_err(|e| format!("failed to open libseat session (is seatd/logind running?): {e}"))?;
+    let own_socket = || match &cfg.wayland_socket {
+        Some(name) => WaylandSocketSpec::Named(name.clone()),
+        None => WaylandSocketSpec::Auto {
+            prefix: "wayland",
+            range: 1..32,
+        },
+    };
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        &cfg.config,
+        &Pretend::default(),
+        own_socket,
+    )?;
+    // Under `poise-host --seat` the host holds the seat and its devices, so they outlive this
+    // process; a Poise after the first takes over the screens as they are.
+    let (session, session_notifier, takeover) = match &wayland_spec {
+        WaylandSocketSpec::Host(host) => {
+            let Some(seat) = &host.welcome.seat else {
+                return Err("poise --drm under poise-host needs `poise-host --seat`".into());
+            };
+            if !seat.active {
+                // The host starts the next Poise when the session is back.
+                return Err("the session is not active; poise-host starts Poise on return".into());
+            }
+            let session = SeatSession::Host(HostSession::new(host.channel(), seat));
+            let takeover = (host.welcome.generation > 1).then(|| Takeover {
+                outputs_off: crate::host::outputs_off(&host.welcome)
+                    .into_iter()
+                    .collect(),
+            });
+            (session, None, takeover)
+        }
+        _ => {
+            let (session, notifier) = LibSeatSession::new().map_err(|e| {
+                format!("failed to open libseat session (is seatd/logind running?): {e}")
+            })?;
+            (SeatSession::Libseat(session), Some(notifier), None)
+        }
+    };
     let session_seat = session.seat();
     let seat_name = cfg.seat.clone().unwrap_or_else(|| session_seat.clone());
-    info!(seat = %session_seat, udev_seat = %seat_name, "opened libseat session");
+    info!(
+        seat = %session_seat,
+        udev_seat = %seat_name,
+        hosted = session.host().is_some(),
+        takeover = takeover.is_some(),
+        "opened the seat session"
+    );
     let device_allowlist = canonical_device_list(&cfg.devices)?;
 
     let udev_backend = UdevBackend::new(&seat_name)
         .map_err(|e| format!("failed to initialize udev DRM monitor: {e}"))?;
 
-    let interface: LibinputSessionInterface<LibSeatSession> = session.clone().into();
+    let interface: LibinputSessionInterface<SeatSession> = session.clone().into();
     let libinput = if cfg.libinput {
         let mut libinput = Libinput::new_with_udev(interface);
         libinput
@@ -306,19 +365,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let own_socket = || match &cfg.wayland_socket {
-        Some(name) => WaylandSocketSpec::Named(name.clone()),
-        None => WaylandSocketSpec::Auto {
-            prefix: "wayland",
-            range: 1..32,
-        },
-    };
-    let wayland_spec = WaylandSocketSpec::host_or(
-        cfg.host.as_ref(),
-        &cfg.config,
-        &Pretend::default(),
-        own_socket,
-    )?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
     let loop_handle = runtime.loop_handle.clone();
 
@@ -341,6 +387,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let preferred_primary = udev::primary_gpu(&seat_name).ok().flatten();
 
+    let hosted = session.host().is_some();
     let drm_rt = Rc::new(RefCell::new(DrmRuntime {
         session,
         libinput,
@@ -361,19 +408,31 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         device_allowlist,
         gamma_tables: HashMap::new(),
         gpu_restore: None,
-        test_session_switches: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        // The host refuses itself when its seat is a real one.
+        test_session_switches: hosted
+            || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        takeover,
     }));
 
     // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
+    // Under the host, `Pause` and `Activate` come over the control socket (`post_dispatch`).
     let session_weak = Rc::downgrade(&drm_rt);
-    let session_token = loop_handle.insert_source(session_notifier, move |event, _, state| {
-        if let Some(rt) = session_weak.upgrade() {
-            match event {
-                SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
-                SessionEvent::ActivateSession => rt.borrow_mut().on_activate_session(state),
-            }
-        }
-    })?;
+    let session_token = session_notifier
+        .map(|notifier| {
+            loop_handle
+                .insert_source(notifier, move |event, _, state| {
+                    if let Some(rt) = session_weak.upgrade() {
+                        match event {
+                            SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
+                            SessionEvent::ActivateSession => {
+                                rt.borrow_mut().on_activate_session(state);
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| e.error)
+        })
+        .transpose()?;
 
     // 2. Register libinput bare-metal input source on the single main loop.
     let input_weak = Rc::downgrade(&drm_rt);
@@ -466,7 +525,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     poise.stop_systemd_session();
     // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
     // still hold the libseat session), then drop the session to hand the VT back to logind/seatd.
-    loop_handle.remove(session_token);
+    if let Some(token) = session_token {
+        loop_handle.remove(token);
+    }
     loop_handle.remove(input_token);
     loop_handle.remove(udev_token);
     {
@@ -484,11 +545,137 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
                 std::mem::forget(std::mem::take(&mut rt.gpus));
             }
         }
+        if rt.session.host().is_some() {
+            // The host keeps the cards open for the next Poise. Dropping the DRM objects would
+            // turn the CRTCs off, restore the state from before this Poise and drop DRM master
+            // on the shared file: a dark screen and a broken next Poise. Leave the screen as it
+            // is, as a crash would; the kernel frees what was this process's own.
+            std::mem::forget(std::mem::take(&mut rt.gpus));
+        }
         rt.gpus.clear();
     }
     drop(hooks);
     drop(drm_rt);
     run_result
+}
+
+/// Read and drop every DRM event waiting on `fd` now.
+fn drain_kms_events(fd: &DrmDeviceFd) -> usize {
+    use std::os::fd::{AsFd, AsRawFd};
+    let mut count = 0;
+    loop {
+        let mut poll = [libc::pollfd {
+            fd: fd.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        // SAFETY: one valid pollfd, no wait.
+        if unsafe { libc::poll(poll.as_mut_ptr(), 1, 0) } <= 0 {
+            return count;
+        }
+        match fd.receive_events() {
+            Ok(events) => count += events.count(),
+            Err(_) => return count,
+        }
+    }
+}
+
+/// `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): take a framebuffer off this file without taking it off
+/// the screen; the kernel frees it once no plane shows it.
+const DRM_IOCTL_MODE_CLOSEFB: u64 = 0xC008_64D0;
+
+/// Take the last Poise's framebuffers off the shared KMS file. A shown one stays on the screen
+/// until this Poise's first flip replaces it (`CLOSEFB`); a kernel without `CLOSEFB` removes them,
+/// which takes them off the screen at once.
+fn release_foreign_framebuffers(fd: &DrmDeviceFd, path: &Path) {
+    use std::os::fd::{AsFd, AsRawFd};
+    #[repr(C)]
+    struct CloseFb {
+        fb_id: u32,
+        pad: u32,
+    }
+    let fbs = match fd.resource_handles() {
+        Ok(r) => r.framebuffers().to_vec(),
+        Err(err) => {
+            warn!(path = %path.display(), "cannot list the last Poise's framebuffers: {err}");
+            return;
+        }
+    };
+    if fbs.is_empty() {
+        return;
+    }
+    let (mut closed, mut removed) = (0, 0);
+    for fb in &fbs {
+        let mut arg = CloseFb {
+            fb_id: u32::from(*fb),
+            pad: 0,
+        };
+        // SAFETY: a valid DRM fd and a `struct drm_mode_closefb` that outlives the call.
+        let ret = unsafe {
+            libc::ioctl(
+                fd.as_fd().as_raw_fd(),
+                DRM_IOCTL_MODE_CLOSEFB as _,
+                &mut arg as *mut CloseFb,
+            )
+        };
+        if ret == 0 {
+            closed += 1;
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        match fd.destroy_framebuffer(*fb) {
+            Ok(()) => removed += 1,
+            Err(rm) => debug!(
+                fb = arg.fb_id,
+                "framebuffer neither closed ({err}) nor removed: {rm}"
+            ),
+        }
+    }
+    if removed > 0 {
+        warn!(
+            path = %path.display(),
+            closed,
+            removed,
+            "the kernel has no CLOSEFB: the last Poise's frame left the screen before this Poise's first"
+        );
+    } else {
+        info!(path = %path.display(), closed, "took the last Poise's framebuffers off the shared file");
+    }
+}
+
+/// A file of this process on the GPU of `node`, for GBM and EGL: the render node, or where there is
+/// none (vkms), a private open of the card, authenticated through the KMS file `kms`.
+fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, String> {
+    use smithay::reexports::drm::Device as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = |path: &Path| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(path)
+            .map(|f| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(f))))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    if let Some(path) = node.dev_path_with_type(NodeType::Render)
+        && let Ok(fd) = open(&path)
+    {
+        info!(path = %path.display(), "rendering on the render node");
+        return Ok(fd);
+    }
+    let path = node.dev_path().ok_or("the card has no device path")?;
+    let fd = open(&path)?;
+    // Deprecated in favour of render nodes, which is the path above; a card without one has no
+    // other way to share its buffers with a second file.
+    #[allow(deprecated)]
+    let token = fd
+        .generate_auth_token()
+        .map_err(|e| format!("auth token: {e}"))?;
+    #[allow(deprecated)]
+    kms.authenticate_auth_token(token)
+        .map_err(|e| format!("authenticating a second open of {}: {e}", path.display()))?;
+    info!(path = %path.display(), "rendering on a private open of the card (no render node)");
+    Ok(fd)
 }
 
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
@@ -608,8 +795,22 @@ impl DrmRuntime {
             }
         };
         let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let hosted = rt.session.host().is_some();
+        if rt.takeover.is_some() {
+            // Events of the last Poise's flips wait on the shared file; they are not ours.
+            let stale = drain_kms_events(&drm_fd);
+            debug!(path = %path.display(), stale, "dropped the last Poise's DRM events");
+        }
+        if hosted {
+            // The host makes no framebuffers, so any on the shared file are the last Poise's.
+            // Smithay cannot start beside them (it reads properties of every framebuffer of the
+            // file, and framebuffers have none), and each holds the dead Poise's memory.
+            release_foreign_framebuffers(&drm_fd, path);
+        }
 
-        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), true) {
+        // A takeover keeps the CRTCs lit with the last Poise's frame; Smithay then reads the
+        // kernel's mode as current, so the same mode needs no modeset.
+        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), rt.takeover.is_none()) {
             Ok(pair) => pair,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
@@ -617,7 +818,20 @@ impl DrmRuntime {
             }
         };
 
-        let gbm = match GbmDevice::new(drm_fd.clone()) {
+        // Under the host, everything that renders lives on a file of this process, so the kernel
+        // frees it when Poise dies; the shared KMS file only gets framebuffers.
+        let own_file = if hosted {
+            match open_render_file(&node, &drm_fd) {
+                Ok(fd) => fd,
+                Err(err) => {
+                    warn!(path = %path.display(), "no render file of our own: {err}");
+                    return;
+                }
+            }
+        } else {
+            drm_fd.clone()
+        };
+        let gbm = match GbmDevice::new(own_file.clone()) {
             Ok(g) => g,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
@@ -683,6 +897,7 @@ impl DrmRuntime {
             render_node,
             drm,
             gbm,
+            split: hosted,
             renderer,
             gles_backend: GlesRenderBackend::new(),
             renderer_formats,
@@ -695,7 +910,7 @@ impl DrmRuntime {
 
         if is_primary || rt.primary_gpu_id.is_none() {
             rt.primary_gpu_id = Some(dev_id);
-            rt.configure_primary_gpu_protocols(state, dev_id, drm_fd);
+            rt.configure_primary_gpu_protocols(state, dev_id, own_file);
             if let Some((old, token)) = rt.gpu_restore.take() {
                 rt.loop_handle.remove(token);
                 if old.is_waiting() {
@@ -706,6 +921,86 @@ impl DrmRuntime {
         }
 
         rt.scan_gpu_connectors(state, dev_id);
+        if rt.takeover.is_some() {
+            rt.release_unused_crtcs(dev_id);
+        }
+    }
+
+    /// After a takeover: switch off every CRTC still lit with the last Poise's frame that this
+    /// Poise does not drive (a screen it leaves off, one it could not enable, a new config). Its
+    /// frame would stay there with no end, also under a lock.
+    fn release_unused_crtcs(&self, dev_id: libc::dev_t) {
+        use smithay::reexports::drm::control::atomic::AtomicModeReq;
+        use smithay::reexports::drm::control::{AtomicCommitFlags, property};
+        let Some(gpu) = self.gpus.get(&dev_id) else {
+            return;
+        };
+        let drm = &gpu.drm;
+        fn prop<T: smithay::reexports::drm::control::ResourceHandle>(
+            drm: &DrmDevice,
+            handle: T,
+            name: &str,
+        ) -> Option<property::Handle> {
+            let props = drm.get_properties(handle).ok()?;
+            let (ids, _) = props.as_props_and_values();
+            ids.iter().copied().find(|id| {
+                drm.get_property(*id)
+                    .is_ok_and(|info| info.name().to_bytes() == name.as_bytes())
+            })
+        }
+        let Ok(res) = drm.resource_handles() else {
+            return;
+        };
+        let unused: Vec<crtc::Handle> = res
+            .crtcs()
+            .iter()
+            .copied()
+            .filter(|c| !gpu.outputs.contains_key(c))
+            .filter(|c| drm.get_crtc(*c).is_ok_and(|i| i.mode().is_some()))
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let mut req = AtomicModeReq::new();
+        for c in &unused {
+            if let (Some(active), Some(mode)) = (prop(drm, *c, "ACTIVE"), prop(drm, *c, "MODE_ID"))
+            {
+                req.add_property(*c, active, property::Value::Boolean(false));
+                req.add_property(*c, mode, property::Value::Unknown(0));
+            }
+        }
+        for p in drm.plane_handles().unwrap_or_default() {
+            let on_unused = drm
+                .get_plane(p)
+                .ok()
+                .and_then(|i| i.crtc())
+                .is_some_and(|c| unused.contains(&c));
+            if let (true, Some(fb), Some(crtc)) =
+                (on_unused, prop(drm, p, "FB_ID"), prop(drm, p, "CRTC_ID"))
+            {
+                req.add_property(p, fb, property::Value::Framebuffer(None));
+                req.add_property(p, crtc, property::Value::CRTC(None));
+            }
+        }
+        for conn in res.connectors() {
+            let on_unused = drm
+                .get_connector(*conn, false)
+                .ok()
+                .and_then(|i| i.current_encoder())
+                .and_then(|e| drm.get_encoder(e).ok())
+                .and_then(|e| e.crtc())
+                .is_some_and(|c| unused.contains(&c));
+            if let (true, Some(crtc)) = (on_unused, prop(drm, *conn, "CRTC_ID")) {
+                req.add_property(*conn, crtc, property::Value::CRTC(None));
+            }
+        }
+        match drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
+            Ok(()) => info!(
+                crtcs = unused.len(),
+                "switched off screens the last Poise lit and this one does not drive"
+            ),
+            Err(err) => warn!("cannot switch off the screens this Poise does not drive: {err}"),
+        }
     }
 
     /// Start the helper that brings GPU memory back, with its own GL context on the GPU's display.
@@ -791,7 +1086,8 @@ impl DrmRuntime {
             }
         }
 
-        // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU DRM fd.
+        // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU. Client timelines are
+        // imported into Poise's own file, so a killed Poise leaves none on the shared one.
         let _ = state.init_drm_syncobj(drm_fd);
     }
 
@@ -1093,15 +1389,22 @@ impl DrmRuntime {
             .get_connector(conn, false)
             .map_err(|e| format!("connector: {e}"))?;
         let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
-        let crtc_handle = info
-            .encoders()
-            .iter()
-            .find_map(|&enc_handle| {
-                let enc = gpu.drm.get_encoder(enc_handle).ok()?;
-                res_handles
-                    .filter_crtcs(enc.possible_crtcs())
-                    .into_iter()
-                    .find(|c| !used.contains(c))
+        // The CRTC that drives the connector now, if any: after a takeover it shows the last
+        // Poise's frame, and moving the connector to another CRTC would need a modeset.
+        let current = info
+            .current_encoder()
+            .and_then(|e| gpu.drm.get_encoder(e).ok())
+            .and_then(|e| e.crtc())
+            .filter(|c| !used.contains(c));
+        let crtc_handle = current
+            .or_else(|| {
+                info.encoders().iter().find_map(|&enc_handle| {
+                    let enc = gpu.drm.get_encoder(enc_handle).ok()?;
+                    res_handles
+                        .filter_crtcs(enc.possible_crtcs())
+                        .into_iter()
+                        .find(|c| !used.contains(c))
+                })
             })
             .ok_or("no free compatible CRTC")?;
         let surface = gpu
@@ -1120,6 +1423,7 @@ impl DrmRuntime {
         let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
+        let split = gpu.split;
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state
             .output_mgmt
@@ -1144,6 +1448,7 @@ impl DrmRuntime {
             direct_scanout,
             hw_cursor,
             gbm,
+            split,
             import_node,
             &renderer_formats,
             cursor_size,
@@ -1165,6 +1470,16 @@ impl DrmRuntime {
         }
         let output_id = state.enable_head(p).ok_or("head vanished while enabling")?;
         presenter.output_id = output_id;
+        // Once only: the same output plugged in again later starts on as usual.
+        let stays_off = self
+            .takeover
+            .as_mut()
+            .is_some_and(|t| t.outputs_off.remove(&p.name));
+        if stays_off {
+            // Powered off in the last Poise: stay dark until `power on` or an idle wake-up.
+            info!(output = %p.name, "taken over powered off; it stays off");
+            state.report_output_power(output_id, false);
+        }
         if !state.output_power(output_id) {
             presenter.power.set_wanted(false);
         }
@@ -1518,6 +1833,11 @@ impl DrmRuntime {
     fn test_session_switch(&mut self, state: &mut PoiseState, active: bool) {
         if !self.test_session_switches {
             warn!("poise_test_session needs LIBSEAT_BACKEND=noop; ignored");
+            return;
+        }
+        if let Some(host) = self.session.host() {
+            // The host plays the seat; it answers with `Pause` or `Activate`.
+            host.test_session(active);
             return;
         }
         match (self.session_active, active) {
@@ -1879,6 +2199,22 @@ impl DrmRuntime {
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
+        if let Some(host) = self.session.host().cloned() {
+            for signal in host.take_signals() {
+                match signal {
+                    SeatSignal::Pause if self.session_active => {
+                        self.on_pause_session(state);
+                        host.paused();
+                    }
+                    // Already paused (a test switch): the host still waits for the answer.
+                    SeatSignal::Pause => host.paused(),
+                    SeatSignal::Activate if !self.session_active => {
+                        self.on_activate_session(state);
+                    }
+                    SeatSignal::Activate => {}
+                }
+            }
+        }
         if let Some(active) = state.test_session_switch.take() {
             self.test_session_switch(state, active);
         }

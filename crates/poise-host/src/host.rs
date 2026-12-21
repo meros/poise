@@ -16,8 +16,10 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Effect, End};
 use crate::control::{
-    ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Sandbox, Welcome, Xwayland,
+    ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Sandbox, SeatInfo, Welcome,
+    Xwayland,
 };
+use crate::seat::{self, LibSeat, Seat, Tell};
 use crate::sys::{self, Signals, log};
 use crate::table::Table;
 use crate::wire::{Conn, FdCount, HeldFd, Link};
@@ -53,6 +55,10 @@ pub struct Options {
     pub probation: Duration,
     /// The command that runs Poise. `--host-fd <n>` is added.
     pub command: Vec<String>,
+    /// Own the libseat session and hand its devices to Poise (`poise --drm`).
+    pub seat: bool,
+    /// Which devices the seat may open.
+    pub seat_rules: seat::Rules,
 }
 
 struct Listener {
@@ -145,6 +151,9 @@ pub struct Host {
     gone_at: Option<Instant>,
     last_move: Option<Duration>,
     exit: Option<i32>,
+    seat: Option<Seat>,
+    /// libseat's descriptor, to poll.
+    seat_fd: Option<RawFd>,
 }
 
 /// What became readable or writable.
@@ -156,6 +165,7 @@ enum Source {
     AdminListener,
     Admin(u64),
     Poise,
+    Seat,
     AppDown(u64),
     AppUp(u64),
     X11,
@@ -170,6 +180,22 @@ impl Host {
         }
         let signals = Signals::new()?;
         let (child_files, files) = sys::raise_file_limit();
+        let mut seat = if options.seat {
+            let seat = Seat::new(Box::new(LibSeat::open()?), options.seat_rules.clone());
+            log(&format!(
+                "seat {} ({})",
+                seat.name(),
+                if seat.active() {
+                    "active"
+                } else {
+                    "not active yet"
+                }
+            ));
+            Some(seat)
+        } else {
+            None
+        };
+        let seat_fd = seat.as_mut().and_then(Seat::poll_fd);
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         let (sock, display_name, path, lock) = bind_wayland(options.socket.as_deref(), runtime)?;
         let admin_path = options
@@ -223,6 +249,8 @@ impl Host {
             gone_at: None,
             last_move: None,
             exit: None,
+            seat,
+            seat_fd,
             options,
         })
     }
@@ -306,6 +334,9 @@ impl Host {
                 Source::Poise,
             );
         }
+        if let Some(fd) = self.seat_fd {
+            add(fd, libc::POLLIN, Source::Seat);
+        }
         for (id, app) in &self.apps {
             let lost = self.lost.contains_key(id);
             let down = io(!lost && app.wants_down(), app.down.queued() > 0);
@@ -366,6 +397,7 @@ impl Host {
                 }
             }
             Source::X11 => self.start_satellite(),
+            Source::Seat => self.seat_events(),
         }
     }
 
@@ -644,6 +676,18 @@ impl Host {
 
     fn on_message(&mut self, message: FromPoise) {
         let Some(p) = &mut self.poise else { return };
+        let seat_message = matches!(
+            message,
+            FromPoise::OpenDevice { .. }
+                | FromPoise::CloseDevice { .. }
+                | FromPoise::SwitchVt { .. }
+                | FromPoise::Paused
+                | FromPoise::TestSession { .. }
+        );
+        if seat_message && !p.welcomed {
+            log("Poise used the seat before saying hello; ignored");
+            return;
+        }
         match message {
             FromPoise::Hello(hello) => self.hello(hello),
             FromPoise::Ready => {
@@ -669,8 +713,118 @@ impl Host {
                 }
             }
             FromPoise::Quit => p.quit = true,
+            FromPoise::OpenDevice { id, path } => self.open_device(id, path),
+            FromPoise::CloseDevice { path, gone } => {
+                if let Some(seat) = &mut self.seat {
+                    seat.close(&path, gone);
+                }
+            }
+            FromPoise::SwitchVt { vt } => {
+                if let Some(Err(e)) = self.seat.as_mut().map(|s| s.switch_vt(vt)) {
+                    log(&format!("cannot switch to VT {vt}: {e}"));
+                }
+            }
+            FromPoise::Paused => {
+                if let Some(seat) = &mut self.seat {
+                    seat.poise_paused();
+                }
+            }
+            FromPoise::TestSession { active } => {
+                if let Some(Err(e)) = self.seat.as_mut().map(|s| s.simulate(active)) {
+                    log(&format!("test session switch refused: {e}"));
+                }
+            }
             FromPoise::Unknown => {}
         }
+    }
+
+    // ---- Seat ---------------------------------------------------------------------------------
+
+    fn open_device(&mut self, id: u64, path: String) {
+        let opened = match &mut self.seat {
+            Some(seat) => seat.open(&path),
+            None => Err("the host does not own the seat (start it with --seat)".into()),
+        };
+        let Some(p) = &mut self.poise else { return };
+        match opened {
+            Ok(fd) => {
+                let held = HeldFd::new(fd, &FdCount::default());
+                let reply = FromHost::DeviceOpened {
+                    id,
+                    path,
+                    error: None,
+                };
+                send(&mut p.conn, &reply, vec![held]);
+            }
+            Err(error) => {
+                log(&format!("refused to open {path} for Poise: {error}"));
+                let reply = FromHost::DeviceOpened {
+                    id,
+                    path,
+                    error: Some(error),
+                };
+                send(&mut p.conn, &reply, vec![]);
+            }
+        }
+    }
+
+    fn seat_events(&mut self) {
+        let welcomed = self.poise.as_ref().is_some_and(|p| p.welcomed);
+        let Some(seat) = &mut self.seat else { return };
+        let tells = seat.dispatch(welcomed, Instant::now());
+        for tell in tells {
+            log(match tell {
+                Tell::Pause => "the session goes away; Poise lets go of the devices",
+                Tell::Activate => "the session is back",
+            });
+            if let Some(p) = self.poise.as_mut().filter(|p| p.welcomed) {
+                let message = match tell {
+                    Tell::Pause => FromHost::Pause,
+                    Tell::Activate => FromHost::Activate,
+                };
+                send(&mut p.conn, &message, vec![]);
+            }
+        }
+    }
+
+    /// Poise ended while a lock was asked for and not yet shown: the frame on the screen may show
+    /// the desktop until the next Poise draws, which can take seconds. Take the planes off.
+    /// `pid` was just killed: a flip it had already in the kernel must not land after ours.
+    fn blank_for_lock(&self, pid: libc::pid_t) {
+        if self.lock_state() != Lock::Pending {
+            return;
+        }
+        // While pausing the host still holds the devices; only once paused they are gone.
+        let Some(seat) = self.seat.as_ref().filter(|s| s.holds_devices()) else {
+            return;
+        };
+        sys::wait_dead(pid, Duration::from_millis(500));
+        for (path, fd) in seat.cards() {
+            // SAFETY: the seat keeps `fd` open while it is borrowed here.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+            match crate::kms::planes_off(fd) {
+                Ok(dark) if dark.crtcs_off > 0 => log(&format!(
+                    "lock pending at the end of Poise: {} planes and {} screens of {} off (the driver refused the planes alone)",
+                    dark.planes,
+                    dark.crtcs_off,
+                    path.display()
+                )),
+                Ok(dark) => log(&format!(
+                    "lock pending at the end of Poise: {} planes of {} off",
+                    dark.planes,
+                    path.display()
+                )),
+                Err(e) => log(&format!(
+                    "lock pending at the end of Poise: cannot take the planes of {} off: {e}",
+                    path.display()
+                )),
+            }
+        }
+    }
+
+    /// Poise may run: without a seat always, with one while the session has the devices.
+    fn seat_active(&self) -> bool {
+        self.seat.as_ref().is_none_or(Seat::active)
     }
 
     fn lock_state(&self) -> Lock {
@@ -725,6 +879,10 @@ impl Host {
             lock: self.lock_state(),
             snapshot: self.snapshots.get(&hello.snapshot_format).cloned(),
             x_display: self.x11.as_ref().map(|x| x.display.name()),
+            seat: self.seat.as_ref().map(|s| SeatInfo {
+                name: s.name().to_owned(),
+                active: s.active(),
+            }),
         };
         // A second crash before the next report must not go back.
         self.serial = welcome.serial;
@@ -764,6 +922,11 @@ impl Host {
         }
         self.kill_poise();
         let Some(p) = self.poise.take() else { return };
+        // Before the seat lets go: while it is pausing the host still holds the cards.
+        self.blank_for_lock(p.pid);
+        if let Some(seat) = &mut self.seat {
+            seat.poise_gone();
+        }
         self.gone_at = Some(Instant::now());
         self.lost.clear();
         let now_ms = self.now_ms() as u32;
@@ -810,8 +973,9 @@ impl Host {
             self.exit = Some(0);
             return;
         }
-        if p.stopping.is_some() {
-            // Asked for, so it is not a failure.
+        if p.stopping.is_some() || !self.seat_active() {
+            // Asked for, or the session went away under it: not a failure. While the session is
+            // away the next one starts when it comes back.
             self.restart_at = Some(Instant::now());
             return;
         }
@@ -888,6 +1052,12 @@ impl Host {
         times.extend(self.restart_at);
         times.extend(self.x11.as_ref().and_then(|x| x.start_after));
         times.extend(self.listeners.iter().filter_map(|l| l.paused_until));
+        if let Some(seat) = &self.seat {
+            times.extend(seat.deadline());
+            if seat.has_simulated() {
+                times.push(Instant::now());
+            }
+        }
         if let Some(p) = &self.poise {
             times.extend(p.stopping);
             times.extend(self.start_deadline(p));
@@ -916,6 +1086,10 @@ impl Host {
 
     /// When Poise must be ready and have all apps.
     fn start_deadline(&self, p: &Poise) -> Option<Instant> {
+        if !self.seat_active() {
+            // Nothing can be shown while the session is away.
+            return None;
+        }
         match p.ready {
             None => {
                 let limit = if self.switch.is_some() {
@@ -951,8 +1125,14 @@ impl Host {
         if let Some(x) = &mut self.x11 {
             x.start_after = x.start_after.filter(|t| *t > now);
         }
+        if self.seat.as_ref().is_some_and(Seat::has_simulated) {
+            self.seat_events();
+        }
+        if let Some(seat) = &mut self.seat {
+            seat.timers(now);
+        }
         self.check_poise(now);
-        if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() {
+        if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() && self.seat_active() {
             self.start_poise();
         }
     }
@@ -1147,10 +1327,36 @@ impl Host {
                 .start_switch(id, request)
                 .err()
                 .map(|why| json!({"ok": false, "error": why})),
+            Some("vt") => Some(self.admin_vt(request)),
+            Some("session") => Some(self.admin_session(request)),
             _ => Some(json!({"ok": false, "error": "unknown command"})),
         };
         if let Some(reply) = reply {
             self.answer(Some(id), &reply);
+        }
+    }
+
+    fn admin_vt(&mut self, request: &Value) -> Value {
+        let vt = request["vt"].as_i64().and_then(|v| i32::try_from(v).ok());
+        match (&mut self.seat, vt) {
+            (None, _) => json!({"ok": false, "error": "the host does not own the seat"}),
+            (_, None) => json!({"ok": false, "error": "vt needs a number"}),
+            (Some(seat), Some(vt)) => match seat.switch_vt(vt) {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            },
+        }
+    }
+
+    fn admin_session(&mut self, request: &Value) -> Value {
+        let active = request["active"].as_bool();
+        match (&mut self.seat, active) {
+            (None, _) => json!({"ok": false, "error": "the host does not own the seat"}),
+            (_, None) => json!({"ok": false, "error": "session needs away or back"}),
+            (Some(seat), Some(active)) => match seat.simulate(active) {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            },
         }
     }
 
@@ -1167,10 +1373,15 @@ impl Host {
             "poise_pid": p.map(|p| p.pid),
             "ready": p.is_some_and(|p| p.ready.is_some() && p.settled),
             "locked": self.lock_state() != Lock::Unlocked,
+            "lock": self.lock_state(),
             "switching": self.switch.is_some(),
             "command": self.current.command,
             "previous": self.previous.as_ref().map(|b| &b.command),
             "last_freeze_ms": self.last_move.map(|d| d.as_millis() as u64),
+            "seat": self.seat.as_ref().map(|s| {
+                let (cards, inputs) = s.counts();
+                json!({"name": s.name(), "active": s.active(), "cards": cards, "inputs": inputs})
+            }),
             "apps": self.apps.values().map(|a| json!({
                 "id": a.info.id,
                 "pid": a.info.pid,
