@@ -173,6 +173,8 @@ struct DrmRuntime {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    /// When frame callbacks wait for an output that draws nothing: the next time to answer them.
+    idle_callbacks_due: Option<Instant>,
 }
 
 struct DrmHooks {
@@ -287,6 +289,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: loop_handle.clone(),
         session_active: true,
         last_tick: Instant::now(),
+        idle_callbacks_due: None,
         emergency: EmergencyChord::default(),
         paused_at: None,
         session_pauses: 0,
@@ -1575,6 +1578,45 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
+        self.pace_idle_frame_callbacks(state);
+    }
+
+    /// Answer frame callbacks on outputs that draw nothing, at most once per refresh period
+    /// (step 7a). An output with a flip in flight answers them at its vblank, as before. A commit
+    /// that only asks for a frame no longer composites, so without this its client would wait
+    /// for the next frame something else causes. Only surfaces drawn on that output are
+    /// answered (`send_frame_callbacks_for_output`); a hidden window's callbacks wait until it
+    /// is drawn, and do not keep the timer running.
+    fn pace_idle_frame_callbacks(&mut self, state: &mut PoiseState) {
+        self.idle_callbacks_due = None;
+        if !state.frame_callbacks_waiting || !self.session_active {
+            return;
+        }
+        let now = Instant::now();
+        let mut due: Option<Instant> = None;
+        let mut answered = Vec::new();
+        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
+            if !presenter.powered || presenter.vblank_pending || presenter.needs_work() {
+                continue;
+            }
+            let slot = presenter.idle_callback_slot(now);
+            if slot <= now {
+                presenter.record_idle_callbacks(now);
+                answered.push(presenter.output_id);
+            } else {
+                due = Some(due.map_or(slot, |d: Instant| d.min(slot)));
+            }
+        }
+        if !answered.is_empty() {
+            let time_ms = crate::desktop_compat::monotonic_now().as_millis() as u32;
+            for output_id in answered {
+                state.send_frame_callbacks_for_output(output_id, time_ms);
+            }
+        }
+        // Waiting stays set only while an output still owes an answer; a callback of a surface
+        // that no output draws waits for a frame that shows it.
+        state.frame_callbacks_waiting = due.is_some();
+        self.idle_callbacks_due = due;
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -1582,11 +1624,15 @@ impl DrmRuntime {
             return None;
         }
         let any_vblank_pending = self.any_output_vblank_pending();
-        let mut wakeup: Option<Duration> = None;
+        let mut wakeup: Option<Duration> = self
+            .idle_callbacks_due
+            .map(|due| due.saturating_duration_since(Instant::now()));
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
         if state.scene.has_active_animations() && !any_vblank_pending {
-            wakeup = Some(ANIMATION_TICK_INTERVAL);
+            wakeup = Some(wakeup.map_or(ANIMATION_TICK_INTERVAL, |cur| {
+                cur.min(ANIMATION_TICK_INTERVAL)
+            }));
         }
         // Arm the flip watchdog ONLY while a page-flip is in flight.
         if any_vblank_pending {

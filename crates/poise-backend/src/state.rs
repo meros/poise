@@ -455,6 +455,12 @@ pub struct PoiseState {
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
     pub cursor_dirty: bool,
+    /// A surface asked for a frame callback since callbacks were last answered without a
+    /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
+    pub frame_callbacks_waiting: bool,
+    /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
+    /// windows' surface facts and how many toplevels there are.
+    foreign_toplevels_key: Option<(u64, u64, usize)>,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
@@ -740,6 +746,8 @@ impl PoiseState {
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_dirty: true,
+            frame_callbacks_waiting: false,
+            foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             window_foreign_handles: HashMap::new(),
@@ -1873,7 +1881,6 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
-        self.telemetry.record_scene_sync();
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
@@ -1889,7 +1896,17 @@ impl PoiseState {
         }
         self.sync_layer_visibility();
         self.sync_subsurface_rects();
-        self.sync_wlr_foreign_toplevels();
+        // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
+        // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
+        let foreign_key = (
+            self.desktop_cache.builds(),
+            self.reconciler.surface_facts(&self.scene),
+            self.window_toplevels.len(),
+        );
+        if self.foreign_toplevels_key != Some(foreign_key) {
+            self.foreign_toplevels_key = Some(foreign_key);
+            self.sync_wlr_foreign_toplevels();
+        }
         self.sync_popup_rects();
         self.sync_ime_popup_rects();
 
@@ -1960,15 +1977,23 @@ impl PoiseState {
         let metrics = self
             .reconciler
             .output_metrics(self.wm.outputs.keys().copied());
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let (desktop, builds) = self
+            .desktop_cache
+            .desktop_with_builds(&self.wm, metrics, &styles);
         let around = Surroundings {
             outputs: &self.look_outputs,
             focused_output: self.wm.focused_output,
             frozen: &frozen,
             layer_effects: &self.wm.layer_effects,
         };
-        self.reconciler
-            .reconcile(desktop, &around, &mut self.scene, now);
+        // The look runs only when the desktop (its build count), the surroundings, its own
+        // state or a window's buffer presence changed, or something moves (step 7a).
+        if self
+            .reconciler
+            .reconcile_if_changed(builds, desktop, &around, &mut self.scene, now)
+        {
+            self.telemetry.record_scene_sync();
+        }
     }
 
     /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
@@ -2293,6 +2318,8 @@ impl PoiseState {
 
     /// Live-reload config from `self.config_path`, applying only changed sections via `ConfigDiff`.
     pub fn reload_config(&mut self) {
+        // What the look reads of the config is compared, but a reload is rare: draw anew.
+        self.reconciler.invalidate();
         let Some(path) = self.config_path.clone() else {
             self.reload_outputs();
             return;
@@ -2760,7 +2787,11 @@ impl PoiseState {
 
     /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        self.sync_scene(0.0);
+        // Hits use the scene as last drawn. A motion that changes nothing draws nothing (step
+        // 7a); a key or a button settles the scene first, as before.
+        if !matches!(event, InputEvent::PointerMotion { .. }) {
+            self.sync_scene(0.0);
+        }
         let prev_preview = self
             .mode_stack
             .active_layout_preview()
@@ -3776,18 +3807,34 @@ impl PoiseState {
         }
 
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
+        // A surface whose node exists but is not in the paint order is not drawn (a window on a
+        // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
         };
         let key = wl_surf.id();
+        let projected =
+            |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
+            if projected(self.reconciler.node_for_window(win)) {
+                return;
+            }
             self.wm.window_rect(win)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            if projected(Some(layer.scene_node)) {
+                return;
+            }
             Some(layer.rect)
         } else if let Some(sub) = self.subsurfaces.get(&surface_id) {
+            if projected(Some(sub.scene_node)) {
+                return;
+            }
             self.scene.world_bounds(sub.scene_node)
         } else if let Some(node_id) = self.popups.scene_node_for(&key) {
+            if projected(Some(node_id)) {
+                return;
+            }
             self.scene.world_bounds(node_id)
         } else {
             None
@@ -4565,22 +4612,34 @@ impl CompositorHandler for PoiseState {
     fn commit(&mut self, surface: &WlSurface) {
         // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
         // BEFORE `on_commit_buffer_handler` consumes them.
-        let (acquire_point, buffer_removed) = with_states(surface, |states| {
+        let (acquire_point, buffer_removed, new_buffer) = with_states(surface, |states| {
             let acquire = {
                 let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                 cached.current().acquire_point.clone()
             };
-            let removed = {
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                matches!(attrs.current().buffer, Some(BufferAssignment::Removed))
-            };
-            (acquire, removed)
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            let buffer = &attrs.current().buffer;
+            let removed = matches!(buffer, Some(BufferAssignment::Removed));
+            let new = matches!(buffer, Some(BufferAssignment::NewBuffer(_)));
+            (acquire, removed, new)
         });
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
+        if with_states(surface, |states| {
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            !attrs.current().frame_callbacks.is_empty()
+        }) {
+            self.frame_callbacks_waiting = true;
+        }
         let sid = self.ensure_surface_id(surface);
+        // Step 7a: a commit that changes nothing in the world goes to the surface store and
+        // damage only. Whatever else it changes asks for the full pass at the end.
+        let scene_gen = self.scene.generation();
+        let surfaces_gen = self.scene.surfaces.generation();
         self.sync_surface_attributes(surface, sid);
+        let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
+        let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
 
         if buffer_removed {
             let damaged: Vec<Rect> = self
@@ -4600,8 +4659,17 @@ impl CompositorHandler for PoiseState {
             } else {
                 self.scene.damage.add_rects(damaged);
             }
-        } else {
+        } else if new_buffer {
+            // A commit without a new buffer (only a frame callback, say) leaves the content as
+            // it is: no upload and no damage.
             self.record_committed_buffer(surface, sid, acquire_point);
+            let now_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
+            let same_shape = |a: BufferHandle, b: BufferHandle| {
+                a.width == b.width && a.height == b.height && a.opaque == b.opaque
+            };
+            if !matches!((had_buffer, now_buffer), (Some(a), Some(b)) if same_shape(a, b)) {
+                world_changed = true;
+            }
         }
 
         // Resolve root surface if this commit came from a subsurface and sync subsurface tree.
@@ -4612,6 +4680,10 @@ impl CompositorHandler for PoiseState {
         self.sync_subsurface_tree(&root_surface);
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
+            world_changed = true;
+        }
+        if self.popups.scene_node_for(&surface.id()).is_some() {
+            world_changed = true;
         }
 
         self.update_surface_output(surface);
@@ -4658,6 +4730,7 @@ impl CompositorHandler for PoiseState {
             self.window_toplevels.insert(window_id, toplevel);
             events.extend(self.place_new_toplevel(window_id, surface));
             self.process_wm_events(events);
+            world_changed = true;
 
             if self
                 .window_toplevels
@@ -4673,9 +4746,11 @@ impl CompositorHandler for PoiseState {
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+            let geometry_gen = self.scene.surfaces.generation();
             self.scene
                 .surfaces
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
+            world_changed |= self.scene.surfaces.generation() != geometry_gen;
             if !just_materialized {
                 let (title, app_id, initial_sent) = with_states(surface, |states| {
                     let guard = states
@@ -4702,6 +4777,7 @@ impl CompositorHandler for PoiseState {
                     }
                     if changed {
                         handle.send_done();
+                        world_changed = true;
                     }
                 }
                 let rule_events =
@@ -4709,9 +4785,11 @@ impl CompositorHandler for PoiseState {
                         .update_window_metadata(&mut self.wm, window_id, title, app_id);
                 if !rule_events.is_empty() {
                     self.process_wm_events(rule_events);
+                    world_changed = true;
                 }
                 if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
                     self.send_toplevel_configure(window_id, rect);
+                    world_changed = true;
                 }
             }
             if self
@@ -4723,6 +4801,7 @@ impl CompositorHandler for PoiseState {
             {
                 if let Some(pending) = self.wm.configures.pending_for(window_id) {
                     self.wm.configures.ack_commit(window_id, pending.serial);
+                    world_changed = true;
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
@@ -4733,7 +4812,8 @@ impl CompositorHandler for PoiseState {
 
         // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
         // and re-run the exclusive-zone solver.
-        if commit_layer_surface_state(surface).is_some()
+        // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
+        if let Some(state_changed) = commit_layer_surface_state(surface)
             && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
         {
             let has_buf = self
@@ -4742,11 +4822,19 @@ impl CompositorHandler for PoiseState {
                 .get(sid)
                 .and_then(|s| s.live_buffer)
                 .is_some();
-            layer_entry.mapped = has_buf;
-            self.arrange_layer_surfaces();
+            if state_changed || layer_entry.mapped != has_buf {
+                layer_entry.mapped = has_buf;
+                self.arrange_layer_surfaces();
+                world_changed = true;
+            }
         }
 
-        self.sync_scene(0.0);
+        // A new buffer of the same size, or no buffer at all, is damage only: the scene, the
+        // look and the WM have nothing to do (step 7a). Anything that moved a scene node, a role
+        // or a window's state takes the full pass, as before.
+        if world_changed || self.scene.generation() != scene_gen {
+            self.sync_scene(0.0);
+        }
     }
 }
 
