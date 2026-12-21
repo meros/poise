@@ -848,9 +848,31 @@ impl GlesRenderBackend {
                 scene_damage.iter().copied().map(Some).collect()
             };
 
+            // A blur or glass in a partial frame reads the scene beyond the slice it draws, where
+            // the scene still holds the finished last frame (that glass included). Such a slice is
+            // drawn grown by the reach of what reads it, so the reads see a fresh backdrop, and the
+            // pixels between the slice and the grown rectangle are put back afterwards.
+            let backdrop_reads = if scene_full {
+                Vec::new()
+            } else {
+                partial_backdrop_reads(graph, origin_x, origin_y, scale)
+            };
+            if !backdrop_reads.is_empty() {
+                pipe.output_pools
+                    .get_mut(&pool_key)
+                    .expect("pool")
+                    .ensure_band_save_fbo(gl)?;
+            }
+
             // Count pass/op stats once per frame (independent of scissor slice count).
             let mut counted_main_ops = false;
-            for slice in &scissor_slices {
+            for damage_slice in &scissor_slices {
+                let band = damage_slice.and_then(|s| blur_band(s, &backdrop_reads, out_w, out_h));
+                let slice = &band.map(|(_, grown)| grown).or(*damage_slice);
+                if let Some((_, grown)) = band {
+                    pipe.save_band(gl, pool_key, grown);
+                    stats.blur_band_slices += 1;
+                }
                 let scene_fbo_id = pipe.output_pools[&pool_key].scene_fbo.fbo;
                 let active_scissor = slice.and_then(|r| rect_to_gl_scissor(r, out_w, out_h, false));
                 if slice.is_some() && active_scissor.is_none() {
@@ -1126,6 +1148,9 @@ impl GlesRenderBackend {
                             out_h,
                         );
                     }
+                }
+                if let Some((inner, grown)) = band {
+                    pipe.restore_band(gl, pool_key, inner, grown);
                 }
             }
 
@@ -3080,6 +3105,46 @@ impl GlesPipeline {
         true
     }
 
+    /// Keep the scene's pixels in `grown` (top-left physical pixels) before a slice draws there.
+    fn save_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, grown: Rect) {
+        let pool = &self.output_pools[&pool_key];
+        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        // SAFETY: the compositor's GL context is current for the whole frame.
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.UseProgram(self.copy_linear_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
+            self.region_pass(gl, pool.width, pool.height, pool.scene_fbo.tex, save, grown);
+        }
+    }
+
+    /// Put back the pixels of `grown` outside `inner` that [`Self::save_band`] kept: there the
+    /// slice only drew a backdrop for the blur, and what it drew on top read beyond `grown`.
+    fn restore_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, inner: Rect, grown: Rect) {
+        let pool = &self.output_pools[&pool_key];
+        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        // SAFETY: the compositor's GL context is current for the whole frame.
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.UseProgram(self.copy_linear_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
+            for strip in band_strips(inner, grown) {
+                self.region_pass(
+                    gl,
+                    pool.width,
+                    pool.height,
+                    save.tex,
+                    &pool.scene_fbo,
+                    strip,
+                );
+            }
+        }
+    }
+
     fn bind_scene(
         &self,
         gl: &ffi::Gles2,
@@ -3548,6 +3613,102 @@ fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
 }
 
 /// Round each edge of a physical rect to the nearest whole pixel.
+/// Each blur or glass of a frame that reads the scene around where it draws: its physical
+/// footprint and how far beyond it the read reaches, as `draw_backdrop_blur` and
+/// `draw_liquid_glass` grow their regions. The xray blur reads a cache made from a full frame.
+fn partial_backdrop_reads(
+    graph: &RenderGraph,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> Vec<(Rect, f32)> {
+    let mut reads = Vec::new();
+    for pass in &graph.passes {
+        let PassKind::MainComposite { ops } = &pass.kind else {
+            continue;
+        };
+        for op in ops {
+            let reach = match op {
+                DrawOp::BackdropBlurOverlay {
+                    blur,
+                    xray: false,
+                    opacity,
+                    ..
+                } if *opacity > 0.001 => blur.reach() + 16.0,
+                DrawOp::LiquidGlassOverlay { material, .. } => {
+                    material.backdrop_reach() * scale + 16.0
+                }
+                _ => continue,
+            };
+            if let Some(footprint) = op_physical_bounds(op, origin_x, origin_y, scale)
+                && !footprint.is_empty()
+            {
+                reads.push((footprint, reach));
+            }
+        }
+    }
+    reads
+}
+
+/// The damage `slice` snapped out to whole pixels, and that grown by the reach of every read
+/// that meets it, when any does. A read is counted once the grown rectangle meets it, and its
+/// reach adds to the others', since a blur above a blur reads what the lower one drew.
+fn blur_band(slice: Rect, reads: &[(Rect, f32)], out_w: i32, out_h: i32) -> Option<(Rect, Rect)> {
+    if reads.is_empty() {
+        return None;
+    }
+    let full = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
+    let snap_out = |r: Rect| -> Option<Rect> {
+        let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
+        let (x1, y1) = (r.right().ceil().min(full.w), r.bottom().ceil().min(full.h));
+        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+    };
+    let inner = snap_out(slice)?;
+    let mut counted = vec![false; reads.len()];
+    let mut margin = 0.0f32;
+    loop {
+        let grown = inner.expand(margin);
+        let mut added = false;
+        for (i, (footprint, reach)) in reads.iter().enumerate() {
+            if !counted[i] && footprint.expand(*reach).intersects(grown) {
+                counted[i] = true;
+                margin += *reach;
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    if margin <= 0.0 {
+        return None;
+    }
+    let grown = snap_out(inner.expand(margin.ceil()))?;
+    (grown != inner).then_some((inner, grown))
+}
+
+/// `grown` without `inner` as at most four rectangles: the rows above and below, then the
+/// columns left and right of `inner`.
+fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
+    let top = Rect::new(grown.x, grown.y, grown.w, inner.y - grown.y);
+    let bottom = Rect::new(
+        grown.x,
+        inner.bottom(),
+        grown.w,
+        grown.bottom() - inner.bottom(),
+    );
+    let left = Rect::new(grown.x, inner.y, inner.x - grown.x, inner.h);
+    let right = Rect::new(
+        inner.right(),
+        inner.y,
+        grown.right() - inner.right(),
+        inner.h,
+    );
+    [top, bottom, left, right]
+        .into_iter()
+        .filter(|r| r.w > 0.0 && r.h > 0.0)
+}
+
 fn snap_to_pixels(r: Rect) -> Rect {
     let (x0, y0) = (r.x.round(), r.y.round());
     let (x1, y1) = (r.right().round(), r.bottom().round());
@@ -3633,5 +3794,60 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
             acc.map(to_phys)
         }
         DrawOp::XrayBlur { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::{Rect, band_strips, blur_band};
+
+    #[test]
+    fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
+        let reads = [(Rect::new(500.0, 500.0, 100.0, 100.0), 40.0)];
+        assert_eq!(
+            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &reads, 1000, 800),
+            None
+        );
+        assert_eq!(
+            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &[], 1000, 800),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slice_a_blur_reads_grows_by_its_reach_snapped_out_and_clamped() {
+        let reads = [(Rect::new(100.0, 30.0, 300.0, 300.0), 40.0)];
+        let (inner, grown) =
+            blur_band(Rect::new(110.5, 20.25, 20.0, 20.0), &reads, 1000, 800).unwrap();
+        assert_eq!(inner, Rect::new(110.0, 20.0, 21.0, 21.0));
+        assert_eq!(grown, Rect::new(70.0, 0.0, 101.0, 81.0));
+    }
+
+    #[test]
+    fn stacked_blurs_add_their_reach_once_the_grown_slice_meets_them() {
+        // The second read is out of reach of the slice, but within reach of it grown by the first.
+        let reads = [
+            (Rect::new(100.0, 100.0, 50.0, 50.0), 30.0),
+            (Rect::new(195.0, 100.0, 50.0, 50.0), 20.0),
+        ];
+        let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
+        assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
+    }
+
+    #[test]
+    fn strips_tile_the_band_exactly() {
+        let inner = Rect::new(50.0, 40.0, 20.0, 10.0);
+        let grown = Rect::new(30.0, 30.0, 60.0, 40.0);
+        let strips: Vec<Rect> = band_strips(inner, grown).collect();
+        let area: f32 = strips.iter().map(|r| r.w * r.h).sum();
+        assert_eq!(area, grown.w * grown.h - inner.w * inner.h);
+        for (i, a) in strips.iter().enumerate() {
+            assert!(a.intersection(inner).is_none(), "{a:?} overlaps the slice");
+            for b in &strips[i + 1..] {
+                assert!(a.intersection(*b).is_none(), "{a:?} overlaps {b:?}");
+            }
+        }
+        // A slice at the output's edge leaves no strip on that side.
+        assert_eq!(band_strips(grown, grown).count(), 0);
     }
 }

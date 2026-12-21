@@ -107,6 +107,9 @@ pub(super) struct OutputFboPool {
     pub glass_fbos: Option<GlassFbos>,
     pub xray: Option<XrayBlurCache>,
     pub scene_snapshot_fbo: Option<FboTarget>,
+    /// The scene's pixels around a damage slice, kept while a partial frame draws the slice
+    /// grown by the blur reach, and put back outside the slice afterwards.
+    pub band_save_fbo: Option<FboTarget>,
     pub scene_valid: bool,
     pub last_clear_color: Option<LinearRgba>,
     pub last_wallpaper_tex: Option<GLuint>,
@@ -154,6 +157,7 @@ impl OutputFboPool {
             glass_fbos: None,
             xray: None,
             scene_snapshot_fbo: None,
+            band_save_fbo: None,
             scene_valid: false,
             last_clear_color: None,
             last_wallpaper_tex: None,
@@ -189,6 +193,18 @@ impl OutputFboPool {
     pub(super) fn ensure_scene_snapshot_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
         if self.scene_snapshot_fbo.is_none() {
             self.scene_snapshot_fbo = Some(create_fbo(
+                gl,
+                self.width,
+                self.height,
+                self.scene_fbo.is_f16,
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_band_save_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+        if self.band_save_fbo.is_none() {
+            self.band_save_fbo = Some(create_fbo(
                 gl,
                 self.width,
                 self.height,
@@ -246,6 +262,9 @@ impl OutputFboPool {
         }
         if let Some(s) = self.scene_snapshot_fbo {
             s.destroy(gl);
+        }
+        if let Some(b) = self.band_save_fbo {
+            b.destroy(gl);
         }
         for f in self.kawase_down_fbos {
             f.destroy(gl);
