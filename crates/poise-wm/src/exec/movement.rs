@@ -5,7 +5,7 @@ use poise_math::{Point, Rect};
 use super::{CommandResult, Target};
 use crate::command::{Amount, CommandError, Direction, PositionTarget, Unit};
 use crate::id::{NodeId, OutputId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
+use crate::layout::MoveStep;
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
 
@@ -40,7 +40,7 @@ impl WmState {
             return Ok(());
         }
         let old_parent = self.parent(id);
-        let moved = if self.is_flat(target.workspace) && !self.is_floating(id) {
+        let moved = if !self.is_floating(id) {
             self.move_in_flat_order(id, dir)
         } else {
             self.move_in_tree(id, dir)
@@ -90,35 +90,29 @@ impl WmState {
         }
     }
 
-    /// Whether the workspace shows its windows in one flat order instead of as a tree.
+    /// Whether the workspace's engine places its tiled windows instead of the manual tree.
     pub(super) fn is_flat(&self, ws: WorkspaceId) -> bool {
         self.workspaces
             .get(&ws)
-            .is_some_and(|w| w.layout_engine == LayoutEngineKind::MasterStack)
-    }
-
-    /// The tiled window before or after `id` in a flat layout.
-    pub(super) fn flat_neighbour(&self, id: NodeId, dir: Direction) -> Option<NodeId> {
-        let root = self.root_of(self.workspace_of(id)?)?;
-        let windows: Vec<NodeId> = self
-            .subtree(root)
-            .into_iter()
-            .filter(|n| self.is_window(*n))
-            .collect();
-        let at = windows.iter().position(|n| *n == id)?;
-        if dir.is_forward() {
-            windows.get(at + 1).copied()
-        } else {
-            windows.get(at.checked_sub(1)?).copied()
-        }
+            .is_some_and(|w| w.layout_engine.is_automatic())
     }
 
     fn move_in_flat_order(&mut self, id: NodeId, dir: Direction) -> bool {
-        if let Some(other) = self.flat_neighbour(id, dir) {
-            self.swap_places(id, other);
-            return true;
+        let Some(ws) = self.workspace_of(id) else {
+            return false;
+        };
+        match self.with_engine(ws, |engine, view| engine.move_window(view, id, dir)) {
+            Some(MoveStep::Swap(other)) => {
+                self.swap_places(id, other);
+                true
+            }
+            Some(MoveStep::Moved) => {
+                self.mark_dirty(ws);
+                true
+            }
+            Some(MoveStep::Edge) => self.move_to_next_output(id, dir),
+            Some(MoveStep::Tree) | None => self.move_in_tree(id, dir),
         }
-        self.move_to_next_output(id, dir)
     }
 
     /// Sway `container_move_in_direction`. Returns whether anything moved.

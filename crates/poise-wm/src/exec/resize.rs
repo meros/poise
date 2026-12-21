@@ -5,6 +5,7 @@ use poise_math::Rect;
 use super::{CommandResult, Target};
 use crate::command::{Amount, CommandError, ResizeEdge, Unit};
 use crate::id::NodeId;
+use crate::layout::ResizeStep;
 use crate::state::WmState;
 use crate::tree::{Container, LayoutMode};
 
@@ -40,17 +41,10 @@ impl WmState {
         let id = target
             .container
             .ok_or_else(|| CommandError::invalid("Cannot resize nothing"))?;
-        if !self.is_floating_toplevel(id) {
-            if self.is_scratchpad_hidden(id) {
-                return Err(CommandError::failed(
-                    "Cannot resize a hidden scratchpad container",
-                ));
-            }
-            if self.is_flat(target.workspace) && !self.is_floating(id) {
-                return Err(CommandError::failed(
-                    "The master-stack layout sets the sizes of its windows",
-                ));
-            }
+        if !self.is_floating_toplevel(id) && self.is_scratchpad_hidden(id) {
+            return Err(CommandError::failed(
+                "Cannot resize a hidden scratchpad container",
+            ));
         }
         Ok(id)
     }
@@ -78,6 +72,12 @@ impl WmState {
             return self.resize_floating(id, edge, amount.value);
         }
         let amount = pick([Unit::Ppt, Unit::Default, Unit::Px]).unwrap_or(amount);
+        if let Some(result) = self.engine_resize(id, edge, |length| match amount.unit {
+            Unit::Px => amount.value / length * 100.0,
+            Unit::Ppt | Unit::Default => amount.value,
+        }) {
+            return result;
+        }
         let px = match amount.unit {
             Unit::Px => amount.value,
             Unit::Ppt | Unit::Default => {
@@ -88,6 +88,37 @@ impl WmState {
             Ok(())
         } else {
             Err(CommandError::invalid(NO_ROOM))
+        }
+    }
+
+    /// Let the workspace's engine resize the tiled window `id`. `ppt` turns the length of the
+    /// workspace along the edge's axis into percent of it. `None`: the manual tree does it.
+    fn engine_resize(
+        &mut self,
+        id: NodeId,
+        edge: ResizeEdge,
+        ppt: impl FnOnce(f32) -> f32,
+    ) -> Option<CommandResult> {
+        let ws = self.workspace_of(id)?;
+        if self.is_floating(id) || !self.is_flat(ws) {
+            return None;
+        }
+        let area = self.workspace_area(ws);
+        let length = if edge.is_horizontal() { area.w } else { area.h };
+        let ppt = if length > 0.0 { ppt(length) } else { 0.0 };
+        match self.with_engine(ws, |engine, view| engine.resize(view, id, edge, ppt))? {
+            ResizeStep::Tree => None,
+            ResizeStep::Refused(message) => Some(Err(CommandError::failed(message))),
+            ResizeStep::Done => {
+                self.mark_dirty(ws);
+                self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+                self.last_resized_windows = self
+                    .engine_windows(ws)
+                    .iter()
+                    .flat_map(|n| self.windows_under(*n))
+                    .collect();
+                Some(Ok(()))
+            }
         }
     }
 
@@ -276,6 +307,19 @@ impl WmState {
                 continue;
             };
             let horizontal = edge.is_horizontal();
+            let now = self.containers[&id].rect;
+            let now = if horizontal { now.w } else { now.h };
+            if let Some(result) = self.engine_resize(id, edge, |length| {
+                let wanted = match amount.unit {
+                    Unit::Px => amount.value,
+                    Unit::Ppt | Unit::Default => length * amount.value / 100.0,
+                };
+                (wanted - now) / length * 100.0
+            }) {
+                result?;
+                possible = true;
+                continue;
+            }
             let wanted = match amount.unit {
                 Unit::Px => amount.value,
                 Unit::Ppt | Unit::Default => {

@@ -929,6 +929,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         ws_id
@@ -1034,6 +1035,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         events.push(WmEvent::WorkspaceCreated {
@@ -2787,7 +2789,9 @@ impl WmState {
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
-        arrange_workspace(&ws, area, spacing, &mut self.containers);
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            arrange_workspace(ws, area, spacing, &mut self.containers);
+        }
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }

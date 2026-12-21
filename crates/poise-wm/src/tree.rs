@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
+use crate::layout::{EngineState, LayoutEngineKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +135,10 @@ pub struct Workspace {
     /// Floating containers, bottom to top. Each one is the root of its own small tree.
     pub floating: Vec<NodeId>,
     pub layout_engine: LayoutEngineKind,
+    /// What each layout engine keeps between arranges (sizes, order, a viewport). Empty for a
+    /// workspace that never left the manual tree, so its serialized form is as before.
+    #[serde(default, skip_serializing_if = "EngineState::is_default")]
+    pub engine_state: EngineState,
 }
 
 /// Structured AI-agent metadata attached to a managed window (used by `poise-ai`

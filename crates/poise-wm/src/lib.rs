@@ -5,6 +5,7 @@
 pub mod command;
 pub mod criteria;
 pub mod desktop;
+mod engine_ops;
 pub mod exec;
 mod focus;
 pub mod history;
@@ -42,8 +43,9 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
-    MasterStackLayout, Spacing, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    DEFAULT_TAB_BAR_HEIGHT, EngineState, EngineView, FocusStep, LayoutEngine, LayoutEngineKind,
+    LayoutTreeNode, ManualTreeLayout, MasterStackLayout, MoveStep, ResizeStep, Spacing,
+    arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
