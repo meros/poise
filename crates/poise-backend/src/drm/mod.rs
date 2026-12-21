@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
 pub mod output;
@@ -42,7 +43,7 @@ use smithay::backend::input::{
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::ImportDma;
+use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
@@ -59,6 +60,7 @@ use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use tracing::{debug, error, info, warn};
 
+use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::{EmergencyChord, FLIP_TIMEOUT};
 use crate::drm::output::{
@@ -67,6 +69,7 @@ use crate::drm::output::{
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
 use crate::ipc::IpcServer;
+use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
@@ -83,6 +86,10 @@ const CURSOR_HIT_MARGIN: f32 = 128.0;
 /// Clients on a dark output have no vblank to wait for. They get a frame callback this often, so
 /// none of them hangs waiting for one, and none draws at full speed for nobody.
 const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+/// A frame this slow is logged with where its time went.
+const SLOW_FRAME: Duration = Duration::from_millis(250);
+/// At most one slow frame log per output in this time.
+const SLOW_FRAME_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -179,21 +186,32 @@ struct DrmRuntime {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
-    /// Last [`DARK_FRAME_INTERVAL`] tick.
-    last_dark_frame: Instant,
+    /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
+    /// second GL context: then a return draws directly, and may block.
+    gpu_restore: Option<(GpuRestore, RegistrationToken)>,
+    /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
+    /// `poise_test_session` may pause and resume the session.
+    test_session_switches: bool,
 }
 
 struct DrmHooks {
     rt: Rc<RefCell<DrmRuntime>>,
+    /// Run the config's `exec`/`exec_always` lines once the first frame is out.
+    run_startup: bool,
+    /// `--exec`, run with the startup lines.
+    exec_on_start: Option<String>,
 }
 
 impl BackendLoopHooks for DrmHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
         let rt_ref = self.rt.borrow();
+        let state_input_held = state.input_held;
         let snapshot = || {
             let extra = json!({
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
+                "gpu_restoring": rt_ref.gpu_restoring(),
+                "input_held": state_input_held,
                 "drm_errors": rt_ref.drm_errors,
                 "ignored_secondary_gpus": rt_ref.ignored_secondary_gpus.len(),
                 "vt_fd": safety::vt_fd(),
@@ -203,8 +221,27 @@ impl BackendLoopHooks for DrmHooks {
         poll_ipc_full(ipc_server, state, None, Some(&snapshot));
     }
 
+    /// The first frame is drawn before anything is started. It can take seconds (software
+    /// rendering, a slow modeset), and nothing answers IPC meanwhile: a client started earlier,
+    /// such as the `swaymsg -mt subscribe '[]'` in Home Manager's startup line, gives up on its
+    /// reply after 3 s and its session ends with it. Sway, too, lights its outputs before it
+    /// runs `exec`.
     fn on_start(&mut self, state: &mut PoiseState) {
+        let start = Instant::now();
         self.rt.borrow_mut().post_dispatch(state);
+        info!(
+            ms = start.elapsed().as_millis(),
+            "first frame drawn; starting the session"
+        );
+        state.start_systemd_session();
+        if self.run_startup {
+            state.run_startup_commands();
+        } else {
+            info!("skipping config exec/exec_always (--no-startup)");
+        }
+        if let Some(cmd) = &self.exec_on_start {
+            state.spawn_command(cmd);
+        }
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
@@ -306,7 +343,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
-        last_dark_frame: Instant::now(),
+        gpu_restore: None,
+        test_session_switches: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
     }));
 
     // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
@@ -391,18 +429,11 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     // XWayland lazy sockets live directly on the single main `calloop` EventLoop.
     poise.start_xwayland(&loop_handle);
-    poise.start_systemd_session();
-    if cfg.run_startup {
-        poise.run_startup_commands();
-    } else {
-        info!("skipping config exec/exec_always (--no-startup)");
-    }
-    if let Some(cmd) = &cfg.exec_on_start {
-        poise.spawn_command(cmd);
-    }
 
     let mut hooks = DrmHooks {
         rt: Rc::clone(&drm_rt),
+        run_startup: cfg.run_startup,
+        exec_on_start: cfg.exec_on_start.clone(),
     };
     let run_result = runtime.run(&mut poise, &mut hooks);
 
@@ -425,6 +456,15 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         let tokens: Vec<RegistrationToken> = rt.gpus.values().map(|g| g.notifier_token).collect();
         for tok in tokens {
             loop_handle.remove(tok);
+        }
+        if let Some((restore, token)) = rt.gpu_restore.take() {
+            loop_handle.remove(token);
+            if restore.is_busy() {
+                // Freeing GPU objects would wait for the helper, maybe for seconds. The kernel
+                // frees them when the process ends.
+                warn!("GPU restore still running at exit; leaving the GPU objects to the kernel");
+                std::mem::forget(std::mem::take(&mut rt.gpus));
+            }
         }
         rt.gpus.clear();
     }
@@ -638,9 +678,52 @@ impl DrmRuntime {
         if is_primary || rt.primary_gpu_id.is_none() {
             rt.primary_gpu_id = Some(dev_id);
             rt.configure_primary_gpu_protocols(state, dev_id, drm_fd);
+            if let Some((old, token)) = rt.gpu_restore.take() {
+                rt.loop_handle.remove(token);
+                if old.is_waiting() {
+                    state.resume_input();
+                }
+            }
+            rt.gpu_restore = Self::spawn_gpu_restore(self_rc, &rt.loop_handle, &rt.gpus[&dev_id]);
         }
 
         rt.scan_gpu_connectors(state, dev_id);
+    }
+
+    /// Start the helper that brings GPU memory back, with its own GL context on the GPU's display.
+    fn spawn_gpu_restore(
+        self_rc: &Rc<RefCell<Self>>,
+        loop_handle: &LoopHandle<'static, PoiseState>,
+        gpu: &GpuDevice,
+    ) -> Option<(GpuRestore, RegistrationToken)> {
+        let context = match EGLContext::new(gpu.renderer.egl_context().display()) {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(
+                    "no GL context for the GPU restore helper ({err}); coming back to Poise \
+                     may block while the kernel brings GPU memory back"
+                );
+                return None;
+            }
+        };
+        let (done, finished) = calloop::channel::channel();
+        let rt_weak = Rc::downgrade(self_rc);
+        let token = loop_handle
+            .insert_source(finished, move |event, (), state| {
+                if let (calloop::channel::Event::Msg(f), Some(rt)) = (event, rt_weak.upgrade()) {
+                    rt.borrow_mut().on_gpu_restored(state, f);
+                }
+            })
+            .map_err(|err| warn!("GPU restore helper not registered: {err}"))
+            .ok()?;
+        match GpuRestore::spawn(move || gpu_restore::gl_job(context), done) {
+            Ok(restore) => Some((restore, token)),
+            Err(err) => {
+                warn!("GPU restore helper did not start: {err}");
+                loop_handle.remove(token);
+                None
+            }
+        }
     }
 
     fn configure_primary_gpu_protocols(
@@ -699,6 +782,14 @@ impl DrmRuntime {
             return;
         };
         self.loop_handle.remove(gpu.notifier_token);
+        if self.primary_gpu_id == Some(dev_id)
+            && let Some((restore, token)) = self.gpu_restore.take()
+        {
+            self.loop_handle.remove(token);
+            if restore.is_waiting() {
+                state.resume_input();
+            }
+        }
         drop(gpu.outputs);
         for meta in gpu.connectors.into_values() {
             state.unregister_head(&meta.name);
@@ -1174,19 +1265,22 @@ impl DrmRuntime {
         }
     }
 
-    /// Keep clients on dark outputs going, slowly (see [`DARK_FRAME_INTERVAL`]).
-    fn tick_dark_outputs(&mut self, state: &PoiseState) {
-        if self.last_dark_frame.elapsed() < DARK_FRAME_INTERVAL {
-            return;
-        }
+    /// Frame callbacks for outputs that have no flip coming: a client that asks for a frame
+    /// without new content gets one when the next vblank would have been (once a second on a dark
+    /// output), instead of the output redrawing to make a vblank.
+    fn send_idle_frame_callbacks(&mut self, state: &PoiseState) {
+        let now = Instant::now();
         let time_ms = state.now_ms() as u32;
-        let mut ticked = false;
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            state.send_frame_callbacks_for_output(p.output_id, time_ms);
-            ticked = true;
-        }
-        if ticked {
-            self.last_dark_frame = Instant::now();
+        for p in self.presenters_mut() {
+            let Some(interval) = p.idle_frame_interval(DARK_FRAME_INTERVAL) else {
+                continue;
+            };
+            if now.saturating_duration_since(p.frame_done_at) >= interval
+                && state.has_frame_callbacks_waiting(p.output_id)
+            {
+                state.send_frame_callbacks_for_output(p.output_id, time_ms);
+                p.frame_done_at = now;
+            }
         }
     }
 
@@ -1229,13 +1323,45 @@ impl DrmRuntime {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
-        state.release_held_keys();
+        // Keys and buttons down now are released for clients, and new input waits for drawing.
+        state.hold_input();
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
         self.libinput.suspend();
         for gpu in self.gpus.values_mut() {
             gpu.drm.pause();
         }
+        self.release_gpu_memory();
+        if let Some((restore, _)) = &mut self.gpu_restore {
+            restore.leave();
+        }
+    }
+
+    /// Free GPU memory that the next frame can make again, so less of it goes to swap while
+    /// another session has the screens, and less comes back on return.
+    fn release_gpu_memory(&mut self) {
+        if self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
+            // GL work now would wait for the helper.
+            debug!("GPU restore still running; keeping GPU memory");
+            return;
+        }
+        let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) else {
+            return;
+        };
+        let started = Instant::now();
+        if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.renderer) {
+            warn!("freeing render targets on pause failed: {err}");
+        }
+        if let Err(err) = gpu.renderer.cleanup_texture_cache() {
+            warn!("freeing texture cache on pause failed: {err}");
+        }
+        for presenter in gpu.outputs.values_mut() {
+            presenter.swapchain.reset_buffers();
+        }
+        info!(
+            took_ms = started.elapsed().as_millis() as u64,
+            "freed rebuildable GPU memory on pause"
+        );
     }
 
     fn on_activate_session(&mut self, state: &mut PoiseState) {
@@ -1249,12 +1375,16 @@ impl DrmRuntime {
         );
         self.session_active = true;
         self.emergency.reset();
-        self.last_tick = Instant::now();
+        let started = Instant::now();
+        self.last_tick = started;
         if let Err(err) = self.libinput.resume() {
             warn!("failed to resume libinput on VT activation: {err:?}");
         }
+        let input_done = Instant::now();
+        let (mut devices, mut scan) = (Duration::ZERO, Duration::ZERO);
         let dev_ids: Vec<libc::dev_t> = self.gpus.keys().copied().collect();
         for dev_id in &dev_ids {
+            let t = Instant::now();
             if let Some(gpu) = self.gpus.get_mut(dev_id) {
                 if let Err(err) = gpu.drm.activate(true) {
                     warn!(?dev_id, "failed to reactivate DRM device: {err}");
@@ -1263,9 +1393,14 @@ impl DrmRuntime {
                     presenter.reset_after_vt_switch();
                 }
             }
+            let t2 = Instant::now();
+            devices += t2 - t;
             self.scan_gpu_connectors(state, *dev_id);
+            scan += t2.elapsed();
         }
+        let t = Instant::now();
         self.apply_output_power(state);
+        let power = t.elapsed();
         let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
@@ -1275,9 +1410,88 @@ impl DrmRuntime {
                 );
             }
         }
+        let memory = self.primary_gpu_memory();
+        info!(
+            input_ms = (input_done - started).as_millis() as u64,
+            devices_ms = devices.as_millis() as u64,
+            scan_ms = scan.as_millis() as u64,
+            power_ms = power.as_millis() as u64,
+            total_ms = started.elapsed().as_millis() as u64,
+            gpu_total_kib = memory.map(|m| m.total_kib),
+            gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
+            "session back"
+        );
+        // The first GPU work brings back every buffer the kernel pushed out, which can block for
+        // seconds. The helper does it; the screens stay dark and input waits until it is done.
+        let now = Instant::now();
+        match self.gpu_restore.as_mut().map(|(r, _)| r.begin(now)) {
+            Some(true) => {
+                info!(
+                    limit_s = RESTORE_LIMIT.as_secs(),
+                    "bringing GPU memory back before drawing; input waits"
+                );
+            }
+            Some(false) => {
+                warn!("GPU restore helper is gone; drawing directly, which may block");
+                self.resume_drawing(state);
+            }
+            None => self.resume_drawing(state),
+        }
+    }
+
+    fn primary_gpu_memory(&self) -> Option<GpuMemory> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let gpu = self.gpus.get(&self.primary_gpu_id?)?;
+        GpuMemory::of_fd(gpu.drm.device_fd().as_fd().as_raw_fd())
+    }
+
+    /// Whether drawing waits for the helper.
+    fn gpu_restoring(&self) -> bool {
+        self.gpu_restore
+            .as_ref()
+            .is_some_and(|(r, _)| r.is_waiting())
+    }
+
+    fn on_gpu_restored(&mut self, state: &mut PoiseState, finished: gpu_restore::Finished) {
+        let Some((restore, _)) = &mut self.gpu_restore else {
+            return;
+        };
+        match restore.finish(finished, Instant::now()) {
+            None => return,
+            Some(Outcome::Restored(took)) => {
+                let memory = self.primary_gpu_memory();
+                info!(
+                    took_ms = took.as_millis() as u64,
+                    gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
+                    "GPU memory restored; drawing"
+                );
+            }
+            Some(Outcome::Failed(err)) => {
+                warn!("GPU restore failed ({err}); drawing directly, which may block");
+            }
+        }
+        self.resume_drawing(state);
+    }
+
+    /// Draw every screen from the current state, the lock included, and let input through.
+    fn resume_drawing(&mut self, state: &mut PoiseState) {
+        state.resume_input();
         state.scene.damage.mark_full();
         self.distribute_scene_damage(state);
         self.render_dirty_outputs(state);
+    }
+
+    /// `poise_test_session pause|resume`: what a VT switch does, without one.
+    fn test_session_switch(&mut self, state: &mut PoiseState, active: bool) {
+        if !self.test_session_switches {
+            warn!("poise_test_session needs LIBSEAT_BACKEND=noop; ignored");
+            return;
+        }
+        match (self.session_active, active) {
+            (true, false) => self.on_pause_session(state),
+            (false, true) => self.on_activate_session(state),
+            _ => {}
+        }
     }
 
     fn handle_drm_event(
@@ -1375,28 +1589,39 @@ impl DrmRuntime {
         if !self.session_active {
             return;
         }
+        // While nothing is drawn, only keys (VT switch, emergency exit) and buttons (to drop
+        // their releases too) are looked at; motion, scrolling and gestures would go blind.
+        if state.input_held
+            && !matches!(
+                event,
+                SmithayInputEvent::Keyboard { .. }
+                    | SmithayInputEvent::PointerButton { .. }
+                    | SmithayInputEvent::SwitchToggle { .. }
+                    | SmithayInputEvent::DeviceAdded { .. }
+                    | SmithayInputEvent::DeviceRemoved { .. }
+            )
+        {
+            return;
+        }
         match event {
             SmithayInputEvent::Keyboard { event } => {
-                let evdev = event.key_code().raw().saturating_sub(8);
-                let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
-                if self.emergency.feed(evdev, pressed) {
-                    if state.is_session_locked() {
-                        warn!(
-                            "emergency exit chord ignored while the session is locked \
-                             (switch VT and kill poise instead)"
-                        );
-                    } else {
+                match state.physical_key(
+                    &mut self.emergency,
+                    event.key_code(),
+                    event.state(),
+                    event.time_msec(),
+                ) {
+                    PhysicalKey::Done => {}
+                    PhysicalKey::EmergencyExit => {
                         error!("emergency exit chord (Ctrl+Alt+Shift+Escape) pressed; exiting");
                         safety::request_shutdown();
                         state.running = false;
-                        return;
                     }
-                }
-                state.forward_key(event.key_code(), event.state(), event.time_msec());
-                if let Some(vt) = state.pending_vt_switch.take()
-                    && let Err(err) = self.session.change_vt(vt)
-                {
-                    warn!(vt, "libseat change_vt failed: {err}");
+                    PhysicalKey::SwitchVt(vt) => {
+                        if let Err(err) = self.session.change_vt(vt) {
+                            warn!(vt, "libseat change_vt failed: {err}");
+                        }
+                    }
                 }
             }
             SmithayInputEvent::PointerMotion { event } => {
@@ -1458,7 +1683,7 @@ impl DrmRuntime {
                 }
             }
             SmithayInputEvent::PointerButton { event } => {
-                state.forward_pointer_button(
+                state.physical_button(
                     event.button_code(),
                     event.state() == ButtonState::Pressed,
                     event.time_msec(),
@@ -1565,8 +1790,12 @@ impl DrmRuntime {
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
         if state.is_session_locked() {
-            self.mark_all_outputs_full_redraw();
-            state.scene.damage.clear();
+            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
+            // but only when something changed (the lock surface, an output), not every turn.
+            if state.scene.damage.is_dirty() {
+                self.mark_all_outputs_full_redraw();
+                state.scene.damage.clear();
+            }
             return;
         }
         if !state.scene.damage.is_dirty() {
@@ -1615,9 +1844,21 @@ impl DrmRuntime {
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
+        if let Some(active) = state.test_session_switch.take() {
+            self.test_session_switch(state, active);
+        }
         if !self.session_active {
             self.try_confirm_lock(state);
             return;
+        }
+        if let Some((restore, _)) = &mut self.gpu_restore
+            && restore.give_up(Instant::now())
+        {
+            warn!(
+                limit_s = RESTORE_LIMIT.as_secs(),
+                "GPU memory still not back; drawing anyway, which may block"
+            );
+            self.resume_drawing(state);
         }
         self.recover_lost_flips();
         self.log_health_periodically();
@@ -1674,6 +1915,11 @@ impl DrmRuntime {
         self.last_tick = Instant::now();
         state.sync_scene(dt);
 
+        if self.gpu_restoring() {
+            // No GL on this thread until the helper is done: it would block behind it.
+            self.send_idle_frame_callbacks(state);
+            return;
+        }
         self.upload_pending_shm_textures(state);
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
             service_captures(
@@ -1688,7 +1934,7 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
-        self.tick_dark_outputs(state);
+        self.send_idle_frame_callbacks(state);
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -1714,12 +1960,16 @@ impl DrmRuntime {
             let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(since.elapsed());
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
-        // Only outputs that are dark need these: a failed power-on, or a client waiting there.
         let now = Instant::now();
-        for p in self.presenters().filter(|p| !p.power.lit()) {
-            let tick = state
-                .has_frame_callbacks_waiting(p.output_id)
-                .then(|| DARK_FRAME_INTERVAL.saturating_sub(self.last_dark_frame.elapsed()));
+        if let Some((restore, _)) = &self.gpu_restore {
+            wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
+        }
+        // A failed power-on, and clients waiting for a frame on an output with no flip coming.
+        for p in self.presenters() {
+            let tick = p
+                .idle_frame_interval(DARK_FRAME_INTERVAL)
+                .filter(|_| state.has_frame_callbacks_waiting(p.output_id))
+                .map(|i| i.saturating_sub(now.saturating_duration_since(p.frame_done_at)));
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))
@@ -1763,6 +2013,9 @@ impl DrmRuntime {
         dev_id: libc::dev_t,
         crtc: crtc::Handle,
     ) {
+        if self.gpu_restoring() {
+            return;
+        }
         // Upload any freshly committed SHM buffers (DMA-BUFs are imported lazily inside
         // `render_and_present` only when GLES compositing is actually needed).
         self.upload_pending_shm_textures(state);
@@ -1780,6 +2033,23 @@ impl DrmRuntime {
         let result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
+        let (last_log, unlogged) = &mut presenter.slow_frames;
+        if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)
+        {
+            *unlogged += 1;
+        } else if elapsed >= SLOW_FRAME {
+            let steps = presenter.frame_steps;
+            *last_log = Some(Instant::now());
+            warn!(
+                output = %presenter.name,
+                total_ms = elapsed.as_millis() as u64,
+                not_logged_before = std::mem::take(unlogged),
+                import_ms = steps.import.as_millis() as u64,
+                draw_ms = steps.draw.as_millis() as u64,
+                kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                "slow frame"
+            );
+        }
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {

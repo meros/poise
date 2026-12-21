@@ -27,6 +27,8 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
 
    - **Waiting under load.** A harness test waits for a condition, never for a time, so a busy machine (many parallel builds, a frozen job) cannot fail it. Use `wait_until`, `pump_until`, `wait_for_size`, `wait::wait_for` and friends; their only deadline is a hang guard in `poise_harness::wait`: 30 s (IPC sockets 60 s), times `POISE_TEST_TIMEOUT_SCALE` (the nix check sets 2), counting only time the test process ran, so a `SIGSTOP` does not use it up. `pump(d)` makes at least one roundtrip per 10 ms of `d`; each roundtrip is one compositor loop turn whatever the clock says. A short window (`pump_for`, `holds_within`) is only for checking that something does *not* happen: load can make such a check weaker, never wrong. A test that depends on compositor timers counts in compositor time: an IPC event stream with a `SEND_TICK` mark (`sway_shortcuts::a_held_binding_repeats_unless_told_not_to`), or `HeadlessCompositor::ai_call_armed`, which returns once the compositor has armed an AI wait.
 
+   - **Real Chrome against an offscreen Poise.** Start Chrome with `env -u LD_LIBRARY_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES`: the dev shell's values make Chrome's GPU process segfault (exit 139). After three crashes Chrome falls back to software and `wl_shm`, which hides every DMA-BUF bug. Check that Chrome's log has `zwp_linux_buffer_params_v1.add` lines (`WAYLAND_DEBUG=1`).
+
 4. **Tier 4 — Interactive Nested Dev Loop (`dev/run-nested.sh`)**
    - One-command nested Wayland window (`winit`/Wayland backend) with `RUST_LOG=poise=debug`, automatic test client spawning, live config reload, and sub-2-second edit-compile-run turnaround using `mold` + thin crates.
 

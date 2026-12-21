@@ -75,7 +75,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -428,6 +428,12 @@ pub struct PoiseState {
     // Session lock, VT switching, DPMS, wallpaper
     pub session_lock: SessionLockStatus,
     pub pending_vt_switch: Option<i32>,
+    /// The screens are black while Poise gets ready to draw (after a VT switch). Keys only switch
+    /// the VT: nobody sees where they would go.
+    pub input_held: bool,
+    /// `poise_test_session pause|resume` asked the backend to act as on a VT switch. Only the
+    /// DRM backend on a `noop` seat does.
+    pub test_session_switch: Option<bool>,
     pub pending_output_power: Vec<(OutputId, bool)>,
     /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
     /// the backend applies them like libinput motion; otherwise they apply at once.
@@ -660,6 +666,7 @@ impl PoiseState {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         });
         // Layout takes the height of titles from the look.
@@ -733,6 +740,8 @@ impl PoiseState {
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
             pending_vt_switch: None,
+            input_held: false,
+            test_session_switch: None,
             pending_output_power: Vec::new(),
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
@@ -1052,6 +1061,16 @@ impl PoiseState {
             }
         }
 
+        // A surface its client made fully transparent is not painted, but it is still on screen
+        // as far as the client can tell: it may be fading in from zero.
+        for (sid, bounds, only_output) in self.scene.surfaces_hidden_by_own_alpha() {
+            if only_output.is_none_or(|o| o.approx_eq(output_rect, 1.0))
+                && bounds.intersects(output_rect)
+            {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
         // Active client cursor surface is visible on any output intersecting the cursor.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
@@ -1354,6 +1373,13 @@ impl PoiseState {
             "window {} has no readable CPU buffer snapshot (unmapped or GPU-only DMA-BUF)",
             window.raw()
         ))
+    }
+
+    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
+    /// the loop wakes for frames meanwhile, though nothing moves.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.reconciler.is_settling()
     }
 
     #[must_use]
@@ -3799,28 +3825,23 @@ impl PoiseState {
                 world_damage.push(node.world_bounds);
                 continue;
             }
-            let sx = node.local_rect.w / (buf_w as f32);
-            let sy = node.local_rect.h / (buf_h as f32);
-            let mut added_sub = false;
-            for d in buffer_damage {
-                if d.size.w <= 0 || d.size.h <= 0 {
-                    continue;
-                }
-                let local_r = Rect::new(
-                    node.local_rect.x + (d.loc.x.max(0) as f32) * sx,
-                    node.local_rect.y + (d.loc.y.max(0) as f32) * sy,
-                    (d.size.w as f32) * sx,
-                    (d.size.h as f32) * sy,
-                );
-                let world_r = node.world_transform.transform_rect_aabb(local_r);
-                if let Some(clipped) = world_r.intersection(node.world_bounds) {
-                    world_damage.push(clipped);
-                    added_sub = true;
-                }
-            }
-            if !added_sub {
+            if node
+                .buffer
+                .is_none_or(|b| b.width != buf_w || b.height != buf_h)
+            {
+                // The node still shows an older buffer of another size: redraw all of it.
                 world_damage.push(node.world_bounds);
+                continue;
             }
+            // Through the node's crop of the buffer (window geometry, viewport), as drawn.
+            world_damage.extend(buffer_damage.iter().filter_map(|d| {
+                node.buffer_damage_to_world(Rect::new(
+                    d.loc.x as f32,
+                    d.loc.y as f32,
+                    d.size.w as f32,
+                    d.size.h as f32,
+                ))
+            }));
         }
 
         if matched_any {
@@ -3870,25 +3891,30 @@ impl PoiseState {
             .copied()
             .or_else(|| self.popups.window_for(&root_key));
 
+        // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
+        // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
+        // parent passed down, so both add the surface's own location to it.
+        let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
+            if surf == root_surface {
+                return *parent_off;
+            }
+            let loc = states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location;
+            Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32)
+        };
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
             root_surface,
             Point::ZERO,
             |surf, states, parent_off| {
-                if surf == root_surface {
-                    return TraversalAction::DoChildren(*parent_off);
-                }
-                let loc = states
-                    .cached_state
-                    .get::<SubsurfaceCachedState>()
-                    .current()
-                    .location;
-                let off = Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32);
-                TraversalAction::DoChildren(off)
+                TraversalAction::DoChildren(own_offset(surf, states, parent_off))
             },
-            |surf, _states, off| {
+            |surf, states, parent_off| {
                 if surf != root_surface {
-                    collected.push((surf.clone(), *off));
+                    collected.push((surf.clone(), own_offset(surf, states, parent_off)));
                 }
             },
             |_, _, _| true,
@@ -5241,6 +5267,16 @@ impl PoiseState {
 }
 
 impl PoiseLayerShellHandler for PoiseState {
+    fn new_layer_popup(
+        &mut self,
+        parent: WlSurface,
+        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
+    ) {
+        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
+            self.adopt_layer_popup(parent, &surface);
+        }
+    }
+
     fn new_layer_surface(
         &mut self,
         surface: PoiseLayerSurface,

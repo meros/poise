@@ -23,6 +23,8 @@
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
 #   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
+#   VKMS_RESTORE_DELAY_MS=10000  how long the GPU restore helper sleeps on each return to the
+#                        session, so the checks see Poise answer while it waits (0: no delay)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,6 +103,8 @@ export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=noop
 export POISE_SYSTEMD_SESSION=0
 export POISE_LOG_JOURNAL=0
+RESTORE_DELAY_MS="${VKMS_RESTORE_DELAY_MS:-10000}"
+((RESTORE_DELAY_MS > 0)) && export POISE_TEST_GPU_RESTORE_DELAY_MS="$RESTORE_DELAY_MS"
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK I3SOCK POISE_AI_SOCK
 
@@ -328,6 +332,54 @@ cp "$OUT/dump.json" "$OUT/dump-power.json"
 check "no flip timeouts or present errors after power changes" \
     "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
 
+# Return to the session (a VT switch away and back, through the noop seat). Coming back, a helper
+# thread brings GPU memory back before anything is drawn (bare-metal bug: the first frame after a
+# return blocked the main loop for 13 s, and run-tty's watchdog would have killed Poise). The
+# helper sleeps VKMS_RESTORE_DELAY_MS each time, so Poise must keep answering IPC meanwhile.
+restored() { grep -c 'GPU memory restored' "$LOG" || true; }
+total_frames() { dump | jq '[.backend.gpus[].outputs[].stats.frames_presented] | add'; }
+return_check() { # return_check <label> <restored count to wait for> <seconds limit>
+    local pings=0 failed=0 start=$SECONDS
+    while (($(restored) < $2)) && ((SECONDS - start < $3)); do
+        timeout 3 "$CTL" -s "$IPC_SOCK" ping >/dev/null 2>&1 || failed=$((failed + 1))
+        pings=$((pings + 1))
+        sleep 1
+    done
+    expect "$1: GPU memory restored" "$2" "$(restored)"
+    expect "$1: IPC answered every ping while restoring ($pings pings)" 0 "$failed"
+}
+if ((RESTORE_DELAY_MS > 0)); then
+    restore_round() { # restore_round <label>: away, back, away before the helper is done, back
+        local before frames_wait
+        before="$(restored)"
+        ipc poise_test_session pause
+        sleep 0.5
+        ipc poise_test_session resume
+        sleep 1
+        frames_wait="$(total_frames)"
+        ipc poise_test_session pause
+        sleep 0.5
+        ipc poise_test_session resume
+        sleep 1
+        expect "$1: nothing is drawn while GPU memory comes back" "$frames_wait" "$(total_frames)"
+        dump >"$OUT/dump.json"
+        check "$1: debug dump says it waits for the GPU with input held" \
+            ".backend.state.gpu_restoring == true and .backend.state.input_held == true"
+        # The first run is no longer waited for; the second waits behind it.
+        return_check "$1" $((before + 1)) $((RESTORE_DELAY_MS * 3 / 1000 + 20))
+        sleep 1
+        (($(total_frames) > frames_wait)) && say "ok   $1: drawing resumes" ||
+            { say "FAIL $1: nothing drawn after the restore"; FAILS=$((FAILS + 1)); }
+        dump >"$OUT/dump.json"
+        check "$1: session active, input let through, no flip timeouts or present errors" \
+            ".backend.state.session_active == true and .backend.state.input_held == false and ($outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0))"
+    }
+    restore_round "return"
+    expect "the layout is the same after a return" "$before" "$(layout)"
+else
+    say "skip return to the session: VKMS_RESTORE_DELAY_MS=0"
+fi
+
 # 5. Screenshots through the compositor's capture path (wlr-screencopy / ext-image-copy-capture).
 if [[ -n "$WAYLAND_NAME" ]]; then
     if [[ -x "$GRIM" ]]; then
@@ -389,8 +441,18 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     for n in "${NAMES[@]}"; do is_on "$n" "$n lights up while locked"; done
     dump >"$OUT/dump.json"
     check "still locked after the locker was killed" ".session_locked == true"
+    # Locked and idle: nothing changes, so nothing is drawn (it redrew every output on every turn).
+    locked_frames="$(jq "[$outputs[].stats.frames_presented] | add" "$OUT/dump.json")"
+    sleep 3
+    dump >"$OUT/dump.json"
+    check "locked and idle draws nothing ($locked_frames frames before 3 s)" \
+        "[$outputs[].stats.frames_presented] | add <= $locked_frames + 2"
     check "no flip timeouts or present errors while locked" \
         "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+    if ((RESTORE_DELAY_MS > 0)); then
+        restore_round "locked return"
+        check "locked return: still locked" ".session_locked == true"
+    fi
 else
     say "skip session lock: swaylock not available"
 fi

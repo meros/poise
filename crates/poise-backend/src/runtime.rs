@@ -27,6 +27,9 @@ use crate::ipc::IpcServer;
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
 
+/// How often the loop wakes while the look waits for a new window to settle.
+const SETTLE_TICK_INTERVAL: Duration = Duration::from_millis(16);
+
 /// How the Wayland listening socket should be bound.
 pub enum WaylandSocketSpec {
     /// Auto-select `<prefix>-<n>` in `range` via Smithay's `ListeningSocket::bind_auto`.
@@ -228,6 +231,11 @@ impl SharedRuntime {
             }
         };
         consider(&mut earliest, state.next_key_repeat_deadline());
+        // A new window settling: wake each frame until it commits or its timeout passes.
+        consider(
+            &mut earliest,
+            state.look_settling().then_some(SETTLE_TICK_INTERVAL),
+        );
         consider(
             &mut earliest,
             self.ai_server
@@ -406,6 +414,78 @@ mod tests {
             false,
         );
         (tmp, runtime, state)
+    }
+
+    #[test]
+    fn held_input_only_switches_the_vt() {
+        use smithay::backend::input::KeyState::{Pressed, Released};
+        const CTRL: u32 = 37;
+        const ALT: u32 = 64;
+        const SUPER: u32 = 133;
+        const KEY_2: u32 = 11;
+        const F2: u32 = 68;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let key = |state: &mut PoiseState, code: u32, dir| state.forward_key(code.into(), dir, 0);
+
+        let chord = |state: &mut PoiseState| {
+            for (code, dir) in [
+                (SUPER, Pressed),
+                (KEY_2, Pressed),
+                (KEY_2, Released),
+                (SUPER, Released),
+            ] {
+                key(state, code, dir);
+            }
+            state.wm.active_workspace_id()
+        };
+
+        let first = state.wm.active_workspace_id();
+        state.input_held = true;
+        assert_eq!(chord(&mut state), first, "no other binding runs");
+        assert_eq!(state.pending_vt_switch, None);
+
+        for code in [CTRL, ALT, F2] {
+            key(&mut state, code, Pressed);
+        }
+        assert_eq!(state.pending_vt_switch.take(), Some(2));
+
+        // Released after the screens came back: the client never saw the press.
+        state.input_held = false;
+        for code in [F2, ALT, CTRL] {
+            key(&mut state, code, Released);
+        }
+        for code in [CTRL, ALT, F2] {
+            key(&mut state, code, Pressed);
+        }
+        assert_eq!(state.pending_vt_switch, Some(2), "keys work again");
+        for code in [F2, ALT, CTRL] {
+            key(&mut state, code, Released);
+        }
+        assert_ne!(chord(&mut state), first, "bindings work again");
+    }
+
+    #[test]
+    fn emergency_exit_works_while_input_is_held() {
+        use crate::drm::health::EmergencyChord;
+        use crate::keys::PhysicalKey;
+        use smithay::backend::input::KeyState::{Pressed, Released};
+        const CTRL: u32 = 37;
+        const ALT: u32 = 64;
+        const SHIFT: u32 = 50;
+        const ESCAPE: u32 = 9;
+        const F2: u32 = 68;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let mut chord = EmergencyChord::default();
+        state.hold_input();
+        let mut key = |state: &mut PoiseState, code: u32, dir| {
+            state.physical_key(&mut chord, code.into(), dir, 0)
+        };
+        assert_eq!(key(&mut state, CTRL, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, ALT, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, F2, Pressed), PhysicalKey::SwitchVt(2));
+        assert_eq!(key(&mut state, F2, Released), PhysicalKey::Done);
+        assert_eq!(key(&mut state, SHIFT, Pressed), PhysicalKey::Done);
+        assert_eq!(key(&mut state, ESCAPE, Pressed), PhysicalKey::EmergencyExit);
     }
 
     #[test]

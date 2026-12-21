@@ -13,7 +13,7 @@
 //!   render finish fence signals, preventing premature `linux-drm-syncobj-v1` release signals.
 
 use std::os::fd::{AsFd, AsRawFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
@@ -54,6 +54,15 @@ use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
+
+/// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameSteps {
+    /// Importing client buffers into GL.
+    pub import: Duration,
+    /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
+    pub draw: Duration,
+}
 
 /// Result of presenting one frame on a KMS CRTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +162,8 @@ pub struct KmsOutputPresenter {
     pub power: OutputPower,
     /// The gamma ramp changed while the CRTC was off; write it once it is on.
     pub gamma_stale: bool,
+    /// When this output's clients last got their frame callbacks (vblank or idle tick).
+    pub frame_done_at: Instant,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -161,6 +172,10 @@ pub struct KmsOutputPresenter {
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
+    /// Where the time of the last `render_and_present` went, for the slow frame log.
+    pub frame_steps: FrameSteps,
+    /// When a slow frame was last logged, and how many were not logged since.
+    pub slow_frames: (Option<Instant>, u32),
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
     /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
@@ -292,12 +307,15 @@ impl KmsOutputPresenter {
             pending_damage: DamageTracker::new(),
             power,
             gamma_stale: false,
+            frame_done_at: Instant::now(),
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
             last_async_flip: false,
             swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
+            frame_steps: FrameSteps::default(),
+            slow_frames: (None, 0),
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
         }
@@ -308,6 +326,18 @@ impl KmsOutputPresenter {
     pub fn needs_work(&self) -> bool {
         (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
             && self.power.may_render(Instant::now())
+    }
+
+    /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
+    /// dark output, one refresh period on a lit one that has nothing to draw. `None` while a flip
+    /// is in flight or a frame is about to be drawn: that vblank sends them.
+    #[must_use]
+    pub fn idle_frame_interval(&self, dark: std::time::Duration) -> Option<std::time::Duration> {
+        if !self.power.lit() {
+            return Some(dark);
+        }
+        (!self.vblank_pending && !self.needs_work())
+            .then(|| crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode)))
     }
 
     /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
@@ -439,6 +469,7 @@ impl KmsOutputPresenter {
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
     /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
     pub fn on_vblank(&mut self) -> bool {
+        self.frame_done_at = Instant::now();
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
@@ -643,6 +674,7 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         gles_backend: &mut GlesRenderBackend,
     ) -> Result<PresentOutcome, String> {
+        self.frame_steps = FrameSteps::default();
         if !self.power.may_render(Instant::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
@@ -1171,7 +1203,10 @@ impl KmsOutputPresenter {
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let started = Instant::now();
         ensure_graph_dmabufs_imported(renderer, state, graph);
+        let imported = Instant::now();
+        self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
 
         let sw_cursor_tex = if matches!(
@@ -1216,6 +1251,7 @@ impl KmsOutputPresenter {
                 is_10bit_target,
             )
             .map_err(|e| e.to_string())?;
+        self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 
