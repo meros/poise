@@ -409,16 +409,22 @@ fn compare(
         }
     }
     type SlotRow = (u64, u64, Option<WindowId>, Rect, bool, bool, String);
-    // The reconciler skips the titles of a workspace that is faded out.
-    let faded = |ws: poise_wm::WorkspaceId| {
-        desktop
-            .space(ws.into())
-            .is_some_and(|s| !s.view.is_visible() && !covers_all)
-    };
+    // Of those, the ones the reconciler draws: it skips the titles of a workspace that is faded
+    // out, also below a container that covers all outputs and is drawn at rest.
+    let drawn: BTreeSet<(u64, u64)> = scene
+        .collect_paint_order()
+        .iter()
+        .filter_map(|node| match &node.kind {
+            SceneNodeKind::TabSlot {
+                container, child, ..
+            } => Some((*container, *child)),
+            _ => None,
+        })
+        .collect();
     let mut want: Vec<SlotRow> = bars
         .iter()
-        .filter(|bar| !faded(bar.workspace_id))
         .flat_map(|bar| bar.tabs.iter())
+        .filter(|t| drawn.contains(&(t.container_id.raw(), t.child_id.raw())))
         .map(|t| {
             let (container, child) = (t.container_id.raw(), t.child_id.raw());
             let flags = (t.is_active, t.is_focused);
