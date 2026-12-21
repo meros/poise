@@ -25,8 +25,8 @@ use poise_render::RgbaFrame;
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
-    wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -374,6 +374,9 @@ pub struct ClientState {
     pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
+    /// `wl_callback.done` events of frame callbacks asked for with
+    /// [`WaylandTestClient::request_frame`].
+    pub frames_done: usize,
 }
 
 impl WaylandTestClient {
@@ -639,6 +642,55 @@ impl WaylandTestClient {
         });
         let raw = (f64::from(alpha.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
         alpha_obj.set_multiplier(raw);
+    }
+
+    /// Ask for a frame callback and commit nothing else: no buffer, no damage.
+    pub fn request_frame(&mut self) {
+        let qh = self.queue.handle();
+        if let Some(surface) = &self.state.surface {
+            surface.frame(&qh, ());
+            surface.commit();
+        }
+        let _ = self.queue.flush();
+    }
+
+    /// Pump events until `frames_done` reaches `count`, or `timeout` passes. Returns it.
+    pub fn wait_for_frames(&mut self, count: usize, timeout: Duration) -> usize {
+        let deadline = Instant::now() + timeout;
+        while self.state.frames_done < count && Instant::now() < deadline {
+            let _ = self.queue.roundtrip(&mut self.state);
+            if self.state.frames_done < count {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.state.frames_done
+    }
+
+    /// Commit a new solid buffer of the last configured size with damage only in `damage`
+    /// (`x, y, w, h` in buffer pixels).
+    pub fn commit_solid_shm_buffer_damaged(&mut self, argb: u32, damage: (i32, i32, i32, i32)) {
+        let (w, h) = self.state.last_configure_size.unwrap_or((128, 128));
+        let (w, h) = (w.max(1), h.max(1));
+        let stride = w * 4;
+        let byte_len = (stride * h) as usize;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let row: Vec<u8> = (0..w).flat_map(|_| argb.to_ne_bytes()).collect();
+        for _ in 0..h {
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.queue.handle();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        if let Some(surface) = &self.state.surface {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(damage.0, damage.1, damage.2, damage.3);
+            surface.commit();
+        }
+        pool.destroy();
+        self._shm_files.push(file);
+        let _ = self.queue.roundtrip(&mut self.state);
     }
 
     pub fn commit_surface(&mut self) {
@@ -1201,6 +1253,21 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
         state
             .surface_outputs
             .push((surface.clone(), entered, output));
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frames_done += 1;
+        }
     }
 }
 
