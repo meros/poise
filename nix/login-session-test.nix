@@ -99,6 +99,26 @@ pkgs.testers.runNixOSTest {
         assert "WAYLAND_DISPLAY=" in env and "SWAYSOCK=" in env, env
         assert "XDG_SESSION_ID=" in env, env
 
+    # The startup line ends the session once `swaymsg -mt subscribe '[]'` exits. swaymsg waits
+    # SWAYMSG_TIMEOUT for the reply to its subscribe, then for events until the compositor exits.
+    # Still running when SWAYMSG_TIMEOUT has passed on its own clock, it had its reply in time, so
+    # the session outlives the startup line however slow the host is.
+    SWAYMSG = "pgrep -u alice -x swaymsg"
+    SWAYMSG_TIMEOUT = 3
+
+    def startup_line_holds():
+        machine.wait_until_succeeds(
+            f"{SWAYMSG} || ! " + user("systemctl --user is-active -q sway-session.target"), timeout=guard(30)
+        )
+        while True:
+            status, age = machine.execute(f"ps -o etimes= -p $({SWAYMSG})")
+            assert status == 0, "swaymsg -mt subscribe has exited, so the startup line ended the session"
+            if int(age) > SWAYMSG_TIMEOUT + 1:
+                break
+            machine.sleep(1)
+        for unit in ["sway-session.target", "probe-sway.service"]:
+            machine.succeed(user(f"systemctl --user is-active {unit}"))
+
     def session_down():
         machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=guard(30))
         for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
@@ -121,6 +141,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("without the flag file the session is sway"):
         session_up(SWAY)
+        startup_line_holds()
         machine.fail(f"pgrep -u alice -f '{POISE}'")
         log_out(SWAY)
 
@@ -128,6 +149,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"install -d -o alice -g users /home/alice/.config/poise && touch {flag}")
         login()
         session_up(POISE)
+        startup_line_holds()
         machine.succeed(user("systemctl --user is-active poise-session.target"))
         assert "XDG_CURRENT_DESKTOP=poise:sway:wlroots" in manager_env()
         machine.screenshot("poise")
