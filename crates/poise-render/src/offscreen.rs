@@ -2127,4 +2127,167 @@ void main() {
             "antialiased text has partial pixels: {partial}"
         );
     }
+
+    /// One pixel of `rgba` (`w` wide) on screen `img` at `(ox + x, oy + y)`, for every pixel: the
+    /// pixels that are not there 1:1.
+    fn off_grid(img: &RgbaFrame, rgba: &[u8], w: u32, h: u32, ox: u32, oy: u32) -> usize {
+        let mut off = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let got = img.pixel(ox + x, oy + y);
+                if (0..3).any(|c| got[c].abs_diff(rgba[i + c]) > 2) {
+                    off += 1;
+                }
+            }
+        }
+        off
+    }
+
+    /// Add a surface showing a one-pixel checkerboard `(bw, bh)` buffer at logical size `dst`.
+    fn add_checker_surface(
+        offscreen: &mut OffscreenGlesRenderer,
+        scene: &mut SceneGraph,
+        textures: &mut HashMap<u64, ImportedTexture>,
+        id: u64,
+        (bw, bh): (u32, u32),
+        dst: (f32, f32),
+    ) -> (poise_scene::SurfaceId, Vec<u8>) {
+        let rgba = make_checkerboard_rgba(bw, bh, 1);
+        textures.insert(
+            id,
+            offscreen
+                .import_texture(&rgba, bw, bh, true)
+                .expect("import checkerboard"),
+        );
+        let surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id,
+                generation: 1,
+                width: bw,
+                height: bh,
+                opaque: true,
+            }),
+            Vec::new(),
+        );
+        scene.surfaces.set_viewport(surf, None, Some(dst));
+        (surf, rgba)
+    }
+
+    /// At a fractional output scale a surface whose logical origin maps between two physical
+    /// pixels (Chrome at `(5, 5)` on a 1.5 output lands at 7.5) is drawn on whole pixels, so a
+    /// buffer made at the output's scale reaches the screen 1:1 and stays sharp, as on wlroots.
+    /// Each popup and subsurface snaps on its own position, and a subsurface of a clipped window
+    /// (drawn through an offscreen group) is not stretched when it is composited.
+    #[test]
+    fn offscreen_fractional_scale_snaps_surfaces_to_whole_pixels() {
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(300, 300)
+            .expect("software EGL context available");
+        let output = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let mut scene = SceneGraph::new();
+        let mut textures = HashMap::new();
+        let bg = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: LinearRgba::new(0.0, 0.0, 1.0, 1.0),
+            },
+            output,
+        );
+        scene.get_mut(bg).unwrap().z_index = -10;
+        let instance = |surface| SceneNodeKind::SurfaceInstance {
+            surface,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+
+        // A toplevel at (5, 5): 40x40 logical, a 60x60 buffer. 7.5 rounds to 8.
+        let (top, top_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            9,
+            (60, 60),
+            (40.0, 40.0),
+        );
+        let n = scene.add_node(scene.root, instance(top), Rect::new(5.0, 5.0, 40.0, 40.0));
+        scene.get_mut(n).unwrap().z_index = 10;
+
+        // A popup at (53, 7): 22x18 logical, 33x27 buffer. 79.5 and 10.5 round to 80 and 11.
+        let (popup, popup_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            10,
+            (33, 27),
+            (22.0, 18.0),
+        );
+        let n = scene.add_node(
+            scene.root,
+            instance(popup),
+            Rect::new(53.0, 7.0, 22.0, 18.0),
+        );
+        scene.get_mut(n).unwrap().z_index = 20;
+
+        // A rounded window at (5, 61), 61 logical wide (a 92 px buffer for 91.5), with a
+        // viewport-scaled subsurface at (14, 10) in it, as Chrome's delegated compositing makes:
+        // 22x14 logical, a 33x21 buffer, at 28.5, 106.5 on screen, so 29, 107.
+        let (parent, _) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            11,
+            (92, 60),
+            (61.0, 40.0),
+        );
+        let (sub, sub_rgba) = add_checker_surface(
+            &mut offscreen,
+            &mut scene,
+            &mut textures,
+            12,
+            (33, 21),
+            (22.0, 14.0),
+        );
+        scene.surfaces.attach_subsurface(parent, sub);
+        let pn = scene.add_node(
+            scene.root,
+            instance(parent),
+            Rect::new(5.0, 61.0, 61.0, 40.0),
+        );
+        scene.get_mut(pn).unwrap().clip = Some(Squircle::new(4.0, 2.0));
+        scene.get_mut(pn).unwrap().z_index = 30;
+        let sn = scene.add_node(pn, instance(sub), Rect::new(14.0, 10.0, 22.0, 14.0));
+        scene.get_mut(sn).unwrap().z_index = 31;
+
+        let graph = RenderGraph::compile_for_output(
+            &scene,
+            output,
+            vec![output],
+            crate::KmsCapabilities {
+                direct_scanout_enabled: false,
+                scale: 1.5,
+                ..crate::KmsCapabilities::default()
+            },
+            None,
+        );
+        let (stats, img) = offscreen
+            .render_rgba(&graph, &textures)
+            .expect("render at scale 1.5");
+        assert_eq!((img.width, img.height), (300, 300));
+        assert_eq!(
+            stats.offscreen_group_passes, 1,
+            "the subsurface goes through a group"
+        );
+
+        let off = [
+            ("toplevel", off_grid(&img, &top_rgba, 60, 60, 8, 8)),
+            ("popup", off_grid(&img, &popup_rgba, 33, 27, 80, 11)),
+            ("subsurface", off_grid(&img, &sub_rgba, 33, 21, 29, 107)),
+        ];
+        assert!(
+            off.iter().all(|(_, n)| *n == 0),
+            "buffer pixels not on screen 1:1: {off:?}"
+        );
+    }
 }
