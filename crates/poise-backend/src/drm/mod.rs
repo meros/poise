@@ -46,8 +46,8 @@ use smithay::backend::input::{
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 
 use crate::drm::host_session::{HostSession, SeatSession};
@@ -56,7 +56,7 @@ use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, ResourceHandles, connector, crtc,
+    Device as ControlDevice, Mode, ResourceHandles, connector, crtc, framebuffer,
 };
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
@@ -97,6 +97,9 @@ const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 const SLOW_FRAME: Duration = Duration::from_millis(250);
 /// At most one slow frame log per output in this time.
 const SLOW_FRAME_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long the last Poise's framebuffers wait to leave the screen before they are given up on.
+const FOREIGN_FB_LIMIT: Duration = Duration::from_secs(10);
 
 /// Configuration for running Poise on bare-metal Linux DRM/KMS + libinput + libseat.
 #[derive(Debug, Clone)]
@@ -153,7 +156,14 @@ struct GpuDevice {
     node: DrmNode,
     render_node: Option<DrmNode>,
     drm: DrmDevice,
+    /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
     gbm: GbmDevice<DrmDeviceFd>,
+    /// Under `poise-host`: GBM on the KMS file, for imports and cursor buffers.
+    kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
+    /// Framebuffers on the shared KMS file from the Poise before this one, removed once no plane
+    /// shows them.
+    foreign_fbs: Vec<framebuffer::Handle>,
+    added: Instant,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
     renderer_formats: Vec<DrmFormat>,
@@ -206,7 +216,14 @@ struct DrmRuntime {
     test_session_switches: bool,
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
     /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
-    takeover: bool,
+    takeover: Option<Takeover>,
+}
+
+/// What a Poise after the first under `poise-host` keeps from the last one.
+#[derive(Debug, Default)]
+struct Takeover {
+    /// Outputs that were powered off, by connector name: they stay off.
+    outputs_off: HashSet<String>,
 }
 
 struct DrmHooks {
@@ -300,13 +317,18 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("the session is not active; poise-host starts Poise on return".into());
             }
             let session = SeatSession::Host(HostSession::new(host.channel(), seat));
-            (session, None, host.welcome.generation > 1)
+            let takeover = (host.welcome.generation > 1).then(|| Takeover {
+                outputs_off: crate::host::outputs_off(&host.welcome)
+                    .into_iter()
+                    .collect(),
+            });
+            (session, None, takeover)
         }
         _ => {
             let (session, notifier) = LibSeatSession::new().map_err(|e| {
                 format!("failed to open libseat session (is seatd/logind running?): {e}")
             })?;
-            (SeatSession::Libseat(session), Some(notifier), false)
+            (SeatSession::Libseat(session), Some(notifier), None)
         }
     };
     let session_seat = session.seat();
@@ -315,7 +337,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         seat = %session_seat,
         udev_seat = %seat_name,
         hosted = session.host().is_some(),
-        takeover,
+        takeover = takeover.is_some(),
         "opened the seat session"
     );
     let device_allowlist = canonical_device_list(&cfg.devices)?;
@@ -545,6 +567,62 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     run_result
 }
 
+/// Read and drop every DRM event waiting on `fd` now.
+fn drain_kms_events(fd: &DrmDeviceFd) -> usize {
+    use std::os::fd::{AsFd, AsRawFd};
+    let mut count = 0;
+    loop {
+        let mut poll = [libc::pollfd {
+            fd: fd.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        // SAFETY: one valid pollfd, no wait.
+        if unsafe { libc::poll(poll.as_mut_ptr(), 1, 0) } <= 0 {
+            return count;
+        }
+        match fd.receive_events() {
+            Ok(events) => count += events.count(),
+            Err(_) => return count,
+        }
+    }
+}
+
+/// A file of this process on the GPU of `node`, for GBM and EGL: the render node, or where there is
+/// none (vkms), a private open of the card, authenticated through the KMS file `kms`.
+fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, String> {
+    use smithay::reexports::drm::Device as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = |path: &Path| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(path)
+            .map(|f| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(f))))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    if let Some(path) = node.dev_path_with_type(NodeType::Render)
+        && let Ok(fd) = open(&path)
+    {
+        info!(path = %path.display(), "rendering on the render node");
+        return Ok(fd);
+    }
+    let path = node.dev_path().ok_or("the card has no device path")?;
+    let fd = open(&path)?;
+    // Deprecated in favour of render nodes, which is the path above; a card without one has no
+    // other way to share its buffers with a second file.
+    #[allow(deprecated)]
+    let token = fd
+        .generate_auth_token()
+        .map_err(|e| format!("auth token: {e}"))?;
+    #[allow(deprecated)]
+    kms.authenticate_auth_token(token)
+        .map_err(|e| format!("authenticating a second open of {}: {e}", path.display()))?;
+    info!(path = %path.display(), "rendering on a private open of the card (no render node)");
+    Ok(fd)
+}
+
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
 fn canonical_device_list(devices: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     devices
@@ -662,10 +740,25 @@ impl DrmRuntime {
             }
         };
         let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let hosted = rt.session.host().is_some();
+        if rt.takeover.is_some() {
+            // Events of the last Poise's flips wait on the shared file; they are not ours.
+            let stale = drain_kms_events(&drm_fd);
+            debug!(path = %path.display(), stale, "dropped the last Poise's DRM events");
+        }
+        // The host makes no framebuffers, so any on the shared file are the last Poise's.
+        let foreign_fbs = if hosted {
+            drm_fd
+                .resource_handles()
+                .map(|r| r.framebuffers().to_vec())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         // A takeover keeps the CRTCs lit with the last Poise's frame; Smithay then reads the
         // kernel's mode as current, so the same mode needs no modeset.
-        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), !rt.takeover) {
+        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), rt.takeover.is_none()) {
             Ok(pair) => pair,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
@@ -673,12 +766,28 @@ impl DrmRuntime {
             }
         };
 
-        let gbm = match GbmDevice::new(drm_fd.clone()) {
+        let kms_gbm = match GbmDevice::new(drm_fd.clone()) {
             Ok(g) => g,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
                 return;
             }
+        };
+        // Under the host, everything that renders lives on a file of this process, so the kernel
+        // frees it when Poise dies; the shared KMS file only gets framebuffers.
+        let (gbm, kms_gbm) = if hosted {
+            let render = open_render_file(&node, &drm_fd).and_then(|fd| {
+                GbmDevice::new(fd).map_err(|e| format!("GBM on the render file: {e}"))
+            });
+            match render {
+                Ok(gbm) => (gbm, Some(kms_gbm)),
+                Err(err) => {
+                    warn!(path = %path.display(), "no render file of our own: {err}");
+                    return;
+                }
+            }
+        } else {
+            (kms_gbm, None)
         };
 
         // SAFETY: `gbm` is a valid open GBM device fd kept alive for the lifetime of `GpuDevice`.
@@ -739,6 +848,9 @@ impl DrmRuntime {
             render_node,
             drm,
             gbm,
+            kms_gbm,
+            foreign_fbs,
+            added: Instant::now(),
             renderer,
             gles_backend: GlesRenderBackend::new(),
             renderer_formats,
@@ -1149,15 +1261,22 @@ impl DrmRuntime {
             .get_connector(conn, false)
             .map_err(|e| format!("connector: {e}"))?;
         let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
-        let crtc_handle = info
-            .encoders()
-            .iter()
-            .find_map(|&enc_handle| {
-                let enc = gpu.drm.get_encoder(enc_handle).ok()?;
-                res_handles
-                    .filter_crtcs(enc.possible_crtcs())
-                    .into_iter()
-                    .find(|c| !used.contains(c))
+        // The CRTC that drives the connector now, if any: after a takeover it shows the last
+        // Poise's frame, and moving the connector to another CRTC would need a modeset.
+        let current = info
+            .current_encoder()
+            .and_then(|e| gpu.drm.get_encoder(e).ok())
+            .and_then(|e| e.crtc())
+            .filter(|c| !used.contains(c));
+        let crtc_handle = current
+            .or_else(|| {
+                info.encoders().iter().find_map(|&enc_handle| {
+                    let enc = gpu.drm.get_encoder(enc_handle).ok()?;
+                    res_handles
+                        .filter_crtcs(enc.possible_crtcs())
+                        .into_iter()
+                        .find(|c| !used.contains(c))
+                })
             })
             .ok_or("no free compatible CRTC")?;
         let surface = gpu
@@ -1176,6 +1295,7 @@ impl DrmRuntime {
         let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
+        let kms_gbm = gpu.kms_gbm.clone();
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state
             .output_mgmt
@@ -1200,6 +1320,7 @@ impl DrmRuntime {
             direct_scanout,
             hw_cursor,
             gbm,
+            kms_gbm,
             import_node,
             &renderer_formats,
             cursor_size,
@@ -1221,6 +1342,16 @@ impl DrmRuntime {
         }
         let output_id = state.enable_head(p).ok_or("head vanished while enabling")?;
         presenter.output_id = output_id;
+        // Once only: the same output plugged in again later starts on as usual.
+        let stays_off = self
+            .takeover
+            .as_mut()
+            .is_some_and(|t| t.outputs_off.remove(&p.name));
+        if stays_off {
+            // Powered off in the last Poise: stay dark until `power on` or an idle wake-up.
+            info!(output = %p.name, "taken over powered off; it stays off");
+            state.report_output_power(output_id, false);
+        }
         if !state.output_power(output_id) {
             presenter.power.set_wanted(false);
         }
@@ -1570,6 +1701,50 @@ impl DrmRuntime {
         }
     }
 
+    /// Remove the last Poise's framebuffers from the shared KMS file once no plane shows them.
+    /// Each holds a buffer, so this frees the dead Poise's scanout memory. One shown on an output
+    /// this Poise does not drive is given up on after [`FOREIGN_FB_LIMIT`].
+    fn sweep_foreign_framebuffers(&mut self, dev: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev) else {
+            return;
+        };
+        if gpu.foreign_fbs.is_empty() {
+            return;
+        }
+        let shown: HashSet<framebuffer::Handle> = gpu
+            .drm
+            .plane_handles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| gpu.drm.get_plane(p).ok()?.framebuffer())
+            .collect();
+        let before = gpu.foreign_fbs.len();
+        let drm = &gpu.drm;
+        gpu.foreign_fbs.retain(|fb| {
+            if shown.contains(fb) {
+                return true;
+            }
+            if let Err(err) = drm.destroy_framebuffer(*fb) {
+                debug!(
+                    fb = u32::from(*fb),
+                    "the last Poise's framebuffer is gone already: {err}"
+                );
+            }
+            false
+        });
+        let removed = before - gpu.foreign_fbs.len();
+        if gpu.added.elapsed() >= FOREIGN_FB_LIMIT {
+            gpu.foreign_fbs.clear();
+        }
+        if removed > 0 {
+            info!(
+                removed,
+                still_shown = gpu.foreign_fbs.len(),
+                "removed the last Poise's framebuffers"
+            );
+        }
+    }
+
     fn handle_drm_event(
         &mut self,
         state: &mut PoiseState,
@@ -1579,6 +1754,7 @@ impl DrmRuntime {
     ) {
         match event {
             DrmEvent::VBlank(crtc_handle) => {
+                self.sweep_foreign_framebuffers(dev_id);
                 let info = self
                     .gpus
                     .get_mut(&dev_id)

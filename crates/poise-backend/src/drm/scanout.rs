@@ -28,7 +28,7 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, 
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::exporter::{ExportBuffer, ExportFramebuffer};
-use smithay::backend::drm::gbm::{GbmFramebuffer, framebuffer_from_bo};
+use smithay::backend::drm::gbm::{GbmFramebuffer, framebuffer_from_bo, framebuffer_from_dmabuf};
 use smithay::backend::drm::{
     DrmDeviceFd, DrmSurface, PlaneClaim, PlaneConfig, PlaneDamageClips, PlaneState,
 };
@@ -113,10 +113,72 @@ struct PresentedFrame {
 }
 
 struct CursorPlaneBuffer {
-    _bo: GbmBuffer,
+    /// `None` under `poise-host`: the framebuffer holds the buffer, and a GEM handle kept on the
+    /// shared KMS file would outlive a killed Poise.
+    _bo: Option<GbmBuffer>,
     fb: GbmFramebuffer,
     width: u32,
     height: u32,
+}
+
+/// Makes KMS framebuffers. Without `poise-host` this is Smithay's GBM exporter as is.
+///
+/// Under `poise-host` (`split`) Poise renders on a file of its own (the render node, or a private
+/// open of the card), while framebuffers go on the KMS file that the host keeps for the session.
+/// A buffer is then always imported into the KMS file as a dmabuf; Smithay closes the GEM handle
+/// of that import right after `AddFB2`, so only the framebuffer holds the buffer, and a killed
+/// Poise leaves nothing on the shared file but framebuffers, which the next one removes.
+#[derive(Debug, Clone)]
+pub struct KmsExporter {
+    inner: GbmFramebufferExporter<DrmDeviceFd>,
+    kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
+    pub split: bool,
+}
+
+impl KmsExporter {
+    /// `kms_gbm`: the KMS file's GBM device when it is not `gbm`'s file.
+    #[must_use]
+    pub fn new(
+        gbm: GbmDevice<DrmDeviceFd>,
+        kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
+        import_node: Option<DrmNode>,
+    ) -> Self {
+        let split = kms_gbm.is_some();
+        let inner = GbmFramebufferExporter::new(kms_gbm.clone().unwrap_or(gbm), import_node);
+        Self {
+            inner,
+            kms_gbm,
+            split,
+        }
+    }
+}
+
+impl ExportFramebuffer<GbmBuffer> for KmsExporter {
+    type Framebuffer = GbmFramebuffer;
+    type Error = smithay::backend::drm::exporter::gbm::Error;
+
+    fn add_framebuffer(
+        &self,
+        drm: &DrmDeviceFd,
+        buffer: ExportBuffer<'_, GbmBuffer>,
+        use_opaque: bool,
+    ) -> Result<Option<GbmFramebuffer>, Self::Error> {
+        match (buffer, &self.kms_gbm) {
+            // A buffer of the render file: its handle means nothing on the KMS file, even when
+            // both are the same card.
+            (ExportBuffer::Allocator(bo), Some(kms_gbm)) => {
+                let dmabuf = bo.export()?;
+                Ok(Some(framebuffer_from_dmabuf(
+                    drm, kms_gbm, &dmabuf, use_opaque, true,
+                )?))
+            }
+            (buffer, _) => self.inner.add_framebuffer(drm, buffer, use_opaque),
+        }
+    }
+
+    fn can_add_framebuffer(&self, buffer: &ExportBuffer<'_, GbmBuffer>) -> bool {
+        self.inner.can_add_framebuffer(buffer)
+    }
 }
 
 /// Per-CRTC atomic KMS presenter wiring `poise-render`'s `KmsScanoutPlan` to hardware planes.
@@ -131,8 +193,13 @@ pub struct KmsOutputPresenter {
     pub direct_scanout_enabled: bool,
     pub hardware_cursor_enabled: bool,
     pub swapchain: Swapchain<GbmAllocator<DrmDeviceFd>>,
-    pub exporter: GbmFramebufferExporter<DrmDeviceFd>,
+    pub exporter: KmsExporter,
+    /// Allocates the swapchain: on Poise's own render file under `poise-host`.
     pub gbm: GbmDevice<DrmDeviceFd>,
+    /// On the KMS file: cursor buffers (dumb buffers need the card).
+    pub kms_gbm: GbmDevice<DrmDeviceFd>,
+    /// Commits that needed a modeset. After a takeover with the same mode this stays 0.
+    pub modesets: std::cell::Cell<u32>,
     pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
     /// Claimed dedicated KMS hardware overlay planes available for direct offload on this CRTC.
     pub overlay_planes: Vec<(plane::Handle, PlaneClaim)>,
@@ -198,6 +265,7 @@ impl KmsOutputPresenter {
         direct_scanout_enabled: bool,
         hardware_cursor_enabled: bool,
         gbm: GbmDevice<DrmDeviceFd>,
+        kms_gbm: Option<GbmDevice<DrmDeviceFd>>,
         import_node: Option<DrmNode>,
         renderer_formats: &[DrmFormat],
         cursor_size: (u32, u32),
@@ -227,7 +295,8 @@ impl KmsOutputPresenter {
             fourcc,
             modifiers.clone(),
         );
-        let exporter = GbmFramebufferExporter::new(gbm.clone(), import_node);
+        let exporter = KmsExporter::new(gbm.clone(), kms_gbm.clone(), import_node);
+        let kms_gbm = kms_gbm.unwrap_or_else(|| gbm.clone());
 
         let cursor_plane = if !surface.is_legacy() {
             surface
@@ -285,6 +354,8 @@ impl KmsOutputPresenter {
             swapchain,
             exporter,
             gbm,
+            kms_gbm,
+            modesets: std::cell::Cell::new(0),
             cursor_plane,
             overlay_planes,
             has_fb_damage_clips,
@@ -525,6 +596,7 @@ impl KmsOutputPresenter {
                 .map(|m| format!("{m:?}"))
                 .collect::<Vec<_>>(),
             "vblank_pending": self.vblank_pending,
+            "modesets": self.modesets.get(),
             "needs_redraw": self.needs_redraw,
             "cursor_dirty": self.cursor_dirty,
             "last_direct_scanout": self.last_direct_scanout,
@@ -1443,6 +1515,7 @@ impl KmsOutputPresenter {
             });
         }
         if self.surface.commit_pending() {
+            self.modesets.set(self.modesets.get() + 1);
             self.surface
                 .commit(planes, true)
                 .map_err(|e| format!("drm commit failed: {e}"))?;
@@ -1529,6 +1602,7 @@ impl KmsOutputPresenter {
             return false;
         }
         let submit = if allow_modeset {
+            self.modesets.set(self.modesets.get() + 1);
             self.surface.commit(planes, true)
         } else {
             self.surface.page_flip(planes, true)
@@ -1672,7 +1746,7 @@ impl KmsOutputPresenter {
         }
 
         let mut bo = self
-            .gbm
+            .kms_gbm
             .create_buffer_object::<()>(
                 cw,
                 ch,
@@ -1680,7 +1754,7 @@ impl KmsOutputPresenter {
                 GbmBufferFlags::CURSOR | GbmBufferFlags::WRITE,
             )
             .or_else(|_| {
-                self.gbm.create_buffer_object::<()>(
+                self.kms_gbm.create_buffer_object::<()>(
                     cw,
                     ch,
                     Fourcc::Argb8888,
@@ -1696,7 +1770,7 @@ impl KmsOutputPresenter {
             .map_err(|e| format!("failed to create cursor DRM fb: {e}"))?;
 
         self.cursor_fb = Some(CursorPlaneBuffer {
-            _bo: gbm_buf,
+            _bo: (!self.exporter.split).then_some(gbm_buf),
             fb,
             width: cw,
             height: ch,

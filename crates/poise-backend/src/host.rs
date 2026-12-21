@@ -59,6 +59,22 @@ struct Snapshot {
     xkb_layout: u32,
     #[serde(default)]
     pointer: (f32, f32),
+    /// Outputs that were powered off (`output X power off`, idle), by connector name. On DRM a
+    /// powered-off CRTC looks like an unused one, so the next Poise learns it from here.
+    #[serde(default)]
+    outputs_off: Vec<String>,
+}
+
+/// Outputs powered off in the last Poise, from the snapshot in the welcome. Read before the
+/// outputs are enabled, which is before the snapshot itself is restored.
+#[must_use]
+pub fn outputs_off(welcome: &Welcome) -> Vec<String> {
+    welcome
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.get("outputs_off"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// Take the control socket over from the command line. Programs that Poise starts must not get it.
@@ -735,6 +751,13 @@ impl PoiseState {
                 .collect(),
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
+            outputs_off: self
+                .wm
+                .outputs
+                .values()
+                .filter(|o| !o.power)
+                .map(|o| o.name.clone())
+                .collect(),
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();
