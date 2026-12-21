@@ -662,9 +662,10 @@ impl GlyphAtlas {
         buf.layout_runs().next().map_or(0.0, |run| run.line_w)
     }
 
-    /// The height of `font` at `font_size_px` as sway takes it from Pango: ascent + descent of
-    /// the face the font resolves to, scaled to the size and rounded up to a whole pixel. Falls
-    /// back to the layout line height when the font has no glyph for a probe character.
+    /// The height of `font` at `font_size_px` as sway takes it from Pango (`get_text_metrics`:
+    /// integer ascent plus integer descent): ascent and descent of the face the font resolves
+    /// to, scaled to the size, each rounded down, added. Falls back to the layout line height
+    /// when the font has no glyph for a probe character.
     pub fn line_height(&mut self, font: &TextFont, font_size_px: f32) -> f32 {
         self.follow_global_settings();
         let font_size = font_size_px.clamp(6.0, 256.0);
@@ -684,9 +685,10 @@ impl GlyphAtlas {
         if m.units_per_em == 0 {
             return layout_height;
         }
-        // skrifa's descent is negative, as in the font tables. The small slack keeps a height
-        // that is a whole pixel up to float error from rounding up a pixel more.
-        ((m.ascent - m.descent) * font_size / f32::from(m.units_per_em) - 1e-3).ceil()
+        // skrifa's descent is negative, as in the font tables. The small slack keeps a value
+        // that is a whole pixel up to float error from rounding down a pixel less.
+        let px = |units: f32| (units * font_size / f32::from(m.units_per_em) + 1e-3).floor();
+        px(m.ascent) + px(-m.descent)
     }
 
     /// Shape, truncate with `…` if wider than `max_width_px`, rasterize into the shelf-packed
@@ -1540,10 +1542,11 @@ mod tests {
     fn line_height_comes_from_the_font_metrics() {
         let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
         let font = TextFont::default();
-        // Inter: ascender 2728, descender -680, 2816 units per em: 19.36 px at 16 px.
+        // Inter: ascender 2728, descender -680, 2816 units per em. At 16 px that is 15.50 and
+        // 3.86, so 15 + 3; at 32 px exactly 31 and 7.73, so 31 + 7.
         let lh = atlas.line_height(&font, 16.0);
-        assert_eq!(lh, 20.0);
-        assert_eq!(atlas.line_height(&font, 32.0), 39.0);
+        assert_eq!(lh, 18.0);
+        assert_eq!(atlas.line_height(&font, 32.0), 38.0);
         let measure = RendererTextMeasure::new();
         assert!((measure.line_height(&font, 16.0) - lh).abs() < 0.01);
     }

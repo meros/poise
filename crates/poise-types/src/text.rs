@@ -74,9 +74,9 @@ pub trait TextMeasure: std::fmt::Debug + Send + Sync {
     /// The advance width of `text` on one line, in the same pixels as `size_px`.
     fn text_width(&self, text: &str, font: &TextFont, size_px: f32) -> f32;
 
-    /// The height of `font` at `size_px` as sway takes it from Pango: ascent + descent of its
-    /// primary face, rounded up to a whole pixel. Sway's title bar is this plus twice its
-    /// vertical padding.
+    /// The height of `font` at `size_px` as sway takes it from Pango: ascent and descent of its
+    /// primary face, each rounded down to a whole pixel, added. Sway's title bar is this plus
+    /// twice its vertical padding.
     fn line_height(&self, font: &TextFont, size_px: f32) -> f32;
 }
 
