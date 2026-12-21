@@ -828,6 +828,7 @@ fn lavapipe_vulkan_clip_rect_cuts_and_bounds_blur_sampling() {
                 text: "WWWWWWWWWWWW".into(),
                 color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
                 font_size: 16.0,
+                font: poise_scene::TextFont::default(),
             },
             Rect::new(60.0, 28.0, 120.0, 24.0),
         );

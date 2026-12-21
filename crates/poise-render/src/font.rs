@@ -20,9 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex, Once};
 use cosmic_text::fontdb::{Database, Source};
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping,
-    Style, SwashCache, SwashContent, Weight, Wrap,
+    Style, SubpixelBin, SwashCache, SwashContent, Weight, Wrap,
 };
-use poise_types::{FontDescription, FontStyle};
+use poise_types::{FontDescription, FontFamily, FontStyle, TextFont, TextMeasure, TextRender};
 use unicode_script::Script;
 
 /// Embedded SIL OFL 1.1 `Inter Regular` vector font bytes (deterministic, zero host dependency).
@@ -148,6 +148,40 @@ pub fn update_font_description(description: Option<FontDescription>) {
         settings.description = description;
         *generation += 1;
         GLOBAL_GENERATION.store(*generation, Ordering::Release);
+    }
+}
+
+/// Fonts looks registered with [`register_font`], loaded into every font system built after.
+static REGISTERED_FONTS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
+
+/// Make a font file (TrueType or OpenType bytes) available to every atlas by its family name,
+/// as [`FontFamily::Named`]. Atlases that follow [`configure_fonts`] pick it up when they next
+/// lay out text; atlases built with fixed fonts see fonts registered before they were built.
+/// Registering the same bytes again does nothing.
+pub fn register_font(bytes: Arc<[u8]>) {
+    {
+        let mut fonts = REGISTERED_FONTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if fonts.iter().any(|f| **f == *bytes) {
+            return;
+        }
+        fonts.push(bytes);
+    }
+    let mut guard = GLOBAL_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.0 += 1;
+    GLOBAL_GENERATION.store(guard.0, Ordering::Release);
+}
+
+/// Load the registered fonts into `db`.
+fn load_registered_fonts(db: &mut Database) {
+    let fonts = REGISTERED_FONTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for bytes in fonts.iter() {
+        db.load_font_source(Source::Binary(Arc::new(Arc::clone(bytes))));
     }
 }
 
@@ -313,6 +347,26 @@ impl TextStyle {
     }
 }
 
+/// The attributes `font` is shaped with, given the configured `style`. The default font gives
+/// exactly `style.attrs()`, so labels that ask for nothing look as before.
+fn label_attrs<'a>(style: &'a TextStyle, font: &'a TextFont) -> Attrs<'a> {
+    let family = match &font.family {
+        FontFamily::Configured => {
+            let attrs = style.attrs();
+            return match font.weight {
+                Some(w) => attrs.weight(Weight(w)),
+                None => attrs,
+            };
+        }
+        FontFamily::SansSerif => Family::SansSerif,
+        FontFamily::Monospace => Family::Monospace,
+        FontFamily::Named(name) => Family::Name(name),
+    };
+    Attrs::new()
+        .family(family)
+        .weight(Weight(font.weight.unwrap_or(400)))
+}
+
 fn generic_family(name: &str) -> Option<FamilyChoice> {
     match name.to_ascii_lowercase().as_str() {
         "sans" | "sans-serif" | "sans serif" | "system-ui" | "ui-sans-serif" => {
@@ -385,6 +439,7 @@ fn build_font_system(settings: &FontSettings) -> (FontSystem, TextStyle) {
 
 fn build_system_font_system(desc: Option<&FontDescription>) -> (FontSystem, TextStyle) {
     let mut db = SYSTEM_DATABASE.clone();
+    load_registered_fonts(&mut db);
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
 
     // `Database` has no getters for its generic families, so re-resolve fontconfig's aliases
@@ -460,7 +515,8 @@ pub struct GlyphAtlas {
     pixels: Vec<u8>,
     shelves: Vec<Shelf>,
     next_shelf_y: u32,
-    cache: HashMap<CacheKey, CachedGlyph>,
+    /// Rasterized glyphs by key and whether they were drawn as pixel glyphs.
+    cache: HashMap<(CacheKey, bool), CachedGlyph>,
     generation: u64,
     dirty_rect: Option<AtlasDirtyRect>,
 }
@@ -568,7 +624,8 @@ impl GlyphAtlas {
     }
 
     /// The configured font size in logical pixels (sway's `font … 10` is `13.33`), if any.
-    /// Callers scale it to physical pixels and pass it as `font_size_px`.
+    /// Callers scale it to physical pixels and pass it as `font_size_px`. It applies only to
+    /// labels whose family is [`FontFamily::Configured`].
     pub fn configured_size_px(&mut self) -> Option<f32> {
         self.follow_global_settings();
         self.text_style.size_px
@@ -592,17 +649,46 @@ impl GlyphAtlas {
         self.reset_atlas();
     }
 
-    /// Measure the shaped horizontal advance width of `text` at `font_size_px` physical pixels.
-    /// Uses the same fonts and fallback as [`GlyphAtlas::layout_text_line`].
-    pub fn measure_text_width(&mut self, text: &str, font_size_px: f32) -> f32 {
+    /// Measure the shaped horizontal advance width of `text` in `font` at `font_size_px`
+    /// physical pixels. Uses the same fonts and fallback as [`GlyphAtlas::layout_text_line`].
+    pub fn measure_text_width(&mut self, text: &str, font: &TextFont, font_size_px: f32) -> f32 {
         self.follow_global_settings();
         if text.is_empty() {
             return 0.0;
         }
         let font_size = font_size_px.clamp(6.0, 256.0);
         let line_height = (font_size * 1.25).ceil().max(font_size + 2.0);
-        let buf = self.shape_single_line(text, font_size, line_height);
+        let buf = self.shape_single_line(text, font, font_size, line_height);
         buf.layout_runs().next().map_or(0.0, |run| run.line_w)
+    }
+
+    /// The height of `font` at `font_size_px` as sway takes it from Pango (`get_text_metrics`:
+    /// integer ascent plus integer descent): ascent and descent of the face the font resolves
+    /// to, scaled to the size, each rounded down, added. Falls back to the layout line height
+    /// when the font has no glyph for a probe character.
+    pub fn line_height(&mut self, font: &TextFont, font_size_px: f32) -> f32 {
+        self.follow_global_settings();
+        let font_size = font_size_px.clamp(6.0, 256.0);
+        let layout_height = (font_size * 1.25).ceil().max(font_size + 2.0);
+        let buf = self.shape_single_line("x", font, font_size, layout_height);
+        let face = buf
+            .layout_runs()
+            .next()
+            .and_then(|run| run.glyphs.first().map(|g| (g.font_id, g.font_weight)));
+        let Some((id, weight)) = face else {
+            return layout_height;
+        };
+        let Some(face) = self.font_system.get_font(id, weight) else {
+            return layout_height;
+        };
+        let m = face.metrics();
+        if m.units_per_em == 0 {
+            return layout_height;
+        }
+        // skrifa's descent is negative, as in the font tables. The small slack keeps a value
+        // that is a whole pixel up to float error from rounding down a pixel less.
+        let px = |units: f32| (units * font_size / f32::from(m.units_per_em) + 1e-3).floor();
+        px(m.ascent) + px(-m.descent)
     }
 
     /// Shape, truncate with `…` if wider than `max_width_px`, rasterize into the shelf-packed
@@ -610,6 +696,7 @@ impl GlyphAtlas {
     pub fn layout_text_line(
         &mut self,
         text: &str,
+        font: &TextFont,
         max_width_px: f32,
         font_size_px: f32,
     ) -> (Vec<PositionedGlyph>, f32, f32) {
@@ -620,7 +707,8 @@ impl GlyphAtlas {
             return (Vec::new(), 0.0, line_height);
         }
 
-        let buf = self.shape_truncated_line(text, max_width_px, font_size, line_height);
+        let buf = self.shape_truncated_line(text, font, max_width_px, font_size, line_height);
+        let pixel = font.render == TextRender::Pixel;
         let Some(run) = buf.layout_runs().next() else {
             return (Vec::new(), 0.0, line_height);
         };
@@ -632,7 +720,15 @@ impl GlyphAtlas {
             .glyphs
             .iter()
             .map(|g| {
-                let phys = g.physical((0.0, line_y), 1.0);
+                let mut phys = g.physical((0.0, line_y), 1.0);
+                if pixel {
+                    // Whole pixels: round the position and drop the subpixel offset.
+                    let x = (phys.x as f32 + phys.cache_key.x_bin.as_float()).round() as i32;
+                    let y = (phys.y as f32 + phys.cache_key.y_bin.as_float()).round() as i32;
+                    phys.cache_key.x_bin = SubpixelBin::Zero;
+                    phys.cache_key.y_bin = SubpixelBin::Zero;
+                    (phys.x, phys.y) = (x, y);
+                }
                 (phys.x, phys.y, phys.cache_key)
             })
             .collect();
@@ -648,7 +744,7 @@ impl GlyphAtlas {
             let atlas_h = self.height as f32;
 
             for &(px_x, px_y, key) in &physical_glyphs {
-                let entry = self.get_or_rasterize(key);
+                let entry = self.get_or_rasterize(key, pixel);
                 if self.generation != start_gen {
                     reset_happened = true;
                     break;
@@ -680,11 +776,17 @@ impl GlyphAtlas {
         (Vec::new(), total_w, line_height)
     }
 
-    fn shape_single_line(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
+    fn shape_single_line(
+        &mut self,
+        text: &str,
+        font: &TextFont,
+        font_size: f32,
+        line_height: f32,
+    ) -> Buffer {
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, Some(line_height * 2.0));
-        let attrs = self.text_style.attrs();
+        let attrs = label_attrs(&self.text_style, font);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
         buffer
@@ -693,7 +795,7 @@ impl GlyphAtlas {
     /// `(glyph id, font family)` of each shaped glyph in `text`; glyph id `0` is a missing glyph.
     #[cfg(test)]
     fn shaped_glyphs(&mut self, text: &str) -> Vec<(u16, String)> {
-        let buf = self.shape_single_line(text, 16.0, 20.0);
+        let buf = self.shape_single_line(text, &TextFont::default(), 16.0, 20.0);
         let ids: Vec<(u16, cosmic_text::fontdb::ID)> = buf
             .layout_runs()
             .flat_map(|run| run.glyphs.iter().map(|g| (g.glyph_id, g.font_id)))
@@ -714,11 +816,12 @@ impl GlyphAtlas {
     fn shape_truncated_line(
         &mut self,
         text: &str,
+        font: &TextFont,
         max_width_px: f32,
         font_size: f32,
         line_height: f32,
     ) -> Buffer {
-        let full = self.shape_single_line(text, font_size, line_height);
+        let full = self.shape_single_line(text, font, font_size, line_height);
         let full_w = full.layout_runs().next().map_or(0.0, |r| r.line_w);
         if full_w <= max_width_px + 0.5 {
             return full;
@@ -737,7 +840,7 @@ impl GlyphAtlas {
             let mid = (lo + hi).div_ceil(2);
             let prefix = text[..char_ends[mid - 1]].trim_end();
             let candidate = format!("{prefix}…");
-            let buf = self.shape_single_line(&candidate, font_size, line_height);
+            let buf = self.shape_single_line(&candidate, font, font_size, line_height);
             let w = buf.layout_runs().next().map_or(0.0, |r| r.line_w);
             if w <= max_width_px + 0.5 {
                 best_buf = Some(buf);
@@ -752,17 +855,19 @@ impl GlyphAtlas {
         }
 
         // Even 1 char + ellipsis didn't fit; fall back to just `"…"` if it fits.
-        let ell = self.shape_single_line("…", font_size, line_height);
+        let ell = self.shape_single_line("…", font, font_size, line_height);
         let ell_w = ell.layout_runs().next().map_or(0.0, |r| r.line_w);
         if ell_w <= max_width_px + 0.5 {
             ell
         } else {
-            self.shape_single_line("", font_size, line_height)
+            self.shape_single_line("", font, font_size, line_height)
         }
     }
 
-    fn get_or_rasterize(&mut self, key: CacheKey) -> CachedGlyph {
-        if let Some(&cached) = self.cache.get(&key) {
+    /// Rasterize `key` into the atlas once. A `pixel` glyph has hard edges (coverage below half
+    /// is dropped, the rest is full) and a colour glyph is left out of it.
+    fn get_or_rasterize(&mut self, key: CacheKey, pixel: bool) -> CachedGlyph {
+        if let Some(&cached) = self.cache.get(&(key, pixel)) {
             return cached;
         }
 
@@ -780,13 +885,13 @@ impl GlyphAtlas {
                 is_empty: true,
                 color: false,
             };
-            self.cache.insert(key, empty);
+            self.cache.insert((key, pixel), empty);
             return empty;
         };
 
         let gw = image.placement.width;
         let gh = image.placement.height;
-        if gw == 0 || gh == 0 {
+        if gw == 0 || gh == 0 || (pixel && matches!(image.content, SwashContent::Color)) {
             let empty = CachedGlyph {
                 atlas_x: 0,
                 atlas_y: 0,
@@ -797,7 +902,7 @@ impl GlyphAtlas {
                 is_empty: true,
                 color: false,
             };
-            self.cache.insert(key, empty);
+            self.cache.insert((key, pixel), empty);
             return empty;
         }
 
@@ -833,7 +938,7 @@ impl GlyphAtlas {
                     let dst_y = (ay + row) as usize;
                     let src_row = (row * gw) as usize;
                     for col in 0..gw {
-                        let alpha = image.data[src_row + col as usize];
+                        let alpha = hard_edge(image.data[src_row + col as usize], pixel);
                         let dst_off = dst_y * stride + ((ax + col) as usize) * 4;
                         self.pixels[dst_off] = 255;
                         self.pixels[dst_off + 1] = 255;
@@ -869,7 +974,7 @@ impl GlyphAtlas {
                         let r = u16::from(image.data[s]);
                         let g = u16::from(image.data[s + 1]);
                         let b = u16::from(image.data[s + 2]);
-                        let cov = ((r + g + b) / 3) as u8;
+                        let cov = hard_edge(((r + g + b) / 3) as u8, pixel);
                         let dst_off = dst_y * stride + ((ax + col) as usize) * 4;
                         self.pixels[dst_off] = 255;
                         self.pixels[dst_off + 1] = 255;
@@ -901,7 +1006,7 @@ impl GlyphAtlas {
             is_empty: false,
             color: matches!(image.content, SwashContent::Color),
         };
-        self.cache.insert(key, cached);
+        self.cache.insert((key, pixel), cached);
         cached
     }
 
@@ -967,25 +1072,104 @@ impl GlyphAtlas {
     }
 }
 
+/// Coverage as drawn: unchanged, or for a pixel glyph all or nothing.
+const fn hard_edge(coverage: u8, pixel: bool) -> u8 {
+    if !pixel {
+        coverage
+    } else if coverage >= 128 {
+        255
+    } else {
+        0
+    }
+}
+
 fn build_embedded_font_system() -> FontSystem {
     let mut db = Database::new();
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
+    load_registered_fonts(&mut db);
     db.set_sans_serif_family("Inter");
     db.set_serif_family("Inter");
     db.set_monospace_family("Inter");
     FontSystem::new_with_locale_and_db("en-US".to_string(), db)
 }
 
-/// Convenience one-shot text width measurement at `font_size_px` physical pixels.
+/// Convenience one-shot text width measurement of `text` in the configured font at
+/// `font_size_px` pixels. Builds a font system on each call: keep a [`RendererTextMeasure`] to
+/// measure often.
 #[must_use]
 pub fn measure_text_width(text: &str, font_size_px: f32) -> f32 {
-    let mut atlas = GlyphAtlas::with_dimensions(256, 256);
-    atlas.measure_text_width(text, font_size_px)
+    measure_text_width_in(text, &TextFont::default(), font_size_px)
+}
+
+/// [`measure_text_width`] in `font`.
+#[must_use]
+pub fn measure_text_width_in(text: &str, font: &TextFont, font_size_px: f32) -> f32 {
+    let mut atlas = GlyphAtlas::with_dimensions(64, 64);
+    atlas.measure_text_width(text, font, font_size_px)
+}
+
+/// [`TextMeasure`] with the fonts the renderer draws with: it follows [`configure_fonts`] and
+/// [`register_font`] as the renderer's atlases do. Measuring rasterizes nothing.
+pub struct RendererTextMeasure {
+    atlas: Mutex<GlyphAtlas>,
+}
+
+impl std::fmt::Debug for RendererTextMeasure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererTextMeasure")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for RendererTextMeasure {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RendererTextMeasure {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            atlas: Mutex::new(GlyphAtlas::with_dimensions(64, 64)),
+        }
+    }
+}
+
+impl TextMeasure for RendererTextMeasure {
+    fn text_width(&self, text: &str, font: &TextFont, size_px: f32) -> f32 {
+        self.atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .measure_text_width(text, font, size_px)
+    }
+
+    fn line_height(&self, font: &TextFont, size_px: f32) -> f32 {
+        self.atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .line_height(font, size_px)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl GlyphAtlas {
+        fn layout_text_line_default(
+            &mut self,
+            text: &str,
+            max_width_px: f32,
+            font_size_px: f32,
+        ) -> (Vec<PositionedGlyph>, f32, f32) {
+            self.layout_text_line(text, &TextFont::default(), max_width_px, font_size_px)
+        }
+
+        fn measure_text_width_default(&mut self, text: &str, font_size_px: f32) -> f32 {
+            self.measure_text_width(text, &TextFont::default(), font_size_px)
+        }
+    }
 
     #[test]
     fn vector_glyph_atlas_packs_hidpi_antialiased_glyphs_and_tracks_dirty_rect() {
@@ -993,7 +1177,8 @@ mod tests {
         assert!(atlas.take_dirty_rect().is_some());
         assert!(atlas.take_dirty_rect().is_none());
 
-        let (glyphs_1x, w_1x, h_1x) = atlas.layout_text_line("Poise Compositor", 400.0, 14.0);
+        let (glyphs_1x, w_1x, h_1x) =
+            atlas.layout_text_line_default("Poise Compositor", 400.0, 14.0);
         assert!(!glyphs_1x.is_empty());
         assert!(w_1x > 60.0);
         assert!(h_1x >= 16.0);
@@ -1003,7 +1188,7 @@ mod tests {
         assert!(dirty_1x.width > 0 && dirty_1x.height > 0);
 
         // Second identical layout hits the shelf cache with zero dirty pixels.
-        let (glyphs_repeat, _, _) = atlas.layout_text_line("Poise Compositor", 400.0, 14.0);
+        let (glyphs_repeat, _, _) = atlas.layout_text_line_default("Poise Compositor", 400.0, 14.0);
         assert_eq!(glyphs_1x, glyphs_repeat);
         assert!(
             atlas.take_dirty_rect().is_none(),
@@ -1011,7 +1196,8 @@ mod tests {
         );
 
         // HiDPI 2x renders sharper, larger vector glyphs (approx 2x dimensions).
-        let (glyphs_2x, w_2x, h_2x) = atlas.layout_text_line("Poise Compositor", 800.0, 28.0);
+        let (glyphs_2x, w_2x, h_2x) =
+            atlas.layout_text_line_default("Poise Compositor", 800.0, 28.0);
         assert!(!glyphs_2x.is_empty());
         assert!(
             w_2x > w_1x * 1.7 && w_2x < w_1x * 2.3,
@@ -1034,10 +1220,10 @@ mod tests {
     fn layout_truncates_with_ellipsis_when_width_is_constrained() {
         let mut atlas = GlyphAtlas::new();
         let text = "Alacritty — ~/git/personal/poise";
-        let full_w = atlas.measure_text_width(text, 14.0);
+        let full_w = atlas.measure_text_width_default(text, 14.0);
         assert!(full_w > 150.0);
 
-        let (glyphs, total_w, line_h) = atlas.layout_text_line(text, 80.0, 14.0);
+        let (glyphs, total_w, line_h) = atlas.layout_text_line_default(text, 80.0, 14.0);
         assert!(!glyphs.is_empty());
         assert!(
             total_w <= 80.5,
@@ -1049,8 +1235,8 @@ mod tests {
     #[test]
     fn proportional_advances_give_narrow_i_and_wide_m() {
         let mut atlas = GlyphAtlas::new();
-        let wi = atlas.measure_text_width("i", 16.0);
-        let wm = atlas.measure_text_width("m", 16.0);
+        let wi = atlas.measure_text_width_default("i", 16.0);
+        let wm = atlas.measure_text_width_default("m", 16.0);
         assert!(
             wi < wm * 0.5,
             "expected proportional width: i={wi} << m={wm}"
@@ -1060,7 +1246,8 @@ mod tests {
     #[test]
     fn nordic_and_unicode_punctuation_rasterize_cleanly() {
         let mut atlas = GlyphAtlas::new();
-        let (glyphs, width, _) = atlas.layout_text_line("ÅÄÖ åäö Øø Éé — – … •", 500.0, 16.0);
+        let (glyphs, width, _) =
+            atlas.layout_text_line_default("ÅÄÖ åäö Øø Éé — – … •", 500.0, 16.0);
         assert!(glyphs.len() >= 12);
         assert!(width > 80.0);
     }
@@ -1134,7 +1321,7 @@ mod tests {
             eprintln!("skipped: no colour emoji font installed");
             return;
         }
-        let (glyphs, _, line_h) = atlas.layout_text_line("🎵 a", 400.0, 16.0);
+        let (glyphs, _, line_h) = atlas.layout_text_line_default("🎵 a", 400.0, 16.0);
         let emoji = glyphs.first().expect("emoji glyph");
         assert!(emoji.color, "the emoji is a colour glyph: {glyphs:?}");
         assert!(!glyphs.last().unwrap().color, "text stays a coverage mask");
@@ -1165,10 +1352,10 @@ mod tests {
     fn measuring_and_drawing_use_the_same_fallback_fonts() {
         let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("Sans 10")));
         let text = "🎵 Spotify — 日本語 📧";
-        let measured = atlas.measure_text_width(text, 14.0);
-        let (_, drawn, _) = atlas.layout_text_line(text, 10_000.0, 14.0);
+        let measured = atlas.measure_text_width_default(text, 14.0);
+        let (_, drawn, _) = atlas.layout_text_line_default(text, 10_000.0, 14.0);
         assert!((measured - drawn).abs() < 0.01, "{measured} vs {drawn}");
-        let (_, truncated, _) = atlas.layout_text_line(text, measured * 0.5, 14.0);
+        let (_, truncated, _) = atlas.layout_text_line_default(text, measured * 0.5, 14.0);
         assert!(truncated <= measured * 0.5 + 0.5);
     }
 
@@ -1197,12 +1384,12 @@ mod tests {
         let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("pango:Sans Medium 10")));
         let build = t.elapsed();
         let t = std::time::Instant::now();
-        let _ = atlas.layout_text_line("🎵 Spotify — 日本語 📧 Inbox", 600.0, 14.0);
+        let _ = atlas.layout_text_line_default("🎵 Spotify — 日本語 📧 Inbox", 600.0, 14.0);
         let first = t.elapsed();
         let rss_text = rss_kib();
         let t = std::time::Instant::now();
         let mut embedded = GlyphAtlas::with_fonts(&FontSettings::default());
-        let _ = embedded.layout_text_line("Spotify — Inbox", 600.0, 14.0);
+        let _ = embedded.layout_text_line_default("Spotify — Inbox", 600.0, 14.0);
         let embedded_first = t.elapsed();
         eprintln!(
             "faces {faces}; load {load:?}; font system {build:?}; first emoji+CJK title {first:?} \
@@ -1219,12 +1406,155 @@ mod tests {
         let gen0 = atlas.generation();
         // Pack large glyphs until the tiny 64x64 atlas wraps around.
         for size in [20.0, 24.0, 28.0, 32.0, 36.0] {
-            let (glyphs, _, _) = atlas.layout_text_line("ABCDEFGH", 500.0, size);
+            let (glyphs, _, _) = atlas.layout_text_line_default("ABCDEFGH", 500.0, size);
             assert!(!glyphs.is_empty());
         }
         assert!(
             atlas.generation() > gen0,
             "expected atlas generation bump on overflow reset"
         );
+    }
+
+    #[test]
+    fn default_label_font_shapes_exactly_as_before() {
+        let style = TextStyle::EMBEDDED_DEFAULT;
+        assert_eq!(label_attrs(&style, &TextFont::default()), style.attrs());
+        let bold = TextFont::default().with_weight(700);
+        assert_eq!(label_attrs(&style, &bold).weight, Weight(700));
+        let mono = TextFont {
+            family: FontFamily::Monospace,
+            ..TextFont::default()
+        };
+        let attrs = label_attrs(&style, &mono);
+        assert_eq!(attrs.family, Family::Monospace);
+        assert_eq!(attrs.weight, Weight(400));
+        let named = TextFont::named("Fixedsys");
+        assert_eq!(label_attrs(&style, &named).family, Family::Name("Fixedsys"));
+    }
+
+    /// Alpha values of the atlas texels under `glyphs`.
+    fn glyph_alphas(atlas: &GlyphAtlas, glyphs: &[PositionedGlyph]) -> Vec<u8> {
+        let (w, h) = (atlas.width() as f32, atlas.height() as f32);
+        let mut out = Vec::new();
+        for g in glyphs {
+            let (x0, y0) = (
+                (g.uv[0] * w).round() as usize,
+                (g.uv[1] * h).round() as usize,
+            );
+            for y in y0..y0 + g.h as usize {
+                for x in x0..x0 + g.w as usize {
+                    out.push(atlas.pixels()[(y * atlas.width() as usize + x) * 4 + 3]);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn pixel_text_has_hard_edges_at_whole_pixels() {
+        let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
+        let pixel = TextFont::default().with_render(TextRender::Pixel);
+        let (glyphs, width, _) = atlas.layout_text_line("Pixel 123 Wg", &pixel, 500.0, 13.0);
+        assert!(!glyphs.is_empty() && width > 0.0);
+        for g in &glyphs {
+            assert_eq!(g.x.fract(), 0.0);
+            assert_eq!(g.y.fract(), 0.0);
+        }
+        let alphas = glyph_alphas(&atlas, &glyphs);
+        assert!(alphas.contains(&255));
+        assert!(
+            alphas.iter().all(|&a| a == 0 || a == 255),
+            "pixel glyphs are covered or not"
+        );
+
+        // The same text antialiased keeps partial coverage, in its own cache entries.
+        let (smooth, smooth_w, _) =
+            atlas.layout_text_line("Pixel 123 Wg", &TextFont::default(), 500.0, 13.0);
+        assert!((smooth_w - width).abs() < 0.01, "same advances");
+        let alphas = glyph_alphas(&atlas, &smooth);
+        assert!(alphas.iter().any(|&a| a > 0 && a < 255));
+    }
+
+    /// Inter with its family renamed to `name` (five letters) in the `name` table, so a test can
+    /// register a font no other font system has.
+    fn renamed_inter(name: &str) -> Vec<u8> {
+        assert_eq!(name.len(), 5);
+        let mut bytes = EMBEDDED_FONT_BYTES.to_vec();
+        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        let (mut start, mut len) = (0, 0);
+        for t in 0..num_tables {
+            let rec = 12 + t * 16;
+            if &bytes[rec..rec + 4] == b"name" {
+                let at = |o: usize| {
+                    u32::from_be_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
+                        as usize
+                };
+                (start, len) = (at(rec + 8), at(rec + 12));
+            }
+        }
+        assert!(len > 0, "Inter has a name table");
+        let utf16 = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
+        let (from, to) = (utf16("Inter"), utf16(name));
+        let table = &mut bytes[start..start + len];
+        let mut replaced = 0;
+        let mut i = 0;
+        while i + from.len() <= table.len() {
+            if table[i..i + from.len()] == from[..] {
+                table[i..i + from.len()].copy_from_slice(&to);
+                replaced += 1;
+                i += from.len();
+            } else {
+                i += 1;
+            }
+        }
+        assert!(replaced > 0, "renamed Inter's family");
+        bytes
+    }
+
+    #[test]
+    fn a_registered_font_is_found_by_its_family_name() {
+        let before = GLOBAL_GENERATION.load(Ordering::Acquire);
+        register_font(Arc::from(renamed_inter("Qwxyz")));
+        assert!(GLOBAL_GENERATION.load(Ordering::Acquire) > before);
+        let again = GLOBAL_GENERATION.load(Ordering::Acquire);
+        register_font(Arc::from(renamed_inter("Qwxyz")));
+        assert_eq!(
+            GLOBAL_GENERATION.load(Ordering::Acquire),
+            again,
+            "registered once"
+        );
+
+        let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
+        let font = TextFont::named("Qwxyz");
+        let buf = atlas.shape_single_line("Hello", &font, 16.0, 20.0);
+        let ids: Vec<_> = buf
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.font_id))
+            .collect();
+        assert!(!ids.is_empty());
+        for id in ids {
+            let face = atlas.font_system.db().face(id).expect("face");
+            assert!(
+                face.families.iter().any(|(n, _)| n == "Qwxyz"),
+                "shaped with the registered font, not {:?}",
+                face.families
+            );
+        }
+        let measure = RendererTextMeasure::new();
+        let w = measure.text_width("Hello", &font, 16.0);
+        assert!((w - atlas.measure_text_width("Hello", &font, 16.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn line_height_comes_from_the_font_metrics() {
+        let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
+        let font = TextFont::default();
+        // Inter: ascender 2728, descender -680, 2816 units per em. At 16 px that is 15.50 and
+        // 3.86, so 15 + 3; at 32 px exactly 31 and 7.73, so 31 + 7.
+        let lh = atlas.line_height(&font, 16.0);
+        assert_eq!(lh, 18.0);
+        assert_eq!(atlas.line_height(&font, 32.0), 38.0);
+        let measure = RendererTextMeasure::new();
+        assert!((measure.line_height(&font, 16.0) - lh).abs() < 0.01);
     }
 }
