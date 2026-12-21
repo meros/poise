@@ -104,7 +104,11 @@ impl LibSeat {
                 libseat::SeatEvent::Disable => Event::Disable,
             });
         })
-        .map_err(|e| io::Error::other(format!("cannot open the seat (is logind or seatd running?): {e}")))?;
+        .map_err(|e| {
+            io::Error::other(format!(
+                "cannot open the seat (is logind or seatd running?): {e}"
+            ))
+        })?;
         let test = std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop");
         let mut this = Self {
             seat,
@@ -311,7 +315,11 @@ impl Seat {
     /// Number of open devices of each kind, for `ctl status`.
     #[must_use]
     pub fn counts(&self) -> (usize, usize) {
-        let drm = self.devices.values().filter(|d| d.kind == Kind::Drm).count();
+        let drm = self
+            .devices
+            .values()
+            .filter(|d| d.kind == Kind::Drm)
+            .count();
         (drm, self.devices.len() - drm)
     }
 
@@ -428,7 +436,8 @@ impl Seat {
 
     fn check(&self, path: &Path) -> Result<PathBuf, String> {
         let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let kind = Kind::of(&path).ok_or_else(|| format!("{} is not a seat device", path.display()))?;
+        let kind =
+            Kind::of(&path).ok_or_else(|| format!("{} is not a seat device", path.display()))?;
         if kind == Kind::Drm && !self.rules.cards.is_empty() && !self.rules.cards.contains(&path) {
             return Err(format!("{} is not an allowed card", path.display()));
         }
@@ -526,14 +535,18 @@ mod tests {
             events: vec![Event::Enable],
             ..Log::default()
         }));
-        (Seat::new(Box::new(Fake(Rc::clone(&log), 0)), Rules::default()), log)
+        (
+            Seat::new(Box::new(Fake(Rc::clone(&log), 0)), Rules::default()),
+            log,
+        )
     }
 
     /// Devices are real paths that exist on every machine; `check` canonicalises them.
     /// `/dev/null` is not a seat device, so these tests use `insert` to stand in for `open`.
     fn insert(seat: &mut Seat, path: &str, kind: Kind) {
         let (key, fd) = seat.backend.open(Path::new(path)).unwrap();
-        seat.devices.insert(PathBuf::from(path), Device { kind, key, fd });
+        seat.devices
+            .insert(PathBuf::from(path), Device { kind, key, fd });
     }
 
     #[test]
@@ -549,7 +562,10 @@ mod tests {
 
     #[test]
     fn udev_seat_from_database() {
-        assert_eq!(seat_in_udev_data("S:dri/by-path\nE:ID_SEAT=seat-vkms\nG:seat\n").unwrap(), "seat-vkms");
+        assert_eq!(
+            seat_in_udev_data("S:dri/by-path\nE:ID_SEAT=seat-vkms\nG:seat\n").unwrap(),
+            "seat-vkms"
+        );
         assert_eq!(seat_in_udev_data("E:ID_PATH=x\n").unwrap(), "seat0");
     }
 
@@ -633,14 +649,19 @@ mod tests {
         seat.dispatch(true, now);
         seat.poise_gone();
         assert_eq!(log.borrow().disabled, 2);
-        assert!(seat.open("/dev/dri/card0").is_err(), "nothing opens while away");
+        assert!(
+            seat.open("/dev/dri/card0").is_err(),
+            "nothing opens while away"
+        );
     }
 
     #[test]
     fn enabled_again_before_poise_answered() {
         let (mut seat, log) = seat();
         let now = Instant::now();
-        log.borrow_mut().events.extend([Event::Disable, Event::Enable]);
+        log.borrow_mut()
+            .events
+            .extend([Event::Disable, Event::Enable]);
         assert_eq!(seat.dispatch(true, now), vec![Tell::Pause, Tell::Activate]);
         assert_eq!(log.borrow().disabled, 1);
         assert!(seat.active());

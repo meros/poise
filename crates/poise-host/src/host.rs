@@ -185,7 +185,11 @@ impl Host {
             log(&format!(
                 "seat {} ({})",
                 seat.name(),
-                if seat.active() { "active" } else { "not active yet" }
+                if seat.active() {
+                    "active"
+                } else {
+                    "not active yet"
+                }
             ));
             Some(seat)
         } else {

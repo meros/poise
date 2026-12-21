@@ -8,9 +8,9 @@
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 
-use drm::{ClientCapability, Device as _};
 use drm::control::atomic::AtomicModeReq;
 use drm::control::{AtomicCommitFlags, Device as ControlDevice, property};
+use drm::{ClientCapability, Device as _};
 
 struct Card<'a>(BorrowedFd<'a>);
 

@@ -513,7 +513,10 @@ impl PoiseState {
                 }
                 FromHost::Pause => host.channel.borrow_mut().seat.push_back(SeatSignal::Pause),
                 FromHost::Activate => {
-                    host.channel.borrow_mut().seat.push_back(SeatSignal::Activate);
+                    host.channel
+                        .borrow_mut()
+                        .seat
+                        .push_back(SeatSignal::Activate);
                 }
                 FromHost::DeviceOpened { path, .. } => {
                     warn!(path, "poise-host opened a device nobody waits for");
@@ -684,7 +687,9 @@ impl PoiseState {
         let serial = next_serial();
         if serial.wrapping_sub(host.serial_told) >= SERIAL_STEP {
             host.serial_told = serial;
-            host.channel.borrow_mut().send(&FromPoise::Serial { serial });
+            host.channel
+                .borrow_mut()
+                .send(&FromPoise::Serial { serial });
         }
         let locked = match &self.session_lock {
             SessionLockStatus::Locked { owner, .. } => owner.is_some() || !host.lock_pending,
@@ -692,7 +697,9 @@ impl PoiseState {
         };
         if locked != host.lock_told {
             host.lock_told = locked;
-            host.channel.borrow_mut().send(&FromPoise::Locked { locked });
+            host.channel
+                .borrow_mut()
+                .send(&FromPoise::Locked { locked });
         }
         host.look_again = host.looked.elapsed() < SNAPSHOT_EVERY;
         if !host.look_again {
@@ -747,7 +754,10 @@ impl PoiseState {
         }
         host.moved = host.looked;
         match serde_json::to_value(&snapshot) {
-            Ok(data) => host.channel.borrow_mut().send(&FromPoise::Snapshot { data }),
+            Ok(data) => host
+                .channel
+                .borrow_mut()
+                .send(&FromPoise::Snapshot { data }),
             Err(err) => error!("cannot write the session: {err}"),
         }
         host.last = Some(snapshot);
@@ -789,7 +799,8 @@ impl PoiseState {
         }
         let until = Instant::now() + Duration::from_secs(1);
         while channel.conn.queued() > 0 && matches!(wait(&mut channel.conn, until), Ok(Link::Open))
-        {}
+        {
+        }
         drop(channel);
         debug!(quit, "left poise-host");
         host.gone = true;
@@ -818,7 +829,12 @@ mod tests {
 
     fn host_says(host: &mut Conn, message: &FromHost, file: Option<&str>) {
         let fds = file
-            .map(|f| vec![HeldFd::new(std::fs::File::open(f).unwrap().into(), &FdCount::default())])
+            .map(|f| {
+                vec![HeldFd::new(
+                    std::fs::File::open(f).unwrap().into(),
+                    &FdCount::default(),
+                )]
+            })
             .unwrap_or_default();
         host.send_frame(&serde_json::to_vec(message).unwrap(), fds);
         while host.queued() > 0 {
@@ -863,12 +879,17 @@ mod tests {
         host.read();
         let frame = host.next_frame(MAX_FRAME).unwrap().unwrap();
         let request: FromPoise = serde_json::from_slice(&frame).unwrap();
-        assert!(matches!(request, FromPoise::OpenDevice { id: 1, ref path } if path == "/dev/dri/card9"));
+        assert!(
+            matches!(request, FromPoise::OpenDevice { id: 1, ref path } if path == "/dev/dri/card9")
+        );
         // What came before waits, in order, with its own descriptor.
         let (message, fds) = channel.next().unwrap().unwrap();
         assert!(matches!(message, FromHost::Client(ref i) if i.id == 7));
         assert_eq!(target(&fds[0]), "/dev/null");
-        assert!(matches!(channel.next().unwrap().unwrap().0, FromHost::Pause));
+        assert!(matches!(
+            channel.next().unwrap().unwrap().0,
+            FromHost::Pause
+        ));
         assert!(channel.next().unwrap().is_none());
     }
 
@@ -881,7 +902,9 @@ mod tests {
             error: Some("not an allowed card".into()),
         };
         host_says(&mut host, &refused, None);
-        let err = channel.open_device(Path::new("/dev/dri/card0")).unwrap_err();
+        let err = channel
+            .open_device(Path::new("/dev/dri/card0"))
+            .unwrap_err();
         assert!(err.to_string().contains("not an allowed card"), "{err}");
     }
 
