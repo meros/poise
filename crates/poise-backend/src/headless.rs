@@ -347,6 +347,7 @@ pub(crate) fn debug_dump_json(
     let tree = query(MessageType::GetTree);
     let outputs = query(MessageType::GetOutputs);
     let workspaces = query(MessageType::GetWorkspaces);
+    let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
@@ -354,9 +355,13 @@ pub(crate) fn debug_dump_json(
         "wayland_display": state.wayland_display_name,
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,
+        "keyboard_leds": state.keyboard_leds_json(),
+        "keyboard_focus": keyboard_focus,
+        "keyboard_grab": keyboard_grab,
         "tree": tree,
         "outputs": outputs,
         "workspaces": workspaces,
+        "idle_inhibit": state.idle_inhibit_json(),
         "backend": backend_debug.map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
     })
 }

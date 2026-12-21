@@ -86,7 +86,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -418,6 +418,8 @@ pub struct PoiseState {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
+    /// Which inhibitors are visible (`idle_inhibit.rs`).
+    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
     pub foreign_toplevel_list: ForeignToplevelListState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -431,6 +433,8 @@ pub struct PoiseState {
     pub loop_handle: LoopHandle<'static, Self>,
     pub screencopy: ScreencopyState,
     pub seat: Seat<Self>,
+    /// Caps/Num/Scroll Lock lights (`keyboard_leds.rs`).
+    pub keyboard_leds: crate::keyboard_leds::KeyboardLeds,
 
     // Multi-output registry
     pub outputs: HashMap<OutputId, ManagedOutput>,
@@ -439,6 +443,12 @@ pub struct PoiseState {
     // Session lock, VT switching, DPMS, wallpaper
     pub session_lock: SessionLockStatus,
     pub pending_vt_switch: Option<i32>,
+    /// The screens are black while Poise gets ready to draw (after a VT switch). Keys only switch
+    /// the VT: nobody sees where they would go.
+    pub input_held: bool,
+    /// `poise_test_session pause|resume` asked the backend to act as on a VT switch. Only the
+    /// DRM backend on a `noop` seat does.
+    pub test_session_switch: Option<bool>,
     pub pending_output_power: Vec<(OutputId, bool)>,
     /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
     /// the backend applies them like libinput motion; otherwise they apply at once.
@@ -482,6 +492,8 @@ pub struct PoiseState {
     /// The last press on a part and when, for a double click.
     last_part_press: Option<(poise_desktop::ItemKey, poise_desktop::Part, u64)>,
     pub cursor_status: CursorImageStatus,
+    /// The icon of a client drag in progress (`dnd_icon.rs`).
+    pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -642,6 +654,10 @@ impl PoiseState {
             let _ = seat.add_keyboard(Default::default(), 200, 35);
         }
         seat.add_pointer();
+        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
+            seat.get_keyboard().as_ref(),
+            config.input.xkb_numlock,
+        );
 
         let mut wm = WmState::new();
         wm.default_layout = config.layout.default_layout;
@@ -726,6 +742,7 @@ impl PoiseState {
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
+            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
             foreign_toplevel_list,
             seat_state,
             data_device_state,
@@ -739,10 +756,13 @@ impl PoiseState {
             loop_handle,
             screencopy,
             seat,
+            keyboard_leds,
             outputs: HashMap::new(),
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
             pending_vt_switch: None,
+            input_held: false,
+            test_session_switch: None,
             pending_output_power: Vec::new(),
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
@@ -768,6 +788,7 @@ impl PoiseState {
             look_press: false,
             last_part_press: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             cursor_dirty: true,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1071,6 +1092,16 @@ impl PoiseState {
             }
         }
 
+        // A surface its client made fully transparent is not painted, but it is still on screen
+        // as far as the client can tell: it may be fading in from zero.
+        for (sid, bounds, only_output) in self.scene.surfaces_hidden_by_own_alpha() {
+            if only_output.is_none_or(|o| o.approx_eq(output_rect, 1.0))
+                && bounds.intersects(output_rect)
+            {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
         // Active client cursor surface is visible on any output intersecting the cursor.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
@@ -1105,7 +1136,8 @@ impl PoiseState {
                     || self.popups.scene_node_for(obj_id).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
-                    || cursor_key.as_ref() == Some(obj_id);
+                    || cursor_key.as_ref() == Some(obj_id)
+                    || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
                     visible.insert(sid);
                 }
@@ -1143,6 +1175,38 @@ impl PoiseState {
                     cb.done(time_ms);
                 }
             });
+        }
+    }
+
+    /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
+    #[must_use]
+    pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
+        self.visible_surfaces_on_output(output_id)
+            .into_iter()
+            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
+            .filter(|wl_surf| wl_surf.is_alive())
+            .any(|wl_surf| {
+                with_states(wl_surf, |states| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    !attrs.current().frame_callbacks.is_empty()
+                })
+            })
+    }
+
+    /// Power state that IPC reports for an output.
+    #[must_use]
+    pub fn output_power(&self, output_id: OutputId) -> bool {
+        self.wm.outputs.get(&output_id).is_none_or(|o| o.power)
+    }
+
+    /// The hardware refused a power change, or took it after all: correct what IPC reports.
+    pub fn report_output_power(&mut self, output: OutputId, power: bool) {
+        if let Some(out) = self.wm.outputs.get_mut(&output)
+            && out.power != power
+        {
+            out.power = power;
+            self.queued_ipc_events
+                .push(WmEvent::OutputPowerChanged { output, power });
         }
     }
 
@@ -1223,6 +1287,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.forget_dnd_icon_surface(key);
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -1969,6 +2034,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
@@ -3298,6 +3364,7 @@ impl PoiseState {
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,
+                "drag_icon": self.dnd_icon_json(),
                 "dmabuf_enabled": self.dmabuf_global.is_some(),
                 "drm_syncobj_enabled": self.drm_syncobj_state.is_some(),
                 "fractional_scale_enabled": true,
@@ -3888,25 +3955,30 @@ impl PoiseState {
             .copied()
             .or_else(|| self.popups.window_for(&root_key));
 
+        // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
+        // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
+        // parent passed down, so both add the surface's own location to it.
+        let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
+            if surf == root_surface {
+                return *parent_off;
+            }
+            let loc = states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location;
+            Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32)
+        };
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
             root_surface,
             Point::ZERO,
             |surf, states, parent_off| {
-                if surf == root_surface {
-                    return TraversalAction::DoChildren(*parent_off);
-                }
-                let loc = states
-                    .cached_state
-                    .get::<SubsurfaceCachedState>()
-                    .current()
-                    .location;
-                let off = Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32);
-                TraversalAction::DoChildren(off)
+                TraversalAction::DoChildren(own_offset(surf, states, parent_off))
             },
-            |surf, _states, off| {
+            |surf, states, parent_off| {
                 if surf != root_surface {
-                    collected.push((surf.clone(), *off));
+                    collected.push((surf.clone(), own_offset(surf, states, parent_off)));
                 }
             },
             |_, _, _| true,
@@ -4008,6 +4080,7 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
+        self.sync_dnd_icon();
 
         if let Some(drag) = self.floating_drag {
             let dx = self.pointer_pos.x - drag.start_pointer.x;
@@ -4771,6 +4844,7 @@ impl CompositorHandler for PoiseState {
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
         }
+        self.dnd_icon_committed(surface);
 
         self.update_surface_output(surface);
 
@@ -5044,15 +5118,11 @@ impl IdleNotifierHandler for PoiseState {
 
 impl IdleInhibitHandler for PoiseState {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_added(&surface);
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_notifier_state
-            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+        self.idle_inhibitor_removed(&surface);
     }
 }
 
@@ -5415,6 +5485,14 @@ impl SeatHandler for PoiseState {
             self.update_surface_output(surface);
         }
     }
+
+    fn led_state_changed(
+        &mut self,
+        _seat: &Seat<Self>,
+        led_state: smithay::input::keyboard::LedState,
+    ) {
+        self.on_led_state_changed(led_state);
+    }
 }
 
 impl SelectionHandler for PoiseState {
@@ -5636,7 +5714,22 @@ impl PrimarySelectionHandler for PoiseState {
     }
 }
 
-impl ClientDndGrabHandler for PoiseState {}
+impl ClientDndGrabHandler for PoiseState {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(icon) = icon {
+            self.start_dnd_icon(icon);
+        }
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.end_dnd_icon();
+    }
+}
 impl ServerDndGrabHandler for PoiseState {}
 
 impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}

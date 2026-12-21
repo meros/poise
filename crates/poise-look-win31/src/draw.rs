@@ -7,7 +7,7 @@ use poise_desktop::{
     ResizeEdge, Shown, Slot, View,
 };
 use poise_math::{Mat4, Point, Rect};
-use poise_scene::SceneNodeKind;
+use poise_scene::{SceneNodeKind, TextFont};
 use poise_types::OutputId;
 
 use crate::sync::{Key, Tag, Want};
@@ -251,6 +251,7 @@ impl Painter<'_> {
             text: text.to_string(),
             color: color.linear(),
             font_size: size,
+            font: TextFont::default(),
         };
         self.whole(kind, Rect::new(x, r.y, w, r.h), tag);
     }
@@ -770,6 +771,7 @@ fn menu_wants(
                     text: s.to_string(),
                     color: text.linear(),
                     font_size: size_px,
+                    font: TextFont::default(),
                 };
                 let lw = snap((measure(label, size_px).ceil() + u).min(row.w - 2.0 * pad));
                 push(

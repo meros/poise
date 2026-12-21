@@ -19,6 +19,7 @@ pub use overlay::{
     OverlayState, SpatialCallout, SpotlightConfig, WalkthroughGuide, WalkthroughStep,
     clamp_local_rect, project_local_rect,
 };
+pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use surface::{
     BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
     MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceId, SurfaceSource,

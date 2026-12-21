@@ -25,8 +25,8 @@ use poise_render::RgbaFrame;
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
-    wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -374,6 +374,13 @@ pub struct ClientState {
     pub preferred_scales: Vec<(WpFractionalScaleV1, u32)>,
     pub pointer_events: Vec<RecordedPointerEvent>,
     pub keyboard_events: Vec<RecordedKeyboardEvent>,
+    /// Every `xdg_popup.configure` `(x, y, width, height)`, in order, with the popup it came to.
+    pub popup_configures: Vec<(xdg_popup::XdgPopup, (i32, i32, i32, i32))>,
+    /// Every `wl_pointer.enter`: the surface and the surface-local position.
+    pub pointer_enters: Vec<(wl_surface::WlSurface, f64, f64)>,
+    /// `wl_callback.done` events of frame callbacks asked for with
+    /// [`WaylandTestClient::request_frame`].
+    pub frames_done: usize,
 }
 
 impl WaylandTestClient {
@@ -641,6 +648,16 @@ impl WaylandTestClient {
         alpha_obj.set_multiplier(raw);
     }
 
+    /// Ask for a frame callback and commit nothing else: no buffer, no damage.
+    pub fn request_frame(&mut self) {
+        let qh = self.queue.handle();
+        if let Some(surface) = &self.state.surface {
+            surface.frame(&qh, ());
+            surface.commit();
+        }
+        let _ = self.queue.flush();
+    }
+
     pub fn commit_surface(&mut self) {
         if let Some(surface) = &self.state.surface {
             surface.commit();
@@ -680,6 +697,55 @@ impl WaylandTestClient {
             surface.damage_buffer(0, 0, w, h);
             surface.commit();
         }
+        pool.destroy();
+        self._shm_files.push(file);
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    /// Commit to `surface` a buffer like Chrome's: an opaque `argb` window of logical size
+    /// `(w, h)` inside a see-through `margin`, drawn at integer `scale`, and declare the window
+    /// with `xdg_surface.set_window_geometry` on `xdg`. Acks a pending configure of `xdg`.
+    pub fn commit_framed_buffer(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        xdg: &xdg_surface::XdgSurface,
+        (w, h): (i32, i32),
+        margin: i32,
+        scale: i32,
+        argb: u32,
+    ) {
+        let (bw, bh) = ((w + 2 * margin) * scale, (h + 2 * margin) * scale);
+        let stride = bw * 4;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let inside = argb.to_ne_bytes();
+        for y in 0..bh {
+            let row: Vec<u8> = (0..bw)
+                .flat_map(|x| {
+                    let m = margin * scale;
+                    if (m..bw - m).contains(&x) && (m..bh - m).contains(&y) {
+                        inside
+                    } else {
+                        [0; 4]
+                    }
+                })
+                .collect();
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.queue.handle();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), stride * bh, &qh, ());
+        let buffer = pool.create_buffer(0, bw, bh, stride, wl_shm::Format::Argb8888, &qh, ());
+        if self.state.xdg_surface.as_ref() == Some(xdg)
+            && let Some(serial) = self.state.pending_configure_serial.take()
+        {
+            xdg.ack_configure(serial);
+        }
+        xdg.set_window_geometry(margin, margin, w, h);
+        surface.set_buffer_scale(scale);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, bw, bh);
+        surface.commit();
         pool.destroy();
         self._shm_files.push(file);
         let _ = self.queue.roundtrip(&mut self.state);
@@ -907,10 +973,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                surface,
                 surface_x,
                 surface_y,
                 ..
             } => {
+                state.pointer_enters.push((surface, surface_x, surface_y));
                 state.pointer_events.push(RecordedPointerEvent::Enter {
                     x: surface_x,
                     y: surface_y,
@@ -1204,6 +1272,21 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
     }
 }
 
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frames_done += 1;
+        }
+    }
+}
+
 impl Dispatch<wl_output::WlOutput, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -1225,7 +1308,29 @@ delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
-delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        popup: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::Configure {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            state
+                .popup_configures
+                .push((popup.clone(), (x, y, width, height)));
+        }
+    }
+}
 delegate_noop!(ClientState: ignore ZxdgDecorationManagerV1);
 delegate_noop!(ClientState: ignore WpViewporter);
 delegate_noop!(ClientState: ignore WpViewport);
