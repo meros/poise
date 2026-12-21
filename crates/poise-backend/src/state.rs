@@ -75,7 +75,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook, get_parent, with_states,
     with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -1056,6 +1056,16 @@ impl PoiseState {
                 _ => None,
             };
             if let Some(sid) = sid {
+                self.collect_surface_with_subsurfaces(sid, &mut visible);
+            }
+        }
+
+        // A surface its client made fully transparent is not painted, but it is still on screen
+        // as far as the client can tell: it may be fading in from zero.
+        for (sid, bounds, only_output) in self.scene.surfaces_hidden_by_own_alpha() {
+            if only_output.is_none_or(|o| o.approx_eq(output_rect, 1.0))
+                && bounds.intersects(output_rect)
+            {
                 self.collect_surface_with_subsurfaces(sid, &mut visible);
             }
         }
@@ -3878,25 +3888,30 @@ impl PoiseState {
             .copied()
             .or_else(|| self.popups.window_for(&root_key));
 
+        // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
+        // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
+        // parent passed down, so both add the surface's own location to it.
+        let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
+            if surf == root_surface {
+                return *parent_off;
+            }
+            let loc = states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location;
+            Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32)
+        };
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
             root_surface,
             Point::ZERO,
             |surf, states, parent_off| {
-                if surf == root_surface {
-                    return TraversalAction::DoChildren(*parent_off);
-                }
-                let loc = states
-                    .cached_state
-                    .get::<SubsurfaceCachedState>()
-                    .current()
-                    .location;
-                let off = Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32);
-                TraversalAction::DoChildren(off)
+                TraversalAction::DoChildren(own_offset(surf, states, parent_off))
             },
-            |surf, _states, off| {
+            |surf, states, parent_off| {
                 if surf != root_surface {
-                    collected.push((surf.clone(), *off));
+                    collected.push((surf.clone(), own_offset(surf, states, parent_off)));
                 }
             },
             |_, _, _| true,
