@@ -5,6 +5,7 @@
 
 mod overlays;
 pub mod reconciler;
+pub mod settle;
 
 pub use reconciler::{
     DEFAULT_TAB_BAR_HEIGHT, ReconcilerConfig, ResizeKind, SceneReconciler, Surroundings,

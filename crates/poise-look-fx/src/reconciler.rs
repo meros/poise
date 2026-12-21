@@ -13,6 +13,7 @@ use poise_shell::Edges;
 use poise_types::{GlassSurfaceKind, LayerEffects, OutputId, WindowBlur, WindowId, WindowShadow};
 
 use crate::overlays::OverlayNodes;
+use crate::settle::Settle;
 
 /// Height of the titles of tabs and stacks, as long as the config does not say otherwise.
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
@@ -40,6 +41,11 @@ pub struct ReconcilerConfig {
     /// Starting/ending scale factor for tiled & floating window open/close animations
     /// (tabbed/stacked windows always fade without scaling; default `0.92`).
     pub open_scale: f32,
+    /// How long a new window may hold back its own drawing and the layout of its space while its
+    /// client draws a first buffer (the settle rule, [`crate::settle`]). `0` draws new windows at
+    /// once, as scene-only callers expect; the compositor uses
+    /// [`crate::settle::SETTLE_TIMEOUT_MS`].
+    pub settle_timeout_ms: u64,
 }
 
 impl Default for ReconcilerConfig {
@@ -58,6 +64,7 @@ impl Default for ReconcilerConfig {
             animate_layout: true,
             animation_duration_ms: 250.0,
             open_scale: 0.92,
+            settle_timeout_ms: 0,
         }
     }
 }
@@ -347,6 +354,8 @@ pub struct SceneReconciler {
     hovered_tab: Option<(GroupId, ItemKey)>,
     last_bars: Option<LastBars>,
     last_tab_glass: Option<LayerEffects>,
+    /// New windows not drawn yet, and the windows that keep their old rect meanwhile.
+    settle: Settle,
 }
 
 impl SceneReconciler {
@@ -373,6 +382,7 @@ impl SceneReconciler {
             hovered_tab: None,
             last_bars: None,
             last_tab_glass: None,
+            settle: Settle::default(),
         }
     }
 
@@ -564,12 +574,20 @@ impl SceneReconciler {
         })
     }
 
+    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`): the loop
+    /// must keep making frames, even when nothing moves, until it commits or its timeout passes.
+    #[must_use]
+    pub fn is_settling(&self) -> bool {
+        self.settle.is_settling()
+    }
+
     /// Whether something the look started still runs: an open, close or resize animation, or an
     /// animated callout or one waiting to expire on a window that is on screen. Springs of nodes
     /// and views are the scene's (`SceneGraph::has_active_animations`).
     #[must_use]
     pub fn has_active_visual_effects(&self, desktop: &Desktop, now_ms: u64) -> bool {
         if !self.open_anims.is_empty()
+            || self.settle.is_settling()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
         {
@@ -581,6 +599,32 @@ impl SceneReconciler {
                 && desktop
                     .placement(c.window_id)
                     .is_some_and(|p| desktop.is_visible(&Item::Window(p.clone())))
+        })
+    }
+
+    /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
+    /// `rect`, the frame `window` will take.
+    fn covers_shown_tiled(
+        &self,
+        window: WindowId,
+        parent: SceneNodeId,
+        rect: Rect,
+        scene: &SceneGraph,
+    ) -> bool {
+        self.window_nodes.iter().any(|(&other, nodes)| {
+            other != window
+                && !self.settle.is_opening(other)
+                && self
+                    .window_visuals
+                    .get(&other)
+                    .is_some_and(|v| v.last_visible && !v.last_floating)
+                && scene.get(nodes.group_node).is_some_and(|g| {
+                    g.visible
+                        && g.parent == Some(parent)
+                        && g.local_rect
+                            .intersection(rect)
+                            .is_some_and(|i| i.w > 1.0 && i.h > 1.0)
+                })
         })
     }
 
@@ -871,6 +915,25 @@ impl SceneReconciler {
 
         let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
 
+        // Settle: new windows wait for their first buffer, and the layout of their space with them.
+        {
+            let nodes = &self.window_nodes;
+            let surfaces = &self.window_surfaces;
+            self.settle.begin(
+                desktop,
+                |w| nodes.contains_key(&w),
+                |w| {
+                    surfaces
+                        .get(&w)
+                        .and_then(|&s| scene.surfaces.get(s))
+                        .and_then(|s| s.effective_buffer(false))
+                        .is_some()
+                },
+                self.config.settle_timeout_ms,
+                now_ms,
+            );
+        }
+
         // Advance and prune active closing/hiding window ghost animations.
         self.step_closing_windows(scene, now_ms);
 
@@ -913,466 +976,499 @@ impl SceneReconciler {
         let focused_color = self.config.focused_border.to_linear_rgba();
         let unfocused_color = self.config.unfocused_border.to_linear_rgba();
 
-        for (index, item) in desktop.items.iter().enumerate() {
-            let Item::Window(p) = item else {
-                continue;
-            };
-            let win = p.window;
-            let base_z = self.heights[index];
-            let parent = p
-                .space
-                .and_then(|s| self.space_groups.get(&s).copied())
-                .unwrap_or(scene.root);
-            let in_moved_space = parent != scene.root;
-            let visible = self.placement_visible(desktop, p, scene);
-            // Its space stays on screen: the window itself went, by a tab or the scratchpad.
-            let space_stays = p
-                .space
-                .is_none_or(|s| desktop.space(s).is_some_and(|s| s.view.is_visible()));
-            let in_tabbed = p.group.is_some();
-            // Covers its output alone, and is drawn without any decoration.
-            let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
-            let is_floating = p.plan.states.tiled == Edges::NONE && !p.plan.states.fullscreen;
-            let target_rect = p.outer;
-            let content_rect = p.content;
-            let prev_vis = self.window_visuals.get(&win).copied();
-            // Held by the pointer while its size changes: follow 1:1. A move still springs.
-            let follow_resize = p.motion == Motion::Follow
-                && prev_vis.is_some_and(|pv| {
-                    pv.last_target_rect.w != target_rect.w || pv.last_target_rect.h != target_rect.h
-                });
-            let jump = p.motion == Motion::Jump
-                && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
-            if follow_resize {
-                self.resize_crossfades.remove(&win);
-                self.open_anims.remove(&win);
-            }
-            let animate_node =
-                self.config.animate_layout && !in_moved_space && !follow_resize && !jump;
-            let surface_id = *self
-                .window_surfaces
-                .entry(win)
-                .or_insert_with(|| scene.surfaces.create_surface());
-
-            let has_buffer = scene
-                .surfaces
-                .get(surface_id)
-                .and_then(|s| s.effective_buffer(false))
-                .is_some();
-            let has_subsurfaces = scene
-                .surfaces
-                .get(surface_id)
-                .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
-            let use_frozen = around.frozen.contains(&win);
-            let is_focused = p.in_focus;
-            let style = &p.frame.style;
-
-            let border_w = self.metrics.2.border_width(p.frame.kind, style);
-            let corner_radius = self.config.corner_radius;
-            let outer_clip = if corner_radius > 0.0 && !is_fullscreen {
-                Some(self.config.window_corner(corner_radius))
-            } else {
-                None
-            };
-            let inner_radius = (corner_radius - border_w).max(0.0);
-            let inner_clip = if inner_radius > 0.0 && !is_fullscreen {
-                Some(self.config.window_corner(inner_radius))
-            } else {
-                None
-            };
-
-            // A colour of its own is a little brighter while the window is in focus.
-            let lit = |color: Oklch| {
-                let mut color = color;
-                if is_focused {
-                    color.l = (color.l + 0.04).min(0.92);
+        // Windows that open come last, so they see where the others are drawn this frame.
+        let passes = if self.settle.is_settling() { 2 } else { 1 };
+        for pass in 0..passes {
+            for (index, item) in desktop.items.iter().enumerate() {
+                let Item::Window(p) = item else {
+                    continue;
+                };
+                let win = p.window;
+                if passes == 2 && (pass == 1) != self.settle.is_opening(win) {
+                    continue;
                 }
-                color.to_linear_rgba()
-            };
-            let border_color = if let Some(accent) = style.accent {
-                lit(accent)
-            } else if is_focused {
-                focused_color
-            } else {
-                unfocused_color
-            };
+                let base_z = self.heights[index];
+                let parent = p
+                    .space
+                    .and_then(|s| self.space_groups.get(&s).copied())
+                    .unwrap_or(scene.root);
+                let in_moved_space = parent != scene.root;
+                let visible = self.placement_visible(desktop, p, scene);
+                // Its space stays on screen: the window itself went, by a tab or the scratchpad.
+                let space_stays = p
+                    .space
+                    .is_none_or(|s| desktop.space(s).is_some_and(|s| s.view.is_visible()));
+                let in_tabbed = p.group.is_some();
+                // Covers its output alone, and is drawn without any decoration.
+                let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
+                let is_floating = p.plan.states.tiled == Edges::NONE && !p.plan.states.fullscreen;
+                let prev_vis = self.window_visuals.get(&win).copied();
+                // While a new window of its space settles, a tiled window keeps the rect it had.
+                let commits = self
+                    .window_surfaces
+                    .get(&win)
+                    .and_then(|&s| scene.surfaces.get(s))
+                    .map_or(0, |s| s.commit_count);
+                let (target_rect, content_rect) = self
+                    .settle
+                    .hold(
+                        win,
+                        p.space,
+                        !is_floating && !is_fullscreen,
+                        prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
+                        commits,
+                    )
+                    .unwrap_or((p.outer, p.content));
+                // Held by the pointer while its size changes: follow 1:1. A move still springs.
+                let follow_resize = p.motion == Motion::Follow
+                    && prev_vis.is_some_and(|pv| {
+                        pv.last_target_rect.w != target_rect.w
+                            || pv.last_target_rect.h != target_rect.h
+                    });
+                let jump = p.motion == Motion::Jump
+                    && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
+                if follow_resize {
+                    self.resize_crossfades.remove(&win);
+                    self.open_anims.remove(&win);
+                }
+                let animate_node =
+                    self.config.animate_layout && !in_moved_space && !follow_resize && !jump;
+                let surface_id = *self
+                    .window_surfaces
+                    .entry(win)
+                    .or_insert_with(|| scene.surfaces.create_surface());
 
-            // A ring, not a filled rectangle: nothing may sit behind a translucent window but
-            // the desktop.
-            let border_kind = SceneNodeKind::HaloOutline {
-                color: border_color,
-                thickness: border_w,
-                rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
-            };
+                let has_buffer = scene
+                    .surfaces
+                    .get(surface_id)
+                    .and_then(|s| s.effective_buffer(false))
+                    .is_some();
+                let has_subsurfaces = scene
+                    .surfaces
+                    .get(surface_id)
+                    .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
+                // A new window is drawn, frame and ring with it, once its client committed (or the
+                // settle timeout passed) and nothing shown still covers its rect.
+                let visible = visible && {
+                    let covered = self.settle.is_opening(win)
+                        && self.covers_shown_tiled(win, parent, target_rect, scene);
+                    self.settle.reveal(win, covered, now_ms)
+                };
+                let use_frozen = around.frozen.contains(&win);
+                let is_focused = p.in_focus;
+                let style = &p.frame.style;
 
-            let mut blur = self.config.blur;
-            if let Some(override_blur) = style.blur {
-                blur.enabled = override_blur;
-            }
-            let blur_kind = SceneNodeKind::BackdropBlur {
-                surface: surface_id,
-                blur,
-                // Tiled windows have nothing but the desktop behind them.
-                xray: blur.xray || !is_floating,
-            };
-            let mut shadow = self.config.shadow;
-            if let Some(override_shadows) = style.shadow {
-                shadow.enabled = override_shadows;
-            }
-            let shadow_color = shadow.color_for(is_focused);
-            let shadow_blur_radius = shadow.blur_radius;
-            let shadow_offset = shadow.offset;
-            let shadow_kind = SceneNodeKind::WindowShadow {
-                color: shadow_color,
-                blur_radius: shadow_blur_radius,
-                offset: shadow_offset,
-            };
-            // Tiles without gaps get `shadow: Some(false)` from the WM, as in SwayFX.
-            let has_shadow = shadow.enabled && shadow_color.a > 0.0;
-            // Tabs and their window cast one shadow.
-            let shadow_base = p
-                .group
-                .and_then(|g| desktop.groups().find(|o| o.id == g))
-                .map_or(target_rect, |g| g.outer);
-            let shadow_rect = shadow_base.expand(shadow_blur_radius);
-            let shadow_rect = Rect::new(
-                shadow_rect.x + shadow_offset[0],
-                shadow_rect.y + shadow_offset[1],
-                shadow_rect.w,
-                shadow_rect.h,
-            );
+                let border_w = self.metrics.2.border_width(p.frame.kind, style);
+                let corner_radius = self.config.corner_radius;
+                let outer_clip = if corner_radius > 0.0 && !is_fullscreen {
+                    Some(self.config.window_corner(corner_radius))
+                } else {
+                    None
+                };
+                let inner_radius = (corner_radius - border_w).max(0.0);
+                let inner_clip = if inner_radius > 0.0 && !is_fullscreen {
+                    Some(self.config.window_corner(inner_radius))
+                } else {
+                    None
+                };
 
-            let group_kind = SceneNodeKind::Group {
-                offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp()) && has_subsurfaces,
-            };
+                // A colour of its own is a little brighter while the window is in focus.
+                let lit = |color: Oklch| {
+                    let mut color = color;
+                    if is_focused {
+                        color.l = (color.l + 0.04).min(0.92);
+                    }
+                    color.to_linear_rgba()
+                };
+                let border_color = if let Some(accent) = style.accent {
+                    lit(accent)
+                } else if is_focused {
+                    focused_color
+                } else {
+                    unfocused_color
+                };
 
-            let is_new_window = !self.window_nodes.contains_key(&win);
+                // A ring, not a filled rectangle: nothing may sit behind a translucent window but
+                // the desktop.
+                let border_kind = SceneNodeKind::HaloOutline {
+                    color: border_color,
+                    thickness: border_w,
+                    rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
+                };
 
-            let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
-                let group_node = scene.add_node(parent, group_kind.clone(), target_rect);
-                // Of one height inside the WindowGroup, nodes are painted in this order.
-                let blur_node = scene.add_node(group_node, blur_kind.clone(), content_rect);
-                let shadow_node = scene.add_node(group_node, shadow_kind.clone(), shadow_rect);
-                let border_node = scene.add_node(group_node, border_kind.clone(), target_rect);
-                let surface_node = scene.add_node(
-                    group_node,
-                    SceneNodeKind::SurfaceInstance {
-                        surface: surface_id,
-                        window: Some(win),
-                        use_frozen_snapshot: use_frozen,
-                    },
-                    content_rect,
+                let mut blur = self.config.blur;
+                if let Some(override_blur) = style.blur {
+                    blur.enabled = override_blur;
+                }
+                let blur_kind = SceneNodeKind::BackdropBlur {
+                    surface: surface_id,
+                    blur,
+                    // Tiled windows have nothing but the desktop behind them.
+                    xray: blur.xray || !is_floating,
+                };
+                let mut shadow = self.config.shadow;
+                if let Some(override_shadows) = style.shadow {
+                    shadow.enabled = override_shadows;
+                }
+                let shadow_color = shadow.color_for(is_focused);
+                let shadow_blur_radius = shadow.blur_radius;
+                let shadow_offset = shadow.offset;
+                let shadow_kind = SceneNodeKind::WindowShadow {
+                    color: shadow_color,
+                    blur_radius: shadow_blur_radius,
+                    offset: shadow_offset,
+                };
+                // Tiles without gaps get `shadow: Some(false)` from the WM, as in SwayFX.
+                let has_shadow = shadow.enabled && shadow_color.a > 0.0;
+                // Tabs and their window cast one shadow.
+                let shadow_base = p
+                    .group
+                    .and_then(|g| desktop.groups().find(|o| o.id == g))
+                    .map_or(target_rect, |g| g.outer);
+                let shadow_rect = shadow_base.expand(shadow_blur_radius);
+                let shadow_rect = Rect::new(
+                    shadow_rect.x + shadow_offset[0],
+                    shadow_rect.y + shadow_offset[1],
+                    shadow_rect.w,
+                    shadow_rect.h,
                 );
-                WindowNodes {
-                    group_node,
-                    blur_node,
-                    shadow_node,
-                    border_node,
-                    surface_node,
-                    halo_node: None,
-                    rim_node: None,
-                    badge_glass_node: None,
-                    badge_rim_node: None,
-                    badge_dot_node: None,
-                    badge_bar_node: None,
-                    pulse_node: None,
+
+                let group_kind = SceneNodeKind::Group {
+                    offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp())
+                        && has_subsurfaces,
+                };
+
+                let is_new_window = !self.window_nodes.contains_key(&win);
+
+                let mut entry = *self.window_nodes.entry(win).or_insert_with(|| {
+                    let group_node = scene.add_node(parent, group_kind.clone(), target_rect);
+                    // Of one height inside the WindowGroup, nodes are painted in this order.
+                    let blur_node = scene.add_node(group_node, blur_kind.clone(), content_rect);
+                    let shadow_node = scene.add_node(group_node, shadow_kind.clone(), shadow_rect);
+                    let border_node = scene.add_node(group_node, border_kind.clone(), target_rect);
+                    let surface_node = scene.add_node(
+                        group_node,
+                        SceneNodeKind::SurfaceInstance {
+                            surface: surface_id,
+                            window: Some(win),
+                            use_frozen_snapshot: use_frozen,
+                        },
+                        content_rect,
+                    );
+                    WindowNodes {
+                        group_node,
+                        blur_node,
+                        shadow_node,
+                        border_node,
+                        surface_node,
+                        halo_node: None,
+                        rim_node: None,
+                        badge_glass_node: None,
+                        badge_rim_node: None,
+                        badge_dot_node: None,
+                        badge_bar_node: None,
+                        pulse_node: None,
+                    }
+                });
+                if scene.get(entry.group_node).and_then(|n| n.parent) != Some(parent) {
+                    scene.reparent(entry.group_node, parent);
                 }
-            });
-            if scene.get(entry.group_node).and_then(|n| n.parent) != Some(parent) {
-                scene.reparent(entry.group_node, parent);
-            }
 
-            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
-            if visible {
-                self.cancel_hiding_ghost(scene, win);
-            }
+                // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
+                if visible {
+                    self.cancel_hiding_ghost(scene, win);
+                }
 
-            // 1. Open / Show / Hide transition state machine (SwayFX PR #48):
-            //    - New windows wait until their first buffer commits (correct size from frame 1).
-            //    - Tabbed/stacked windows fade in/out at full size without scaling.
-            //    - Tiled/floating windows scale + fade smoothly.
-            let rect_size_changed = prev_vis.is_some_and(|pv| {
-                (pv.last_content_rect.w - content_rect.w).abs() > 0.5
-                    || (pv.last_content_rect.h - content_rect.h).abs() > 0.5
-            });
-            let mut next_open_pending = prev_vis.is_some_and(|pv| pv.open_pending);
-            let open_anim = OpenAnim {
-                started_ms: now_ms,
-                duration_ms: open_duration_ms,
-                fade_only: in_tabbed,
-                scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
-            };
+                // 1. Open / Show / Hide transition state machine (SwayFX PR #48):
+                //    - New windows wait until their first buffer commits (correct size from frame 1).
+                //    - Tabbed/stacked windows fade in/out at full size without scaling.
+                //    - Tiled/floating windows scale + fade smoothly.
+                let rect_size_changed = prev_vis.is_some_and(|pv| {
+                    (pv.last_content_rect.w - content_rect.w).abs() > 0.5
+                        || (pv.last_content_rect.h - content_rect.h).abs() > 0.5
+                });
+                let mut next_open_pending = prev_vis.is_some_and(|pv| pv.open_pending);
+                let open_anim = OpenAnim {
+                    started_ms: now_ms,
+                    duration_ms: open_duration_ms,
+                    fade_only: in_tabbed,
+                    scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+                };
 
-            if is_new_window {
-                if animate_node && self.config.animation_duration_ms > 0.0 && !is_fullscreen {
-                    if visible && has_buffer {
+                if is_new_window {
+                    if animate_node && self.config.animation_duration_ms > 0.0 && !is_fullscreen {
+                        if visible && has_buffer {
+                            self.open_anims.insert(win, open_anim);
+                            next_open_pending = false;
+                        } else {
+                            next_open_pending = true;
+                        }
+                    }
+                } else if next_open_pending {
+                    if !animate_node || is_fullscreen || rect_size_changed {
+                        // Already resized before first observed buffer or animations disabled.
+                        next_open_pending = false;
+                    } else if visible && has_buffer {
                         self.open_anims.insert(win, open_anim);
                         next_open_pending = false;
-                    } else {
-                        next_open_pending = true;
                     }
-                }
-            } else if next_open_pending {
-                if !animate_node || is_fullscreen || rect_size_changed {
-                    // Already resized before first observed buffer or animations disabled.
-                    next_open_pending = false;
-                } else if visible && has_buffer {
-                    self.open_anims.insert(win, open_anim);
-                    next_open_pending = false;
-                }
-            } else if let Some(pv) = prev_vis {
-                // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
-                if !pv.last_visible && visible && animate_node && has_buffer && !is_fullscreen {
-                    if in_tabbed || is_floating {
-                        self.open_anims.insert(win, open_anim);
-                    }
-                } else if pv.last_visible
-                    && !visible
-                    && space_stays
-                    && animate_node
-                    && pv.had_buffer
-                    && !is_fullscreen
-                    && (pv.last_in_tabbed || pv.last_floating)
-                {
-                    let prev_open = self.open_anims.remove(&win);
-                    self.try_spawn_hiding_ghost(
-                        scene,
-                        win,
-                        surface_id,
-                        pv,
-                        prev_open,
-                        now_ms,
-                        close_duration_ms,
-                    );
-                }
-            }
-
-            if !animate_node || !visible || is_fullscreen {
-                self.open_anims.remove(&win);
-                if self.resize_crossfades.remove(&win).is_some() {
-                    scene.surfaces.clear_resize_snapshot(surface_id);
-                }
-            }
-
-            // Evaluate active Open/Show animation (if any).
-            let mut open_just_finished = false;
-            let (open_scale, open_alpha) = if let Some(anim) = self.open_anims.get(&win).copied() {
-                let (s, a, done) = anim.eval(now_ms);
-                if done || rect_size_changed {
-                    self.open_anims.remove(&win);
-                    open_just_finished = done && !rect_size_changed;
-                    (1.0, 1.0)
-                } else {
-                    (s, a)
-                }
-            } else {
-                (1.0, 1.0)
-            };
-            let open_scaling = (open_scale - 1.0).abs() > 1e-4;
-
-            // 2. 1:1 Crisp Crossfade on Resize + Edge-Color Overhang Fill on Grow
-            //    (SwayFX PR #48 + PR #54).
-            let current_anim_rect = scene
-                .get(entry.surface_node)
-                .map_or(content_rect, |n| n.local_rect);
-            let resized_by_key = p.motion == Motion::SettleFast
-                && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
-
-            if animate_node && visible && !is_fullscreen && rect_size_changed && has_buffer {
-                if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
-                    // Adopt the pre-resize snapshot (reuse existing valid snapshot on rapid
-                    // mid-flight interruptions if the client hasn't committed a fresh frame yet).
-                    let existing_snap = self.resize_crossfades.get(&win).map(|rc| rc.snapshot);
-                    let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
-                    let snapshot = match existing_snap {
-                        Some(snap) if cur_commits == snap.commit_count => Some(snap),
-                        _ => scene.surfaces.capture_resize_snapshot(surface_id),
-                    };
-                    if let Some(snapshot) = snapshot {
-                        let duration_ms = if resized_by_key {
-                            (self.config.animation_duration_ms * 0.35).max(50.0)
-                        } else {
-                            self.config.animation_duration_ms.max(80.0)
-                        };
-                        self.resize_crossfades.insert(
+                } else if let Some(pv) = prev_vis {
+                    // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
+                    if !pv.last_visible && visible && animate_node && has_buffer && !is_fullscreen {
+                        if in_tabbed || is_floating {
+                            self.open_anims.insert(win, open_anim);
+                        }
+                    } else if pv.last_visible
+                        && !visible
+                        && space_stays
+                        && animate_node
+                        && pv.had_buffer
+                        && !is_fullscreen
+                        && (pv.last_in_tabbed || pv.last_floating)
+                    {
+                        let prev_open = self.open_anims.remove(&win);
+                        self.try_spawn_hiding_ghost(
+                            scene,
                             win,
-                            ResizeCrossfadeAnim {
-                                kind,
-                                from_rect: current_anim_rect,
-                                to_rect: content_rect,
-                                started_ms: now_ms,
-                                duration_ms,
-                                snapshot,
-                                snappy_spring: resized_by_key,
-                            },
+                            surface_id,
+                            pv,
+                            prev_open,
+                            now_ms,
+                            close_duration_ms,
                         );
                     }
                 }
-            }
 
-            // Pick spring speed: snappy 0.35× spring in lockstep for keyboard `resize grow|shrink`.
-            let active_spring = if resized_by_key
-                || self
-                    .resize_crossfades
-                    .get(&win)
-                    .is_some_and(|rc| rc.snappy_spring)
-            {
-                self.snappy_spring()
-            } else {
-                self.config.spring
-            };
+                if !animate_node || !visible || is_fullscreen {
+                    self.open_anims.remove(&win);
+                    if self.resize_crossfades.remove(&win).is_some() {
+                        scene.surfaces.clear_resize_snapshot(surface_id);
+                    }
+                }
 
-            let effective_alpha = open_alpha.clamp(0.0, 1.0);
-            let group_transform = if open_scaling {
-                Mat4::scale_around(open_scale, open_scale, target_rect.center())
-            } else {
-                Mat4::IDENTITY
-            };
+                // Evaluate active Open/Show animation (if any).
+                let mut open_just_finished = false;
+                let (open_scale, open_alpha) =
+                    if let Some(anim) = self.open_anims.get(&win).copied() {
+                        let (s, a, done) = anim.eval(now_ms);
+                        if done || rect_size_changed {
+                            self.open_anims.remove(&win);
+                            open_just_finished = done && !rect_size_changed;
+                            (1.0, 1.0)
+                        } else {
+                            (s, a)
+                        }
+                    } else {
+                        (1.0, 1.0)
+                    };
+                let open_scaling = (open_scale - 1.0).abs() > 1e-4;
 
-            // Determine whether this window renders via single-pass `CrossfadeSurface` or standard
-            // `SurfaceInstance` this frame.
-            let mut surface_kind = SceneNodeKind::SurfaceInstance {
-                surface: surface_id,
-                window: Some(win),
-                use_frozen_snapshot: use_frozen,
-            };
-            if let Some(rc) = self.resize_crossfades.get(&win).copied() {
-                let anim_settled = scene
-                    .get(entry.surface_node)
-                    .and_then(|n| n.anim_rect.as_ref())
-                    .is_none_or(|s| s.is_settled());
-                let cur_rect = scene
+                // 2. 1:1 Crisp Crossfade on Resize + Edge-Color Overhang Fill on Grow
+                //    (SwayFX PR #48 + PR #54).
+                let current_anim_rect = scene
                     .get(entry.surface_node)
                     .map_or(content_rect, |n| n.local_rect);
-                let progress = rc.progress(cur_rect, now_ms);
-                let timed_out =
-                    (now_ms.saturating_sub(rc.started_ms) as f32) >= rc.duration_ms * 2.5;
-                let reached_target = cur_rect.approx_eq(rc.to_rect, 0.5) && anim_settled;
-                if (reached_target && !rect_size_changed) || timed_out {
-                    self.resize_crossfades.remove(&win);
-                    scene.surfaces.clear_resize_snapshot(surface_id);
-                } else {
-                    let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
-                    let blend = rc.kind.blend(progress);
-                    let edge_fill_alpha = rc.edge_fill_alpha(progress, cur_commits);
-                    surface_kind = SceneNodeKind::CrossfadeSurface {
-                        surface: surface_id,
-                        window: Some(win),
-                        params: Box::new(CrossfadeParams {
-                            old_buffer: rc.snapshot.buffer,
-                            old_src_rect: rc.snapshot.src_rect,
-                            old_logical_size: rc.snapshot.logical_size,
-                            blend,
-                            scale_both: rc.kind == ResizeKind::Mixed,
-                            edge_fill_color: rc.snapshot.edge_color,
-                            edge_fill_alpha,
-                        }),
-                    };
+                let resized_by_key = p.motion == Motion::SettleFast
+                    && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
+
+                if animate_node && visible && !is_fullscreen && rect_size_changed && has_buffer {
+                    if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
+                        // Adopt the pre-resize snapshot (reuse existing valid snapshot on rapid
+                        // mid-flight interruptions if the client hasn't committed a fresh frame yet).
+                        let existing_snap = self.resize_crossfades.get(&win).map(|rc| rc.snapshot);
+                        let cur_commits =
+                            scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
+                        let snapshot = match existing_snap {
+                            Some(snap) if cur_commits == snap.commit_count => Some(snap),
+                            _ => scene.surfaces.capture_resize_snapshot(surface_id),
+                        };
+                        if let Some(snapshot) = snapshot {
+                            let duration_ms = if resized_by_key {
+                                (self.config.animation_duration_ms * 0.35).max(50.0)
+                            } else {
+                                self.config.animation_duration_ms.max(80.0)
+                            };
+                            self.resize_crossfades.insert(
+                                win,
+                                ResizeCrossfadeAnim {
+                                    kind,
+                                    from_rect: current_anim_rect,
+                                    to_rect: content_rect,
+                                    started_ms: now_ms,
+                                    duration_ms,
+                                    snapshot,
+                                    snappy_spring: resized_by_key,
+                                },
+                            );
+                        }
+                    }
                 }
+
+                // Pick spring speed: snappy 0.35× spring in lockstep for keyboard `resize grow|shrink`.
+                let active_spring = if resized_by_key
+                    || self
+                        .resize_crossfades
+                        .get(&win)
+                        .is_some_and(|rc| rc.snappy_spring)
+                {
+                    self.snappy_spring()
+                } else {
+                    self.config.spring
+                };
+
+                let effective_alpha = open_alpha.clamp(0.0, 1.0);
+                let group_transform = if open_scaling {
+                    Mat4::scale_around(open_scale, open_scale, target_rect.center())
+                } else {
+                    Mat4::IDENTITY
+                };
+
+                // Determine whether this window renders via single-pass `CrossfadeSurface` or standard
+                // `SurfaceInstance` this frame.
+                let mut surface_kind = SceneNodeKind::SurfaceInstance {
+                    surface: surface_id,
+                    window: Some(win),
+                    use_frozen_snapshot: use_frozen,
+                };
+                if let Some(rc) = self.resize_crossfades.get(&win).copied() {
+                    let anim_settled = scene
+                        .get(entry.surface_node)
+                        .and_then(|n| n.anim_rect.as_ref())
+                        .is_none_or(|s| s.is_settled());
+                    let cur_rect = scene
+                        .get(entry.surface_node)
+                        .map_or(content_rect, |n| n.local_rect);
+                    let progress = rc.progress(cur_rect, now_ms);
+                    let timed_out =
+                        (now_ms.saturating_sub(rc.started_ms) as f32) >= rc.duration_ms * 2.5;
+                    let reached_target = cur_rect.approx_eq(rc.to_rect, 0.5) && anim_settled;
+                    if (reached_target && !rect_size_changed) || timed_out {
+                        self.resize_crossfades.remove(&win);
+                        scene.surfaces.clear_resize_snapshot(surface_id);
+                    } else {
+                        let cur_commits =
+                            scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
+                        let blend = rc.kind.blend(progress);
+                        let edge_fill_alpha = rc.edge_fill_alpha(progress, cur_commits);
+                        surface_kind = SceneNodeKind::CrossfadeSurface {
+                            surface: surface_id,
+                            window: Some(win),
+                            params: Box::new(CrossfadeParams {
+                                old_buffer: rc.snapshot.buffer,
+                                old_src_rect: rc.snapshot.src_rect,
+                                old_logical_size: rc.snapshot.logical_size,
+                                blend,
+                                scale_both: rc.kind == ResizeKind::Mixed,
+                                edge_fill_color: rc.snapshot.edge_color,
+                                edge_fill_alpha,
+                            }),
+                        };
+                    }
+                }
+
+                // Update unified WindowGroup (transform, shared opacity, z_index, squircle clip).
+                // A space that shows moved carries the output's clip.
+                update_node_if_changed(
+                    scene,
+                    entry.group_node,
+                    visible,
+                    base_z,
+                    effective_alpha,
+                    None,
+                    outer_clip,
+                    group_transform,
+                    group_kind,
+                );
+
+                let want_blur_visible = visible && !is_fullscreen && blur.is_active();
+                update_node_if_changed(
+                    scene,
+                    entry.blur_node,
+                    want_blur_visible,
+                    0,
+                    1.0,
+                    None,
+                    inner_clip,
+                    Mat4::IDENTITY,
+                    blur_kind,
+                );
+                let want_shadow_visible = visible && !is_fullscreen && has_shadow;
+                update_node_if_changed(
+                    scene,
+                    entry.shadow_node,
+                    want_shadow_visible,
+                    0,
+                    1.0,
+                    None,
+                    outer_clip,
+                    Mat4::IDENTITY,
+                    shadow_kind,
+                );
+                update_node_if_changed(
+                    scene,
+                    entry.border_node,
+                    visible && border_w > 0.0,
+                    0,
+                    1.0,
+                    None,
+                    outer_clip,
+                    Mat4::IDENTITY,
+                    border_kind,
+                );
+                update_node_if_changed(
+                    scene,
+                    entry.surface_node,
+                    visible,
+                    1,
+                    1.0,
+                    None,
+                    inner_clip,
+                    Mat4::IDENTITY,
+                    surface_kind,
+                );
+
+                // Animate or snap WindowGroup and primary children in lockstep in unscaled layout space.
+                let animate_rect = animate_node && !open_scaling && !open_just_finished;
+                for (id, rect) in [
+                    (entry.group_node, target_rect),
+                    (entry.blur_node, content_rect),
+                    (entry.shadow_node, shadow_rect),
+                    (entry.border_node, target_rect),
+                    (entry.surface_node, content_rect),
+                ] {
+                    set_node_rect(scene, id, rect, animate_rect, active_spring);
+                }
+
+                self.window_visuals.insert(
+                    win,
+                    WindowVisualState {
+                        last_target_rect: target_rect,
+                        last_content_rect: content_rect,
+                        last_visible: visible,
+                        last_in_tabbed: in_tabbed,
+                        last_floating: is_floating,
+                        last_base_z: base_z,
+                        last_outer_clip: outer_clip,
+                        last_inner_clip: inner_clip,
+                        had_buffer: has_buffer,
+                        open_pending: next_open_pending,
+                        last_open_scale: open_scale,
+                        last_open_alpha: open_alpha,
+                    },
+                );
+
+                let decorated = WindowDecor {
+                    visible,
+                    animate: animate_node,
+                    target_rect,
+                    content_rect,
+                    outer_clip,
+                    border_color,
+                    lit_halo: style.halo.map(|h| lit(h.color)),
+                };
+                self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
+                self.window_nodes.insert(win, entry);
             }
-
-            // Update unified WindowGroup (transform, shared opacity, z_index, squircle clip).
-            // A space that shows moved carries the output's clip.
-            update_node_if_changed(
-                scene,
-                entry.group_node,
-                visible,
-                base_z,
-                effective_alpha,
-                None,
-                outer_clip,
-                group_transform,
-                group_kind,
-            );
-
-            let want_blur_visible = visible && !is_fullscreen && blur.is_active();
-            update_node_if_changed(
-                scene,
-                entry.blur_node,
-                want_blur_visible,
-                0,
-                1.0,
-                None,
-                inner_clip,
-                Mat4::IDENTITY,
-                blur_kind,
-            );
-            let want_shadow_visible = visible && !is_fullscreen && has_shadow;
-            update_node_if_changed(
-                scene,
-                entry.shadow_node,
-                want_shadow_visible,
-                0,
-                1.0,
-                None,
-                outer_clip,
-                Mat4::IDENTITY,
-                shadow_kind,
-            );
-            update_node_if_changed(
-                scene,
-                entry.border_node,
-                visible && border_w > 0.0,
-                0,
-                1.0,
-                None,
-                outer_clip,
-                Mat4::IDENTITY,
-                border_kind,
-            );
-            update_node_if_changed(
-                scene,
-                entry.surface_node,
-                visible,
-                1,
-                1.0,
-                None,
-                inner_clip,
-                Mat4::IDENTITY,
-                surface_kind,
-            );
-
-            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout space.
-            let animate_rect = animate_node && !open_scaling && !open_just_finished;
-            for (id, rect) in [
-                (entry.group_node, target_rect),
-                (entry.blur_node, content_rect),
-                (entry.shadow_node, shadow_rect),
-                (entry.border_node, target_rect),
-                (entry.surface_node, content_rect),
-            ] {
-                set_node_rect(scene, id, rect, animate_rect, active_spring);
-            }
-
-            self.window_visuals.insert(
-                win,
-                WindowVisualState {
-                    last_target_rect: target_rect,
-                    last_content_rect: content_rect,
-                    last_visible: visible,
-                    last_in_tabbed: in_tabbed,
-                    last_floating: is_floating,
-                    last_base_z: base_z,
-                    last_outer_clip: outer_clip,
-                    last_inner_clip: inner_clip,
-                    had_buffer: has_buffer,
-                    open_pending: next_open_pending,
-                    last_open_scale: open_scale,
-                    last_open_alpha: open_alpha,
-                },
-            );
-
-            let decorated = WindowDecor {
-                visible,
-                animate: animate_node,
-                target_rect,
-                content_rect,
-                outer_clip,
-                border_color,
-                lit_halo: style.halo.map(|h| lit(h.color)),
-            };
-            self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
-            self.window_nodes.insert(win, entry);
         }
 
         // Reconcile Tabbed / Stacked container header bars (each above its own windows).
@@ -3685,5 +3781,140 @@ mod tests {
             !scene.damage.is_dirty(),
             "idle reconciles must emit zero world-space diff damage"
         );
+    }
+
+    fn settle_fx() -> Fx {
+        Fx::new(ReconcilerConfig {
+            border_width: 4.0,
+            settle_timeout_ms: crate::settle::SETTLE_TIMEOUT_MS,
+            ..ReconcilerConfig::default()
+        })
+    }
+
+    fn commit(scene: &mut SceneGraph, reconciler: &Fx, window: WindowId, id: u64, w: u32) {
+        let sid = reconciler.surface_for_window(window).unwrap();
+        let buf = BufferHandle {
+            id,
+            width: w,
+            height: 720,
+            opaque: true,
+            generation: 1,
+        };
+        scene.surfaces.commit_buffer(sid, Some(buf), vec![]);
+    }
+
+    fn group_of(scene: &SceneGraph, reconciler: &Fx, window: WindowId) -> (bool, Rect) {
+        let n = scene
+            .get(reconciler.window_nodes[&window].group_node)
+            .unwrap();
+        (n.visible, n.local_rect)
+    }
+
+    /// Reconcile and step springs a frame at a time from `t`, `frames` times, checking every frame
+    /// that `new`'s ring is not drawn over `old`. Returns the time after.
+    fn run_frames(
+        scene: &mut SceneGraph,
+        reconciler: &mut Fx,
+        wm: &WmState,
+        (old, new): (WindowId, WindowId),
+        mut t: u64,
+        frames: usize,
+    ) -> u64 {
+        for _ in 0..frames {
+            reconciler.reconcile(wm, scene, t);
+            let (new_shown, new_rect) = group_of(scene, reconciler, new);
+            let border_shown = scene
+                .get(reconciler.border_node_for_window(new).unwrap())
+                .is_some_and(|b| b.visible);
+            let (_, old_rect) = group_of(scene, reconciler, old);
+            if old != new && new_shown && border_shown {
+                assert!(
+                    old_rect.intersection(new_rect).is_none_or(|i| i.w <= 1.0),
+                    "t={t}: new ring at {new_rect:?} drawn over the old window at {old_rect:?}"
+                );
+            }
+            scene.tick(1.0 / 60.0);
+            t += 16;
+        }
+        t
+    }
+
+    #[test]
+    fn a_new_window_holds_the_layout_until_it_commits_and_shows_once_clear() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        assert!(
+            !group_of(&scene, &reconciler, w1).0,
+            "no buffer yet: nothing drawn"
+        );
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+        assert!(group_of(&scene, &reconciler, w1).0);
+
+        let (w2, _) = wm.open_window("two", "app");
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 5);
+        let (shown, _) = group_of(&scene, &reconciler, w2);
+        assert!(!shown, "the new window waits for its first buffer");
+        assert!(
+            group_of(&scene, &reconciler, w1)
+                .1
+                .approx_eq(Rect::new(0.0, 0.0, 1280.0, 720.0), 0.5),
+            "the old window keeps its rect while the new one settles"
+        );
+        assert!(reconciler.is_settling());
+
+        commit(&mut scene, &reconciler, w2, 2, 640);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 2);
+        assert!(
+            group_of(&scene, &reconciler, w1).1.w < 1280.0,
+            "the layout applies once the new window committed"
+        );
+        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 60);
+        assert!(group_of(&scene, &reconciler, w2).0, "shown once clear");
+        assert!(!reconciler.is_settling());
+    }
+
+    #[test]
+    fn a_new_window_that_never_commits_applies_the_layout_after_the_timeout() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+
+        let (w2, _) = wm.open_window("two", "app");
+        let start = t;
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 10);
+        assert!(t - start < crate::settle::SETTLE_TIMEOUT_MS);
+        assert!(!group_of(&scene, &reconciler, w2).0);
+        assert!(group_of(&scene, &reconciler, w1).1.w > 1279.0);
+        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 80);
+        assert!(
+            group_of(&scene, &reconciler, w1)
+                .1
+                .approx_eq(Rect::new(0.0, 0.0, 640.0, 720.0), 0.5),
+            "the layout applied after the timeout"
+        );
+        assert!(group_of(&scene, &reconciler, w2).0, "its frame shows");
+        assert!(!reconciler.is_settling());
+    }
+
+    #[test]
+    fn without_a_settle_timeout_new_windows_draw_at_once() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let (w1, _) = wm.open_window("one", "app");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        assert!(group_of(&scene, &reconciler, w1).0);
+        assert!(!reconciler.is_settling());
     }
 }

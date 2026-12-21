@@ -666,6 +666,7 @@ impl PoiseState {
             animate_layout,
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         });
         // Layout takes the height of titles from the look.
@@ -1372,6 +1373,13 @@ impl PoiseState {
             "window {} has no readable CPU buffer snapshot (unmapped or GPU-only DMA-BUF)",
             window.raw()
         ))
+    }
+
+    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
+    /// the loop wakes for frames meanwhile, though nothing moves.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.reconciler.is_settling()
     }
 
     #[must_use]
