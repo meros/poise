@@ -143,6 +143,26 @@ fn swaysock_subscribe_receives_workspace_events() {
     );
 }
 
+/// Home Manager's sway startup line holds the session open with `swaymsg -mt subscribe '[]'`:
+/// like Sway, an empty subscription is answered at once and keeps the connection, which can
+/// subscribe again later.
+#[test]
+fn swaysock_empty_subscribe_replies_and_keeps_the_connection() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    // swaymsg waits 3 s for a reply; this answer must come well within it.
+    let mut sub =
+        poise_ipc::IpcClient::connect_with_timeout(&comp.ipc_socket, Duration::from_secs(1))
+            .expect("connect SWAYSOCK");
+    let reply = sub.subscribe(&[]).expect("reply to subscribe []");
+    assert_eq!(reply, r#"{"success":true}"#);
+
+    let reply = sub.subscribe(&["workspace"]).expect("subscribe again");
+    assert_eq!(reply, r#"{"success":true}"#);
+    let _ = comp.run_command("workspace 2");
+    let ev = sub.next_event().expect("workspace event");
+    assert!(ev.payload_str().expect("utf8").contains("\"name\":\"2\""));
+}
+
 #[test]
 fn gtk4_protocols_dmabuf_decoration_viewporter_fractional_scale_and_subsurfaces() {
     let comp = HeadlessCompositor::start(1280, 720);

@@ -10,4 +10,4 @@ workspace = true
 
 [dependencies]
 poise-math = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
