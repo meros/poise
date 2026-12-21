@@ -691,8 +691,13 @@ impl GlesRenderBackend {
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
                         stats.offscreen_group_passes += 1;
                         if !bounds.is_empty() {
-                            let gw = (bounds.w * scale).round().max(1.0) as i32;
-                            let gh = (bounds.h * scale).round().max(1.0) as i32;
+                            // The size its composite quad snaps to, so it is drawn 1:1.
+                            let (_, gw) =
+                                crate::graph::snap_span(bounds.x - origin_x, bounds.w, scale);
+                            let (_, gh) =
+                                crate::graph::snap_span(bounds.y - origin_y, bounds.h, scale);
+                            let gw = gw.max(1.0) as i32;
+                            let gh = gh.max(1.0) as i32;
                             let slot = next_group_slot;
                             next_group_slot += 1;
                             pipe.ensure_offscreen_group_fbo(gl, slot, gw, gh)?;
@@ -3455,10 +3460,10 @@ fn quad_transform(
     scale: f32,
 ) -> (Mat4, (f32, f32)) {
     if world_transform.is_pure_2d_translation() {
-        let px = (world_bounds.x - origin_x) * scale;
-        let py = (world_bounds.y - origin_y) * scale;
-        let pw = world_bounds.w * scale;
-        let ph = world_bounds.h * scale;
+        // Whole physical pixels, as on wlroots, so a buffer drawn at the output's scale reaches
+        // the screen 1:1 at a fractional scale too (see `crate::graph::snap_span`).
+        let (px, pw) = crate::graph::snap_span(world_bounds.x - origin_x, world_bounds.w, scale);
+        let (py, ph) = crate::graph::snap_span(world_bounds.y - origin_y, world_bounds.h, scale);
         (Mat4::translation(px, py, 0.0), (pw, ph))
     } else {
         let inv_scale = 1.0 / scale.max(1e-4);

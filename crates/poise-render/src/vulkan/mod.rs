@@ -1226,13 +1226,11 @@ impl VulkanRenderBackend {
         let mut max_scene_peak_ref = graph.output_color.peak_in_ref_white_units().max(1.0);
 
         let out_origin = graph.output_rect;
+        // Whole physical pixels, as in the GLES path: see `crate::graph::snap_span`.
         let to_phys_rect = |r: Rect| -> [f32; 4] {
-            [
-                (r.x - out_origin.x) * scale,
-                (r.y - out_origin.y) * scale,
-                r.w * scale,
-                r.h * scale,
-            ]
+            let (x, w) = crate::graph::snap_span(r.x - out_origin.x, r.w, scale);
+            let (y, h) = crate::graph::snap_span(r.y - out_origin.y, r.h, scale);
+            [x, y, w, h]
         };
 
         for pass in &graph.passes {
