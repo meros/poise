@@ -5,10 +5,9 @@
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
-use poise_harness::HeadlessCompositor;
+use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
@@ -18,8 +17,6 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-
-const TIMEOUT: Duration = Duration::from_secs(3);
 
 fn config() -> PoiseConfig {
     let mut cfg = PoiseConfig {
@@ -36,16 +33,17 @@ fn idle(comp: &HeadlessCompositor) -> Value {
     dump["idle_inhibit"].clone()
 }
 
-/// Wait until the screen is (or is not) kept awake; returns the last state seen.
+/// Wait until the screen is (or is not) kept awake (see `poise_harness::wait`).
 fn wait_inhibited(comp: &HeadlessCompositor, want: bool) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    let what = if want {
+        "the screen kept awake"
+    } else {
+        "the screen free to idle"
+    };
+    wait::wait_for_some(what, || {
         let v = idle(comp);
-        if v["inhibited"].as_bool() == Some(want) || Instant::now() >= deadline {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        (v["inhibited"].as_bool() == Some(want)).then_some(v)
+    })
 }
 
 fn run(comp: &HeadlessCompositor, cmd: &str) {
@@ -182,12 +180,10 @@ impl Client {
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);
         self.state.toplevel = Some(toplevel);
-        let deadline = Instant::now() + TIMEOUT;
-        while self.state.configure_serial.is_none() && Instant::now() < deadline {
+        let serial = wait::wait_for_some("the first configure", || {
             self.roundtrip();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let serial = self.state.configure_serial.take().expect("configured");
+            self.state.configure_serial.take()
+        });
         let (w, h) = self
             .state
             .size
