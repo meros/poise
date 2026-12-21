@@ -1093,10 +1093,17 @@ fn build_embedded_font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db("en-US".to_string(), db)
 }
 
-/// Convenience one-shot text width measurement of `text` in `font` at `font_size_px` pixels.
-/// Builds a font system on each call: keep a [`RendererTextMeasure`] to measure often.
+/// Convenience one-shot text width measurement of `text` in the configured font at
+/// `font_size_px` pixels. Builds a font system on each call: keep a [`RendererTextMeasure`] to
+/// measure often.
 #[must_use]
-pub fn measure_text_width(text: &str, font: &TextFont, font_size_px: f32) -> f32 {
+pub fn measure_text_width(text: &str, font_size_px: f32) -> f32 {
+    measure_text_width_in(text, &TextFont::default(), font_size_px)
+}
+
+/// [`measure_text_width`] in `font`.
+#[must_use]
+pub fn measure_text_width_in(text: &str, font: &TextFont, font_size_px: f32) -> f32 {
     let mut atlas = GlyphAtlas::with_dimensions(64, 64);
     atlas.measure_text_width(text, font, font_size_px)
 }
