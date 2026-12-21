@@ -29,4 +29,5 @@ libc = { workspace = true, optional = true }
 poise-ai = { workspace = true }
 poise-input = { workspace = true }
 poise-look-fx = { workspace = true }
+poise-testkit = { workspace = true }
 poise-wm = { workspace = true }

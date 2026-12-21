@@ -62,9 +62,9 @@ pub use state::{
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
-    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
-    WindowRule, WindowShell, Workspace, WorkspaceKind,
+    AgentAnnotation, AgentStatus, BindingEventInfo, Container, ContainerKind, FullscreenMode,
+    HideEdgeBorders, InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps,
+    WindowAssignRule, WindowMeta, WindowRule, WindowShell, Workspace, WorkspaceKind,
 };
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

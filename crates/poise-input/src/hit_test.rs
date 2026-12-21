@@ -1,6 +1,6 @@
 use poise_math::Point;
 use poise_scene::{ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_wm::{NodeId, WindowId};
+use poise_wm::{NodeId, WindowId, WmState};
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,11 +19,25 @@ pub struct HitResult {
 pub struct TabHit {
     pub node_id: SceneNodeId,
     pub container_id: NodeId,
-    pub child_id: NodeId,
+    /// The window of the slot when `is_leaf`, else the container inside of the group.
+    pub child: u64,
     pub window_id: Option<WindowId>,
     pub is_leaf: bool,
     pub active: bool,
     pub focused: bool,
+}
+
+impl TabHit {
+    /// The node that the slot stands for. The look names a window by its id, so `wm` turns that
+    /// back into its node until the shell owns hits (step 6).
+    #[must_use]
+    pub fn child_node(&self, wm: &WmState) -> Option<NodeId> {
+        if self.is_leaf {
+            wm.window_to_node.get(&WindowId(self.child)).copied()
+        } else {
+            Some(NodeId(self.child))
+        }
+    }
 }
 
 /// Unified paint-order hit-test result covering both Wayland surfaces and compositor tab chrome.
@@ -83,7 +97,7 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
                 return Some(SceneHit::Tab(TabHit {
                     node_id: node.id,
                     container_id: NodeId(container),
-                    child_id: NodeId(child),
+                    child,
                     window_id: window,
                     is_leaf,
                     active,
@@ -393,7 +407,7 @@ mod tests {
         match hit_test_scene(&scene, Point::new(150.0, 12.0)) {
             Some(SceneHit::Tab(tab)) => {
                 assert_eq!(tab.container_id, NodeId(1));
-                assert_eq!(tab.child_id, NodeId(2));
+                assert_eq!(tab.child, 2);
                 assert_eq!(tab.window_id, Some(WindowId(10)));
                 assert!(tab.is_leaf);
             }

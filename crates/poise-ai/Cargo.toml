@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+poise-desktop = { workspace = true }
 poise-math = { workspace = true }
 poise-scene = { workspace = true }
 poise-wm = { workspace = true }
