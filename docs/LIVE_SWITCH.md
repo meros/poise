@@ -263,7 +263,7 @@ microseconds.
   content before the lock surface.
 - Freeze today is mostly Poise start; on DRM add GPU setup and connectors (1.0 to 1.6 s measured).
 
-## Phase 2: the host owns the seat (design; being built)
+## Phase 2: the host owns the seat (built; vkms check pending)
 
 On the real DRM backend `poise-host --seat` opens the libseat session and the devices, and Poise
 gets them over the control socket (`PROTOCOL = 2`). A killed or replaced Poise leaves its last
@@ -285,15 +285,22 @@ the shared file, every kill would leak all of its GPU memory until logout. So:
 - **Framebuffers**: a buffer from F, a client's dmabuf (direct scanout) or the cursor goes to D as a
   dmabuf; `AddFB2` on D; the GEM handle on D is closed at once, so the framebuffer holds the only
   reference. Framebuffers stay cached per buffer.
-- **Sweep**: a new Poise lists the framebuffers already on D when it starts (only D's own are
-  listed, and the host makes none): the dead Poise's. After its first flip on every CRTC it removes
-  those no plane shows. The dead Poise's scanout memory lives until that first frame at most.
+- **Takeover**: a new Poise lists the framebuffers already on D when it starts (only D's own are
+  listed, and the host makes none): the dead Poise's. Before it creates its DRM device it closes
+  each with `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): the framebuffer leaves D's list but stays on the
+  screen, and the kernel frees it when the new Poise's first flip replaces it. They must go before
+  Smithay starts: it reads the properties of every framebuffer of the file, framebuffers have none,
+  and the call fails (`EINVAL`; this stopped every takeover on vkms). A kernel without `CLOSEFB`
+  removes them instead: the apps survive, but the screen loses the frozen frame until the first
+  flip, and Poise logs a warning.
 - **Left behind per kill**: property blobs (mode, gamma, HDR metadata), a few KB.
 - Poise without the host (today's login session) keeps one file and does not change.
 
 Rejected: DRM leases (the lessee's framebuffers are removed when it dies, so the screen goes dark,
-and a lease is a fixed set of objects); `DRM_IOCTL_MODE_CLOSEFB` after every flip (a new
-framebuffer per frame, and Smithay's framebuffer drop would remove a reused id); closing GEM handles
+and a lease is a fixed set of objects); `DRM_IOCTL_MODE_CLOSEFB` after every flip of a running
+Poise (a new framebuffer per frame, and Smithay's framebuffer drop would remove a reused id; at a
+takeover it is used once, see above); removing the dead Poise's framebuffers once no plane shows
+them (Smithay cannot start beside them); closing GEM handles
 by number (cannot reach the driver's contexts).
 
 ### Seat, VT switch and input
@@ -316,22 +323,25 @@ by number (cannot reach the driver's contexts).
 
 ### A kill on the screen
 
-- A flip in flight completes in the kernel; its event waits on D and the next Poise reads it. Each
-  output's first commit after a takeover blocks (waits for that flip, cannot fail with EBUSY), and
-  flip events stamped before it are ignored.
+- A flip in flight completes in the kernel; its event waits on D. The next Poise reads and drops
+  every event waiting on D before it creates its DRM device, so no stale flip is taken for its own.
 - The first commit names every plane on its CRTC: the cursor plane with or without a buffer, and
   planes the dead Poise left there (overlays) are turned off in the same commit.
 - Until then the old cursor image stays where it was.
 - **No modeset**: a takeover creates the DRM device without turning outputs off; Smithay reads
-  the kernel's mode as current, so the same mode gives a plain flip. A changed mode (another config)
+  the kernel's mode as current, so the same mode gives a plain flip. Each output keeps the CRTC its
+  connector already uses (a free one only for a new connector). A changed mode (another config)
   sets it as usual. A `modesets` count per output is in the debug dump.
-- **Screens that are off stay off**: a connector routed to an inactive CRTC at a takeover was
-  powered off; it stays off until `power on` (or input wakes it).
+- **Screens that are off stay off**: power-off disables the CRTC fully, so the kernel cannot tell
+  it from an unused one. The WM snapshot carries the connector names that are off
+  (`outputs_off`); the next Poise takes those outputs over with power off, until `power on` (or
+  input wakes them).
 
 ### Lock
 
 - A Poise started while the lock was `Pending` or `Locked` starts locked (`Locked{owner: None}`):
-  its first frame is a solid colour and never the desktop, without waiting for `Settled`. On DRM
+  its first frame is a solid colour and never the desktop, drawn at once: a locked Poise holds no
+  frames for `Settled`. On DRM
   `Locked` is reported only after the lock frame was presented, so a frozen frame of a locked
   session is the lock screen.
 - **Ending while the lock is pending** (asked for, not yet shown): the frozen frame could show the
