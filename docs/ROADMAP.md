@@ -344,4 +344,4 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | SwayFX window blur and shadows | `main` (`02a6fac`) | Shipped; hardware confirmation pending |
 | Workspace switcher transform (`workspace_transform`) | `main` (`4bbacfb`) | Shipped |
 | 1:1 logical surface clipping & content configure size | `main` (`7e3236c`) | Shipped |
-| Live switch: `poise-host` phase 1, nested and offscreen ([LIVE_SWITCH.md](LIVE_SWITCH.md)) | `feat/poise-host` | In progress; direction accepted |
+| Live switch: `poise-host` phase 1, nested and offscreen ([LIVE_SWITCH.md](LIVE_SWITCH.md)) | `feat/poise-host` | Verified (`0278336`): apps, X11, swaypplet and clipboard survive `kill -9`; extra hop ~7–10 µs per event; nested and offscreen only, hardware is phase 2 |
