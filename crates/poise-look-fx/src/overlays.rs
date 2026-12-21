@@ -9,7 +9,6 @@ use poise_scene::{
     SpatialCallout, project_local_rect,
 };
 use poise_types::WindowId;
-use poise_wm::WmState;
 
 use crate::reconciler::ReconcilerConfig;
 
@@ -54,12 +53,13 @@ impl OverlayNodes {
         }
     }
 
-    /// Redraw the overlays in `overlays` above `wm`, or do nothing when none is drawn or due.
+    /// Redraw the overlays in `overlays`, or do nothing when none is drawn or due. `shown` has
+    /// the outer rect of each window they point at, while it is on screen.
     pub(crate) fn reconcile(
         &mut self,
         overlays: &OverlayState,
         config: &ReconcilerConfig,
-        wm: &WmState,
+        shown: &BTreeMap<WindowId, Rect>,
         scene: &mut SceneGraph,
         output_rect: Rect,
         now_ms: u64,
@@ -92,10 +92,7 @@ impl OverlayNodes {
             let rim_color = Oklch::new(0.88, 0.11, 215.0, 0.94).to_linear_rgba();
             let focus_windows = overlays.spotlight.focus_windows.clone();
             for win in focus_windows {
-                if !wm.is_window_visible(win) {
-                    continue;
-                }
-                let Some(win_rect) = wm.window_rect(win) else {
+                let Some(&win_rect) = shown.get(&win) else {
                     continue;
                 };
                 let clip = if config.corner_radius > 0.0 {
@@ -123,10 +120,10 @@ impl OverlayNodes {
             // Region-level spotlight cutouts inside partially focused windows.
             let mut regions_by_win: BTreeMap<WindowId, Vec<Rect>> = BTreeMap::new();
             for &(win, local_region) in &overlays.spotlight.focus_regions {
-                if overlays.spotlight.focuses_whole_window(win) || !wm.is_window_visible(win) {
+                if overlays.spotlight.focuses_whole_window(win) {
                     continue;
                 }
-                let Some(win_rect) = wm.window_rect(win) else {
+                let Some(&win_rect) = shown.get(&win) else {
                     continue;
                 };
                 if let Some(out_rect) = project_local_rect(local_region, win_rect) {
@@ -136,7 +133,7 @@ impl OverlayNodes {
 
             let region_rim_color = Oklch::new(0.86, 0.14, 210.0, 0.96).to_linear_rgba();
             for (win, rects) in regions_by_win {
-                let Some(win_rect) = wm.window_rect(win) else {
+                let Some(&win_rect) = shown.get(&win) else {
                     continue;
                 };
                 let mut hole = rects[0];
@@ -208,10 +205,10 @@ impl OverlayNodes {
         // 2. Active Spatial Callouts (`Highlight`, `BoundingBox`, `PointerBeacon`, `CalloutCard`).
         let callouts = overlays.callouts.clone();
         for callout in &callouts {
-            if callout.is_expired(now_ms) || !wm.is_window_visible(callout.window_id) {
+            if callout.is_expired(now_ms) {
                 continue;
             }
-            let Some(win_rect) = wm.window_rect(callout.window_id) else {
+            let Some(&win_rect) = shown.get(&callout.window_id) else {
                 continue;
             };
             let Some(projected) = callout.project_to_output(win_rect) else {
