@@ -1,3 +1,4 @@
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +11,7 @@ use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use serde_json::json;
 use tracing::{debug, info, warn};
 
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -29,6 +31,12 @@ pub struct HeadlessConfig {
     pub wayland_socket: Option<String>,
     /// Optional explicit filesystem path for the Wayland Unix socket (used by isolated harnesses).
     pub wayland_socket_path: Option<PathBuf>,
+    /// Control socket of `poise-host`, when that started Poise.
+    pub host: Option<Arc<OwnedFd>>,
+    /// What this Poise tells the host about itself, for tests.
+    pub pretend: Pretend,
+    /// Outputs beside the first one: name, width and height.
+    pub more_outputs: Vec<(String, u32, u32)>,
     pub ipc_socket: PathBuf,
     /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
     pub ai_socket: Option<PathBuf>,
@@ -55,6 +63,9 @@ impl Default for HeadlessConfig {
             output_name: "HEADLESS-1".to_string(),
             wayland_socket: None,
             wayland_socket_path: None,
+            host: None,
+            pretend: Pretend::default(),
+            more_outputs: Vec::new(),
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             ai_socket: None,
@@ -189,18 +200,22 @@ where
         None
     };
 
-    let wayland_spec = if let Some(explicit_path) = &cfg.wayland_socket_path {
-        WaylandSocketSpec::ExplicitPath(explicit_path.clone())
-    } else if let Some(name) = &cfg.wayland_socket {
-        WaylandSocketSpec::Named(name.clone())
-    } else {
-        WaylandSocketSpec::Auto {
-            prefix: "wayland-poise",
-            range: 0..32,
+    let wayland_spec = || {
+        if let Some(explicit_path) = &cfg.wayland_socket_path {
+            WaylandSocketSpec::ExplicitPath(explicit_path.clone())
+        } else if let Some(name) = &cfg.wayland_socket {
+            WaylandSocketSpec::Named(name.clone())
+        } else {
+            WaylandSocketSpec::Auto {
+                prefix: "wayland-poise",
+                range: 0..32,
+            }
         }
     };
 
-    let runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let wayland_spec =
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
+    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(
         runtime.display.handle(),
@@ -214,7 +229,6 @@ where
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.start_xwayland(&runtime.loop_handle);
     state.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
@@ -223,6 +237,22 @@ where
         }]);
         state.init_drm_syncobj(device.clone());
     }
+    let mut x = cfg.width as i32;
+    for (name, w, h) in &cfg.more_outputs {
+        state.add_managed_output(
+            name,
+            *w,
+            *h,
+            60_000,
+            (0, 0),
+            "Poise",
+            "Headless",
+            (x, 0),
+            1.0,
+        );
+        x += *w as i32;
+    }
+    runtime.start_session(&mut state);
 
     info!(
         wayland = %runtime.wayland_label,
@@ -235,7 +265,11 @@ where
     );
     on_ready(&runtime.wayland_label, &cfg.ipc_socket);
 
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 
@@ -316,6 +350,7 @@ pub(crate) fn debug_dump_json(
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
+        "xdg_ping": state.xdg_ping_json(),
         "wayland_display": state.wayland_display_name,
         "session_locked": state.is_session_locked(),
         "binding_mode": mode_name,

@@ -1,0 +1,74 @@
+//! The FX look behind the common [`Look`] interface that the backend holds.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+
+use poise_desktop::{Desktop, GroupId, ItemKey, Look, LookMetrics, Surroundings};
+use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
+use poise_types::{OutputId, WindowId};
+
+use crate::SceneReconciler;
+
+impl Look for SceneReconciler {
+    fn output_metrics(
+        &mut self,
+        scales: &BTreeMap<OutputId, f32>,
+    ) -> &BTreeMap<OutputId, LookMetrics> {
+        // The same metrics at every scale: borders and titles are logical pixels.
+        Self::output_metrics(self, scales.keys().copied())
+    }
+
+    fn metrics_of(&self, output: Option<OutputId>) -> &LookMetrics {
+        Self::metrics_of(self, output)
+    }
+
+    fn draw(
+        &mut self,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        self.reconcile(desktop, around, scene, now_ms);
+    }
+
+    fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
+        Self::bind_surface(self, window, surface);
+    }
+
+    fn unbind_surface(&mut self, window: WindowId) {
+        Self::unbind_surface(self, window);
+    }
+
+    fn surface_for_window(&self, window: WindowId) -> Option<SurfaceId> {
+        Self::surface_for_window(self, window)
+    }
+
+    fn anchor_node(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.node_for_window(window)
+    }
+
+    fn retained_buffer_ids(&self) -> Vec<u64> {
+        Self::retained_buffer_ids(self)
+    }
+
+    fn set_hovered_tab(&mut self, hovered: Option<(GroupId, ItemKey)>) -> bool {
+        Self::set_hovered_tab(self, hovered)
+    }
+
+    fn overlays(&self) -> Option<&OverlayState> {
+        Some(Self::overlays(self))
+    }
+
+    fn overlays_mut(&mut self) -> Option<&mut OverlayState> {
+        Some(Self::overlays_mut(self))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}

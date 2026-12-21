@@ -10,10 +10,19 @@ pub struct IpcClient {
 }
 
 impl IpcClient {
+    /// Connect with the 5 s read and write timeout real clients (`poisectl`) use.
     pub fn connect(path: impl AsRef<Path>) -> Result<Self, IpcError> {
+        Self::connect_with_timeout(path, Duration::from_secs(5))
+    }
+
+    /// Connect with another read and write timeout (the test harness waits longer).
+    pub fn connect_with_timeout(
+        path: impl AsRef<Path>,
+        timeout: Duration,
+    ) -> Result<Self, IpcError> {
         let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         Ok(Self { stream })
     }
 

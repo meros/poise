@@ -1,0 +1,94 @@
+//! The look's side of contract 2, as the backend holds it: one value chosen at start, the same
+//! interface for every look. In step 6 this becomes the look half of the shell.
+
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+
+use poise_math::{Point, Rect};
+use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
+use poise_types::{LayerEffects, OutputId, WindowId};
+
+use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
+
+/// What the look reads beside the [`Desktop`] until `World` (step 5) and the shell's config
+/// (step 6) carry it.
+#[derive(Debug, Clone, Copy)]
+pub struct Surroundings<'a> {
+    pub outputs: &'a BTreeMap<OutputId, Rect>,
+    /// Where the background and the overlays go.
+    pub focused_output: Option<OutputId>,
+    /// Windows that show their frozen frame while a resize is unanswered. Engine state.
+    pub frozen: &'a BTreeSet<WindowId>,
+    /// Materials for layer-shell namespaces, straight from the config, and `tab-strip` for the
+    /// titles of groups.
+    pub layer_effects: &'a BTreeMap<String, LayerEffects>,
+}
+
+/// A part of an item under a point, and where it was drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartAt {
+    pub item: ItemKey,
+    pub part: Part,
+    pub rect: Rect,
+}
+
+/// A look: metrics for layout, a scene from a desktop, and what its parts mean.
+pub trait Look: Any {
+    /// The metrics for each output, by its scale. Kept until the outputs change, so that asking
+    /// every frame allocates nothing.
+    fn output_metrics(
+        &mut self,
+        scales: &BTreeMap<OutputId, f32>,
+    ) -> &BTreeMap<OutputId, LookMetrics>;
+
+    /// The metrics of `output` as [`Look::output_metrics`] last made them, or those at scale 1.
+    fn metrics_of(&self, output: Option<OutputId>) -> &LookMetrics;
+
+    /// Make `scene` show `desktop`.
+    fn draw(
+        &mut self,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    );
+
+    /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
+    fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
+    fn unbind_surface(&mut self, window: WindowId);
+    fn surface_for_window(&self, window: WindowId) -> Option<SurfaceId>;
+
+    /// The node that draws a window's surface, where its popups attach.
+    fn anchor_node(&self, window: WindowId) -> Option<SceneNodeId>;
+
+    /// Buffers the look still draws after their surface let them go, such as the last frame of a
+    /// closing window.
+    fn retained_buffer_ids(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// The part under `point` on the scene as last drawn. A look whose parts the input layer
+    /// already finds (the FX look's tab slots) answers `None`.
+    fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
+        None
+    }
+
+    /// Hover on a title slot. Returns whether a redraw is needed.
+    fn set_hovered_tab(&mut self, _hovered: Option<(GroupId, ItemKey)>) -> bool {
+        false
+    }
+
+    /// Spotlight, callouts and the walkthrough. Shell overlays in the design (step 6); today the
+    /// FX look draws them, and a look without them answers `None`.
+    fn overlays(&self) -> Option<&OverlayState> {
+        None
+    }
+    fn overlays_mut(&mut self) -> Option<&mut OverlayState> {
+        None
+    }
+
+    /// For what only one look has, such as the FX look's config, until step 6 gives each look
+    /// its own typed settings.
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}

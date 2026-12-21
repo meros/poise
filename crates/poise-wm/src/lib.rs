@@ -12,6 +12,7 @@ pub mod history;
 pub mod id;
 pub mod layout;
 pub mod placement;
+pub mod session;
 pub mod snap;
 pub mod state;
 pub mod tabs;
@@ -54,6 +55,7 @@ pub use output::{
     parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
+pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
     ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, OpenWindowOptions, WmEvent,

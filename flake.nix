@@ -130,7 +130,7 @@
               '';
               # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records the
               # original values so apps that Poise launches get them back
-              # (crates/poise-backend/src/child_env.rs).
+              # (crates/poise-host/src/child_env.rs).
               postFixup = ''
                 wrapProgram $out/bin/poise \
                   --run '. ${./dev/mark-gl-env.sh}' \
@@ -184,7 +184,7 @@
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeDeps;
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             # Both are for Poise itself; empty markers make it drop them for apps it launches
-            # (crates/poise-backend/src/child_env.rs).
+            # (crates/poise-host/src/child_env.rs).
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
 
@@ -371,6 +371,10 @@
               # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
               POISE_REQUIRE_XWAYLAND = "1";
+              # The check shares the machine with other builds: stretch the harness's hang guards
+              # (crates/poise-harness/src/wait.rs). Tests wait for conditions, so this costs
+              # nothing unless something really hangs.
+              POISE_TEST_TIMEOUT_SCALE = "2";
               # The two loader variables below are for Poise only, not for Xwayland (child_env.rs).
               POISE_ORIG_LD_LIBRARY_PATH = "";
               POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";

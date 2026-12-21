@@ -550,11 +550,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontconfig-parser"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
+dependencies = [
+ "roxmltree",
+]
+
+[[package]]
 name = "fontdb"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905"
 dependencies = [
+ "fontconfig-parser",
  "log",
  "memmap2",
  "slotmap",
@@ -1407,9 +1417,12 @@ dependencies = [
  "libc",
  "poise-ai",
  "poise-config",
+ "poise-desktop",
+ "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-look-fx",
+ "poise-look-win31",
  "poise-math",
  "poise-render",
  "poise-scene",
@@ -1424,6 +1437,18 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "wayland-server",
+]
+
+[[package]]
+name = "poise-compare"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -1448,6 +1473,7 @@ version = "0.1.0"
 dependencies = [
  "poise-input",
  "poise-math",
+ "poise-types",
  "poise-wm",
  "serde",
  "tempfile",
@@ -1460,6 +1486,7 @@ name = "poise-desktop"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-scene",
  "poise-shell",
  "poise-types",
  "serde",
@@ -1473,6 +1500,7 @@ dependencies = [
  "poise-ai",
  "poise-backend",
  "poise-config",
+ "poise-host",
  "poise-input",
  "poise-ipc",
  "poise-math",
@@ -1489,6 +1517,17 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "x11rb",
+]
+
+[[package]]
+name = "poise-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1531,6 +1570,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-look-win31"
+version = "0.1.0"
+dependencies = [
+ "poise-desktop",
+ "poise-math",
+ "poise-render",
+ "poise-scene",
+ "poise-shell",
+ "poise-types",
+ "poise-wm",
+]
+
+[[package]]
 name = "poise-math"
 version = "0.1.0"
 dependencies = [
@@ -1557,6 +1609,7 @@ dependencies = [
  "smithay",
  "thiserror 2.0.21",
  "tracing",
+ "unicode-script",
 ]
 
 [[package]]
@@ -1876,6 +1929,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustc-hash"

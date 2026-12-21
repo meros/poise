@@ -18,8 +18,10 @@ pub mod scanout;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
@@ -65,6 +67,7 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::headless::poll_ipc_full;
+use crate::host::Pretend;
 use crate::ipc::IpcServer;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -84,6 +87,8 @@ const CURSOR_HIT_MARGIN: f32 = 128.0;
 #[derive(Debug, Clone)]
 pub struct DrmConfig {
     pub wayland_socket: Option<String>,
+    /// Control socket of `poise-host`, when that started Poise.
+    pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
@@ -113,6 +118,7 @@ impl Default for DrmConfig {
         let uid = unsafe { libc::getuid() };
         Self {
             wayland_socket: None,
+            host: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
@@ -250,14 +256,20 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let wayland_spec = match &cfg.wayland_socket {
+    let own_socket = || match &cfg.wayland_socket {
         Some(name) => WaylandSocketSpec::Named(name.clone()),
         None => WaylandSocketSpec::Auto {
             prefix: "wayland",
             range: 1..32,
         },
     };
-    let runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        &cfg.config,
+        &Pretend::default(),
+        own_socket,
+    )?;
+    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
     let loop_handle = runtime.loop_handle.clone();
 
     let mut poise = PoiseState::new_bare_metal(
@@ -380,14 +392,18 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // XWayland lazy sockets live directly on the single main `calloop` EventLoop.
-    poise.start_xwayland(&loop_handle);
+    runtime.start_session(&mut poise);
     poise.start_systemd_session();
     if cfg.run_startup {
         poise.run_startup_commands();
     } else {
         info!("skipping config exec/exec_always (--no-startup)");
     }
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| poise.is_first_start())
+    {
         poise.spawn_command(cmd);
     }
 

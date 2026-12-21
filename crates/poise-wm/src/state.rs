@@ -1679,7 +1679,7 @@ impl WmState {
         }
     }
 
-    fn clone_without_history(&self) -> Self {
+    pub(crate) fn clone_without_history(&self) -> Self {
         Self {
             next_output_id: self.next_output_id,
             next_workspace_id: self.next_workspace_id,
@@ -2044,6 +2044,39 @@ impl WmState {
             self.applied_window_assigns.insert(window);
             events.extend(self.assign_window_to_workspace(window, &target_ws, by_number));
         }
+    }
+
+    /// New ids must not name anything in a restored session.
+    pub(crate) fn raise_ids(&mut self, workspace: u64, node: u64, window: u64) {
+        self.next_workspace_id = self.next_workspace_id.max(workspace);
+        self.next_node_id = self.next_node_id.max(node);
+        self.next_window_id = self.next_window_id.max(window);
+    }
+
+    /// Count the rules that match `window` now as applied.
+    pub(crate) fn skip_matching_rules(&mut self, window: WindowId) {
+        let Some(container) = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get(n))
+        else {
+            return;
+        };
+        let Some(meta) = container.as_leaf() else {
+            return;
+        };
+        let matches = self.window_rules.iter().enumerate().filter(|(_, rule)| {
+            rule.criteria.as_ref().map_or_else(
+                || rule.matches(meta),
+                |c| self.container_matches(container, c),
+            )
+        });
+        let matches: BTreeSet<usize> = matches.map(|(i, _)| i).collect();
+        self.applied_window_rules
+            .entry(window)
+            .or_default()
+            .extend(matches);
+        self.applied_window_assigns.insert(window);
     }
 
     fn apply_rules_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {

@@ -13,6 +13,7 @@ use poise_input::{
     SwitchBinding,
 };
 use poise_math::{Oklch, SpringConfig};
+use poise_types::FontDescription;
 use poise_wm::{
     BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
     SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
@@ -370,9 +371,41 @@ impl Default for LayoutConfig {
     }
 }
 
+/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LookKind {
+    /// Borders, blur, shadows and springs, as SwayFX.
+    #[default]
+    Fx,
+    /// Grey frames, blue title bars and no motion, as Windows 3.1.
+    Win31,
+}
+
+impl LookKind {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "fx" | "swayfx" => Some(Self::Fx),
+            "win31" | "windows31" => Some(Self::Win31),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fx => "fx",
+            Self::Win31 => "win31",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
+    /// Which look draws the desktop. Chosen at start; `--look` overrides it.
+    pub look: LookKind,
     pub border_width: f32,
     /// Optional border width for floating containers (`default_floating_border`);
     /// `None` inherits `border_width`.
@@ -401,11 +434,20 @@ pub struct AppearanceConfig {
     pub unfocused_border: Oklch,
     pub blur: WindowBlur,
     pub shadow: WindowShadow,
+    /// Title and tab text font (sway `font pango:<families> [style] <size>`); `None` is the
+    /// system's sans-serif. In TOML: `font = "Sans Medium 10"`.
+    #[serde(
+        serialize_with = "serialize_font_description",
+        deserialize_with = "deserialize_font_description",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub font: Option<FontDescription>,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
+            look: LookKind::Fx,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,
@@ -422,8 +464,28 @@ impl Default for AppearanceConfig {
             unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
+            font: None,
         }
     }
+}
+
+#[allow(clippy::ref_option)] // serde's `serialize_with` hands over `&Option<T>`.
+fn serialize_font_description<S>(font: &Option<FontDescription>, s: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match font {
+        Some(f) => s.serialize_str(&f.to_pango_string()),
+        None => s.serialize_none(),
+    }
+}
+
+fn deserialize_font_description<'de, D>(d: D) -> Result<Option<FontDescription>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let s: Option<String> = Option::deserialize(d)?;
+    Ok(s.as_deref().and_then(FontDescription::parse))
 }
 
 impl AppearanceConfig {

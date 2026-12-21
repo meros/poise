@@ -1,11 +1,12 @@
 //! Windows that ask for fullscreen themselves (a video in a browser, F11, games), and what their
 //! clients are told when the fullscreen state changes for any other reason.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_ai::ArrangeWorkspaceSpec;
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::wait;
 use serde_json::Value;
 
 const FULL: (i32, i32) = (1200, 800);
@@ -38,9 +39,9 @@ fn ok(comp: &HeadlessCompositor, command: &str) {
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patience = wait::Patience::new();
     while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
+        assert!(!patience.exhausted(), "timed out: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }

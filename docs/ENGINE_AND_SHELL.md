@@ -51,6 +51,7 @@ poise-backend      Smithay, DRM, devices, sockets, lock: "the engine"
 poise-desktop      contract 2: Desktop, Part, LookMetrics
 poise-wm-i3        today's poise-wm, without vocabulary and effect types
 poise-look-fx      the look half of today's reconciler
+poise-look-win31   a Windows 3.1 look, the second look on contract 2 (step 4)
 poise-ai           control plane; uses contract 1 and wm-i3
 poise-config, poise-ipc    sway config and wire formats
 poise-shell-i3     combines all of these
@@ -325,6 +326,46 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 **What M3a must know.** `Placement.view` is only read for visibility. Its offset and scale are not applied inside the space yet: compose them with the open animation's transform of the window group when an overview needs them. Off-screen strip columns stay live scene nodes, clipped by the group's `only_output`.
 
 **What step 5 (`World`) must know.** `Surroundings` is the stand-in: output rects, the focused output, the frozen set (`configures.should_hold_snapshot`) and layer materials (`wm.layer_effects`) belong in `World`. `output_metrics` is keyed by `OutputId`, and `SpaceId` is the workspace id until engine ids exist.
+
+## Step 4: the Windows 3.1 look
+
+`crates/poise-look-win31` depends on `poise-desktop`, `poise-scene`, `poise-types` and `poise-math`, and on no WM or other look. It makes `LookMetrics` for each scale (4 px resize border, 18 px title bar and a line, 19 px slots, a 72×52 minimised size, all rounded to whole physical pixels) and turns a `&Desktop` into keyed scene nodes: grey frames with resize borders and corner notches, a blue title bar from `plan.states.activated`, a system-menu box, minimise and maximise only when `Frame.parts` has them, a maximised window without side borders, minimised windows as labelled icons where the WM put them, tabs and stacks as rows of buttons, a plain desktop colour. `Motion` is ignored. An unchanged desktop writes no node. Every piece carries a tag, and `Win31Look::hit_at` turns a position on the last drawn scene into `Target::Part { item, part, rect }`, from which `Target::hit` makes the `Hit`.
+
+The tests in `crates/poise-look-win31/tests/win31.rs` draw the i3 WM's `Desktop` (tiles, a tabbed group, a floating window) and that of a small test WM with minimise, restore, maximise, close and a system menu. They compare golden frames from the offscreen renderer and map a pixel in every part back to its `Hit`, and drive the test WM through those hits: menu, minimise, restore from the icon, maximise, restore, close.
+
+**Additions to `poise-desktop`, `poise-scene` and `poise-render`: none.** No edit to the i3 WM either. Decisions the look made inside the contract:
+
+- The system-menu box is `Part::Menu` when the WM has `Menu`, and `Part::Close` when it has only `Close`, as i3 does: a double click there closes in 3.1.
+- Windows inside a tabbed group keep their own title bar below the row of slots, because `content` comes from the frame's metrics and the WM picks the frame kind. A look that wants another frame for grouped windows needs the WM to pick another `FrameKind`.
+- The test WM places icons with `LookMetrics.minimised`. The i3 WM still takes the slot height from `tab_bar_height`; the test sets it from `LookMetrics.groups`, as 3b proposes for the backend.
+
+**Findings: what the 3.1 look could not get, and what it would take.** None of these stopped it.
+
+| Wanted | Today | Would need |
+| --- | --- | --- |
+| Crisp one-pixel lines | The solid-rect shader feathers every edge by about 0.65 px, also with no clip and on whole pixels. A notch comes out at 37 instead of 0, the 2 px face at 189 instead of 192 | Box-filter coverage for sharp, axis-aligned rects (`clamp(0.5 - dist / grad, 0, 1)` in place of the smoothstep). It moves the edges of existing goldens a little, so it is its own change |
+| A bitmap system font, bold titles | One embedded vector font (Inter), antialiased; `TextLabel` has no family or weight | A family and weight on `TextLabel` and a pixel font rasterised without antialiasing: the known gap "nearest-neighbour fonts" |
+| `Space.clip` | The renderer works out `ancestor_clips` for a group and does not use them | A clip rectangle for a group in the renderer. Until then the look cuts its own rects and draws windows and text whole or not at all; a scrolling WM will need it |
+| A hit tag on each node | Only `TabSlot` carries numbers | The look keeps its own node-to-tag table and hit-tests the paint order. When hits move to the engine (step 7), nodes need the opaque hit tag contract 1 describes |
+| Measuring titles | No measure outside `poise-render` | The look takes a measure function from the caller until `World` (step 5) has one |
+| Outputs and their scale | Not in `Desktop` | Passed next to it, as 3b proposes |
+
+**The system menu moves later.** In the design it is a shell overlay (step 6). Until then the look draws a `SystemMenu { window, entries, highlighted }` that its caller passes, above everything, below the box or above the icon, and hits its entries as `Target::MenuEntry(i)`. In step 6 the menu's state, its entries and what each one does move to the shell; the look keeps only its style.
+
+Not measured: whether one scene for all outputs costs too much (see Second opinion). This look writes nodes only when the desktop changes, so it gives no new evidence either way.
+
+**Choosing the look in the compositor.** `poise --look win31`, or `poise_look win31` in a sway config (`[appearance] look = "win31"` in TOML), runs the i3 WM with the 3.1 look; `fx` is the default. The backend holds the look as one `Box<dyn poise_desktop::Look>`, made once at start in `make_look`, the only place that names a look. In step 6 that function and the trait object move to the shell as its look half. The trait:
+
+- `output_metrics(scales)` and `metrics_of(output)`: layout, configures and `take_look_metrics` all read the chosen look's metrics, so a 3.1 tile is told its size inside the 18 px title bar and the 4 px border.
+- `draw(&Desktop, &Surroundings, scene, now)`. `Surroundings` moved from `poise-look-fx` to `poise-desktop`; look-fx re-exports it.
+- `bind_surface`, `surface_for_window`, `anchor_node` (where popups attach) and `retained_buffer_ids`: engine state that the looks keep until `World` (step 5).
+- `part_at(scene, point) -> PartAt { item, part, rect }`. The backend turns a part into a WM command until the shell does (step 6): a press on a title focuses the window and moves it when it floats, a press on an edge resizes a floating window, a slot activates its tab, a middle click on a slot closes it, and a double click on the box closes the window. The FX look answers `None`; its tab slots still go through `poise-input`.
+- `set_hovered_tab`, and `overlays` / `overlays_mut` for the spotlight, callouts and walkthrough, which only the FX look draws. With the 3.1 look the AI tools still change the overlay state, and nothing draws it.
+- `as_any` for what only one look has: the backend's `fx()` gives the FX look's config on reload and its agent-visual diagnostics, and is `None` for the 3.1 look. A change of `appearance.look` takes effect at the next start.
+
+`poise-input`'s modes took `&SceneReconciler` only to find surfaces; they now take a `Fn(WindowId) -> Option<SurfaceId>`, so `poise-input` uses `poise-look-fx` only for `badge_glass_material`.
+
+**Additions for choosing the look:** one, in `poise-desktop`: the `Look` trait with `PartAt`, and with it a dependency of `poise-desktop` on `poise-scene` (allowed: below the line on above it). The backend gains `poise-desktop` and `poise-look-win31` as dependencies, an engine-on-look edge like the one to `poise-look-fx` that step 6 removes. `crates/poise-harness/tests/look_win31.rs` runs the compositor with the 3.1 look: the configure size, a title click that focuses, one click on the box that does nothing and a double click that closes, and the drawn title bars.
 
 ## Second opinion
 
