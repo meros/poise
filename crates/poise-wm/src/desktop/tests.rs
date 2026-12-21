@@ -258,20 +258,33 @@ mod scrolling {
         cache.desktop(&wm, &m, &styles);
         wm.run_commands("[title=w2] focus; poise_layout scroll 200");
         let desktop = cache.desktop(&wm, &m, &styles);
-        let space = space_of(desktop, &wm);
-        let x = -space.view.offset.x;
-        assert!(x > 0.0);
+        let ws = wm.active_workspace_id().expect("a workspace");
+        let strip = desktop.space(ws.into()).expect("the strip");
+        assert!(strip.view.offset.x < 0.0);
+        let still = desktop
+            .space(super::super::still_space(ws))
+            .expect("a still space above the strip");
+        assert_eq!(still.view.offset, Point::ZERO);
+        assert_eq!(still.output, strip.output);
         let floating = desktop.placement(windows[0]).expect("placed");
-        let view = floating.view.expect("moves against the strip");
-        assert_eq!(view.offset, Point::new(x, 0.0));
-        assert_eq!(view.motion, space.view.motion);
-        assert_eq!(desktop.placement(windows[1]).expect("placed").view, None);
+        assert_eq!(floating.space, Some(still.id));
+        assert_eq!(floating.view, None);
+        assert!(floating.plan.live);
+        assert_eq!(
+            desktop.placement(windows[1]).expect("placed").space,
+            Some(strip.id)
+        );
+        // The strip's items come first: spaces are stacked by their first item.
+        let first = |space| {
+            desktop
+                .items
+                .iter()
+                .position(|i| matches!(i, Item::Window(p) if p.space == Some(space)))
+        };
+        assert!(first(strip.id) < first(still.id));
         wm.run_commands("poise_layout scroll end; [title=w2] fullscreen enable");
         let desktop = cache.desktop(&wm, &m, &styles);
         let full = desktop.placement(windows[2]).expect("placed");
-        assert_eq!(
-            full.view.map(|v| v.offset.x),
-            Some(-space_of(desktop, &wm).view.offset.x)
-        );
+        assert_eq!(full.space, Some(super::super::still_space(ws)));
     }
 }

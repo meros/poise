@@ -14,16 +14,31 @@ use crate::state::WmState;
 use crate::tree::{Container, HideEdgeBorders, SmartBorders, SmartGaps, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
+/// Set in the [`SpaceId`] of the still space of a workspace whose engine scrolls a strip: the
+/// floating and fullscreen windows of the workspace, which do not move with the strip.
+const STILL: u64 = 1 << 63;
+
 impl From<WorkspaceId> for SpaceId {
     fn from(id: WorkspaceId) -> Self {
         Self(id.raw())
     }
 }
 
+/// Both spaces of a workspace belong to it.
 impl From<SpaceId> for WorkspaceId {
     fn from(id: SpaceId) -> Self {
-        Self(id.raw())
+        Self(id.raw() & !STILL)
     }
+}
+
+/// The still space of `ws`, above its strip.
+pub(crate) const fn still_space(ws: WorkspaceId) -> SpaceId {
+    SpaceId(ws.raw() | STILL)
+}
+
+/// Whether `space` is the still space of a workspace, not its strip.
+pub(crate) const fn is_still(space: SpaceId) -> bool {
+    space.raw() & STILL != 0
 }
 
 impl From<NodeId> for GroupId {
@@ -193,17 +208,7 @@ impl MotionContext<'_> {
         for space in &mut next.spaces {
             self.move_space(space, last);
         }
-        // What does not scroll with a strip moves against it, in step with it.
-        let space_motion: BTreeMap<_, _> =
-            next.spaces.iter().map(|s| (s.id, s.view.motion)).collect();
-        for item in &mut next.items {
-            if let Item::Window(p) = item
-                && let (Some(view), Some(space)) = (p.view.as_mut(), p.space)
-                && let Some(&motion) = space_motion.get(&space)
-            {
-                view.motion = motion;
-            }
-        }
+
         let before: BTreeMap<_, _> = last
             .items
             .iter()
@@ -256,17 +261,22 @@ impl MotionContext<'_> {
             return;
         };
         let ws = self.wm.workspaces.get(&WorkspaceId::from(space.id));
-        let viewport = ws.and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
+        let viewport = ws
+            .filter(|_| !is_still(space.id))
+            .and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
         if viewport.is_some_and(|v| v.held) {
             space.view.motion = Motion::Follow;
             return;
         }
         let x_now = viewport.map_or(0.0, |v| v.x);
-        let x_before = self
-            .viewports
-            .get(&WorkspaceId::from(space.id))
-            .copied()
-            .unwrap_or(0.0);
+        let x_before = if is_still(space.id) {
+            0.0
+        } else {
+            self.viewports
+                .get(&WorkspaceId::from(space.id))
+                .copied()
+                .unwrap_or(0.0)
+        };
         // Judge the rest of the view as if nothing were scrolled.
         let now = build::scrolled(space.view, -x_now);
         let before_unscrolled = build::scrolled(before, -x_before);

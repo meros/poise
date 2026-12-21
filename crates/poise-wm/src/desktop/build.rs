@@ -23,7 +23,13 @@ pub(super) fn desktop(
     metrics: &BTreeMap<OutputId, LookMetrics>,
     styles: &BTreeMap<WindowId, StyleOverrides>,
 ) -> Desktop {
-    let spaces: Vec<Space> = wm.workspaces.values().map(|ws| space(wm, ws)).collect();
+    let mut spaces: Vec<Space> = Vec::with_capacity(wm.workspaces.len());
+    for ws in wm.workspaces.values() {
+        spaces.push(space(wm, ws, true));
+        if viewport_of(ws).is_some() {
+            spaces.push(space(wm, ws, false));
+        }
+    }
     let builder = Builder {
         wm,
         metrics,
@@ -126,7 +132,9 @@ fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> 
         .filter(|_| wm.workspace_output_rect(ws).is_some())
 }
 
-fn space(wm: &WmState, ws: &Workspace) -> Space {
+/// The space of `ws`, or with `strip` false the still space above the strip of a workspace that
+/// scrolls one.
+fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
     let output = ws.output.filter(|o| wm.outputs.contains_key(o));
     let full = match &ws.kind {
         WorkspaceKind::Agent { logical_size, .. } => {
@@ -171,7 +179,7 @@ fn space(wm: &WmState, ws: &Workspace) -> Space {
         .map(|place| view_at(place, 0.0));
     // An engine with a strip wider than the output scrolls the whole space: windows keep their
     // rects, and what is off to the side is not drawn on the next output.
-    let viewport = viewport_of(ws);
+    let viewport = viewport_of(ws).filter(|_| strip);
     let (view, enter_from) = match viewport {
         Some(x) => (scrolled(view, x), enter_from.map(|v| scrolled(v, x))),
         None => (view, enter_from),
@@ -182,7 +190,11 @@ fn space(wm: &WmState, ws: &Workspace) -> Space {
         wm.total_output_bounds().unwrap_or(full)
     };
     Space {
-        id: ws.id.into(),
+        id: if strip {
+            ws.id.into()
+        } else {
+            super::still_space(ws.id)
+        },
         output,
         clip,
         pivot: full.center(),
@@ -252,22 +264,6 @@ impl Builder<'_> {
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
-        // Floating and fullscreen windows stay where they are on the output while the strip
-        // under them scrolls.
-        let pinned = floating
-            || std::iter::successors(Some(id), |n| wm.parent(*n)).any(|n| {
-                wm.containers
-                    .get(&n)
-                    .is_some_and(|c| c.fullscreen.is_fullscreen())
-            });
-        let view = pinned
-            .then(|| wm.workspaces.get(&container.workspace))
-            .flatten()
-            .and_then(viewport_of)
-            .map(|x| View {
-                offset: Point::new(x, 0.0),
-                ..View::REST
-            });
         Placement {
             window: meta.window,
             space,
@@ -278,7 +274,7 @@ impl Builder<'_> {
             outer,
             content,
             shown,
-            view,
+            view: None,
             motion: Motion::Jump,
             in_focus: wm
                 .focused_node
@@ -506,7 +502,24 @@ impl Builder<'_> {
             .global_fullscreen()
             .filter(|_| plainly_away && wm.is_above_fullscreen(container.id))
             .and_then(|global| wm.workspace_of(global));
-        Some(covering.unwrap_or(container.workspace).into())
+        let ws = covering.unwrap_or(container.workspace);
+        // Floating and fullscreen windows stay where they are on the output while a strip under
+        // them scrolls.
+        let still = wm
+            .workspaces
+            .get(&ws)
+            .is_some_and(|w| viewport_of(w).is_some())
+            && (wm.is_floating(container.id)
+                || std::iter::successors(Some(container.id), |n| wm.parent(*n)).any(|n| {
+                    wm.containers
+                        .get(&n)
+                        .is_some_and(|c| c.fullscreen.is_fullscreen())
+                }));
+        Some(if still {
+            super::still_space(ws)
+        } else {
+            ws.into()
+        })
     }
 
     /// The output of `ws`, or where the user is when it has none.
