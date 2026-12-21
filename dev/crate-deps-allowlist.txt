@@ -1,0 +1,11 @@
+# Crate dependencies that break the rules of dev/check-crate-deps.py today. See docs/ENGINE_AND_SHELL.md.
+# One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
+# is no longer needed fails the check. Only a step that the plan allows to may add one.
+
+poise-input -> poise-look-fx    # step 6
+poise-backend -> poise-look-fx  # step 6
+poise-input -> poise-wm         # step 6
+poise-backend -> poise-wm       # step 6
+poise-backend -> poise-ai       # step 6
+poise-backend -> poise-config   # step 6
+poise-backend -> poise-ipc      # step 6

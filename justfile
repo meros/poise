@@ -23,10 +23,19 @@ test-harness:
 test:
     cargo nextest run --workspace
 
-# Strict formatting + clippy gate
-check:
+# Strict formatting + crate dependency + clippy gate
+check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+
+# Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md)
+check-deps:
+    python3 dev/test-check-crate-deps.py
+    python3 dev/check-crate-deps.py
+
+# Compare performance with the recorded baseline, about 8 minutes (docs/PERFORMANCE.md)
+baseline *ARGS:
+    cargo bench -p poise-harness --bench baseline -- --against "$PWD/docs/baselines/v0.8.json" {{ARGS}}
 
 # Format all crates
 fmt:

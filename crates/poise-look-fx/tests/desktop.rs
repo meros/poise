@@ -1,23 +1,22 @@
-//! `Desktop` against what is drawn and told today: random command sequences run through the WM,
-//! then the reconciler draws them and `DesktopCache` describes them. Both must agree on outer and
-//! content rects, borders, title slots, what is visible, the order it is drawn in, and focus.
-//!
-//! In step 3b the reconciler draws from `Desktop`, and this test becomes its guard.
+//! `Desktop` against what is drawn and told: random command sequences run through the WM, then
+//! `DesktopCache` describes them and the look draws that. The desktop must agree with the WM and
+//! with what the look drew before it read the desktop (step 3b) on outer and content rects,
+//! borders, title slots, focus and sizes; the scene must agree with the desktop on what is visible
+//! and the order it is drawn in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{
-    Desktop, FrameKind, FrameMetrics, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides,
-};
-use poise_look_fx::{AgentStatus, ReconcilerConfig, SceneReconciler};
+use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides};
+use poise_look_fx::ReconcilerConfig;
 use poise_math::{Rect, Size};
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
+use poise_testkit::Fx;
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
-    AgentAnnotation, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions, SmartBorders,
-    SmartGaps, WmState,
+    AgentAnnotation, AgentStatus, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions,
+    SmartBorders, SmartGaps, WmState,
 };
 use proptest::prelude::*;
 
@@ -95,7 +94,7 @@ struct World {
     names: usize,
     annotated: BTreeSet<WindowId>,
     spotlight: BTreeSet<WindowId>,
-    reconciler: SceneReconciler,
+    reconciler: Fx,
     scene: SceneGraph,
     cache: DesktopCache,
 }
@@ -114,7 +113,7 @@ impl World {
             names: 0,
             annotated: BTreeSet::new(),
             spotlight: BTreeSet::new(),
-            reconciler: SceneReconciler::new(config),
+            reconciler: Fx::new(config),
             scene: SceneGraph::new(),
             cache: DesktopCache::default(),
         }
@@ -245,38 +244,21 @@ impl World {
         }
     }
 
-    fn metrics(&self) -> BTreeMap<OutputId, LookMetrics> {
-        let mut metrics = LookMetrics::default();
-        let frame = FrameMetrics {
-            border: self.reconciler.config.border_width,
-            ..FrameMetrics::default()
-        };
-        metrics.frames.insert(FrameKind::Normal, frame);
-        self.wm
-            .outputs
-            .keys()
-            .map(|&o| (o, metrics.clone()))
-            .collect()
+    /// What the look tells layout, for each output.
+    fn metrics(&mut self) -> BTreeMap<OutputId, LookMetrics> {
+        self.reconciler
+            .output_metrics(self.wm.outputs.keys().copied())
+            .clone()
     }
 
-    /// What the backend turns annotations and the spotlight into until step 6.
+    /// What the backend turns annotations, pulses and the spotlight into until step 6.
     fn styles(&self) -> BTreeMap<WindowId, StyleOverrides> {
-        let annotated = self.wm.window_to_node.iter().filter_map(|(&w, n)| {
-            let meta = self.wm.containers[n].as_leaf()?;
-            AgentStatus::from_annotation(&meta.annotation).map(|_| w)
-        });
-        let mut styles: BTreeMap<WindowId, StyleOverrides> = BTreeMap::new();
-        for window in annotated {
-            styles.entry(window).or_default().min_border = Some(3.0);
-        }
-        for &window in &self.spotlight {
-            styles.entry(window).or_default().raise = true;
-        }
-        styles
+        self.reconciler
+            .presence
+            .styles(&self.wm, &self.reconciler.overlays().spotlight, 0)
     }
 
     fn draw(&mut self) {
-        self.reconciler.config.floating_border_width = self.wm.floating_border_width;
         self.reconciler.overlays_mut().spotlight = SpotlightConfig {
             enabled: !self.spotlight.is_empty(),
             focus_windows: self.spotlight.iter().copied().collect(),
@@ -304,12 +286,14 @@ impl World {
         prop_assert_eq!(self.cache.builds(), builds, "an idle desktop was made anew");
 
         let context = format!("after {history:?}");
+        let border = self.reconciler.config.border_width;
         compare(
             &self.wm,
             &self.reconciler,
             &self.scene,
             &fresh,
             &metrics,
+            border,
             &context,
         )
     }
@@ -336,12 +320,56 @@ fn child_node(wm: &WmState, item: ItemKey) -> u64 {
     }
 }
 
+/// The `child` of a title slot in the scene: the window of a window, else the group.
+fn slot_child(item: ItemKey) -> u64 {
+    match item {
+        ItemKey::Window(w) => w.raw(),
+        ItemKey::Group(id) => id.raw(),
+    }
+}
+
+/// The border the look drew around `window` before step 3b, worked out from the WM.
+fn border_before_3b(wm: &WmState, border_width: f32, window: WindowId) -> f32 {
+    let node_id = wm.window_to_node[&window];
+    let container = &wm.containers[&node_id];
+    if container.fullscreen.is_fullscreen() {
+        return 0.0;
+    }
+    let has_agent_status = container
+        .as_leaf()
+        .and_then(|meta| AgentStatus::from_annotation(&meta.annotation))
+        .is_some();
+    if container.as_leaf().is_some_and(|meta| meta.border_none) && !has_agent_status {
+        return 0.0;
+    }
+    let base = if wm.is_floating(node_id) {
+        wm.floating_border_width.unwrap_or(border_width)
+    } else {
+        let tiled_count = wm.tiled_window_count(container.workspace);
+        let suppress_smart = tiled_count <= 1 && {
+            let (inner, outer) = wm.effective_workspace_gaps(container.workspace);
+            let gaps_zero = inner <= 0.0 && outer <= 0.0;
+            matches!(wm.smart_borders, SmartBorders::On)
+                || (matches!(wm.smart_borders, SmartBorders::NoGaps) && gaps_zero)
+                || matches!(wm.hide_edge_borders, HideEdgeBorders::Smart)
+                || (matches!(wm.hide_edge_borders, HideEdgeBorders::SmartNoGaps) && gaps_zero)
+        };
+        if suppress_smart { 0.0 } else { border_width }
+    };
+    if has_agent_status {
+        base.max(3.0)
+    } else {
+        base
+    }
+}
+
 fn compare(
     wm: &WmState,
-    reconciler: &SceneReconciler,
+    reconciler: &Fx,
     scene: &SceneGraph,
     desktop: &Desktop,
     metrics: &BTreeMap<OutputId, LookMetrics>,
+    border_width: f32,
     context: &str,
 ) -> Result<(), TestCaseError> {
     let focus = wm.focused_window().map_or(Focus::None, Focus::Window);
@@ -355,12 +383,23 @@ fn compare(
         let node = wm.window_to_node[&window];
         let outer = wm.containers[&node].rect;
         prop_assert_eq!(p.outer, outer, "outer of {}, {}", window, context);
-        let content = reconciler.window_content_rect(wm, window, outer);
+        let before = border_before_3b(wm, border_width, window).max(0.0);
+        let content = if before > 0.0 {
+            outer.inset(before)
+        } else {
+            outer
+        };
         prop_assert_eq!(p.content, content, "content of {}, {}", window, context);
         let output = p.plan.output.expect("a test always has an output");
-        let border = metrics[&output].border_width(p.frame.kind, &p.frame.style);
-        let drawn_border = reconciler.window_border_width(wm, window).max(0.0);
-        prop_assert_eq!(border, drawn_border, "border of {}, {}", window, context);
+        let metrics = &metrics[&output];
+        let border = metrics.border_width(p.frame.kind, &p.frame.style);
+        prop_assert_eq!(border, before, "border of {}, {}", window, context);
+        prop_assert_eq!(
+            metrics.content_rect(p.frame.kind, &p.frame.style, outer),
+            content,
+            "content the backend configures, {}",
+            context
+        );
 
         // What the backend tells the client in `send_toplevel_configure`.
         let (_, _, w, h) = content.to_i32_rounded();
@@ -424,7 +463,14 @@ fn compare(
     let mut want: Vec<SlotRow> = bars
         .iter()
         .flat_map(|bar| bar.tabs.iter())
-        .filter(|t| drawn.contains(&(t.container_id.raw(), t.child_id.raw())))
+        .filter(|t| {
+            let child = if t.is_leaf {
+                t.target_window.map_or(0, WindowId::raw)
+            } else {
+                t.child_id.raw()
+            };
+            drawn.contains(&(t.container_id.raw(), child))
+        })
         .map(|t| {
             let (container, child) = (t.container_id.raw(), t.child_id.raw());
             let flags = (t.is_active, t.is_focused);
@@ -460,79 +506,103 @@ fn compare(
     have.sort_by_key(|row| (row.0, row.1));
     prop_assert_eq!(&have, &want, "slots, {}", context);
 
-    // The order things are drawn in: windows, and how many windows come before each slot. Where
-    // a slot and a window are at the same height, the scene draws them in the order their nodes
-    // were made, which the desktop cannot know: either order is right then.
-    let height = |id| {
-        let mut node = scene.get(id);
-        let mut z = 0;
-        while let Some(n) = node {
-            z = n.z_index;
-            node = n
-                .parent
-                .and_then(|p| scene.get(p))
-                .filter(|p| p.parent.is_some());
-        }
-        z
-    };
+    // The order things are drawn in: windows, and how many windows come before each slot.
     let mut drawn_windows = Vec::new();
-    let mut window_heights = Vec::new();
     let mut drawn_slots = Vec::new();
+    // A title and a window never share a height, so a fresh scene and a long-lived one draw them
+    // in the same order (3a case 14).
+    let slot_height = |node: &poise_scene::ResolvedNode| {
+        let n = scene.get(node.id).expect("node");
+        let space = n
+            .parent
+            .filter(|&p| p != scene.root)
+            .map_or(i32::MAX, |p| scene.get(p).expect("space group").z_index);
+        (space, n.z_index)
+    };
+    let mut slot_heights = BTreeSet::new();
     for node in scene.collect_paint_order().iter() {
+        if matches!(node.kind, SceneNodeKind::TabSlot { .. }) {
+            slot_heights.insert(slot_height(node));
+        }
         match &node.kind {
             SceneNodeKind::SurfaceInstance {
                 window: Some(w), ..
             }
             | SceneNodeKind::CrossfadeSurface {
                 window: Some(w), ..
-            } => {
-                drawn_windows.push(*w);
-                window_heights.push(height(node.id));
-            }
+            } => drawn_windows.push(*w),
             SceneNodeKind::TabSlot {
                 container, child, ..
-            } => {
-                drawn_slots.push(((*container, *child), height(node.id)));
-            }
+            } => drawn_slots.push((*container, *child, drawn_windows.len())),
             _ => {}
         }
     }
+    // What the desktop lists, in its order, then the spaces that show moved first (they are
+    // drawn in groups of their own, below the root), in the order of their groups.
+    let height = |space: Option<poise_desktop::SpaceId>| {
+        space
+            .and_then(|s| reconciler.space_group(s))
+            .map_or(i32::MAX, |g| scene.get(g).expect("group").z_index)
+    };
+    let mut listed: Vec<(i32, &Item)> = desktop
+        .items
+        .iter()
+        .filter(|item| desktop.is_visible(item))
+        .map(|item| (height(item.space()), item))
+        .collect();
+    listed.sort_by_key(|(h, _)| *h);
     let mut listed_windows = Vec::new();
-    let mut listed_slots = BTreeMap::new();
-    for item in desktop.items.iter().filter(|item| desktop.is_visible(item)) {
+    let mut listed_slots = Vec::new();
+    for (_, item) in listed {
         match item {
             Item::Window(p) => listed_windows.push(p.window),
             Item::Group(g) => {
                 for s in &g.slots {
-                    let child = child_node(wm, s.item);
-                    listed_slots.insert((g.id.raw(), child), listed_windows.len());
+                    listed_slots.push((g.id.raw(), slot_child(s.item), listed_windows.len()));
                 }
             }
         }
     }
-    prop_assert_eq!(
-        &listed_windows,
-        &drawn_windows,
-        "drawing order, {}",
+    // Tiles next to each other share a height and never overlap: among them, any order is
+    // right. So compare the heights in the listed order, and the windows as sets.
+    let height_of = |w: &WindowId| {
+        let node = reconciler.group_node_for_window(*w).expect("drawn");
+        let n = scene.get(node).expect("node");
+        let space = n
+            .parent
+            .filter(|&p| p != scene.root)
+            .map_or(i32::MAX, |p| scene.get(p).expect("space group").z_index);
+        (space, n.z_index)
+    };
+    let heights: Vec<(i32, i32)> = listed_windows.iter().map(height_of).collect();
+    prop_assert!(
+        heights.windows(2).all(|pair| pair[0] <= pair[1]),
+        "heights in drawing order {:?} of {:?}, {}",
+        heights,
+        listed_windows,
         context
     );
-    let drawn_keys: BTreeSet<_> = drawn_slots.iter().map(|(key, ..)| *key).collect();
-    let listed_keys: BTreeSet<_> = listed_slots.keys().copied().collect();
-    prop_assert_eq!(&listed_keys, &drawn_keys, "slots drawn, {}", context);
-    for &(key, z) in &drawn_slots {
-        let below = window_heights.iter().filter(|h| **h < z).count();
-        let at_or_below = window_heights.iter().filter(|h| **h <= z).count();
-        let listed = listed_slots[&key];
+    let drawn_heights: Vec<(i32, i32)> = drawn_windows.iter().map(height_of).collect();
+    for h in &drawn_heights {
         prop_assert!(
-            (below..=at_or_below).contains(&listed),
-            "slot {:?} after {} windows, drawn after {}..={}, {}",
-            key,
-            listed,
-            below,
-            at_or_below,
+            !slot_heights.contains(h),
+            "a title shares the height {:?} with a window, {}",
+            h,
             context
         );
     }
+    prop_assert_eq!(&drawn_heights, &heights, "drawing order, {}", context);
+    let listed_set: BTreeSet<WindowId> = listed_windows.iter().copied().collect();
+    let drawn_set: BTreeSet<WindowId> = drawn_windows.iter().copied().collect();
+    prop_assert_eq!(listed_set, drawn_set, "drawn windows, {}", context);
+    drawn_slots.sort_unstable();
+    listed_slots.sort_unstable();
+    prop_assert_eq!(
+        &listed_slots,
+        &drawn_slots,
+        "slots among windows, {}",
+        context
+    );
 
     for g in desktop.groups() {
         let node: NodeId = g.id.into();

@@ -14,3 +14,6 @@ poise-wm = { workspace = true }
 poise-scene = { workspace = true }
 poise-look-fx = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+poise-testkit = { workspace = true }

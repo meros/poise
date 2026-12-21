@@ -162,6 +162,7 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - The shell derives the engine's `Plan` from `Desktop` in one function.
 - `content` is computed once, from `outer`, the metrics, the client's size and pixel rounding. Plan, look and Sway IPC all read it.
 - `items` holds every open window, hidden ones too, because `Plan` needs them all.
+- `Desktop.items` is the one stacking order; the order of `Desktop.spaces` carries none. A space drawn as a group of its own (moved, scaled, faded, or clipped to part of the desktop) is stacked by the first of its items, so no WM may rely on the spaces list for stacking.
 - `Desktop` is state only, never "what just happened". The look compares it with what it drew last, so several changes between two frames lose nothing.
 - `Frame.parts` is what the WM supports for this item, so a look draws no dead minimise button on i3.
 - `StyleOverrides` holds what rules, users and the shell set for one item: border width, hidden edges, blur, shadow, accent, halo, badge, raise. Layout and look read the same value; a look may clamp or ignore it.
@@ -284,6 +285,47 @@ Staying in `poise-wm`: `Output` (it holds a `WorkspaceId`), `WorkspaceId`, `Node
 12. A dialog of a container fullscreen on all outputs is drawn above it even when the dialog is on a workspace that is not shown, though that workspace is hidden. A transform of the dialog's own workspace still moves and fades it. `Desktop` puts such a dialog in the space of the fullscreen container while its own workspace is neither shown nor transformed.
 13. Title slots are drawn one above their strip. Where floating containers of a peeking workspace are 5 apart, the strip lies below the next container and its slots above it. The order of `items` follows the slots.
 14. Where title slots and a window are at the same height (see 13), the scene draws them in the order their nodes were made: titles are made anew when they change, windows when they open. So a window that opens or moves in while the titles stay the same is drawn above them, and the same desktop can be drawn either way. `Desktop` puts the titles above, as a fresh scene draws them, and the property test accepts either order only at such a tie. 3b should give titles their own heights so that the order is the same every time.
+
+## Step 3b: what landed, and what comes next must know
+
+`poise-look-fx` draws from `&Desktop` and no longer depends on `poise-wm`; the allowlist lost that edge. Beside the desktop it takes `Surroundings { outputs, focused_output, frozen, layer_effects }` until `World` (step 5). Golden frames, IPC tests and idle churn are unchanged.
+
+- **API of the look.** `SceneReconciler::reconcile(&Desktop, &Surroundings, scene, now)`. `output_metrics(outputs)` gives the `LookMetrics` of each output (cached, no allocation while idle) and `metrics_of(output)` one of them. The tab bar height is `ReconcilerConfig::tab_bar_height` (26). The WM takes it through `WmState::take_look_metrics`, so layout gets the same number as before. `set_hovered_tab(Option<(GroupId, ItemKey)>)`, and `SceneReconciler::slot_of(container, child, is_leaf)` turns a `TabSlot` back into that key. In a `TabSlot`, `container` is the group, and `child` is the window when `is_leaf`, else the inner group.
+- **Styles.** `poise_ai::presence::Presence` turns annotations, provenance pulses and the spotlight into `StyleOverrides`. It holds the pulses that the look held before. The backend builds the map each time it draws and passes it to `desktop()`. `AgentStatus` and its colours live in `poise-wm` (`tree.rs`) until step 6, because `poise-input`'s walkthrough HUD needs them and must not depend on `poise-ai`. The look never sees the word agent. The spotlight raises only windows of a shown workspace that are not inside something fullscreen, as before.
+- **Configures.** `send_toplevel_configure` and the other configures take the size from `metrics_of(plan.output).content_rect(frame)`, rounded: the one content computation.
+- **Spaces.** A space that shows moved, scaled or faded, or whose clip is narrower than all outputs (a strip whose viewport is at its start), gets a group node keyed by its `SpaceId` (z -80 to -11, above `bottom`, ordered by the first of its items). `move_view` moves it, and `only_output` clips it to `Space.clip`. When it is back at rest and settled, the group gives its windows back to the root. `space_group(id)` and `space_at_rest(id, scene)` (no view, or settled back; only clipped counts as at rest) let the backend ask, for example to hide layers under a fullscreen window.
+- **Heights.** Items sit in three bands at the root: tiles 10 to 249, raised 270 to 389 (between the veil at 250 and the callouts at 390), and fullscreen and above 500 to 599, 4 apart. No item takes a lower band than one before it in `items`, so the drawing order is the order of `items`, as it was. Tiles next to each other share one height (10, as before, so a hidden tab's ghost at 8 stays under them), and what is not drawn takes no rank.
+- **Motion.** `Follow` follows 1:1 when the size changes (a pointer resize, without a crossfade), `SettleFast` uses the snappy spring and short crossfade of resize keys, and `Jump` places at once. `set_interactive_resize` is gone.
+- **Tests.** The new crate `poise-testkit` (dev-dependencies only) holds `Fx`: a look plus `DesktopCache` plus `Presence`, wired as the backend wires them. `crates/poise-look-fx/tests/desktop.rs` compares the desktop with what the look drew before 3b (borders and content, worked out from the WM in the test) and with the scene (visibility, and drawing order with moved spaces first).
+
+**3a case 14 is fixed.** Titles take a rank of their own (z to z+3) and the next item starts 4 above, so a title never shares a height with a window, and the order comes only from `Desktop.items`: a fresh scene and a long-lived one draw the same. The property test checks that exactly. This changes a drawn order in a rare case: a floating window moved onto a peeking workspace, over a floating tabbed group whose titles did not change, used to be drawn above those titles and is now below them, as `items` says. Only a band that overflows (more than 60 drawn floats and title bars, 30 raised, or 25 fullscreen items) still ties.
+
+**IPC stays at today's values, on purpose.** These three cases differ between IPC and what is drawn. 3b keeps the IPC side as it is. Step 6's IPC branch makes IPC report what is drawn, as sway does, with tests against `swayipc-types` and sway's documented values:
+
+- (a) An agent window with `border none` reports `border: none`, `current_border_width: 0` and draws a 3 px border.
+- (b) An agent window with a 2 px border reports 2 and draws 3 (`min_border`).
+- (c) `window_rect` is the whole container, not the content rect inside the border.
+
+**Differences from before 3b that we accept.** All are small and need unusual states to see:
+
+1. Heights are ranks within a band, not the old numbers. The order is the same. Opening or closing a visible float or title bar renumbers those above it.
+2. Windows inside a fullscreen split container are not `FrameKind::Fullscreen` in `Desktop` (their own border stays). They are drawn in the right order, but in the tiles band, so a spotlight's veil and callouts are above them, where before they were below.
+3. In a space that shows moved (a workspace switcher), the veil is at the root and above the space group. A raised window of that space is therefore dimmed too.
+4. Titles in a scaled space are scaled by the group's matrix. Their text is laid out at full size and clamped, not laid out again at the smaller size.
+5. Overlays (callout anchors) use the outer rect of each visible window without its space's view, also for a peeking space.
+6. A hidden space that goes back to the identity fades out as it grows (case 7 of 3a), instead of vanishing at the end.
+7. A space group starts its spring one frame after it is made: the scene steps it from the next tick, where the old look stepped in the same frame.
+8. A space that was out of sight and is shown with a transform (a switch to a workspace that is still transformed) fades in at its place, where before it grew from the identity. A space new to the desktop takes its view at once (`Motion::Jump`).
+9. `Motion::Follow` covers every window of a dragged floating container, not only the grabbed one.
+10. When the last window of a moved space closes, its close animation goes back to the root and jumps by the space's view.
+
+**What step 4 (the Windows 3.1 look) must know.** A look implements the same input: `&Desktop`, `&Surroundings` and the scene. Use `poise_testkit::Fx` as the model for the glue. A second look needs its own `LookMetrics` (frames, title height per group kind). Layout reads only `groups[Tabs].per_slot` today, through `take_look_metrics`. `Desktop` has no fullscreen signal for windows inside a fullscreen split, and no group item for split containers. Window 3.1 minimised icons need `Shown::Minimised`, which the i3 WM never sets.
+
+**What step 7a (no rebuild for commits and pointer motion that change nothing) must know.** `sync_scene` calls `draw_desktop`. That calls `Presence::styles` (a `BTreeMap` per call, which allocates only when a window has a style), builds the frozen set (allocates only when a window is frozen), reads `output_metrics` (cached), then `desktop()` (a cache hit while idle), then `reconcile`. `reconcile` walks every item but touches no node while idle: zero damage and no new nodes, which the idle tests check. The configure path calls `desktop()` too, and that is a cache hit. To skip the walk, gate `draw_desktop` on the desktop cache's build count, the styles and the frozen set, not on WM events.
+
+**What M3a must know.** `Placement.view` is only read for visibility. Its offset and scale are not applied inside the space yet: compose them with the open animation's transform of the window group when an overview needs them. Off-screen strip columns stay live scene nodes, clipped by the group's `only_output`.
+
+**What step 5 (`World`) must know.** `Surroundings` is the stand-in: output rects, the focused output, the frozen set (`configures.should_hold_snapshot`) and layer materials (`wm.layer_effects`) belong in `World`. `output_metrics` is keyed by `OutputId`, and `SpaceId` is the workspace id until engine ids exist.
 
 ## Step 4: the Windows 3.1 look
 

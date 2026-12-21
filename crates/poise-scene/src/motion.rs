@@ -282,6 +282,15 @@ impl SceneGraph {
         self.motion.views.get(&id).map(ViewMotion::view)
     }
 
+    /// Whether the view of `id` has come to rest, or it was never given one.
+    #[must_use]
+    pub fn node_view_settled(&self, id: SceneNodeId) -> bool {
+        self.motion
+            .views
+            .get(&id)
+            .is_none_or(ViewMotion::is_settled)
+    }
+
     /// Advance the springs of views by `dt_secs`. Returns whether any still runs.
     pub(crate) fn step_views(&mut self, dt_secs: f64) -> bool {
         let mut running = false;
