@@ -55,6 +55,8 @@ pub(super) struct KawaseProgram {
     pub u_tex: GLint,
     pub u_halfpixel: GLint,
     pub u_offset: GLint,
+    pub u_uv_min: GLint,
+    pub u_uv_max: GLint,
 }
 
 pub(super) struct LanczosProgram {
@@ -95,6 +97,7 @@ pub(super) struct LiquidGlassProgram {
     pub u_transform: GLint,
     pub u_quad_size: GLint,
     pub u_output_size: GLint,
+    pub u_sample_box: GLint,
     pub u_backdrop_tex: GLint,
     pub u_frost_tex: GLint,
     pub u_frost_wide_tex: GLint,
@@ -282,6 +285,7 @@ pub(super) fn build_liquid_glass_program(gl: &ffi::Gles2, id: GLuint) -> LiquidG
         u_transform: uniform_loc(gl, id, "u_transform"),
         u_quad_size: uniform_loc(gl, id, "u_quad_size"),
         u_output_size: uniform_loc(gl, id, "u_output_size"),
+        u_sample_box: uniform_loc(gl, id, "u_sample_box"),
         u_backdrop_tex: uniform_loc(gl, id, "u_backdrop_tex"),
         u_frost_tex: uniform_loc(gl, id, "u_frost_tex"),
         u_frost_wide_tex: uniform_loc(gl, id, "u_frost_wide_tex"),

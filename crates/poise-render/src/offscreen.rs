@@ -1793,4 +1793,210 @@ void main() {
             assert_eq!(img.pixel(x, y)[..3], [0, 0, 0], "({x}, {y})");
         }
     }
+
+    /// A node's `clip_rect` cuts it and everything under it: solids, text, a window with a
+    /// subsurface (drawn through an offscreen group), and a backdrop blur, which also reads only
+    /// inside the clip. A popup at the root is not under the group and stays whole.
+    #[test]
+    fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
+        let output = Rect::new(0.0, 0.0, 200.0, 160.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(200, 160).expect("llvmpipe");
+        let mut textures = HashMap::new();
+
+        let build = |offscreen: &mut OffscreenGlesRenderer,
+                     textures: &mut HashMap<u64, ImportedTexture>,
+                     clipped: bool| {
+            let mut scene = SceneGraph::new();
+            let solid = |scene: &mut SceneGraph, parent, color, r: Rect, z: i32| {
+                let id = scene.add_node(parent, SceneNodeKind::SolidRect { color }, r);
+                scene.get_mut(id).unwrap().z_index = z;
+                id
+            };
+            let root = scene.root;
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+                output,
+                -10,
+            );
+            // A bright stripe just right of the clip, not under the group.
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                Rect::new(100.0, 0.0, 10.0, 100.0),
+                -5,
+            );
+            let group = scene.add_node(
+                root,
+                SceneNodeKind::Group {
+                    offscreen_required: false,
+                },
+                output,
+            );
+            if clipped {
+                scene.get_mut(group).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 100.0, 160.0));
+            }
+            solid(
+                &mut scene,
+                group,
+                LinearRgba::new(1.0, 0.0, 0.0, 1.0),
+                Rect::new(20.0, 10.0, 120.0, 10.0),
+                1,
+            );
+            let text = scene.add_node(
+                group,
+                SceneNodeKind::TextLabel {
+                    text: "WWWWWWWWWWWW".into(),
+                    color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
+                    font_size: 16.0,
+                },
+                Rect::new(60.0, 28.0, 120.0, 24.0),
+            );
+            scene.get_mut(text).unwrap().z_index = 1;
+            // A blur next to the stripe, inside the clip.
+            let glass_surf = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                glass_surf,
+                Some(BufferHandle {
+                    id: 70,
+                    generation: 1,
+                    width: 30,
+                    height: 30,
+                    opaque: false,
+                }),
+                Vec::new(),
+            );
+            let blur = scene.add_node(
+                group,
+                SceneNodeKind::BackdropBlur {
+                    surface: glass_surf,
+                    blur: poise_types::WindowBlur {
+                        enabled: true,
+                        noise: 0.0,
+                        brightness: 1.0,
+                        contrast: 1.0,
+                        saturation: 1.0,
+                        ..Default::default()
+                    },
+                    xray: false,
+                },
+                Rect::new(70.0, 60.0, 30.0, 30.0),
+            );
+            scene.get_mut(blur).unwrap().z_index = 2;
+            // A rounded window whose subsurface overflows the clip.
+            let parent_surf = scene.surfaces.create_surface();
+            let sub_surf = scene.surfaces.create_surface();
+            for (surf, id, rgba) in [
+                (parent_surf, 71u64, [20u8, 40, 120, 255]),
+                (sub_surf, 72, [255, 0, 0, 255]),
+            ] {
+                textures.entry(id).or_insert_with(|| {
+                    offscreen
+                        .import_texture(&rgba.repeat(60 * 40), 60, 40, true)
+                        .expect("import")
+                });
+                scene.surfaces.commit_buffer(
+                    surf,
+                    Some(BufferHandle {
+                        id,
+                        generation: 1,
+                        width: 60,
+                        height: 40,
+                        opaque: true,
+                    }),
+                    Vec::new(),
+                );
+            }
+            scene.surfaces.attach_subsurface(parent_surf, sub_surf);
+            let win = scene.add_node(
+                group,
+                SceneNodeKind::SurfaceInstance {
+                    surface: parent_surf,
+                    window: None,
+                    use_frozen_snapshot: false,
+                },
+                Rect::new(70.0, 110.0, 60.0, 40.0),
+            );
+            scene.get_mut(win).unwrap().clip = Some(Squircle::new(6.0, 3.2));
+            scene.get_mut(win).unwrap().z_index = 3;
+            let sub = scene.add_node(
+                win,
+                SceneNodeKind::SurfaceInstance {
+                    surface: sub_surf,
+                    window: None,
+                    use_frozen_snapshot: false,
+                },
+                Rect::new(70.0, 110.0, 60.0, 40.0),
+            );
+            scene.get_mut(sub).unwrap().z_index = 1;
+            // A popup at the root, across the clip edge.
+            solid(
+                &mut scene,
+                root,
+                LinearRgba::new(0.0, 0.0, 1.0, 1.0),
+                Rect::new(90.0, 150.0, 40.0, 6.0),
+                5,
+            );
+            scene
+        };
+
+        let render = |offscreen: &mut OffscreenGlesRenderer,
+                      textures: &mut HashMap<u64, ImportedTexture>,
+                      clipped: bool| {
+            let scene = build(offscreen, textures, clipped);
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            offscreen.render_rgba(&graph, textures).unwrap()
+        };
+        let (stats, img) = render(&mut offscreen, &mut textures, true);
+        assert_eq!(stats.offscreen_group_passes, 1);
+        let (_, open) = render(&mut offscreen, &mut textures, false);
+
+        // The solid: red up to the clip, the stripe, then nothing.
+        assert!(
+            img.pixel(99, 15)[0] > 200 && img.pixel(99, 15)[2] < 20,
+            "{:?}",
+            img.pixel(99, 15)
+        );
+        assert!(
+            img.pixel(105, 15)[..3].iter().all(|&c| c > 240),
+            "{:?}",
+            img.pixel(105, 15)
+        );
+        assert_eq!(img.pixel(120, 15)[..3], [0, 0, 0]);
+        assert!(open.pixel(120, 15)[0] > 200, "unclipped the solid goes on");
+        // The text: some glyph ink left of the clip, none right of the stripe.
+        let ink = |img: &RgbaFrame, x0: u32, x1: u32| {
+            (x0..x1)
+                .flat_map(|x| (28..52).map(move |y| (x, y)))
+                .map(|(x, y)| img.pixel(x, y)[1])
+                .max()
+                .unwrap()
+        };
+        assert!(ink(&img, 60, 100) > 100, "text inside the clip is drawn");
+        assert_eq!(ink(&img, 111, 180), 0, "text outside the clip is not");
+        assert!(ink(&open, 111, 180) > 100, "unclipped the text goes on");
+        // The window and its subsurface: red inside, nothing past the clip.
+        assert!(img.pixel(90, 130)[0] > 200, "{:?}", img.pixel(90, 130));
+        assert_eq!(img.pixel(120, 130)[..3], [0, 0, 0]);
+        assert!(
+            open.pixel(120, 130)[0] > 200,
+            "unclipped the subsurface goes on"
+        );
+        // The blur reads only inside the clip: the stripe next to it does not bleed in.
+        let glow = |img: &RgbaFrame| img.pixel(97, 75)[0];
+        assert!(
+            glow(&open) > 20,
+            "unclipped the blur pulls in the stripe: {}",
+            glow(&open)
+        );
+        assert!(
+            glow(&img) < 8,
+            "clipped the blur reads only black: {}",
+            glow(&img)
+        );
+        // The popup is not under the group.
+        assert!(img.pixel(120, 152)[2] > 200, "{:?}", img.pixel(120, 152));
+    }
 }

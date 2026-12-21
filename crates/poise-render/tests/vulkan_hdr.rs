@@ -777,3 +777,122 @@ fn lavapipe_vulkan_axis_aligned_rects_have_exact_pixel_coverage() {
         );
     }
 }
+
+/// A `clip_rect` cuts solids, text and a backdrop blur on Vulkan as on GLES, and the blur reads
+/// only inside the clip.
+#[test]
+fn lavapipe_vulkan_clip_rect_cuts_and_bounds_blur_sampling() {
+    let output = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let mut vk = VulkanRenderBackend::new_software().expect("Lavapipe Vulkan 1.3 init");
+    let mut render = |clipped: bool| {
+        let mut scene = SceneGraph::new();
+        let root = scene.root;
+        let solid = |scene: &mut SceneGraph, parent, color, r: Rect, z: i32| {
+            let id = scene.add_node(parent, SceneNodeKind::SolidRect { color }, r);
+            scene.get_mut(id).unwrap().z_index = z;
+        };
+        solid(
+            &mut scene,
+            root,
+            LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+            output,
+            -10,
+        );
+        solid(
+            &mut scene,
+            root,
+            LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+            Rect::new(100.0, 0.0, 10.0, 100.0),
+            -5,
+        );
+        let group = scene.add_node(
+            root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            output,
+        );
+        if clipped {
+            scene.get_mut(group).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 100.0, 100.0));
+        }
+        solid(
+            &mut scene,
+            group,
+            LinearRgba::new(1.0, 0.0, 0.0, 1.0),
+            Rect::new(20.0, 10.0, 120.0, 10.0),
+            1,
+        );
+        let text = scene.add_node(
+            group,
+            SceneNodeKind::TextLabel {
+                text: "WWWWWWWWWWWW".into(),
+                color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
+                font_size: 16.0,
+            },
+            Rect::new(60.0, 28.0, 120.0, 24.0),
+        );
+        scene.get_mut(text).unwrap().z_index = 1;
+        let glass_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            glass_surf,
+            Some(BufferHandle {
+                id: 70,
+                generation: 1,
+                width: 30,
+                height: 30,
+                opaque: false,
+            }),
+            vec![],
+        );
+        let blur = scene.add_node(
+            group,
+            SceneNodeKind::BackdropBlur {
+                surface: glass_surf,
+                blur: poise_types::WindowBlur {
+                    enabled: true,
+                    noise: 0.0,
+                    brightness: 1.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    ..Default::default()
+                },
+                xray: false,
+            },
+            Rect::new(70.0, 60.0, 30.0, 30.0),
+        );
+        scene.get_mut(blur).unwrap().z_index = 2;
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        vk.render_rgba(&graph).expect("Vulkan render_rgba").1
+    };
+    let img = render(true);
+    let open = render(false);
+
+    assert!(
+        img.pixel(99, 15)[0] > 200 && img.pixel(99, 15)[2] < 20,
+        "{:?}",
+        img.pixel(99, 15)
+    );
+    assert_eq!(img.pixel(120, 15)[..3], [0, 0, 0]);
+    assert!(open.pixel(120, 15)[0] > 200, "unclipped the solid goes on");
+    let ink = |img: &RgbaFrame, x0: u32, x1: u32| {
+        (x0..x1)
+            .flat_map(|x| (28..52).map(move |y| (x, y)))
+            .map(|(x, y)| img.pixel(x, y)[1])
+            .max()
+            .unwrap()
+    };
+    assert!(ink(&img, 60, 100) > 100, "text inside the clip is drawn");
+    assert_eq!(ink(&img, 111, 180), 0, "text outside the clip is not");
+    assert!(ink(&open, 111, 180) > 100, "unclipped the text goes on");
+    let glow = |img: &RgbaFrame| img.pixel(97, 75)[0];
+    assert!(
+        glow(&open) > 20,
+        "unclipped the blur pulls in the stripe: {}",
+        glow(&open)
+    );
+    assert!(
+        glow(&img) < 8,
+        "clipped the blur reads only black: {}",
+        glow(&img)
+    );
+}

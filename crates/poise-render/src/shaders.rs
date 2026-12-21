@@ -640,16 +640,18 @@ in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform vec2 u_halfpixel; // 0.5 / dst_size
 uniform float u_offset;
+uniform vec2 u_uv_min;    // taps stay inside this box: a clip's inside, or the whole texture
+uniform vec2 u_uv_max;
 
 out vec4 frag_color;
 
 void main() {
     vec2 off = u_halfpixel * u_offset;
-    vec4 sum = texture(u_tex, v_uv) * 4.0;
-    sum += texture(u_tex, clamp(v_uv - off, vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + off, vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + vec2(off.x, -off.y), vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv - vec2(off.x, -off.y), vec2(0.0), vec2(1.0)));
+    vec4 sum = texture(u_tex, clamp(v_uv, u_uv_min, u_uv_max)) * 4.0;
+    sum += texture(u_tex, clamp(v_uv - off, u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + off, u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + vec2(off.x, -off.y), u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv - vec2(off.x, -off.y), u_uv_min, u_uv_max));
     frag_color = sum * 0.125;
 }
 "#;
@@ -663,20 +665,22 @@ in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform vec2 u_halfpixel; // 0.5 / dst_size
 uniform float u_offset;
+uniform vec2 u_uv_min;    // taps stay inside this box: a clip's inside, or the whole texture
+uniform vec2 u_uv_max;
 
 out vec4 frag_color;
 
 void main() {
     vec2 hp = u_halfpixel * u_offset;
     vec4 sum = vec4(0.0);
-    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2(0.0,  hp.y * 2.0), vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + vec2( hp.x,  hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2( hp.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + vec2( hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2(0.0, -hp.y * 2.0), vec2(0.0), vec2(1.0)));
-    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x, -hp.y), vec2(0.0), vec2(1.0))) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x * 2.0, 0.0), u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x,  hp.y), u_uv_min, u_uv_max)) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(0.0,  hp.y * 2.0), u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + vec2( hp.x,  hp.y), u_uv_min, u_uv_max)) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2( hp.x * 2.0, 0.0), u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + vec2( hp.x, -hp.y), u_uv_min, u_uv_max)) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(0.0, -hp.y * 2.0), u_uv_min, u_uv_max));
+    sum += texture(u_tex, clamp(v_uv + vec2(-hp.x, -hp.y), u_uv_min, u_uv_max)) * 2.0;
     frag_color = sum / 12.0;
 }
 "#;
@@ -829,6 +833,7 @@ uniform "#,
             r#" u_surface_tex;    // the client's buffer (2D or External OES DMA-BUF)
 
 uniform vec2 u_output_size;         // (W, H) in physical pixels
+uniform vec4 u_sample_box;          // (x0, y0, x1, y1) top-left pixels the backdrop is read in
 uniform vec4 u_surface_rect;        // (x, y, w, h) of the owning surface in top-left pixels
 uniform vec4 u_surface_src_uv;      // (u0, v0, u_span, v_span)
 uniform int u_has_surface_tex;
@@ -885,6 +890,8 @@ const float LIP_PX = 7.0;
 const float LIP_W = 5.0;
 
 vec2 buffer_uv(vec2 p) {
+    // What is underneath is read only inside the sample box (a clip's inside, else the output).
+    p = clamp(p, u_sample_box.xy + 0.5, max(u_sample_box.zw - 0.5, u_sample_box.xy + 0.5));
     vec2 uv = p / u_output_size;
     return clamp(vec2(uv.x, 1.0 - uv.y), 0.0, 1.0);
 }

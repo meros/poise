@@ -666,6 +666,7 @@ impl GlesRenderBackend {
                                     &working_prim,
                                     &srgb_to_working,
                                     None,
+                                    None,
                                     stats,
                                 );
                             }
@@ -902,7 +903,31 @@ impl GlesRenderBackend {
                             if !counted_main_ops {
                                 stats.draw_op_count += ops.len();
                             }
+                            // A scene clip_rect, snapped to whole physical pixels, narrows the
+                            // slice's scissor for the ops under it.
+                            let mut clip_box: Option<Rect> = None;
+                            let mut op_scissor = active_scissor;
                             for (index, op) in ops.iter().enumerate() {
+                                if let DrawOp::Clip { rect } = op {
+                                    clip_box = rect.map(|r| {
+                                        snap_to_pixels(Rect::new(
+                                            (r.x - origin_x) * scale,
+                                            (r.y - origin_y) * scale,
+                                            r.w * scale,
+                                            r.h * scale,
+                                        ))
+                                    });
+                                    op_scissor = clipped_scissor(*slice, clip_box, out_w, out_h);
+                                    apply_scissor(gl, op_scissor);
+                                    continue;
+                                }
+                                if let Some(cb) = clip_box
+                                    && let Some(op_phys) =
+                                        op_physical_bounds(op, origin_x, origin_y, scale)
+                                    && !op_phys.expand(2.0).intersects(cb)
+                                {
+                                    continue;
+                                }
                                 if let DrawOp::XrayBlur { blur } = op {
                                     let below = &ops[..index];
                                     let complete = below.iter().all(|op| match op {
@@ -931,11 +956,8 @@ impl GlesRenderBackend {
                                     if !counted_main_ops {
                                         stats.blur_passes += usize::from(ran);
                                     }
-                                    if let Some((sx, sy, sw, sh)) = active_scissor {
-                                        unsafe {
-                                            gl.Enable(ffi::SCISSOR_TEST);
-                                            gl.Scissor(sx, sy, sw, sh);
-                                        }
+                                    if op_scissor.is_some() {
+                                        apply_scissor(gl, op_scissor);
                                     }
                                     continue;
                                 }
@@ -982,9 +1004,13 @@ impl GlesRenderBackend {
                                     out_h,
                                     &working_prim,
                                     &srgb_to_working,
-                                    active_scissor,
+                                    op_scissor,
+                                    clip_box,
                                     stats,
                                 );
+                            }
+                            if clip_box.is_some() {
+                                apply_scissor(gl, active_scissor);
                             }
                         }
                     }
@@ -1292,12 +1318,16 @@ impl GlesPipeline {
                 u_tex: uniform_loc(gl, kawase_down_id, "u_tex"),
                 u_halfpixel: uniform_loc(gl, kawase_down_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_down_id, "u_offset"),
+                u_uv_min: uniform_loc(gl, kawase_down_id, "u_uv_min"),
+                u_uv_max: uniform_loc(gl, kawase_down_id, "u_uv_max"),
             },
             kawase_up_prog: KawaseProgram {
                 id: kawase_up_id,
                 u_tex: uniform_loc(gl, kawase_up_id, "u_tex"),
                 u_halfpixel: uniform_loc(gl, kawase_up_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_up_id, "u_offset"),
+                u_uv_min: uniform_loc(gl, kawase_up_id, "u_uv_min"),
+                u_uv_max: uniform_loc(gl, kawase_up_id, "u_uv_max"),
             },
             backdrop_blur_prog: BackdropBlurProgram {
                 id: backdrop_blur_id,
@@ -1770,6 +1800,7 @@ impl GlesPipeline {
         working_prim: &ColorPrimaries,
         srgb_to_working: &Mat3,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
+        sample_box: Option<Rect>,
         stats: &mut FrameStats,
     ) {
         let to_phys = |r: Rect| -> Rect {
@@ -2171,6 +2202,7 @@ impl GlesPipeline {
                     *xray,
                     *opacity,
                     scale_clip(*clip),
+                    sample_box,
                     active_scissor,
                 );
             }
@@ -2227,9 +2259,12 @@ impl GlesPipeline {
                     *surface_src_rect,
                     out_w,
                     out_h,
+                    sample_box,
                     active_scissor,
                 );
             }
+            // State, handled by the composite loop.
+            DrawOp::Clip { .. } => {}
         }
     }
 
@@ -2803,11 +2838,21 @@ impl GlesPipeline {
         radius: f32,
         dst: &FboTarget,
         region: Rect,
+        sample_box: Option<Rect>,
     ) {
-        self.kawase_blur(gl, pool_key, 2, (radius / 4.0).max(1.0), dst, region);
+        self.kawase_blur(
+            gl,
+            pool_key,
+            2,
+            (radius / 4.0).max(1.0),
+            dst,
+            region,
+            sample_box,
+        );
     }
 
     /// Blur the encoded backdrop into `dst` over `region`: `levels` halvings and back up.
+    #[allow(clippy::too_many_arguments)]
     fn kawase_blur(
         &self,
         gl: &ffi::Gles2,
@@ -2816,13 +2861,34 @@ impl GlesPipeline {
         offset: f32,
         dst: &FboTarget,
         region: Rect,
+        sample_box: Option<Rect>,
     ) {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
         let (down, up) = (&pool.kawase_down_fbos, &pool.kawase_up_fbos);
         let (ow, oh) = (pool.width, pool.height);
-        let pass = |prog: &KawaseProgram, src: GLuint, target: &FboTarget| unsafe {
+        // Under a clip, every tap of every level stays a whole source texel inside it, so the
+        // blur never reads what the clip hides (a neighbouring space, the next output).
+        let uv_box = |src_w: i32, src_h: i32| -> ([f32; 2], [f32; 2]) {
+            let Some(b) = sample_box else {
+                return ([0.0, 0.0], [1.0, 1.0]);
+            };
+            let (tx, ty) = (1.0 / src_w.max(1) as f32, 1.0 / src_h.max(1) as f32);
+            let (fw, fh) = (ow.max(1) as f32, oh.max(1) as f32);
+            let axis = |lo: f32, hi: f32, t: f32| {
+                let (a, b) = (lo + t, hi - t);
+                if a <= b {
+                    (a, b)
+                } else {
+                    ((lo + hi) * 0.5, (lo + hi) * 0.5)
+                }
+            };
+            let (u0, u1) = axis(b.x / fw, b.right() / fw, tx);
+            let (v0, v1) = axis(1.0 - b.bottom() / fh, 1.0 - b.y / fh, ty);
+            ([u0, v0], [u1, v1])
+        };
+        let pass = |prog: &KawaseProgram, src: GLuint, src_size: (i32, i32), target: &FboTarget| unsafe {
             gl.UseProgram(prog.id);
             gl.Uniform1i(prog.u_tex, 0);
             gl.Uniform1f(prog.u_offset, offset);
@@ -2831,6 +2897,9 @@ impl GlesPipeline {
                 0.5 / target.width.max(1) as f32,
                 0.5 / target.height.max(1) as f32,
             );
+            let (lo, hi) = uv_box(src_size.0, src_size.1);
+            gl.Uniform2f(prog.u_uv_min, lo[0], lo[1]);
+            gl.Uniform2f(prog.u_uv_max, hi[0], hi[1]);
             self.region_pass(gl, ow, oh, src, target, region);
         };
         unsafe {
@@ -2838,16 +2907,16 @@ impl GlesPipeline {
             gl.BindVertexArray(self.vao);
             gl.ActiveTexture(ffi::TEXTURE0);
         }
-        let mut src = glass.sharp.tex;
+        let mut src = (glass.sharp.tex, (glass.sharp.width, glass.sharp.height));
         for target in &down[..levels] {
-            pass(&self.kawase_down_prog, src, target);
-            src = target.tex;
+            pass(&self.kawase_down_prog, src.0, src.1, target);
+            src = (target.tex, (target.width, target.height));
         }
         for target in up[..levels - 1].iter().rev() {
-            pass(&self.kawase_up_prog, src, target);
-            src = target.tex;
+            pass(&self.kawase_up_prog, src.0, src.1, target);
+            src = (target.tex, (target.width, target.height));
         }
-        pass(&self.kawase_up_prog, src, dst);
+        pass(&self.kawase_up_prog, src.0, src.1, dst);
     }
 
     /// Blur the scene as drawn so far into the output pool's `xray`, reusing cached blur whenever
@@ -2899,6 +2968,7 @@ impl GlesPipeline {
             key.blur.radius,
             &xray_fbo,
             all,
+            None,
         );
         self.bind_scene(gl, pool_key, None);
         self.output_pools
@@ -2944,6 +3014,7 @@ impl GlesPipeline {
         xray: bool,
         opacity: f32,
         clip: Option<Squircle>,
+        sample_box: Option<Rect>,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
         let pool = &self.output_pools[&pool_key];
@@ -2964,7 +3035,15 @@ impl GlesPipeline {
             }
             let dst = &pool.glass_fbos.as_ref().expect("glass_fbos").frost;
             self.encode_backdrop(gl, pool_key, region);
-            self.kawase_blur(gl, pool_key, blur.passes as usize, blur.radius, dst, region);
+            self.kawase_blur(
+                gl,
+                pool_key,
+                blur.passes as usize,
+                blur.radius,
+                dst,
+                region,
+                sample_box,
+            );
             self.bind_scene(gl, pool_key, active_scissor);
             dst.tex
         };
@@ -3078,6 +3157,7 @@ impl GlesPipeline {
         surface_src_rect: Option<Rect>,
         out_w: i32,
         out_h: i32,
+        sample_box: Option<Rect>,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
         let count = shapes.len().min(MAX_EFFECT_SHAPES);
@@ -3156,9 +3236,9 @@ impl GlesPipeline {
         };
         let has_frost = !material.liquid_glass || material.frost > 0.001;
         if has_frost {
-            self.frost_backdrop(gl, pool_key, want, &glass.frost, region);
+            self.frost_backdrop(gl, pool_key, want, &glass.frost, region, sample_box);
             if wide > 0.0 {
-                self.frost_backdrop(gl, pool_key, wide, &glass.frost_wide, region);
+                self.frost_backdrop(gl, pool_key, wide, &glass.frost_wide, region, sample_box);
             }
         }
 
@@ -3175,6 +3255,8 @@ impl GlesPipeline {
             );
             gl.Uniform2f(p.u_quad_size, bounds.w, bounds.h);
             gl.Uniform2f(p.u_output_size, out_w as f32, out_h as f32);
+            let sb = sample_box.unwrap_or(Rect::new(0.0, 0.0, out_w as f32, out_h as f32));
+            gl.Uniform4f(p.u_sample_box, sb.x, sb.y, sb.right(), sb.bottom());
 
             for (unit, (tex, loc)) in [
                 (glass.sharp.tex, p.u_backdrop_tex),
@@ -3323,6 +3405,46 @@ fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
     peak
 }
 
+/// Round each edge of a physical rect to the nearest whole pixel.
+fn snap_to_pixels(r: Rect) -> Rect {
+    let (x0, y0) = (r.x.round(), r.y.round());
+    let (x1, y1) = (r.right().round(), r.bottom().round());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`
+/// (`None`: the whole output). `None` means no scissor at all; an empty intersection is a
+/// zero-sized scissor that draws nothing.
+fn clipped_scissor(
+    slice: Option<Rect>,
+    clip: Option<Rect>,
+    out_w: i32,
+    out_h: i32,
+) -> Option<(GLint, GLint, GLint, GLint)> {
+    let area = match (slice, clip) {
+        (None, None) => return None,
+        (Some(s), None) => s,
+        (None, Some(c)) => c,
+        (Some(s), Some(c)) => match s.intersection(c) {
+            Some(i) => i,
+            None => return Some((0, 0, 0, 0)),
+        },
+    };
+    Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
+}
+
+fn apply_scissor(gl: &ffi::Gles2, scissor: Option<(GLint, GLint, GLint, GLint)>) {
+    // SAFETY: called with the scene FBO's GL context current.
+    unsafe {
+        if let Some((sx, sy, sw, sh)) = scissor {
+            gl.Enable(ffi::SCISSOR_TEST);
+            gl.Scissor(sx, sy, sw, sh);
+        } else {
+            gl.Disable(ffi::SCISSOR_TEST);
+        }
+    }
+}
+
 /// Conservative output-relative physical bounding box of `op` for scissor-slice culling.
 fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> Option<Rect> {
     let to_phys = |r: Rect| -> Rect {
@@ -3334,6 +3456,7 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
         )
     };
     match op {
+        DrawOp::Clip { .. } => None,
         DrawOp::SolidRect { rect, .. }
         | DrawOp::HaloOutline { rect, .. }
         | DrawOp::Text { rect, .. }

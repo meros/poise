@@ -9,6 +9,7 @@ layout(push_constant) uniform SolidPush {
     vec4 u_color;  // linear RGBA in working primaries (unpremultiplied)
     vec4 u_params; // (corner_radius, squircle_exp, opacity, rim_highlight)
     vec4 u_extra;  // (border_thickness, output_w, output_h, sharp: 1.0 = exact box coverage)
+    vec4 u_clip;   // (x0, y0, x1, y1) physical pixels: draw only inside
 } pc;
 
 float sd_squircle(vec2 p, vec2 size, float radius, float n) {
@@ -34,7 +35,8 @@ void main() {
     ivec2 origin = ivec2(floor(pc.u_rect.xy));
     ivec2 px = origin + coord;
     ivec2 out_sz = ivec2(pc.u_extra.yz);
-    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y) {
+    if (px.x < 0 || px.y < 0 || px.x >= out_sz.x || px.y >= out_sz.y
+            || any(lessThan(vec2(px) + 0.5, pc.u_clip.xy)) || any(greaterThanEqual(vec2(px) + 0.5, pc.u_clip.zw))) {
         return;
     }
 
