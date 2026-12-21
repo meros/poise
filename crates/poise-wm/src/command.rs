@@ -223,6 +223,9 @@ pub enum WmCommand {
     SetWorkspaceEngine(LayoutEngineKind),
     /// `poise_layout ...`: a command for the engine of the focused workspace.
     Layout(EngineCommand),
+    /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
+    /// `None` toggles.
+    SetFloatingSnap(Option<bool>),
     MoveDirection(Direction),
     /// `move <direction> <px>`: the distance only matters for floating containers.
     MoveDirectionBy {
@@ -923,6 +926,16 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some("scrolling" | "scroll" | "strip") => {
                 Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
             }
+            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+        },
+        "floating_snap" => match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+            Some("on" | "yes" | "enable" | "true" | "1") => {
+                Ok(WmCommand::SetFloatingSnap(Some(true)))
+            }
+            Some("off" | "no" | "disable" | "false" | "0") => {
+                Ok(WmCommand::SetFloatingSnap(Some(false)))
+            }
+            Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
         "poise_layout" => parse_engine_command(&rest)

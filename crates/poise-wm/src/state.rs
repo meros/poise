@@ -306,6 +306,8 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// Snap-to-edge of dragged floating windows (`floating_snap`).
+    pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
     pub active_binding_trigger: Option<BindingEventInfo>,
     /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
@@ -384,6 +386,7 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
             seat_name: "seat0".to_string(),
@@ -1723,6 +1726,7 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
             seat_name: self.seat_name.clone(),
@@ -2417,6 +2421,12 @@ impl WmState {
                 }
             }
             WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
+            WmCommand::SetFloatingSnap(on) => {
+                self.snap.enabled = on.unwrap_or(!self.snap.enabled);
+                if !self.snap.enabled {
+                    self.snap.preview = None;
+                }
+            }
             WmCommand::FocusWorkspace(name) => {
                 self.focus_workspace(&name, false, true, events)?;
             }

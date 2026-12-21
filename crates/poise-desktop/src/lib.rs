@@ -32,6 +32,25 @@ pub struct Desktop {
     pub items: Vec<Item>,
     /// Who should get the keys.
     pub focus: Focus,
+    /// Shapes that show what will happen while something is held, such as where a dragged
+    /// window snaps to when it is let go. They are not windows: nothing in them takes focus or
+    /// clicks. Bottom to top, above the items of their space.
+    pub previews: Vec<Preview>,
+}
+
+/// A shape the look draws to show what will happen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preview {
+    /// The space it is in, as for a window.
+    pub space: Option<SpaceId>,
+    pub rect: Rect,
+    pub kind: PreviewKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    /// Where a dragged floating window goes when it is let go at an edge or a corner.
+    Snap,
 }
 
 /// A plane that windows live on and move with, such as a workspace.

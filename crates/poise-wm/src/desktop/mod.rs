@@ -121,6 +121,8 @@ struct Inputs {
     transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     settings: Settings,
     active_floating_drag: Option<NodeId>,
+    snap_preview: Option<crate::snap::SnapPreview>,
+    snapped: Option<NodeId>,
     resize_command_seq: u64,
     metrics: BTreeMap<OutputId, LookMetrics>,
     styles: BTreeMap<WindowId, StyleOverrides>,
@@ -183,6 +185,8 @@ impl Inputs {
         changed |= take(&mut self.transforms, &wm.workspace_transforms);
         changed |= take(&mut self.settings, &settings);
         changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
+        changed |= take(&mut self.snap_preview, &wm.snap.preview);
+        changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
         changed |= take(&mut self.metrics, metrics);
         changed |= take(&mut self.styles, styles);
@@ -239,7 +243,12 @@ impl MotionContext<'_> {
             return Motion::Jump;
         };
         if self.released.is_some() && top == self.released {
-            return Motion::Jump;
+            // Let go over an edge, it settles into the place it snapped to.
+            return if top == self.wm.snap.snapped {
+                Motion::Settle
+            } else {
+                Motion::Jump
+            };
         }
         if last == outer {
             return motion;

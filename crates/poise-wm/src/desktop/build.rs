@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{
     Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, PartKind,
-    PartSet, Placement, Shown, Slot, Space, StyleOverrides, View,
+    PartSet, Placement, Preview, PreviewKind, Shown, Slot, Space, StyleOverrides, View,
 };
 use poise_math::{Point, Rect, Size};
 use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
@@ -79,10 +79,30 @@ pub(super) fn desktop(
     }));
     items.sort_by_key(|(height, _)| *height);
 
+    let previews = wm
+        .snap
+        .preview
+        .iter()
+        .filter_map(|preview| {
+            let ws = wm.outputs.get(&preview.output)?.active_workspace;
+            // Floating windows of a strip are in its still space; so is where they snap to.
+            let space = if wm.workspaces.get(&ws).and_then(viewport_of).is_some() {
+                super::still_space(ws)
+            } else {
+                ws.into()
+            };
+            Some(Preview {
+                space: Some(space),
+                rect: preview.rect,
+                kind: PreviewKind::Snap,
+            })
+        })
+        .collect();
     let mut desktop = Desktop {
         spaces,
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
+        previews,
     };
     // Live is what is drawn.
     let live: Vec<bool> = desktop
