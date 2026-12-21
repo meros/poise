@@ -2973,6 +2973,73 @@ mod tests {
         );
     }
 
+    /// swaypplet's switcher leaves every workspace it did not pick at alpha 0, the one it came
+    /// from included, while that one is still shown. A plain `workspace 1` later (a binding, not
+    /// the switcher) must show that workspace's windows, as sway does.
+    #[test]
+    fn a_workspace_left_at_alpha_0_by_the_switcher_shows_again_when_switched_to() {
+        let mut wm = WmState::new();
+        wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (w1, _) = wm.open_window("term-1", "Alacritty");
+        let _ = wm.run_commands("workspace 2");
+        let (w2, _) = wm.open_window("spotify", "Spotify");
+        let _ = wm.run_commands("workspace 1");
+
+        let mut scene = SceneGraph::new();
+        let mut reconciler = Fx::new(ReconcilerConfig {
+            animate_layout: true,
+            ..ReconcilerConfig::default()
+        });
+        let mut now = 0;
+        let mut settle = |wm: &WmState, scene: &mut SceneGraph, reconciler: &mut Fx| {
+            for _ in 0..120 {
+                now += 16;
+                scene.tick(1.0 / 60.0);
+                reconciler.reconcile(wm, scene, now);
+            }
+        };
+        settle(&wm, &mut scene, &mut reconciler);
+
+        // Open: stage ws 2 off the right edge, then lay out the row.
+        let cmds = [
+            r#"workspace_transform "2" 0.8 0 1061 0"#,
+            r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
+            // Tab: ws 2 in the middle.
+            r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
+            // Commit, in swaypplet's order: the ones not picked fade out first, then the switch,
+            // then the picked one grows.
+            r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
+        ];
+        for cmd in cmds {
+            let (_, res) = wm.run_commands(cmd);
+            assert!(res.iter().all(Result::is_ok), "{cmd}");
+            settle(&wm, &mut scene, &mut reconciler);
+        }
+        let drawn = |scene: &SceneGraph, reconciler: &Fx, w: WindowId| {
+            let id = reconciler.node_for_window(w).unwrap();
+            scene
+                .collect_paint_order()
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| n.opacity)
+        };
+        assert_eq!(drawn(&scene, &reconciler, w1), None, "ws 1 is away");
+        assert!(drawn(&scene, &reconciler, w2).is_some_and(|o| o > 0.99));
+
+        // A plain switch back, and on again.
+        for (cmd, shown, away) in [("workspace 1", w1, w2), ("workspace 2", w2, w1)] {
+            let (_, res) = wm.run_commands(cmd);
+            assert!(res.iter().all(Result::is_ok), "{cmd}");
+            settle(&wm, &mut scene, &mut reconciler);
+            let opacity = drawn(&scene, &reconciler, shown);
+            assert!(
+                opacity.is_some_and(|o| o > 0.99),
+                "after `{cmd}` its window must be drawn opaque, got {opacity:?}"
+            );
+            assert_eq!(drawn(&scene, &reconciler, away), None, "after `{cmd}`");
+        }
+    }
+
     #[test]
     fn workspace_transform_fullscreen_drops_below_top_and_restores() {
         let mut wm = WmState::new();
