@@ -3,9 +3,9 @@ use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
-    CommandReply, IpcTreeNode, IpcVersion, SubscribeReply, closed_window_node,
-    closed_workspace_node, container_node, serialize_inputs, serialize_outputs, serialize_seats,
-    serialize_tree, serialize_workspaces, window_node, workspace_node,
+    CommandReply, DrawnFrames, IpcTreeNode, IpcVersion, SubscribeReply, apply_drawn,
+    closed_window_node, closed_workspace_node, container_node, serialize_inputs, serialize_outputs,
+    serialize_seats, serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
 /// Compositor session facts the router needs beyond `WmState`.
@@ -19,6 +19,9 @@ pub struct IpcSessionInfo<'a> {
     /// expects them in `xkb_layout_names`.
     pub xkb_layouts: &'a [String],
     pub xkb_active_layout: usize,
+    /// What the look draws for each window. `None` reports the WM's own border and a
+    /// `window_rect` that is the whole container.
+    pub drawn: Option<&'a DrawnFrames>,
 }
 
 impl Default for IpcSessionInfo<'_> {
@@ -28,6 +31,7 @@ impl Default for IpcSessionInfo<'_> {
             config_text: "",
             xkb_layouts: &[],
             xkb_active_layout: 0,
+            drawn: None,
         }
     }
 }
@@ -95,7 +99,11 @@ impl IpcRouter {
                 })
             }
             MessageType::GetTree => {
-                let data = serde_json::to_vec(&serialize_tree(wm))?;
+                let mut tree = serialize_tree(wm);
+                if let Some(drawn) = session.drawn {
+                    apply_drawn(&mut tree, drawn);
+                }
+                let data = serde_json::to_vec(&tree)?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetTree, data),
                     wm_events: Vec::new(),
@@ -234,12 +242,39 @@ impl IpcRouter {
     ///
     /// `wm` is the state after the whole batch, so a node can be gone by now. It is then taken
     /// from the event in the batch that removed it; without one, the event is left out.
+    ///
+    /// `drawn` is what the look draws, as in [`IpcSessionInfo::drawn`]; a closed window reports
+    /// what was drawn for it last, when `drawn` still has it.
     #[must_use]
-    pub fn encode_wm_events(events: &[WmEvent], wm: &WmState) -> Vec<(EventType, IpcMessage)> {
+    pub fn encode_wm_events(
+        events: &[WmEvent],
+        wm: &WmState,
+        drawn: Option<&DrawnFrames>,
+    ) -> Vec<(EventType, IpcMessage)> {
         events
             .iter()
-            .filter_map(|event| encode_event(event, events, wm))
+            .filter_map(|event| encode_event(event, events, wm, drawn))
             .collect()
+    }
+
+    /// Whether an event of `events` carries a window or workspace node, which reports what is
+    /// drawn ([`IpcSessionInfo::drawn`]).
+    #[must_use]
+    pub fn events_carry_nodes(events: &[WmEvent]) -> bool {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                WmEvent::WindowOpened { .. }
+                    | WmEvent::WindowClosed { .. }
+                    | WmEvent::WindowTitleChanged { .. }
+                    | WmEvent::FocusChanged { .. }
+                    | WmEvent::ContainerChanged { .. }
+                    | WmEvent::WorkspaceChanged { .. }
+                    | WmEvent::WorkspaceDestroyed { .. }
+                    | WmEvent::WorkspaceRenamed { .. }
+                    | WmEvent::WorkspaceMoved { .. }
+            )
+        })
     }
 
     /// Sway `shutdown` event sent to subscribers when the compositor exits.
@@ -296,13 +331,24 @@ fn encode_event(
     event: &WmEvent,
     batch: &[WmEvent],
     wm: &WmState,
+    drawn: Option<&DrawnFrames>,
 ) -> Option<(EventType, IpcMessage)> {
+    let as_drawn = |mut node: IpcTreeNode| {
+        if let Some(drawn) = drawn {
+            apply_drawn(&mut node, drawn);
+        }
+        node
+    };
     let window = |change: &str, container: IpcTreeNode| {
-        let payload = json!({ "change": change, "container": container });
+        let payload = json!({ "change": change, "container": as_drawn(container) });
         (EventType::Window, payload)
     };
     let workspace = |change: &str, current: IpcTreeNode, old: Option<IpcTreeNode>| {
-        let payload = json!({ "change": change, "current": current, "old": old });
+        let payload = json!({
+            "change": change,
+            "current": as_drawn(current),
+            "old": old.map(as_drawn),
+        });
         (EventType::Workspace, payload)
     };
     let (event_type, payload) = match event {

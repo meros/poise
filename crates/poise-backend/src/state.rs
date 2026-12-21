@@ -458,7 +458,7 @@ pub struct PoiseState {
     /// and the look read it; only the protocol handlers change it (`world.rs`).
     pub world: poise_shell::World,
     /// The scale of each output in `world`, for the look's metrics.
-    look_scales: BTreeMap<OutputId, f32>,
+    pub(crate) look_scales: BTreeMap<OutputId, f32>,
     /// Overlay state for a look that draws no overlays.
     no_overlays: OverlayState,
     pub mode_stack: CompositionModeStack,
@@ -663,6 +663,7 @@ impl PoiseState {
 
         let mut scene = SceneGraph::new();
         let mut shell = ShellI3::new(&config, animate_layout);
+        shell.ipc.socket_path.clone_from(&ipc_socket_path);
         let look = &mut shell.look;
         let world = poise_shell::World::new();
         let look_scales: BTreeMap<OutputId, f32> =
@@ -1014,8 +1015,8 @@ impl PoiseState {
             .arg("-c")
             .arg(cmd_str)
             .env("WAYLAND_DISPLAY", &self.wayland_display_name)
-            .env("SWAYSOCK", &self.ipc_socket_path)
-            .env("I3SOCK", &self.ipc_socket_path)
+            .env("SWAYSOCK", &self.shell.ipc.socket_path)
+            .env("I3SOCK", &self.shell.ipc.socket_path)
             .env("POISE_AI_SOCK", &self.shell.ai_socket_path)
             .env(
                 "XDG_CURRENT_DESKTOP",
@@ -1989,7 +1990,7 @@ impl PoiseState {
 
     /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
     /// same.
-    fn refresh_look_scales(&mut self) {
+    pub(crate) fn refresh_look_scales(&mut self) {
         let scales = || self.world.outputs().map(|(id, o)| (id, o.scale));
         if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
             self.look_scales = scales().collect();
@@ -2196,7 +2197,7 @@ impl PoiseState {
                         for c_ev in &closed {
                             self.shell.ai.translate_wm_event(c_ev, &self.wm, now_ms);
                         }
-                        self.queued_ipc_events.extend(closed);
+                        self.shell.ipc.events.extend(closed);
                     }
                 }
                 WmEvent::SpawnRequested(cmd_str) => {
@@ -2273,7 +2274,7 @@ impl PoiseState {
         self.shell
             .ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
-        self.queued_ipc_events.extend(events);
+        self.shell.ipc.events.extend(events);
         self.sync_scene(0.0);
     }
 
@@ -3023,15 +3024,16 @@ impl PoiseState {
         }
     }
 
-    /// Handle Poise-specific diagnostic/harness IPC commands (`poise_click`, `poise_screenshot`,
-    /// `poise_inspect_layers`, `poise_inspect_glass`, `poise_inspect_v2`, `poise_set_scale`).
-    pub fn handle_custom_ipc_command(&mut self, cmd_str: &str) -> Option<(String, Vec<WmEvent>)> {
+    /// The engine's own diagnostic and test commands that the shell's IPC hands over
+    /// (`poise_click`, `poise_screenshot`, `poise_inspect_layers`, `poise_inspect_glass`,
+    /// `poise_inspect_v2`, `poise_set_scale`, ...): the reply, or `None` for any other command.
+    pub fn handle_engine_command(&mut self, cmd_str: &str) -> Option<String> {
         let trimmed = cmd_str.trim();
         if trimmed == "poise_xwayland" {
-            return Some((self.xwayland_ipc_status(), Vec::new()));
+            return Some(self.xwayland_ipc_status());
         }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
-            return Some((reply, Vec::new()));
+            return Some(reply);
         }
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
             let nums: Vec<f32> = rest
@@ -3056,12 +3058,12 @@ impl PoiseState {
                     "mode": self.mode_stack.active_mode_name(),
                 }])
                 .to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
         } else if let Some(path) = trimmed.strip_prefix("poise_screenshot ") {
             if let Err(err) = self.refuse_while_locked("screenshot") {
                 let reply = json!([{ "success": false, "error": err.to_string() }]);
-                return Some((reply.to_string(), Vec::new()));
+                return Some(reply.to_string());
             }
             let p = PathBuf::from(path.trim());
             self.pending_screenshot_path = Some(p.clone());
@@ -3071,7 +3073,7 @@ impl PoiseState {
                 "path": p.display().to_string(),
             }])
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_layers" {
             self.sync_scene(0.0);
             let usable = self
@@ -3124,7 +3126,7 @@ impl PoiseState {
                 "layers": layers,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_glass" {
             self.sync_scene(0.0);
             let paint = self.scene.collect_paint_order();
@@ -3169,79 +3171,7 @@ impl PoiseState {
                 "resolved_glass": resolved_glass,
             })
             .to_string();
-            return Some((reply, Vec::new()));
-        } else if trimmed == "poise_inspect_visuals" {
-            self.sync_scene(0.0);
-            let now = self.now_ms();
-            let paint = self.scene.collect_paint_order();
-            let mut windows = Vec::new();
-            for (&win, &nid) in &self.wm.window_to_node {
-                let status = self
-                    .wm
-                    .containers
-                    .get(&nid)
-                    .and_then(|c| c.as_leaf())
-                    .and_then(|m| poise_wm::AgentStatus::from_annotation(&m.annotation));
-                let border_color = self
-                    .fx()
-                    .and_then(|fx| fx.border_node_for_window(win))
-                    .and_then(|id| self.scene.get(id))
-                    .and_then(|n| match n.kind {
-                        SceneNodeKind::HaloOutline { color, .. } => Some(color),
-                        _ => None,
-                    });
-                let halo_visible = self
-                    .fx()
-                    .and_then(|fx| fx.halo_node_for_window(win))
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let badge_visible = self
-                    .fx()
-                    .and_then(|fx| fx.badge_node_for_window(win))
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let provenance_node_visible = self
-                    .fx()
-                    .and_then(|fx| fx.pulse_node_for_window(win))
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let pulse = self.shell.presence.active_pulse(win, now);
-                windows.push(json!({
-                    "window_id": win.raw(),
-                    "status": status.map(poise_wm::AgentStatus::as_str),
-                    "border_color": border_color,
-                    "halo_visible": halo_visible,
-                    "badge_visible": badge_visible,
-                    "provenance_visible": provenance_node_visible,
-                    "provenance_kind": pulse.map(|(p, _)| p.kind.as_str()),
-                    "provenance_intensity": pulse.map(|(_, i)| i),
-                }));
-            }
-            let clone_count = paint.iter().filter(|n| n.is_clone()).count();
-            let window_borders: HashSet<_> = self
-                .wm
-                .window_to_node
-                .keys()
-                .filter_map(|&win| self.fx().and_then(|fx| fx.border_node_for_window(win)))
-                .collect();
-            let outline_count = paint
-                .iter()
-                .filter(|n| matches!(n.kind, SceneNodeKind::HaloOutline { .. }))
-                .filter(|n| !window_borders.contains(&n.id))
-                .count();
-            let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
-            let reply = json!({
-                "mode": self.mode_stack.active_mode_name(),
-                "preview_active": self.mode_stack.is_layout_preview_active(),
-                "preview_label": self.mode_stack.active_layout_preview().map(|p| p.label.clone()),
-                "windows": windows,
-                "clone_count": clone_count,
-                "outline_count": outline_count,
-                "glass_count": glass_count,
-                "paint_node_count": paint.len(),
-            })
-            .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_v2" {
             let outputs: Vec<_> = self
                 .outputs
@@ -3283,7 +3213,7 @@ impl PoiseState {
                 "lid_closed": self.output_mgmt.lid_closed,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_color" {
             let outputs: Vec<_> = self
                 .outputs
@@ -3322,7 +3252,7 @@ impl PoiseState {
                 "surfaces": surfaces,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {
@@ -3350,12 +3280,12 @@ impl PoiseState {
                 false
             };
             let reply = json!([{ "success": ok }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(trigger) = trimmed.strip_prefix("poise_switch ") {
             // Simulate a hardware switch (`poise_switch lid:on`) for tests and debugging.
             self.handle_switch_trigger(trigger.trim());
             let reply = json!([{ "success": true }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_add_virtual_output ") {
             // Simulated hotplug for virtual backends: `poise_add_virtual_output NAME W H`.
             let parts: Vec<&str> = rest.split_whitespace().collect();
@@ -3390,10 +3320,10 @@ impl PoiseState {
                 self.request_output_reconcile();
                 self.process_virtual_output_requests();
                 let reply = json!([{ "success": true }]).to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
             let reply = json!([{ "success": false, "error": "bad or duplicate output" }]);
-            return Some((reply.to_string(), Vec::new()));
+            return Some(reply.to_string());
         } else if let Some(name) = trimmed.strip_prefix("poise_remove_virtual_output ") {
             let name = name.trim().to_string();
             let ok = self.output_mgmt.heads.contains_key(&name);
@@ -3403,7 +3333,7 @@ impl PoiseState {
                 self.process_virtual_output_requests();
             }
             let reply = json!([{ "success": ok }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_scale ") {
             if let Ok(scale) = rest.trim().parse::<f32>()
                 && let Some(id) = self.primary_output_id
@@ -3414,7 +3344,7 @@ impl PoiseState {
                 self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
                 self.sync_head_from_output(id, false);
                 let reply = json!([{ "success": true, "scale": scale }]).to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
         }
         None

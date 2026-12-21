@@ -4,14 +4,16 @@
 //! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
 //! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
 //! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
-//! ([`ai`]), the agents' presence on windows and the telemetry. The WM itself, bindings, IPC
-//! and the modes are still in the backend; the other step 6 branches move them here.
+//! ([`ai`]), the agents' presence on windows and the telemetry. Step 6b moved Sway IPC
+//! ([`ipc`]): the socket server, the routing of requests, the subscriptions and the queued
+//! events. The WM itself, bindings and the modes are still in the backend.
 
 #[cfg(feature = "ai")]
 pub mod ai;
 #[cfg(not(feature = "ai"))]
 #[path = "ai_stub.rs"]
 pub mod ai;
+pub mod ipc;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -48,6 +50,8 @@ pub struct ShellI3 {
     pub telemetry: ai::TelemetryBridge,
     /// Where the agents' socket is, for `POISE_AI_SOCK` in spawned clients.
     pub ai_socket_path: PathBuf,
+    /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
+    pub ipc: ipc::ShellIpc,
 }
 
 impl ShellI3 {
@@ -62,6 +66,7 @@ impl ShellI3 {
             ai: ai::AiRuntimeBridge::new(),
             telemetry: ai::TelemetryBridge::new(),
             ai_socket_path: PathBuf::new(),
+            ipc: ipc::ShellIpc::default(),
         }
     }
 
