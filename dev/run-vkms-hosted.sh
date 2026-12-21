@@ -94,7 +94,7 @@ trap 'exit 130' INT TERM
 PIDS+=($!)
 say "starting poise-host and poise on $CARD (logs: $OUT/host.log)"
 setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
-    --socket "$SOCKET" -- "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
+    --probation 0 --socket "$SOCKET" -- "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
     --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" \
     >"$OUT/host.log" 2>&1 </dev/null &
 HOST_PID=$!
@@ -154,8 +154,9 @@ if [[ -n "$GTK_BIN" ]]; then
     APPS+=($!)
     PIDS+=($!)
 fi
-sleep 4
 windows() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_tree | jq '[.. | objects | select(.pid? and .pid > 0)] | length'; }
+# Every app maps its window before the first kill (a GTK app on a loaded machine takes seconds).
+for _ in $(seq 1 60); do (($(windows) >= ${#APPS[@]})) && break; sleep 0.5; done
 WINDOWS="$(windows)"
 say "${#APPS[@]} apps, $WINDOWS windows (terminal: ${TERM_BIN:-none}, GTK: ${GTK_BIN:-none})"
 
@@ -274,6 +275,7 @@ for what, t_kill, t_ready in events:
     print(f"{what:18} {freeze:9} {t_ready - t_kill:9}  {len(window)}")
 EOF
 cat "$OUT/freeze.txt"
+# shellcheck disable=SC2034 # read by check through eval
 dark_unexpected="$(awk 'NR > 1 && $1 != "kill-lock-pending" && $4 > 0' "$OUT/freeze.txt" | wc -l)"
 check "the screen never went dark at a kill or switch (except a pending lock)" "((dark_unexpected == 0))"
 if grep -q '^kill-lock-pending' "$OUT/freeze.txt"; then
