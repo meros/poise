@@ -245,6 +245,7 @@ impl Desktop {
         Plan {
             windows: self.placements().map(|p| (p.window, p.plan)).collect(),
             focus: self.focus,
+            ..Plan::default()
         }
     }
 

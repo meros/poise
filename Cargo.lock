@@ -1472,6 +1472,7 @@ version = "0.1.0"
 dependencies = [
  "poise-input",
  "poise-math",
+ "poise-shell",
  "poise-types",
  "poise-wm",
  "serde",
@@ -1537,6 +1538,7 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "poise-scene",
+ "poise-shell",
  "poise-types",
  "serde",
 ]
@@ -1637,7 +1639,23 @@ name = "poise-shell"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-scene",
  "poise-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "poise-shell-float"
+version = "0.1.0"
+dependencies = [
+ "poise-input",
+ "poise-math",
+ "poise-scene",
+ "poise-shell",
+ "poise-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

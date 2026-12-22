@@ -28,6 +28,8 @@ impl WmState {
                 .map(|o| self.configure_output(*output, o.rect, o.scale))
                 .unwrap_or_default(),
             Event::OutputRemoved { output, .. } => self.remove_output(*output),
+            // Input, timers, frames and the lock are the shell's: it turns them into commands.
+            _ => Vec::new(),
         }
     }
 

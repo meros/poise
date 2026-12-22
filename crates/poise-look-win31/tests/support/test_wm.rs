@@ -274,6 +274,7 @@ impl TestWm {
                     },
                     decoration: Decoration::Server,
                     live: true,
+                    serial: 0,
                 },
                 frame: Frame {
                     kind,

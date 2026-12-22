@@ -1,12 +1,15 @@
 //! What the engine tells the shell, inline in the protocol handler that saw it, after
 //! [`crate::World`] already shows the change.
 //!
-//! Only the events that Poise has today are here: windows, client requests and outputs. Keys,
-//! pointer, devices, timers and frames come with `trait Shell` (step 8).
+//! Windows, client requests and outputs since step 5; keys, the pointer, gestures, switches,
+//! devices, timers, frames and the lock since step 8. While the session is locked no key and no
+//! pointer event on the lock surface reaches the shell: the engine matches the locked bindings
+//! itself and sends only [`Event::LockedBinding`].
 
 use poise_math::Point;
 use poise_types::{OutputId, WindowId};
 
+use crate::input::{Axis, HitTarget, KeyId, KeyReadings, Modifiers, Switch};
 use crate::{Edges, OutputInfo, WindowChanges, WindowInfo};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +43,69 @@ pub enum Event {
     OutputRemoved {
         output: OutputId,
         last: Box<OutputInfo>,
+    },
+    /// A key went down or up. Never sent while the session is locked. `Handled::Yes` keeps it
+    /// (and its release) from the client.
+    Key {
+        key: KeyId,
+        readings: KeyReadings,
+        pressed: bool,
+        time_ms: u32,
+        /// The surface with keyboard focus inhibits shortcuts (and the policy honours it).
+        inhibited: bool,
+    },
+    /// The pointer moved. `hit` is what is under it in the scene as last drawn.
+    PointerMotion {
+        at: Point,
+        hit: Option<HitTarget>,
+        time_ms: u32,
+    },
+    /// A button (evdev code) went down or up. `Handled::Yes` on the press keeps the press and its
+    /// release from clients.
+    PointerButton {
+        button: u32,
+        pressed: bool,
+        at: Point,
+        hit: Option<HitTarget>,
+        modifiers: Modifiers,
+        time_ms: u32,
+    },
+    /// A scroll. `Handled::Yes` keeps it from the client.
+    PointerAxis {
+        axis: Axis,
+        at: Point,
+        hit: Option<HitTarget>,
+        modifiers: Modifiers,
+        time_ms: u32,
+    },
+    /// A touchpad gesture. `Handled::Yes` at its begin claims the whole gesture; the engine ends
+    /// a claimed gesture with `cancelled` on a lock or VT switch.
+    Gesture(crate::gesture::Gesture),
+    /// A hardware switch changed. Also sent while locked: lid bindings work behind the lock.
+    Switch {
+        switch: Switch,
+        on: bool,
+    },
+    /// An input device came or went; [`crate::World::devices`] already shows it.
+    DeviceAdded {
+        name: String,
+    },
+    DeviceRemoved {
+        name: String,
+    },
+    /// A timer the shell set with `Effect::Timer` is due.
+    Timer(u64),
+    /// An output showed a frame.
+    Frame {
+        output: OutputId,
+        time_ms: u32,
+    },
+    /// The session was locked or unlocked; [`crate::World::locked`] says which.
+    LockChanged,
+    /// A binding of `EngineConfig::locked_bindings` (by index) was used while locked.
+    LockedBinding {
+        binding: usize,
+        pressed: bool,
     },
 }
 

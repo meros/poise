@@ -1,24 +1,44 @@
 //! Contract 1, between the engine and a shell. See `docs/ENGINE_AND_SHELL.md`.
 //!
-//! [`World`] is what the engine knows, [`Event`] what it tells the shell, and [`Plan`] what the
-//! shell wants clients and the keyboard to be told. `Effect` and `trait Shell` come in steps 6
-//! to 8. Nothing here knows a workspace, a group, a tab or a title bar.
+//! [`World`] is what the engine knows, [`Event`] what it tells the shell, [`Plan`] what the
+//! shell wants clients and the keyboard to be told, [`Effect`] what else it asks of the engine,
+//! and [`EngineConfig`] the engine's settings. [`Shell`] is the trait a shell implements, and
+//! [`Engine`] the services the engine offers it (step 8). Nothing here knows a workspace, a
+//! group, a tab or a title bar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+pub mod config;
 mod event;
+pub mod gesture;
 pub mod inject;
+pub mod input;
+mod shell;
 mod world;
 
+pub use config::{
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
+    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
+    XwaylandMode,
+};
 pub use event::{Event, Request};
+pub use gesture::{Gesture, GestureKind, GesturePhase};
 pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
+pub use input::{
+    Axis, AxisSource, HitTarget, KeyId, KeyReading, KeyReadings, KeySource, Modifiers, Switch,
+};
+pub use poise_scene::HitTag;
+pub use shell::{
+    CursorShape, Drawn, Effect, Effects, Engine, Handled, LayerSurfaceInfo, NoShell, PointerWarp,
+    RgbaImage, Shell,
+};
 pub use world::{
     DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,
     X11Properties,
 };
 
 use poise_math::Size;
-use poise_types::{OutputId, WindowId};
+use poise_types::{LayerEffects, OutputId, WindowId};
 
 /// What the shell wants told to clients, and who has the keyboard.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -26,6 +46,11 @@ pub struct Plan {
     /// Every open window, also one that is not drawn.
     pub windows: BTreeMap<WindowId, WindowPlan>,
     pub focus: Focus,
+    /// Outputs whose `bottom` and `top` layers hide, because something fullscreen takes their
+    /// place (what asks for the keyboard stays).
+    pub hidden_panels: BTreeSet<OutputId>,
+    /// Materials for layer surfaces, by namespace.
+    pub layer_materials: BTreeMap<String, LayerEffects>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +63,8 @@ pub struct WindowPlan {
     /// `false`: takes no input, and the client may be told it is suspended. Frame callbacks do
     /// not depend on this: they go to every window that is drawn.
     pub live: bool,
+    /// The shell bumps it to have a configure sent although size and states stay the same.
+    pub serial: u64,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

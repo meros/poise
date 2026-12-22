@@ -143,6 +143,26 @@ pub struct SceneNode {
     pub only_output: Option<Rect>,
     pub anim_rect: Option<SpringRect>,
     pub anim_opacity: Option<Spring>,
+    /// Who a pointer hit on this node belongs to (contract 1). Not drawn, so it damages nothing.
+    pub hit: HitTag,
+}
+
+/// Who a pointer hit on a scene node belongs to (contract 1, `docs/ENGINE_AND_SHELL.md` Step 8).
+/// The engine hit-tests the scene as last drawn and gives the shell the tag; a client gets the
+/// event only for client content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum HitTag {
+    /// By kind: surface, cross-fade, clone and layer nodes are client content, every other node
+    /// takes no hit.
+    #[default]
+    Auto,
+    /// Client content, whatever the kind.
+    Client,
+    /// The shell's: the hit goes to the shell with this number, never to a client (a title bar,
+    /// a window drawn in an overview).
+    Shell(u64),
+    /// Takes no hit; what is below gets it (a ghost of a closed window).
+    Inert,
 }
 
 /// Non-destructive presentation override produced by the Composition Mode Stack
@@ -213,6 +233,8 @@ pub struct ResolvedNode {
     /// Surface-local logical input region (`wl_surface.set_input_region`).
     pub input_region: InputRegion,
     pub needs_offscreen_clip: bool,
+    /// The node's [`HitTag`]; `Auto` for nodes a composition mode injected.
+    pub hit: HitTag,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
     /// Marker paint to take out of `buffer` because glass stands in for it.
@@ -570,6 +592,7 @@ impl SceneGraph {
                 only_output: None,
                 anim_rect: None,
                 anim_opacity: None,
+                hit: HitTag::Auto,
             },
         );
         Self {
@@ -613,6 +636,7 @@ impl SceneGraph {
             only_output: None,
             anim_rect: None,
             anim_opacity: None,
+            hit: HitTag::Auto,
         };
         self.nodes.insert(id, node);
         if let Some(p) = self.nodes.get_mut(&parent) {
@@ -944,6 +968,7 @@ impl SceneGraph {
                 src_rect: None,
                 input_region: InputRegion::Infinite,
                 needs_offscreen_clip: false,
+                hit: HitTag::Auto,
                 glass: None,
                 fill_key: None,
                 only_output: None,
@@ -1012,6 +1037,7 @@ impl SceneGraph {
                     src_rect: resolved.src_rect,
                     input_region: resolved.input_region,
                     needs_offscreen_clip: resolved.needs_offscreen,
+                    hit: HitTag::Auto,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(kind),
                     only_output: None,
@@ -1127,6 +1153,7 @@ impl SceneGraph {
                                 SceneNodeKind::SurfaceInstance { .. }
                                     | SceneNodeKind::CrossfadeSurface { .. }
                             )),
+                    hit: node.hit,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(&node.kind),
                     only_output,

@@ -1,5 +1,5 @@
 use poise_math::Point;
-use poise_scene::{ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{HitTag, ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_types::WindowId;
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
@@ -33,6 +33,13 @@ pub struct TabHit {
 pub enum SceneHit {
     Surface(HitResult),
     Tab(TabHit),
+    /// A node the shell tagged [`HitTag::Shell`]: the hit is the shell's, never a client's.
+    Shell {
+        node_id: SceneNodeId,
+        tag: u64,
+        /// Where in the node's own rectangle, from its top-left corner.
+        local: Point,
+    },
 }
 
 /// Verify that `world_point` lies inside every ancestor `WindowGroup` squircle clip mask.
@@ -65,6 +72,20 @@ fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point) -> b
 pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit> {
     let paint_list = scene.collect_paint_order();
     for node in paint_list.iter().rev() {
+        match node.hit {
+            HitTag::Inert => continue,
+            HitTag::Shell(tag) => {
+                if let Some(local) = node_local_point(node, world_point) {
+                    return Some(SceneHit::Shell {
+                        node_id: node.id,
+                        tag,
+                        local: Point::new(local.x - node.local_rect.x, local.y - node.local_rect.y),
+                    });
+                }
+                continue;
+            }
+            HitTag::Auto | HitTag::Client => {}
+        }
         match node.kind {
             SceneNodeKind::TabSlot {
                 container,
@@ -129,6 +150,23 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
         }
     }
     None
+}
+
+/// `world_point` in the node's local plane, when it falls inside the node and its clips.
+fn node_local_point(node: &poise_scene::ResolvedNode, world_point: Point) -> Option<Point> {
+    if !node_clips_contain(node, world_point) {
+        return None;
+    }
+    let local = node.world_transform.unproject_to_z0(world_point)?;
+    if !node.local_rect.contains(local) {
+        return None;
+    }
+    if let Some(clip) = node.local_clip
+        && !clip.contains(local, node.local_rect)
+    {
+        return None;
+    }
+    Some(local)
 }
 
 fn test_surface_node(
@@ -205,6 +243,58 @@ mod tests {
     use poise_scene::{BufferHandle, SceneNodeKind};
 
     use super::*;
+
+    /// A node tagged for the shell takes the hit, also over a window, and a node tagged inert
+    /// lets it through to what is below.
+    #[test]
+    fn hit_tags_decide_who_gets_the_hit() {
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        let window = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+        );
+        let title = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: poise_math::LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+            Rect::new(0.0, 0.0, 400.0, 24.0),
+        );
+        scene.get_mut(title).unwrap().z_index = 1;
+        let p = Point::new(10.0, 10.0);
+        // Auto: a solid rect takes no hit, the window below does.
+        assert!(
+            matches!(hit_test_scene(&scene, p), Some(SceneHit::Surface(h)) if h.node_id == window)
+        );
+        scene.get_mut(title).unwrap().hit = HitTag::Shell(7);
+        assert_eq!(
+            hit_test_scene(&scene, Point::new(30.0, 12.0)),
+            Some(SceneHit::Shell {
+                node_id: title,
+                tag: 7,
+                local: Point::new(30.0, 12.0)
+            })
+        );
+        assert!(
+            hit_test(&scene, p).is_none(),
+            "the shell's part covers the client"
+        );
+        // A window drawn for the shell (an overview) gives the client no hit.
+        scene.get_mut(title).unwrap().hit = HitTag::Inert;
+        scene.get_mut(window).unwrap().hit = HitTag::Shell(9);
+        assert!(matches!(
+            hit_test_scene(&scene, p),
+            Some(SceneHit::Shell { tag: 9, .. })
+        ));
+        scene.get_mut(window).unwrap().hit = HitTag::Inert;
+        assert_eq!(hit_test_scene(&scene, p), None);
+    }
 
     /// What a `clip_rect` hides is not hit: the window under the next one shows through there.
     #[test]

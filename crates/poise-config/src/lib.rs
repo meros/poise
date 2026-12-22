@@ -14,13 +14,19 @@ pub use bindings::{
     AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
     default_keymap,
 };
-use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
+use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};
+/// The engine's settings and their parts live in `poise-shell` since step 8; re-exported so the
+/// config's users name them as before.
+pub use poise_shell::config::{
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
+    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
+    XwaylandMode,
+};
 use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
-    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
-    SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
-    WorkspaceAssignment,
+    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, SmartBorders, SmartGaps, Wallpaper,
+    WindowAssignRule, WindowBlur, WindowRule, WindowShadow, WorkspaceAssignment,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -227,131 +233,6 @@ impl FloatingModifierConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AccelProfile {
-    #[default]
-    Adaptive,
-    Flat,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PointerConfig {
-    pub accel_profile: AccelProfile,
-    pub pointer_accel: f64,
-    pub natural_scroll: bool,
-}
-
-impl Default for PointerConfig {
-    fn default() -> Self {
-        Self {
-            accel_profile: AccelProfile::Adaptive,
-            pointer_accel: 0.0,
-            natural_scroll: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TouchpadConfig {
-    pub accel_profile: AccelProfile,
-    pub pointer_accel: f64,
-    pub natural_scroll: bool,
-    pub tap: bool,
-    pub dwt: bool,
-    pub middle_emulation: bool,
-    pub click_method: String,
-    pub scroll_factor: f64,
-}
-
-impl Default for TouchpadConfig {
-    fn default() -> Self {
-        Self {
-            accel_profile: AccelProfile::Flat,
-            pointer_accel: 0.2,
-            natural_scroll: true,
-            tap: false,
-            dwt: true,
-            middle_emulation: true,
-            click_method: "clickfinger".to_string(),
-            scroll_factor: 0.35,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct InputConfig {
-    pub xkb_layout: String,
-    pub xkb_variant: Option<String>,
-    pub xkb_options: Option<String>,
-    pub xkb_numlock: bool,
-    pub repeat_delay: i32,
-    pub repeat_rate: i32,
-    pub pointer: PointerConfig,
-    pub touchpad: TouchpadConfig,
-    /// Sway `seat * shortcuts_inhibitor enable|disable`.
-    pub shortcuts_inhibitor: ShortcutsInhibitorPolicy,
-    /// Compositor escape combo that is never inhibited and toggles the focused client's
-    /// keyboard-shortcuts inhibitor (Sway-style combo, default `Mod4+Escape`).
-    pub shortcuts_inhibit_escape: String,
-    /// Sway `seat * xcursor_theme <theme> [<size>]`: the pointer theme of the seat and of the
-    /// programs Poise starts (`XCURSOR_THEME`, `XCURSOR_SIZE`). `None` keeps the environment's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub xcursor_theme: Option<XcursorTheme>,
-}
-
-/// A pointer theme and its size in logical pixels.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct XcursorTheme {
-    pub name: String,
-    pub size: u32,
-}
-
-impl Default for InputConfig {
-    fn default() -> Self {
-        Self {
-            xkb_layout: "us".to_string(),
-            xkb_variant: None,
-            xkb_options: None,
-            xkb_numlock: false,
-            repeat_delay: 200,
-            repeat_rate: 40,
-            pointer: PointerConfig::default(),
-            touchpad: TouchpadConfig::default(),
-            shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
-            shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
-            xcursor_theme: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WallpaperConfig {
-    pub path: Option<PathBuf>,
-    pub mode: String,
-}
-
-impl WallpaperConfig {
-    /// `None` without a wallpaper, or when `solid_color` comes with something that is no colour.
-    #[must_use]
-    pub fn wallpaper(&self) -> Option<Wallpaper> {
-        Wallpaper::from_background(&self.path.as_ref()?.to_string_lossy(), &self.mode)
-    }
-}
-
-impl Default for WallpaperConfig {
-    fn default() -> Self {
-        Self {
-            path: None,
-            mode: "fill".to_string(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LayoutConfig {
@@ -516,123 +397,6 @@ impl AppearanceConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputModeConfig {
-    pub width: u32,
-    pub height: u32,
-    /// Optional refresh rate in millihertz (e.g. `60000` for 60 Hz, `144000` for 144 Hz).
-    pub refresh_mhz: Option<u32>,
-}
-
-/// Per-output bare-metal DRM/KMS configuration (mode, fractional scale, layout position, scanout).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OutputConfig {
-    /// Connector name (e.g. `"eDP-1"`, `"DP-1"`, `"HDMI-A-1"`).
-    pub name: String,
-    /// Optional preferred resolution & refresh rate.
-    pub mode: Option<OutputModeConfig>,
-    /// Optional fractional scale factor (e.g. `1.0`, `1.25`, `1.5`, `2.0`).
-    pub scale: Option<f32>,
-    /// Optional logical `(x, y)` placement in global compositor space.
-    pub position: Option<(i32, i32)>,
-    /// Whether this output is enabled for scanout (`None` = enabled unless set elsewhere).
-    pub enabled: Option<bool>,
-    /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
-    pub transform: Option<OutputTransform>,
-    /// Optional variable refresh rate (`adaptive_sync on|off`).
-    pub adaptive_sync: Option<bool>,
-    /// Optional HDR10 / BT.2020 PQ scanout mode (`hdr on|off`).
-    pub hdr: Option<bool>,
-    /// Reference SDR white brightness on HDR displays in `cd/m²` (default `203.0`).
-    pub sdr_brightness: Option<f32>,
-    /// Allow zero-copy atomic KMS direct scanout on this output.
-    pub direct_scanout: bool,
-    /// Allow dedicated KMS hardware cursor plane on this output.
-    pub hardware_cursor: bool,
-    /// Per-output wallpaper override (`output <selector> bg <path> <mode>`).
-    pub wallpaper: Option<WallpaperConfig>,
-}
-
-impl Default for OutputConfig {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            mode: None,
-            scale: None,
-            position: None,
-            enabled: None,
-            transform: None,
-            adaptive_sync: None,
-            hdr: None,
-            sdr_brightness: None,
-            direct_scanout: true,
-            hardware_cursor: true,
-            wallpaper: None,
-        }
-    }
-}
-
-impl OutputConfig {
-    #[must_use]
-    pub fn named(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            ..Self::default()
-        }
-    }
-
-    #[must_use]
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(true)
-    }
-
-    /// Fold one Sway `output` directive into this config. `Toggle` flips the current
-    /// (effective) enable state, which the caller passes as `currently_enabled`.
-    pub fn apply_directive(&mut self, directive: &OutputDirective, currently_enabled: bool) {
-        match *directive {
-            OutputDirective::Enable => self.enabled = Some(true),
-            OutputDirective::Disable => self.enabled = Some(false),
-            OutputDirective::Toggle => self.enabled = Some(!currently_enabled),
-            OutputDirective::Mode {
-                width,
-                height,
-                refresh_mhz,
-            } => {
-                self.mode = Some(OutputModeConfig {
-                    width,
-                    height,
-                    refresh_mhz,
-                });
-            }
-            OutputDirective::Position { x, y } => self.position = Some((x, y)),
-            OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
-            OutputDirective::Transform(t) => self.transform = Some(t),
-            OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
-            OutputDirective::Hdr(on) => self.hdr = Some(on),
-        }
-    }
-
-    /// Layer `self` over `base`: every field `self` sets wins; the name is `self`'s.
-    #[must_use]
-    pub fn merged_over(&self, base: &Self) -> Self {
-        Self {
-            name: self.name.clone(),
-            mode: self.mode.or(base.mode),
-            scale: self.scale.or(base.scale),
-            position: self.position.or(base.position),
-            enabled: self.enabled.or(base.enabled),
-            transform: self.transform.or(base.transform),
-            adaptive_sync: self.adaptive_sync.or(base.adaptive_sync),
-            hdr: self.hdr.or(base.hdr),
-            sdr_brightness: self.sdr_brightness.or(base.sdr_brightness),
-            direct_scanout: self.direct_scanout && base.direct_scanout,
-            hardware_cursor: self.hardware_cursor && base.hardware_cursor,
-            wallpaper: self.wallpaper.clone().or_else(|| base.wallpaper.clone()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoiseConfig {
@@ -688,33 +452,6 @@ impl RendererBackendConfig {
             "auto" => Some(Self::Auto),
             "gles" | "gles3" | "gl" => Some(Self::Gles),
             "vulkan" | "vk" => Some(Self::Vulkan),
-            _ => None,
-        }
-    }
-}
-
-/// Sway-compatible `xwayland` setting.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum XwaylandMode {
-    /// Reserve an X display and start xwayland-satellite on the first X11 connection.
-    #[default]
-    Enable,
-    /// No X display at all; `DISPLAY` is removed from the environment of spawned commands.
-    Disable,
-    /// Start xwayland-satellite (and Xwayland) immediately at startup.
-    Force,
-}
-
-impl XwaylandMode {
-    /// Parse the argument of Sway's `xwayland` directive (`enable`, `disable`, `force`, plus the
-    /// boolean spellings Sway accepts).
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "enable" | "yes" | "true" | "on" => Some(Self::Enable),
-            "disable" | "no" | "false" | "off" => Some(Self::Disable),
-            "force" => Some(Self::Force),
             _ => None,
         }
     }
@@ -919,22 +656,7 @@ impl PoiseConfig {
 
     #[must_use]
     pub fn output_config_for(&self, name: &str, identifier: &str) -> Option<OutputConfig> {
-        let mut merged: Option<OutputConfig> = None;
-        let wildcard = self.outputs.iter().filter(|o| o.name == "*");
-        let specific = self
-            .outputs
-            .iter()
-            .filter(|o| o.name == name || (!identifier.is_empty() && o.name == identifier));
-        for entry in wildcard.chain(specific) {
-            merged = Some(match merged {
-                Some(base) => entry.merged_over(&base),
-                None => entry.clone(),
-            });
-        }
-        merged.map(|mut m| {
-            m.name = name.to_string();
-            m
-        })
+        poise_shell::config::merged_output_config(&self.outputs, name, identifier)
     }
 
     /// Entry for `name` in `outputs`, created on first use (used by the Sway parser).

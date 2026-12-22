@@ -321,6 +321,7 @@ impl Builder<'_> {
                 decoration: Decoration::Server,
                 // Set from the spaces once they are all known.
                 live: false,
+                serial: 0,
             },
             frame,
         }

@@ -337,6 +337,8 @@ impl CompositionMode for NormalMode {
                     }
                     ModeOutcome::ForwardToClient { hit: Some(h) }
                 }
+                // A part the shell tagged: never a client's.
+                Some(SceneHit::Shell { .. }) => ModeOutcome::Consumed,
                 None => ModeOutcome::ForwardToClient { hit: None },
             },
         }

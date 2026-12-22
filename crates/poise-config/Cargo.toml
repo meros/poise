@@ -13,6 +13,7 @@ poise-math = { workspace = true }
 poise-types = { workspace = true }
 poise-wm = { workspace = true }
 poise-input = { workspace = true }
+poise-shell = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
