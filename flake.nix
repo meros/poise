@@ -100,7 +100,7 @@
             commonArgs
             // {
               doCheck = false;
-              cargoExtraArgs = "--locked --bin poise --bin poisectl";
+              cargoExtraArgs = "--locked --bin poise --bin poisectl --bin poise-host";
               cargoCheckExtraArgs = "";
               cargoBuildExtraArgs = "";
             }
@@ -110,7 +110,7 @@
             // {
               cargoArtifacts = releaseCargoArtifacts;
               doCheck = false;
-              cargoExtraArgs = "--bin poise --bin poisectl";
+              cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
                 # share/systemd/user is on the user manager's unit path for any Nix profile; lib/ is
@@ -235,6 +235,13 @@
 
           # greetd + dispatcher + flag file + poise-session in a VM (needs KVM).
           login-session = import ./nix/login-session-test.nix {
+            inherit pkgs;
+            inherit (self.packages.${system}) poise;
+          };
+
+          # The packaged poise-host switches to a Poise from an upgraded profile and keeps an app
+          # (needs KVM).
+          host-upgrade = import ./nix/host-upgrade-test.nix {
             inherit pkgs;
             inherit (self.packages.${system}) poise;
           };

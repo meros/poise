@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
@@ -252,26 +252,39 @@ fn a_panel_that_draws_a_new_frame_keeps_its_place_without_a_rebuild() {
 
 #[test]
 fn a_window_that_fades_in_is_drawn_to_the_end_without_help() {
+    /// Much longer than the pause [`rest`] waits for, so a loop that stops early is caught.
+    const FADE: Duration = Duration::from_secs(1);
     let _turn = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut config = poise_config::PoiseConfig::default();
     config.appearance.animate_layout = true;
+    config.appearance.animation_duration_ms = FADE.as_secs_f32() * 1000.0;
     config.xwayland = poise_config::XwaylandMode::Disable;
     let comp = HeadlessCompositor::start_with_config(1280, 720, config);
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
-    client.open_toplevel("fade", "loop-rules");
-    client.pump(Duration::from_millis(100));
     let (frames, _) = counts();
-    // One buffer, then nothing: no frame callbacks, no input. The open animation is timed by
-    // the look, not a scene spring, and its first frame is at opacity 0, so it damages nothing;
-    // the loop must keep drawing it anyway.
-    client.commit_solid_shm_buffer(0xFF20_4080);
+    let opened = Instant::now();
+    // This commits the window's first buffer, which starts the fade, and nothing after it: no
+    // more buffers, no frame callbacks, no input. The open animation is timed by the look, not a
+    // scene spring, and its first frame is at opacity 0, so it damages nothing; the loop must
+    // keep drawing it anyway. How many frames that takes is up to the machine: the fade follows
+    // the clock, so a busy one draws fewer.
+    client.open_toplevel("fade", "loop-rules");
     rest(&mut client);
+    let rested = opened.elapsed();
     let (frames_after, _) = counts();
+    assert!(frames_after > frames, "the fade is drawn");
     assert!(
-        frames_after - frames >= 3,
-        "the fade is drawn over several frames, got {}",
-        frames_after - frames
+        rested >= FADE,
+        "the loop came to rest {rested:?} after the window opened, before the fade was over"
+    );
+    // A fade that stopped short would jump to its end in this pass, and that would be drawn.
+    let _ = comp.run_command("poise_tick 0");
+    rest(&mut client);
+    assert_eq!(
+        counts().0,
+        frames_after,
+        "the last frame the loop drew by itself shows the window at the end of its fade"
     );
 }
