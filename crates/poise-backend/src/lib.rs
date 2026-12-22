@@ -16,6 +16,7 @@ pub mod input_protocols;
 pub mod ipc_host;
 pub mod keyboard_leds;
 pub mod keys;
+pub mod late_pointer;
 pub mod nested;
 pub mod outputs;
 pub mod popups;

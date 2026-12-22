@@ -376,6 +376,7 @@ impl BackendLoopHooks for NestedHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.gles_backend
             .ensure_wallpaper(self.backend.renderer(), wallpaper.as_ref());
@@ -664,6 +665,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.offscreen
             .backend

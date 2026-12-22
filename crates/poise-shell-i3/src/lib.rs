@@ -92,7 +92,7 @@ pub struct ShellI3 {
     pub config: PoiseConfig,
     /// The file the config came from; `None` for a built-in or test config.
     pub config_path: Option<PathBuf>,
-    /// The config as TOML, for IPC `get_config`.
+    /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
     pub keymap: Keymap,
@@ -118,7 +118,7 @@ impl ShellI3 {
             system_menu: None,
             ipc: ipc::ShellIpc::default(),
             keymap: resolve_keymap(&config),
-            config_raw: config.to_toml_string(),
+            config_raw: config::config_text(&config, config_path.as_deref()),
             config,
             config_path,
             keys: bindings::KeyRouter::default(),

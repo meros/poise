@@ -126,7 +126,7 @@ impl ShellI3 {
             actions.push(ShellAction::SetWallpaper(wallpaper));
         }
 
-        self.config_raw = next.to_toml_string();
+        self.config_raw = config_text(&next, Some(path.as_path()));
         let exec_always = next.startup_exec_always.clone();
         self.config = next;
 
@@ -229,4 +229,14 @@ pub fn wm_input_devices(config: &PoiseConfig) -> Vec<InputDeviceInfo> {
             scroll_factor: Some(input.touchpad.scroll_factor),
         },
     ]
+}
+
+/// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
+/// the main file it read (includes are not expanded). Clients parse it: swaypplet's held-Super sheet
+/// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
+/// session without a file (built-in defaults) gets the TOML dump.
+#[must_use]
+pub fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_else(|| config.to_toml_string())
 }

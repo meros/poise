@@ -65,6 +65,7 @@ impl IpcHost for EngineIpc<'_> {
             && let Ok(ms) = rest.trim().parse::<f32>()
         {
             self.state.sync_scene((ms / 1000.0).max(0.0));
+            self.state.rebase_pointer();
             return Some(json!({ "success": true, "tick_ms": ms }).to_string());
         }
         if let Some(path) = command.strip_prefix("poise_capture_png ") {
