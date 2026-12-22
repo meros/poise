@@ -335,7 +335,7 @@ pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcWorkspace> {
                 name: ws.name.clone(),
                 visible,
                 focused: focused_ws == Some(ws.id),
-                urgent: false,
+                urgent: ws_urgent(wm, ws),
                 output: output_name,
                 rect: IpcRect::from(wm.workspace_area(ws.id)),
             }
@@ -559,7 +559,13 @@ fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     node.floating_nodes = describe(&ws.floating);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
+    node.urgent = ws_urgent(wm, ws);
     Some(node)
+}
+
+/// A workspace is urgent while a window on it is (sway's `workspace_detect_urgent`).
+fn ws_urgent(wm: &WmState, ws: &Workspace) -> bool {
+    wm.has_urgent(ws.root) || ws.floating.iter().any(|&f| wm.has_urgent(f))
 }
 
 /// What a container says without its children.
@@ -592,7 +598,11 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.name = Some(title.clone());
             node.layout = "none".to_string();
             node.orientation = "none".to_string();
-            if !meta.border_none && context.border_width > 0 {
+            if meta.border_none {
+                // As sway: `border none` keeps the thickness the border had.
+                node.border = "none".to_string();
+                node.current_border_width = context.border_thickness;
+            } else if context.border_width > 0 {
                 node.border = "pixel".to_string();
                 node.current_border_width = context.border_width;
             } else {
@@ -623,6 +633,8 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     let mut node = describe_container(c, &wm.container_context(id)?);
     // The root of a workspace has the id of the workspace.
     node.id = node_ipc_id(wm, id);
+    // A window that asks for attention, or a container with one inside (sway's ipc-json).
+    node.urgent = wm.has_urgent(id);
     if let ContainerKind::Branch { children, .. } = &c.kind {
         node.name = Some(representation(wm, id));
         node.focus = focus_ids(wm, children);
@@ -793,4 +805,37 @@ pub fn closed_window_node(last: &ClosedWindow) -> IpcTreeNode {
 #[must_use]
 pub fn closed_workspace_node(last: &ClosedWorkspace) -> IpcTreeNode {
     describe_workspace(&last.workspace, last.layout, last.area, last.output.clone())
+}
+
+/// What the look draws for one window, as Sway reports it: the border and where the client draws
+/// inside of the container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnFrame {
+    /// Width of the drawn border in whole pixels; 0 when there is none.
+    pub border_width: i32,
+    /// Where the client draws, relative to the container's `rect`, as Sway's `window_rect`.
+    pub window_rect: IpcRect,
+}
+
+/// What is drawn for each window, by [`poise_wm::WindowId::raw`]. Where it has an entry, a tree
+/// node reports it in place of the WM's own values: a rule or a status can widen the border that
+/// the WM set, and the frame takes room inside of the container.
+pub type DrawnFrames = std::collections::HashMap<u64, DrawnFrame>;
+
+/// Put what is drawn into every window node of `node` and below it.
+pub fn apply_drawn(node: &mut IpcTreeNode, drawn: &DrawnFrames) {
+    if let Some(frame) = node.window_id.and_then(|id| drawn.get(&id)) {
+        if frame.border_width > 0 {
+            node.border = "pixel".to_string();
+            node.current_border_width = frame.border_width;
+        } else if node.border != "none" {
+            node.border = "none".to_string();
+            node.current_border_width = 0;
+        }
+        // A window with `border none` and nothing drawn keeps the thickness, as in sway.
+        node.window_rect = frame.window_rect;
+    }
+    for child in node.nodes.iter_mut().chain(node.floating_nodes.iter_mut()) {
+        apply_drawn(child, drawn);
+    }
 }

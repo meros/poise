@@ -1,5 +1,5 @@
-//! Plane 3: Unified inverse-transform hit-testing, keybindings, and non-destructive
-//! Composition Mode Stack.
+//! Plane 3: unified inverse-transform hit-testing, keybindings and gestures. The composition
+//! modes moved to `poise-shell-i3` in v0.8 step 6d.
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
@@ -8,7 +8,6 @@ pub mod gesture;
 pub mod hit_test;
 pub mod inhibit;
 pub mod keymap;
-pub mod mode;
 
 pub use constraint::{RegionOp, confine_point, region_contains};
 pub use gesture::{
@@ -20,11 +19,5 @@ pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };
 pub use keymap::{
-    InputAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
-};
-pub use mode::{
-    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, AgentPeekStyle,
-    CommandPaletteMode, CompositionMode, CompositionModeStack, InputEvent, LayoutPreviewMode,
-    ModeOutcome, NormalMode, OverviewMode, PaletteSuggestion, PointerButton, TimelineScrubKeyframe,
-    TimelineScrubMode,
+    BindingAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
 };

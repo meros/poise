@@ -260,6 +260,8 @@ impl TestWm {
                 view: None,
                 motion: Motion::Jump,
                 in_focus: self.focus == Some(w.id),
+                focused_inactive: false,
+                urgent: false,
                 plan: WindowPlan {
                     size: SizeRule::Exact(Size::new(cw.max(1) as f32, ch.max(1) as f32)),
                     output: Some(self.output),

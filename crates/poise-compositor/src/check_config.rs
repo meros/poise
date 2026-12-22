@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use poise_config::InputAction;
 use poise_config::PoiseConfig;
-use poise_input::InputAction;
 use poise_wm::Wallpaper;
 
 /// Result of a config check: hard errors fail the check, warnings are informational.

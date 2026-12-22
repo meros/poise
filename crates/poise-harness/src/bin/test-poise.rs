@@ -10,7 +10,7 @@ use poise_config::{PoiseConfig, XwaylandMode};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter("info,smithay=warn")
+        .with_env_filter(std::env::var("POISE_LOG").unwrap_or_else(|_| "info,smithay=warn".into()))
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .init();

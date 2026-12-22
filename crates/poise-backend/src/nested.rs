@@ -25,9 +25,8 @@ use smithay::utils::{Physical, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
-use crate::headless::poll_ipc_with_state_and_gles;
 use crate::host::Pretend;
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
@@ -451,7 +450,7 @@ impl BackendLoopHooks for NestedHooks {
             );
             let submitted = self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.telemetry.record_frame(frame_us, false);
+            state.record_frame(frame_us, false);
             state.confirm_session_lock(rendered && submitted);
             state.send_frame_callbacks();
             state.send_presentation_feedback();
@@ -510,7 +509,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
     if let Some(id) = state.primary_output_id {
         let caps = crate::outputs::HeadCaps {
@@ -569,7 +568,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                         .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
                         .unwrap_or(0.0);
                     let scale = if source == AxisSource::Finger {
-                        state.config.input.touchpad.scroll_factor
+                        state.input_protocols.applied_input.touchpad.scroll_factor
                     } else {
                         1.0
                     };
@@ -642,7 +641,7 @@ impl OffscreenGlesHooks {
 
 impl BackendLoopHooks for OffscreenGlesHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc_with_state_and_gles(ipc_server, state, Some(&mut self.offscreen));
+        poll_ipc(ipc_server, state, Some(&mut self.offscreen), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -694,7 +693,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
                 Ok((stats, img)) => {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                    state.telemetry.record_frame(frame_us, stats.direct_scanout);
+                    state.record_frame(frame_us, stats.direct_scanout);
                     state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
                         if let Err(err) = img.save_png(&path) {
@@ -760,7 +759,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
     runtime.start_session(&mut state);
 

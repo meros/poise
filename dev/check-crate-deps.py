@@ -34,6 +34,7 @@ LOOK = {"poise-look-fx", "poise-look-win31"}
 OTHER = {
     "poise-desktop",
     "poise-ai",
+    "poise-presence",
     "poise-config",
     "poise-ipc",
     "poise-shell-i3",

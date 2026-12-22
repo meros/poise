@@ -1,0 +1,244 @@
+//! The config, as the shell keeps it (v0.8 step 6a): what it sets in the WM and the look at start
+//! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
+//! to start) as [`ShellAction`]s.
+
+use poise_config::{AccelProfile, PoiseConfig};
+use poise_types::OutputId;
+use poise_wm::{InputDeviceInfo, WmState};
+use tracing::{info, warn};
+
+use crate::ShellI3;
+use crate::bindings::resolve_keymap;
+use crate::pointer::ShellAction;
+
+impl ShellI3 {
+    /// Set up the WM from the config, at start.
+    pub fn configure_wm(&self, wm: &mut WmState) {
+        let config = &self.config;
+        set_layout(wm, config);
+        wm.focus_wrapping = config.focus_wrapping;
+        set_appearance(wm, config);
+        wm.set_window_rules(config.window_rules.clone());
+        wm.set_window_assigns(config.window_assigns.clone());
+        wm.workspace_outputs = config.workspace_outputs.clone();
+        wm.workspace_bindings = config.bound_workspaces();
+        wm.input_devices = wm_input_devices(config);
+        for (ns, fx) in &config.layer_effects {
+            wm.layer_effects.insert(ns.clone(), fx.clone());
+        }
+    }
+
+    /// The config's `exec` and `exec_always` commands, for the first start of a session.
+    #[must_use]
+    pub fn startup_commands(&self) -> Vec<String> {
+        self.config
+            .startup_exec
+            .iter()
+            .chain(&self.config.startup_exec_always)
+            .cloned()
+            .collect()
+    }
+
+    /// Read the config file again and apply only the sections that changed. `primary_output`
+    /// is the output whose wallpaper counts when no output has focus. Without a config file
+    /// only the outputs are matched again.
+    pub fn reload_config(
+        &mut self,
+        wm: &mut WmState,
+        primary_output: Option<OutputId>,
+    ) -> Vec<ShellAction> {
+        let Some(path) = self.config_path.clone() else {
+            return vec![ShellAction::ReloadOutputs];
+        };
+        let next = match PoiseConfig::load_file(&path) {
+            Ok(next) => next,
+            Err(err) => {
+                warn!(path = %path.display(), "config reload failed: {err}");
+                return Vec::new();
+            }
+        };
+        info!(path = %path.display(), "reloaded config");
+        for w in &next.parse_warnings {
+            warn!("config warning: {w}");
+        }
+        let diff = self.config.diff(&next);
+        let mut actions = Vec::new();
+
+        if diff.layout_changed {
+            set_layout(wm, &next);
+        }
+        if diff.behavior_changed {
+            wm.focus_wrapping = next.focus_wrapping;
+        }
+        if diff.appearance_changed {
+            poise_render::font::update_font_description(next.appearance.font.clone());
+            set_appearance(wm, &next);
+            // The look is chosen at start; only the FX look takes its settings live.
+            if next.appearance.look != self.config.appearance.look {
+                warn!("appearance.look changes at the next start");
+            }
+            if let Some(fx) = self.fx_mut() {
+                fx.config.border_width = next.appearance.border_width;
+                fx.config.tab_bar_height = next.appearance.tab_bar_height;
+                fx.config.titles = next.appearance.titles;
+                fx.config.font.clone_from(&next.appearance.font);
+                fx.config.corner_radius = next.appearance.corner_radius;
+                fx.config.corner_exponent = next.appearance.corner_exponent;
+                fx.config.focused_border = next.appearance.focused_border;
+                fx.config.unfocused_border = next.appearance.unfocused_border;
+                fx.config.blur = next.appearance.blur;
+                fx.config.shadow = next.appearance.shadow;
+                fx.config.spring = next.appearance.spring_config();
+                fx.config.animate_layout = next.appearance.animate_layout;
+                fx.config.animation_duration_ms = next.appearance.animation_duration_ms;
+                fx.config.open_scale = next.appearance.open_scale;
+                let metrics = fx.config.metrics();
+                wm.take_look_metrics(&metrics);
+            }
+            actions.push(ShellAction::DamageAll);
+        }
+        if diff.window_rules_changed {
+            // Preserves `applied_window_rules` for unchanged rules so `for_window`
+            // (e.g. `floating toggle`) never re-fires on reload.
+            wm.set_window_rules(next.window_rules.clone());
+            wm.set_window_assigns(next.window_assigns.clone());
+        }
+        if diff.workspace_outputs_changed {
+            wm.workspace_outputs = next.workspace_outputs.clone();
+        }
+        if diff.keymap_changed {
+            wm.workspace_bindings = next.bound_workspaces();
+            self.keymap = resolve_keymap(&next);
+        }
+        if diff.layer_effects_changed {
+            // Replace the entire map so deleted `layer_effects` namespaces are removed.
+            // World-space diffing in `sync_scene` damages only affected glass nodes.
+            wm.layer_effects = next.layer_effects.clone();
+        }
+        if diff.wallpaper_changed || diff.outputs_changed {
+            let wallpaper = wm
+                .focused_output
+                .or(primary_output)
+                .and_then(|oid| wm.outputs.get(&oid))
+                .and_then(|o| {
+                    let id = format!("{} {} {}", o.make, o.model, o.serial);
+                    next.wallpaper_for_output(&o.name, id.trim())
+                })
+                .or_else(|| next.wallpaper.wallpaper());
+            actions.push(ShellAction::SetWallpaper(wallpaper));
+        }
+
+        self.config_raw = config_text(&next, Some(path.as_path()));
+        let exec_always = next.startup_exec_always.clone();
+        self.config = next;
+
+        if diff.input_changed {
+            wm.input_devices = wm_input_devices(&self.config);
+            actions.push(ShellAction::ApplyInput(Box::new(self.config.input.clone())));
+        }
+        if diff.layout_changed || diff.appearance_changed {
+            let events = wm.set_gaps(wm.inner_gap, wm.outer_gap);
+            actions.push(ShellAction::WmEvents(events));
+        }
+        if diff.outputs_changed || diff.workspace_outputs_changed {
+            actions.push(ShellAction::ReloadOutputs);
+        }
+        actions.extend(exec_always.into_iter().map(ShellAction::Spawn));
+        actions
+    }
+}
+
+fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
+    wm.default_layout = config.layout.default_layout;
+    wm.inner_gap = config.layout.inner_gap;
+    wm.outer_gap = config.layout.outer_gap;
+    wm.smart_gaps = config.layout.smart_gaps;
+    wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
+    wm.floating_min_size = config.layout.floating_minimum_size;
+    wm.floating_max_size = config.layout.floating_maximum_size;
+    wm.snap.enabled = config.layout.floating_snap;
+}
+
+fn set_appearance(wm: &mut WmState, config: &PoiseConfig) {
+    wm.border_width = config.appearance.border_width;
+    wm.floating_border_width = config.appearance.floating_border_width;
+    wm.smart_borders = config.appearance.smart_borders;
+    wm.hide_edge_borders = config.appearance.hide_edge_borders;
+    wm.hide_lone_tab = config.appearance.hide_lone_tab;
+    wm.default_blur_enabled = config.appearance.blur.enabled;
+    wm.default_shadows_enabled = config.appearance.shadow.enabled;
+}
+
+/// The input devices IPC `get_inputs` reports: one keyboard, pointer and touchpad with the
+/// config's settings.
+#[must_use]
+pub fn wm_input_devices(config: &PoiseConfig) -> Vec<InputDeviceInfo> {
+    let accel_name = |profile: AccelProfile| match profile {
+        AccelProfile::Adaptive => "adaptive",
+        AccelProfile::Flat => "flat",
+    };
+    let input = &config.input;
+    vec![
+        InputDeviceInfo {
+            identifier: "1:1:poise-keyboard".to_string(),
+            name: "Poise Keyboard".to_string(),
+            input_type: "keyboard".to_string(),
+            vendor: 1,
+            product: 1,
+            repeat_delay: Some(input.repeat_delay),
+            repeat_rate: Some(input.repeat_rate),
+            natural_scroll: None,
+            accel_profile: None,
+            pointer_accel: None,
+            tap: None,
+            dwt: None,
+            middle_emulation: None,
+            click_method: None,
+            scroll_factor: None,
+        },
+        InputDeviceInfo {
+            identifier: "2:1:poise-pointer".to_string(),
+            name: "Poise Pointer".to_string(),
+            input_type: "pointer".to_string(),
+            vendor: 2,
+            product: 1,
+            repeat_delay: None,
+            repeat_rate: None,
+            natural_scroll: Some(input.pointer.natural_scroll),
+            accel_profile: Some(accel_name(input.pointer.accel_profile).to_string()),
+            pointer_accel: Some(input.pointer.pointer_accel),
+            tap: None,
+            dwt: None,
+            middle_emulation: None,
+            click_method: None,
+            scroll_factor: None,
+        },
+        InputDeviceInfo {
+            identifier: "2:2:poise-touchpad".to_string(),
+            name: "Poise Touchpad".to_string(),
+            input_type: "touchpad".to_string(),
+            vendor: 2,
+            product: 2,
+            repeat_delay: None,
+            repeat_rate: None,
+            natural_scroll: Some(input.touchpad.natural_scroll),
+            accel_profile: Some(accel_name(input.touchpad.accel_profile).to_string()),
+            pointer_accel: Some(input.touchpad.pointer_accel),
+            tap: Some(input.touchpad.tap),
+            dwt: Some(input.touchpad.dwt),
+            middle_emulation: Some(input.touchpad.middle_emulation),
+            click_method: Some(input.touchpad.click_method.clone()),
+            scroll_factor: Some(input.touchpad.scroll_factor),
+        },
+    ]
+}
+
+/// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
+/// the main file it read (includes are not expanded). Clients parse it: swaypplet's held-Super sheet
+/// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
+/// session without a file (built-in defaults) gets the TOML dump.
+#[must_use]
+pub fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_else(|| config.to_toml_string())
+}

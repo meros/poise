@@ -1,8 +1,8 @@
 //! The engine's side of contract 1: [`World`] changes in the protocol handlers, and each change
 //! goes to the shell inline as a [`poise_shell::Event`] (see `docs/ENGINE_AND_SHELL.md`, The loop).
 //!
-//! Until the shell is one value (step 6), the AI bridge stands in for it: it runs the semantic
-//! rules and passes everything to the WM.
+//! The shell is `poise_shell_i3::ShellI3`: it runs the semantic rules and passes everything to
+//! the WM, which the backend still holds. The AI bridge only forgets a closed window's captures.
 
 use poise_math::Rect;
 use poise_scene::SurfaceId;
@@ -18,6 +18,14 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
 use crate::state::PoiseState;
+
+/// How a toplevel is shown, for the states of its configure.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ShownAs {
+    pub focused: bool,
+    pub fullscreen: bool,
+    pub floating: bool,
+}
 
 /// What a toplevel's client has said about it so far.
 struct ClientSays {
@@ -55,7 +63,10 @@ impl PoiseState {
     /// Give one event to the shell, after `World` shows it.
     pub(crate) fn deliver(&mut self, event: &Event) -> Vec<WmEvent> {
         self.sync_world_seat();
-        let events = self.ai.event(&mut self.wm, &self.world, event);
+        if let Event::WindowClosed { window, .. } = event {
+            self.shell.ai.on_window_closed(*window);
+        }
+        let events = self.shell.event(&mut self.wm, &self.world, event);
         self.adopt_stand_in_outputs(&events);
         events
     }
@@ -95,14 +106,15 @@ impl PoiseState {
         self.world.set_locked(self.session_lock.is_locked());
     }
 
-    /// A pending `xdg_toplevel` makes its initial commit: it becomes a window of `World`, with a
-    /// new id or, after a live switch, the id it had in the last Poise.
-    pub(crate) fn open_toplevel(
+    /// What `World` will know of a toplevel when it maps. The decoration wish is read, not taken,
+    /// when `take` is false.
+    fn toplevel_info(
         &mut self,
         surface: &WlSurface,
-        toplevel: ToplevelSurface,
+        toplevel: &ToplevelSurface,
         sid: SurfaceId,
-    ) {
+        take: bool,
+    ) -> WindowInfo {
         let says = client_says(surface);
         let title = says.title.unwrap_or_else(|| "Untitled".to_string());
         let app_id = says.app_id.unwrap_or_else(|| "unknown".to_string());
@@ -119,9 +131,14 @@ impl PoiseState {
             .get(sid)
             .and_then(|s| s.live_buffer)
             .is_some();
-        let info = WindowInfo {
-            title: title.clone(),
-            app_id: app_id.clone(),
+        let wished_decoration = if take {
+            self.toplevel_policy.take_decoration_wish(&surface.id())
+        } else {
+            self.toplevel_policy.decoration_wish(&surface.id())
+        };
+        WindowInfo {
+            title,
+            app_id,
             x11,
             pid,
             parent,
@@ -129,13 +146,66 @@ impl PoiseState {
             modal: false,
             min_size: says.min_size,
             max_size: says.max_size,
-            wished_decoration: self.toplevel_policy.take_decoration_wish(&surface.id()),
+            wished_decoration,
             urgent: false,
             size: says.size,
             has_content,
-        };
+        }
+    }
 
-        let returned = self.take_returning_window(surface);
+    /// The initial configure of a toplevel that has not mapped: the rect, the states and the
+    /// content size it will have when it maps, worked out on a copy of the WM and `World`. Until
+    /// it maps, the windows already there keep their place, their size and the focus (as in
+    /// sway, only a mapped toplevel is in the layout).
+    pub(crate) fn configure_unmapped_toplevel(
+        &mut self,
+        surface: &WlSurface,
+        toplevel: &ToplevelSurface,
+        sid: SurfaceId,
+    ) {
+        let info = self.toplevel_info(surface, toplevel, sid, false);
+        let early_fullscreen = self.toplevel_policy.early_fullscreen(&surface.id());
+        self.sync_world_seat();
+        let mut world = self.world.clone();
+        let mut wm = self.wm.clone();
+        let window = world.open_window(info);
+        self.shell
+            .preview_open(&mut wm, &world, window, early_fullscreen);
+        let Some(rect) = wm.window_rect(window) else {
+            Self::configure_toplevel(toplevel, (0, 0), ShownAs::default());
+            return;
+        };
+        let shown = ShownAs {
+            focused: wm.focused_window() == Some(window),
+            fullscreen: wm.is_window_fullscreen(window),
+            floating: wm
+                .window_to_node
+                .get(&window)
+                .is_some_and(|&nid| wm.is_floating(nid)),
+        };
+        // The content size comes from the look's frame of the window in that layout: measure it
+        // on the copy, with a cache of its own, and put the real ones back.
+        let real_wm = std::mem::replace(&mut self.wm, wm);
+        let real_cache = std::mem::take(&mut self.desktop_cache);
+        let size = self.configure_size(window, rect);
+        self.wm = real_wm;
+        self.desktop_cache = real_cache;
+        Self::configure_toplevel(toplevel, size, shown);
+    }
+
+    /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
+    /// commit as a window the last Poise had (`returned`): it becomes a window of `World`, with
+    /// a new id or the id it had.
+    pub(crate) fn open_toplevel(
+        &mut self,
+        surface: &WlSurface,
+        toplevel: ToplevelSurface,
+        sid: SurfaceId,
+        returned: Option<WindowId>,
+    ) {
+        let info = self.toplevel_info(surface, &toplevel, sid, true);
+        let (title, app_id, pid) = (info.title.clone(), info.app_id.clone(), info.pid);
+
         let (window_id, mut events) = match returned {
             Some(window) => {
                 self.world.return_window(window, info);
@@ -163,7 +233,7 @@ impl PoiseState {
             .new_toplevel::<Self>(&title, &app_id);
         self.window_foreign_handles.insert(window_id, foreign);
 
-        self.look.bind_surface(window_id, sid);
+        self.shell.look.bind_surface(window_id, sid);
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
         if returned.is_some() {
@@ -266,6 +336,26 @@ impl PoiseState {
         if !events.is_empty() {
             self.process_wm_events(events);
         }
+    }
+
+    /// A window unmaps or its toplevel is destroyed: it leaves the layout, `World` and the
+    /// foreign toplevel lists. The surface stays, and so does its toplevel, which is returned.
+    pub(crate) fn unmap_toplevel(
+        &mut self,
+        window: WindowId,
+        surface: &WlSurface,
+    ) -> Option<ToplevelSurface> {
+        self.surface_to_window.remove(&surface.id());
+        if self.floating_drag.is_some_and(|drag| drag.window == window) {
+            self.floating_drag = None;
+        }
+        let toplevel = self.window_toplevels.remove(&window);
+        if let Some(handle) = self.window_foreign_handles.remove(&window) {
+            handle.send_closed();
+        }
+        self.remove_wlr_foreign_toplevel(window);
+        self.close_toplevel(window);
+        toplevel
     }
 
     /// The window is gone from `World`; the shell gets its last state.

@@ -1,4 +1,4 @@
-//! What a toplevel asks for before its initial commit, kept until it is a window of `World`, and
+//! What a toplevel asks for before it maps, kept until it is a window of `World`, and
 //! `xdg_toplevel.set_fullscreen` as a request to the shell. Placement on the first commit is the
 //! WM's ([`poise_wm::WmState::window_opened`]).
 
@@ -33,6 +33,16 @@ impl ToplevelPolicy {
         self.early_fullscreen.remove(surface)
     }
 
+    /// The early fullscreen request of a toplevel that has not mapped, left in place.
+    pub(crate) fn early_fullscreen(&self, surface: &ObjectId) -> Option<Option<OutputId>> {
+        self.early_fullscreen.get(surface).copied()
+    }
+
+    /// The decoration wish of a toplevel that has not mapped, left in place.
+    pub(crate) fn decoration_wish(&self, surface: &ObjectId) -> Option<Decoration> {
+        self.decoration_wishes.get(surface).copied().flatten()
+    }
+
     pub(crate) fn wish_decoration(&mut self, surface: ObjectId, wish: Option<Decoration>) {
         self.decoration_wishes.insert(surface, wish);
     }
@@ -55,9 +65,18 @@ impl PoiseState {
         let key = toplevel.wl_surface().id();
         let Some(&window) = self.surface_to_window.get(&key) else {
             if on {
-                self.toplevel_policy.early_fullscreen.insert(key, output);
+                self.toplevel_policy
+                    .early_fullscreen
+                    .insert(key.clone(), output);
             } else {
                 self.toplevel_policy.early_fullscreen.remove(&key);
+            }
+            // Past its initial configure but not mapped: the answer is a new configure with the
+            // rect it will map at, fullscreen or not.
+            if toplevel.is_initial_configure_sent() && self.pending_toplevels.contains_key(&key) {
+                let surface = toplevel.wl_surface().clone();
+                let sid = self.ensure_surface_id(&surface);
+                self.configure_unmapped_toplevel(&surface, toplevel, sid);
             }
             return;
         };

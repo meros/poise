@@ -200,6 +200,14 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         source: poise_backend::FontSource::System,
         description: config.appearance.font.clone(),
     });
+    // Sway's `seat * xcursor_theme`, for the cursor and for every program Poise starts.
+    poise_backend::xcursor::configure_theme(
+        config
+            .input
+            .xcursor_theme
+            .as_ref()
+            .map(|t| (t.name.clone(), t.size)),
+    );
     let renderer = renderer_override.unwrap_or(match config.renderer {
         RendererBackendConfig::Auto => RendererPreference::Auto,
         RendererBackendConfig::Gles => RendererPreference::Gles,

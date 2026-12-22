@@ -52,22 +52,44 @@ use crate::{delegate_tearing_control, delegate_wlr_foreign_toplevel};
 /// `CLOCK_MONOTONIC`, the clock advertised by `wp_presentation`.
 const PRESENTATION_CLOCK: u32 = libc::CLOCK_MONOTONIC as u32;
 
-/// Shell run at bare-metal shutdown.
-const SYSTEMD_SESSION_STOP: &str = "command -v systemctl >/dev/null 2>&1 && \
-    systemctl --user stop poise-session.target; \
-    command -v systemctl >/dev/null 2>&1 && \
-    systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID";
+/// Shell run at bare-metal shutdown: stop `targets` and drop the session variables.
+fn systemd_session_stop(targets: &str) -> String {
+    format!(
+        "command -v systemctl >/dev/null 2>&1 && systemctl --user stop {targets}; \
+         command -v systemctl >/dev/null 2>&1 && systemctl --user unset-environment \
+         WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID"
+    )
+}
+
+/// What a login's Poise stops at exit. `graphical-session.target` is named: it is
+/// StopWhenUnneeded, but xdg-desktop-portal's `Requisite=` on it keeps it up once
+/// `poise-session.target` has stopped, and with it every service PartOf it (a polkit agent), which
+/// would carry this login's `XDG_SESSION_ID` into the next login and fail to register there.
+const SESSION_TARGETS: &str = "poise-session.target graphical-session.target";
+
+/// What a Poise under `poise-host` stops at exit: only its own target. The host starts the next
+/// Poise into the same login, whose session services must keep running.
+const HOSTED_SESSION_TARGETS: &str = "poise-session.target";
 
 /// Shell run once at bare-metal startup (`DISPLAY` is included when XWayland has set it).
 /// `XDG_SESSION_ID` lets user services find the logind session, which a polkit agent must name to
-/// register.
-pub const SYSTEMD_SESSION_START: &str = concat!(
-    "vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${DISPLAY:+ DISPLAY}${XDG_SESSION_ID:+ XDG_SESSION_ID}\"; ",
-    "if command -v dbus-update-activation-environment >/dev/null 2>&1; then ",
-    "dbus-update-activation-environment --systemd $vars; ",
-    "elif command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment $vars; fi; ",
-    "command -v systemctl >/dev/null 2>&1 && systemctl --user start --no-block poise-session.target"
-);
+/// register. `reset` first stops a `graphical-session.target` left over from an earlier login (a
+/// sway whose log-out stops only `sway-session.target`), so its services restart with this login's
+/// environment.
+fn systemd_session_start(reset: bool) -> String {
+    let reset = if reset {
+        "command -v systemctl >/dev/null 2>&1 && systemctl --user stop graphical-session.target; "
+    } else {
+        ""
+    };
+    format!(
+        "{reset}vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${{DISPLAY:+ DISPLAY}}${{XDG_SESSION_ID:+ XDG_SESSION_ID}}\"; \
+         if command -v dbus-update-activation-environment >/dev/null 2>&1; then \
+         dbus-update-activation-environment --systemd $vars; \
+         elif command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment $vars; fi; \
+         command -v systemctl >/dev/null 2>&1 && systemctl --user start --no-block poise-session.target"
+    )
+}
 
 /// Globals for desktop-ecosystem compatibility (see module docs).
 pub struct DesktopCompatState {
@@ -219,25 +241,33 @@ impl PoiseState {
     /// Export the session environment to systemd/D-Bus activation and start
     /// `poise-session.target` (which binds `graphical-session.target`), so user services such as
     /// waybar, mako and kanshi start. Bare-metal sessions only; `POISE_SYSTEMD_SESSION=0` opts out.
+    /// The first Poise of a login first stops a `graphical-session.target` left by an earlier one.
     pub fn start_systemd_session(&self) {
         if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
             return;
         }
-        self.spawn_command(SYSTEMD_SESSION_START);
+        self.spawn_command(&systemd_session_start(self.is_first_start()));
     }
 
-    /// Stop `poise-session.target` and drop the session variables from the systemd user manager,
-    /// waiting briefly so the stop is queued before the compositor exits.
+    /// Stop the session targets (`graphical-session.target` too, unless `poise-host` runs the
+    /// next Poise into this login) and drop the session variables from the systemd user manager,
+    /// waiting so the stop is done before the compositor exits.
     pub fn stop_systemd_session(&self) {
         if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
             return;
         }
+        let targets = if self.host.is_some() {
+            HOSTED_SESSION_TARGETS
+        } else {
+            SESSION_TARGETS
+        };
         let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(SYSTEMD_SESSION_STOP);
+        cmd.arg("-c").arg(systemd_session_stop(targets));
         crate::child_env::sanitize_child_env(&mut cmd);
+        crate::xcursor::apply_child_env(&mut cmd);
         let status = cmd.status();
         if let Err(err) = status {
-            warn!("failed to stop poise-session.target: {err}");
+            warn!("failed to stop the systemd session: {err}");
         }
     }
 
@@ -271,6 +301,7 @@ impl PoiseState {
         let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
             let mapped = self
+                .shell
                 .look
                 .surface_for_window(window)
                 .and_then(|sid| self.scene.surfaces.get(sid))
@@ -420,3 +451,47 @@ delegate_ext_data_control!(PoiseState);
 delegate_security_context!(PoiseState);
 delegate_xdg_dialog!(PoiseState);
 delegate_wlr_foreign_toplevel!(PoiseState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_stops_graphical_session_target_and_a_hosted_poise_does_not() {
+        assert!(
+            systemd_session_stop(SESSION_TARGETS)
+                .contains("stop poise-session.target graphical-session.target;")
+        );
+        let hosted = systemd_session_stop(HOSTED_SESSION_TARGETS);
+        assert!(hosted.contains("stop poise-session.target;"), "{hosted}");
+        assert!(!hosted.contains("graphical-session.target"), "{hosted}");
+    }
+
+    #[test]
+    fn only_the_first_start_resets_a_stale_graphical_session() {
+        let first = systemd_session_start(true);
+        let reset = first
+            .find("stop graphical-session.target")
+            .expect("first start stops a stale graphical-session.target");
+        let start = first.find("start --no-block poise-session.target").unwrap();
+        assert!(reset < start, "{first}");
+        assert!(!systemd_session_start(false).contains("graphical-session.target"));
+    }
+
+    #[test]
+    fn session_scripts_parse() {
+        for script in [
+            systemd_session_start(true),
+            systemd_session_start(false),
+            systemd_session_stop(SESSION_TARGETS),
+        ] {
+            let status = std::process::Command::new("sh")
+                .arg("-n")
+                .arg("-c")
+                .arg(&script)
+                .status()
+                .expect("run sh -n");
+            assert!(status.success(), "{script}");
+        }
+    }
+}

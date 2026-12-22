@@ -1416,18 +1416,14 @@ version = "0.1.0"
 dependencies = [
  "calloop 0.14.4",
  "libc",
- "poise-ai",
  "poise-config",
- "poise-desktop",
  "poise-host",
  "poise-input",
- "poise-ipc",
- "poise-look-fx",
- "poise-look-win31",
  "poise-math",
  "poise-render",
  "poise-scene",
  "poise-shell",
+ "poise-shell-i3",
  "poise-wm",
  "serde",
  "serde_json",
@@ -1435,6 +1431,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "wayland-backend",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "wayland-scanner",
@@ -1538,11 +1535,9 @@ dependencies = [
 name = "poise-input"
 version = "0.1.0"
 dependencies = [
- "poise-look-fx",
  "poise-math",
  "poise-scene",
- "poise-testkit",
- "poise-wm",
+ "poise-types",
  "serde",
 ]
 
@@ -1562,9 +1557,9 @@ dependencies = [
 name = "poise-look-fx"
 version = "0.1.0"
 dependencies = [
- "poise-ai",
  "poise-desktop",
  "poise-math",
+ "poise-presence",
  "poise-scene",
  "poise-shell",
  "poise-testkit",
@@ -1595,6 +1590,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-presence"
+version = "0.1.0"
+dependencies = [
+ "poise-desktop",
+ "poise-math",
+ "poise-scene",
+ "poise-wm",
+ "serde",
+]
+
+[[package]]
 name = "poise-render"
 version = "0.1.0"
 dependencies = [
@@ -1602,10 +1608,11 @@ dependencies = [
  "image",
  "libc",
  "poise-ai",
- "poise-input",
  "poise-look-fx",
  "poise-math",
+ "poise-presence",
  "poise-scene",
+ "poise-shell-i3",
  "poise-testkit",
  "poise-types",
  "poise-wm",
@@ -1634,13 +1641,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-shell-i3"
+version = "0.1.0"
+dependencies = [
+ "calloop 0.14.4",
+ "poise-ai",
+ "poise-config",
+ "poise-desktop",
+ "poise-input",
+ "poise-ipc",
+ "poise-look-fx",
+ "poise-look-win31",
+ "poise-math",
+ "poise-presence",
+ "poise-render",
+ "poise-scene",
+ "poise-shell",
+ "poise-testkit",
+ "poise-types",
+ "poise-wm",
+ "serde",
+ "serde_json",
+ "swayipc-types",
+ "tracing",
+ "xkbcommon",
+]
+
+[[package]]
 name = "poise-testkit"
 version = "0.1.0"
 dependencies = [
- "poise-ai",
  "poise-desktop",
  "poise-look-fx",
  "poise-math",
+ "poise-presence",
  "poise-scene",
  "poise-shell",
  "poise-types",

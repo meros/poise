@@ -522,7 +522,6 @@ uniform int u_new_opaque;
 uniform vec2 u_new_size_px;
 
 uniform float u_blend;
-uniform int u_scale_both;
 uniform vec4 u_edge_fill_color; // Linear RGBA (unpremultiplied)
 uniform float u_edge_fill_alpha;
 
@@ -617,37 +616,28 @@ void main() {
         }
     }
 
-    vec4 out_c;
-    if (u_scale_both != 0) {
-        vec4 old_c = sample_old_at(v_uv);
-        vec4 new_c = sample_new_at(v_uv);
-        out_c = mix(old_c, new_c, clamp(u_blend, 0.0, 1.0));
-    } else {
-        vec2 old_sz = max(u_old_size_px, vec2(1.0));
-        vec2 new_sz = max(u_new_size_px, vec2(1.0));
-        bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
-        bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
-        float b = clamp(u_blend, 0.0, 1.0);
+    // Never stretch: each frame is drawn 1:1 at its own size from the clip's top-left corner.
+    // Where both cover, the old one fades into the new; where only one does, it fades to or from
+    // the old content's edge colour, which also fills what neither covers.
+    vec2 old_sz = max(u_old_size_px, vec2(1.0));
+    vec2 new_sz = max(u_new_size_px, vec2(1.0));
+    bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
+    bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
+    float b = clamp(u_blend, 0.0, 1.0);
+    float fa = clamp(u_edge_fill_color.a * u_opacity * u_edge_fill_alpha, 0.0, 1.0);
+    vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
 
-        if (in_old && in_new) {
-            vec4 old_c = sample_old_at(v_local_px / old_sz);
-            vec4 new_c = sample_new_at(v_local_px / new_sz);
-            out_c = mix(old_c, new_c, b);
-        } else if (in_old) {
-            out_c = sample_old_at(v_local_px / old_sz);
-        } else {
-            float fill_a = clamp(u_edge_fill_alpha, 0.0, 1.0);
-            float fa = clamp(u_edge_fill_color.a * u_opacity, 0.0, 1.0);
-            vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
-            if (in_new) {
-                vec4 new_c = sample_new_at(v_local_px / new_sz);
-                out_c = (fill_a > 0.001) ? mix(new_c, fill_c, fill_a) : new_c;
-            } else if (fill_a > 0.001) {
-                out_c = fill_c * fill_a;
-            } else {
-                discard;
-            }
-        }
+    vec4 out_c;
+    if (in_old && in_new) {
+        out_c = mix(sample_old_at(v_local_px / old_sz), sample_new_at(v_local_px / new_sz), b);
+    } else if (in_old) {
+        out_c = mix(sample_old_at(v_local_px / old_sz), fill_c, b);
+    } else if (in_new) {
+        out_c = mix(fill_c, sample_new_at(v_local_px / new_sz), b);
+    } else if (fa > 0.001) {
+        out_c = fill_c;
+    } else {
+        discard;
     }
 
 #if defined(POISE_FETCH)

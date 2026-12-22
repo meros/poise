@@ -10,27 +10,23 @@ workspace = true
 
 [features]
 default = ["ai"]
-# The agent control plane. `poise-ai` itself is always linked: its `presence` turns window
-# annotations into the styles the look draws, with or without agents.
-ai = []
+# The agent control plane, which lives in the shell. Without it `poise-ai` is not compiled.
+ai = ["poise-shell-i3/ai"]
 
 [dependencies]
 poise-math = { workspace = true }
 poise-wm = { workspace = true }
 poise-host = { workspace = true }
 poise-scene = { workspace = true }
-poise-desktop = { workspace = true }
 poise-shell = { workspace = true }
-poise-look-fx = { workspace = true }
-poise-look-win31 = { workspace = true }
+poise-shell-i3 = { workspace = true }
 poise-input = { workspace = true }
-poise-ipc = { workspace = true }
 poise-config = { workspace = true }
-poise-ai = { workspace = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 smithay = { workspace = true }
 calloop = { workspace = true }
 wayland-server = { workspace = true }
+wayland-backend = { workspace = true }
 wayland-scanner = { workspace = true }
 wayland-protocols = { workspace = true }
 wayland-protocols-wlr = { workspace = true }

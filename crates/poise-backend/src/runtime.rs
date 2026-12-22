@@ -23,12 +23,11 @@ use poise_config::PoiseConfig;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
-use crate::ai_ipc::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
-use crate::headless::poll_ipc_full;
 use crate::host::{HostConnection, Pretend};
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
+use poise_shell_i3::ai::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 
 /// How often the loop wakes while the look waits for a new window to settle.
 const SETTLE_TICK_INTERVAL: Duration = Duration::from_millis(16);
@@ -75,7 +74,7 @@ pub trait BackendLoopHooks {
     /// Drain pending Sway IPC requests, optionally supplying an offscreen GLES3 renderer or a
     /// lazy backend debug snapshot closure for `poisectl debug dump`.
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc_full(ipc_server, state, None, None);
+        poll_ipc(ipc_server, state, None, None);
     }
 
     /// Runs once before the main loop enters `epoll_wait` (e.g. initial output render).
@@ -102,7 +101,7 @@ pub struct SharedRuntime {
     pub loop_handle: LoopHandle<'static, PoiseState>,
     pub display: Display<PoiseState>,
     pub ipc_server: IpcServer,
-    pub ai_server: AiIpcServer,
+    pub ai_server: AiIpcServer<PoiseState>,
     pub wayland_label: String,
     pub ai_socket_path: PathBuf,
     host: Option<HostConnection>,
@@ -329,10 +328,7 @@ impl SharedRuntime {
             poll_ai_ipc(&mut self.ai_server, state);
 
             // Broadcast queued Sway IPC events non-blockingly.
-            if !state.queued_ipc_events.is_empty() {
-                let queued = std::mem::take(&mut state.queued_ipc_events);
-                self.ipc_server.broadcast(&queued, &state.wm);
-            }
+            state.flush_ipc_events(&mut self.ipc_server);
 
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
             if started {
@@ -343,11 +339,8 @@ impl SharedRuntime {
             }
 
             // Flush any events generated during `post_dispatch` (e.g. output reconcile / captures).
-            if !state.queued_ipc_events.is_empty() {
-                let queued = std::mem::take(&mut state.queued_ipc_events);
-                self.ipc_server.broadcast(&queued, &state.wm);
-            }
-            if state.ai.has_pending_work() {
+            state.flush_ipc_events(&mut self.ipc_server);
+            if state.shell.ai.has_pending_work() {
                 poll_ai_ipc(&mut self.ai_server, state);
             }
             self.ipc_server.sync_loop_sources();
@@ -620,9 +613,9 @@ mod tests {
         let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
         let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
 
-        state.look.bind_surface(win_a, sid_a);
-        state.look.bind_surface(win_b, sid_b);
-        state.look.bind_surface(win_hidden, sid_hidden);
+        state.shell.look.bind_surface(win_a, sid_a);
+        state.shell.look.bind_surface(win_b, sid_b);
+        state.shell.look.bind_surface(win_hidden, sid_hidden);
         for (idx, sid) in [sid_a, sid_b, sid_hidden].into_iter().enumerate() {
             state.scene.surfaces.commit_buffer(
                 sid,

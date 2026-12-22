@@ -1092,7 +1092,8 @@ mod tests {
     use super::*;
     use crate::HeadlessCompositor;
     use poise_config::PoiseConfig;
-    use poise_input::{GestureBinding, InputAction, parse_gesture_spec};
+    use poise_config::{GestureBinding, InputAction};
+    use poise_input::parse_gesture_spec;
     use poise_wm::WmCommand;
 
     fn inspect(comp: &HeadlessCompositor) -> serde_json::Value {

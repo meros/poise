@@ -36,9 +36,11 @@ done
 
 # Poise ends its systemd session itself on a clean exit. After a crash or SIGKILL do it here: left
 # active, poise-session.target holds graphical-session.target up, and the next login (Poise or
-# sway) would find user services still tied to the dead compositor.
+# sway) would find user services still tied to the dead compositor. graphical-session.target is
+# stopped by name: xdg-desktop-portal's Requisite= on it keeps it up after poise-session.target,
+# and its PartOf services (a polkit agent) would keep this login's XDG_SESSION_ID.
 if ((STATUS != 0)) && [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] && command -v systemctl >/dev/null; then
-    systemctl --user stop poise-session.target || true
+    systemctl --user stop poise-session.target graphical-session.target || true
     systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY \
         XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID || true
 fi

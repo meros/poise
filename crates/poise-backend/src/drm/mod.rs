@@ -71,9 +71,8 @@ use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
-use crate::headless::poll_ipc_full;
 use crate::host::Pretend;
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -240,7 +239,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc_full(ipc_server, state, None, Some(&snapshot));
+        poll_ipc(ipc_server, state, None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software
@@ -377,7 +376,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.ipc_socket.clone(),
         cfg.config.appearance.animate_layout,
     );
-    poise.ai_socket_path = runtime.ai_socket_path.clone();
+    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1425,11 +1424,12 @@ impl DrmRuntime {
         let gbm = gpu.gbm.clone();
         let split = gpu.split;
         let renderer_formats = gpu.renderer_formats.clone();
-        let cfg = state
-            .output_mgmt
-            .heads
-            .get(&p.name)
-            .and_then(|h| state.config.output_config_for(&h.name, &h.identifier()));
+        let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
+            state
+                .shell
+                .config
+                .output_config_for(&h.name, &h.identifier())
+        });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
         let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
@@ -1856,6 +1856,12 @@ impl DrmRuntime {
     ) {
         match event {
             DrmEvent::VBlank(crtc_handle) => {
+                // Whatever made another output's commit busy on this device may be done now.
+                if let Some(gpu) = self.gpus.get_mut(&dev_id) {
+                    for presenter in gpu.outputs.values_mut() {
+                        presenter.stats.vblank_on_device();
+                    }
+                }
                 let info = self
                     .gpus
                     .get_mut(&dev_id)
@@ -2046,7 +2052,7 @@ impl DrmRuntime {
             SmithayInputEvent::PointerAxis { event } => {
                 let source = event.source();
                 let factor = if source == AxisSource::Finger {
-                    state.config.input.touchpad.scroll_factor
+                    state.input_protocols.applied_input.touchpad.scroll_factor
                 } else {
                     1.0
                 };
@@ -2076,7 +2082,7 @@ impl DrmRuntime {
             }
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
-                configure_libinput_device(&mut device, &state.config.input);
+                configure_libinput_device(&mut device, &state.input_protocols.applied_input);
                 state.world_device_added(&device);
                 crate::keyboard_leds::update_device_leds(
                     std::slice::from_mut(&mut device),
@@ -2242,7 +2248,7 @@ impl DrmRuntime {
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
             for device in &mut self.input_devices {
-                configure_libinput_device(device, &state.config.input);
+                configure_libinput_device(device, &state.input_protocols.applied_input);
             }
             info!(
                 devices = self.input_devices.len(),
@@ -2348,6 +2354,7 @@ impl DrmRuntime {
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))
+                .chain(p.stats.busy_retry_in(now))
                 .chain(tick)
                 .min();
         }
@@ -2428,12 +2435,34 @@ impl DrmRuntime {
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
-                state.telemetry.record_frame(frame_us, true);
+                state.record_frame(frame_us, true);
             }
             Ok(scanout::PresentOutcome::Composited { .. }) => {
-                state.telemetry.record_frame(frame_us, false);
+                state.record_frame(frame_us, false);
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
+            Err(err) if health::is_busy_error(&err) => {
+                let period = health::refresh_period(mode_refresh_mhz(&presenter.mode));
+                let log = presenter.stats.held_busy(Instant::now(), period);
+                let (name, total) = (presenter.name.clone(), presenter.stats.busy_commits);
+                if log {
+                    // Which other CRTCs on the device still had a flip in flight: a commit
+                    // that the driver widens to them (shared bandwidth, watermarks) is refused
+                    // until they are done.
+                    let in_flight: Vec<&str> = gpu
+                        .outputs
+                        .iter()
+                        .filter(|(c, p)| **c != crtc && p.vblank_pending)
+                        .map(|(_, p)| p.name.as_str())
+                        .collect();
+                    info!(
+                        output = %name,
+                        total_busy = total,
+                        ?in_flight,
+                        "KMS commit busy, the frame waits for the next flip: {err}"
+                    );
+                }
+            }
             Err(err) => {
                 if presenter.stats.record_present_error() {
                     warn!(
@@ -2477,7 +2506,7 @@ impl DrmRuntime {
                 let s = &p.stats;
                 let line = format!(
                     "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
-                     avg_ms={:.2} max_ms={:.2}",
+                     busy={} avg_ms={:.2} max_ms={:.2}",
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
@@ -2485,10 +2514,11 @@ impl DrmRuntime {
                     s.missed_vblanks,
                     s.flip_timeouts,
                     s.present_errors,
+                    s.busy_commits,
                     s.avg_frame_ms,
                     s.max_frame_ms
                 );
-                if s.flip_timeouts > 0 || s.present_errors > 0 {
+                if s.flip_timeouts > 0 || s.present_errors > 0 || s.busy_commits > 0 {
                     info!(output = %p.name, "output health: {line}");
                 } else {
                     debug!(output = %p.name, "output health: {line}");

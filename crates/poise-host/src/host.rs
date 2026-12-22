@@ -283,8 +283,18 @@ impl Host {
         let now = Instant::now();
         let timeout = self.deadline().map(|d| d.saturating_duration_since(now));
         sys::poll(&mut fds, timeout);
-        let ready = fds.iter().map(|p| p.revents).zip(sources);
-        for (events, source) in ready.filter(|(e, _)| *e != 0) {
+        let ready: Vec<(i16, Source)> = fds
+            .iter()
+            .map(|p| p.revents)
+            .zip(sources)
+            .filter(|(e, _)| *e != 0)
+            .collect();
+        // What Poise sent to apps first: relaying an app's requests can take a while, and Poise
+        // closes an app whose events nobody reads.
+        let (up, rest): (Vec<_>, Vec<_>) = ready
+            .into_iter()
+            .partition(|(_, s)| matches!(s, Source::AppUp(_)));
+        for (events, source) in up.into_iter().chain(rest) {
             self.handle(source, events);
         }
         self.reap();

@@ -12,8 +12,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keymap::InputAction;
-
 /// Minimum accumulated swipe distance (logical px) before a direction counts.
 pub const SWIPE_THRESHOLD: f64 = 30.0;
 /// Minimum pinch scale change (relative to 1.0) before inward/outward counts.
@@ -69,7 +67,7 @@ impl GestureDirection {
 
 /// One `bindgesture [--exact] <type>[:<fingers>][:<directions>] <command>` binding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GestureBinding {
+pub struct GestureBinding<A> {
     pub kind: GestureKind,
     /// `None` means any finger count.
     pub fingers: Option<u32>,
@@ -77,10 +75,10 @@ pub struct GestureBinding {
     pub directions: Vec<GestureDirection>,
     pub exact: bool,
     pub raw_command: String,
-    pub action: InputAction,
+    pub action: A,
 }
 
-impl GestureBinding {
+impl<A> GestureBinding<A> {
     fn accepts_fingers(&self, fingers: u32) -> bool {
         self.fingers.is_none_or(|f| f == fingers)
     }
@@ -161,13 +159,13 @@ struct ActiveGesture {
 
 /// Result of feeding a gesture event to the tracker.
 #[derive(Debug, Clone, PartialEq)]
-pub enum GestureOutcome {
+pub enum GestureOutcome<A> {
     /// Forward the event to the focused client (`zwp_pointer_gestures_v1`).
     Forward,
     /// The compositor owns this gesture; swallow the event.
     Consumed,
     /// The compositor owned the gesture and it ended on a matching binding.
-    Action(InputAction),
+    Action(A),
 }
 
 /// Tracks the gesture in progress on the seat.
@@ -188,12 +186,12 @@ impl GestureTracker {
         self.active.is_some_and(|g| g.claimed)
     }
 
-    pub fn begin(
+    pub fn begin<A>(
         &mut self,
-        bindings: &[GestureBinding],
+        bindings: &[GestureBinding<A>],
         kind: GestureKind,
         fingers: u32,
-    ) -> GestureOutcome {
+    ) -> GestureOutcome<A> {
         let claimed = bindings
             .iter()
             .any(|b| b.kind == kind && b.accepts_fingers(fingers));
@@ -214,16 +212,10 @@ impl GestureTracker {
     }
 
     /// Swipe update (`dx`, `dy`) or pinch update (`dx`, `dy`, absolute `scale`, relative
-    /// `rotation` in degrees).
-    pub fn update(
-        &mut self,
-        dx: f64,
-        dy: f64,
-        scale: Option<f64>,
-        rotation: f64,
-    ) -> GestureOutcome {
+    /// `rotation` in degrees). `true`: the gesture is the client's, forward the event.
+    pub fn update(&mut self, dx: f64, dy: f64, scale: Option<f64>, rotation: f64) -> bool {
         let Some(g) = self.active.as_mut() else {
-            return GestureOutcome::Forward;
+            return true;
         };
         g.dx += dx;
         g.dy += dy;
@@ -231,14 +223,14 @@ impl GestureTracker {
             g.scale = s;
         }
         g.rotation += rotation;
-        if g.claimed {
-            GestureOutcome::Consumed
-        } else {
-            GestureOutcome::Forward
-        }
+        !g.claimed
     }
 
-    pub fn end(&mut self, bindings: &[GestureBinding], cancelled: bool) -> GestureOutcome {
+    pub fn end<A: Clone>(
+        &mut self,
+        bindings: &[GestureBinding<A>],
+        cancelled: bool,
+    ) -> GestureOutcome<A> {
         let Some(g) = self.active.take() else {
             return GestureOutcome::Forward;
         };
@@ -300,7 +292,7 @@ fn directions_of(g: &ActiveGesture) -> Vec<GestureDirection> {
 mod tests {
     use super::*;
 
-    fn binding(spec: &str, exact: bool, tag: &str) -> GestureBinding {
+    fn binding(spec: &str, exact: bool, tag: &str) -> GestureBinding<String> {
         let (kind, fingers, directions) = parse_gesture_spec(spec).expect("valid spec");
         GestureBinding {
             kind,
@@ -308,7 +300,7 @@ mod tests {
             directions,
             exact,
             raw_command: tag.to_string(),
-            action: InputAction::Spawn(tag.to_string()),
+            action: tag.to_string(),
         }
     }
 
@@ -348,7 +340,7 @@ mod tests {
             t.begin(&bindings, GestureKind::Swipe, 2),
             GestureOutcome::Forward
         );
-        assert_eq!(t.update(-80.0, 0.0, None, 0.0), GestureOutcome::Forward);
+        assert!(t.update(-80.0, 0.0, None, 0.0));
         assert_eq!(t.end(&bindings, false), GestureOutcome::Forward);
         // Pinch is a different type even with 3 fingers.
         assert_eq!(
@@ -373,7 +365,7 @@ mod tests {
         t.update(-40.0, 2.0, None, 0.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("left".into()))
+            GestureOutcome::Action("left".to_string())
         );
         assert!(!t.is_claimed());
     }
@@ -403,21 +395,21 @@ mod tests {
         t.update(-60.0, -60.0, None, 0.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("four-diag".into()))
+            GestureOutcome::Action("four-diag".to_string())
         );
         // Pure-left 4-finger swipe: exact diagonal no longer matches.
         t.begin(&bindings, GestureKind::Swipe, 4);
         t.update(-60.0, 0.0, None, 0.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("four-left".into()))
+            GestureOutcome::Action("four-left".to_string())
         );
         // 3-finger left falls back to the any-finger binding.
         t.begin(&bindings, GestureKind::Swipe, 3);
         t.update(-60.0, 10.0, None, 0.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("any-left".into()))
+            GestureOutcome::Action("any-left".to_string())
         );
     }
 
@@ -433,19 +425,19 @@ mod tests {
         t.update(0.0, 0.0, Some(0.6), 0.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("in".into()))
+            GestureOutcome::Action("in".to_string())
         );
         t.begin(&bindings, GestureKind::Pinch, 2);
         t.update(0.0, 0.0, Some(1.0), 15.0);
         t.update(0.0, 0.0, Some(1.0), 15.0);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("cw".into()))
+            GestureOutcome::Action("cw".to_string())
         );
         t.begin(&bindings, GestureKind::Hold, 3);
         assert_eq!(
             t.end(&bindings, false),
-            GestureOutcome::Action(InputAction::Spawn("hold".into()))
+            GestureOutcome::Action("hold".to_string())
         );
     }
 }

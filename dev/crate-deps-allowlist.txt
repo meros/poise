@@ -2,12 +2,6 @@
 # One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 
-poise-input -> poise-look-fx    # step 6
-poise-backend -> poise-look-fx  # step 6
-poise-backend -> poise-look-win31  # step 6
-poise-backend -> poise-desktop  # step 6
-poise-input -> poise-wm         # step 6
-poise-backend -> poise-wm       # step 6
-poise-backend -> poise-ai       # step 6
-poise-backend -> poise-config   # step 6
-poise-backend -> poise-ipc      # step 6
+poise-backend -> poise-wm       # step 8: ids from poise-types, the WM behind trait Shell
+poise-backend -> poise-config   # step 8 (6a narrows it): an engine config in poise-shell, built by the shell
+poise-backend -> poise-shell-i3 # step 8: the backend holds a ShellI3 until trait Shell

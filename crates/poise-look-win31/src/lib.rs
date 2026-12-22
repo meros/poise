@@ -40,11 +40,12 @@ pub struct OutputInfo {
     pub scale: f32,
 }
 
-/// The menu of a window's system-menu box.
+/// The menu of a window's system-menu box, as its owner wants it drawn.
 ///
-/// In the design this is an overlay of the shell, which arrives in step 6, and the look only
-/// supplies its style. Until then whoever holds the menu's state, such as a test WM, passes it
-/// here and the look draws it above everything.
+/// The menu is an overlay of the shell (`poise-shell-i3` since v0.8 step 6d): the shell keeps
+/// which window it is open on, its entries, the highlight and what each entry does, and passes
+/// it here for each draw. The look supplies only the style, draws it above everything, and hits
+/// its entries as [`Target::MenuEntry`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemMenu {
     pub window: WindowId,
@@ -69,6 +70,9 @@ pub struct Input<'a> {
     /// The surface of a window, if the engine has one for it.
     pub surface: &'a dyn Fn(WindowId) -> Option<SurfaceId>,
     pub menu: Option<&'a SystemMenu>,
+    /// The caller has a system menu for every window that can close, so the box of such a
+    /// window is [`Part::Menu`] even when its WM has no menu of its own.
+    pub shell_menu: bool,
 }
 
 /// What is under a position of the last drawn scene.
@@ -121,6 +125,10 @@ pub struct Win31Look {
     scales: BTreeMap<OutputId, f32>,
     by_output: BTreeMap<OutputId, LookMetrics>,
     base: LookMetrics,
+    /// What [`poise_desktop::Look::draw`] passes as [`Input::menu`] and [`Input::shell_menu`]:
+    /// the shell sets them before it draws.
+    pub menu: Option<SystemMenu>,
+    pub shell_menu: bool,
 }
 
 impl Default for Win31Look {
@@ -150,6 +158,8 @@ impl Win31Look {
             scales: BTreeMap::new(),
             by_output: BTreeMap::new(),
             base: LookMetrics::default(),
+            menu: None,
+            shell_menu: false,
         };
         look.base = look.metrics(1.0);
         look

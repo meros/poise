@@ -46,16 +46,18 @@ impl Look for Win31Look {
             })
             .collect();
         let surfaces = std::mem::take(&mut self.surfaces);
+        let menu = self.menu.take();
         let surface = |w: WindowId| surfaces.get(&w).copied();
         let input = Input {
             desktop,
             outputs: &outputs,
             surface: &surface,
-            // i3 has no system menu; a shell overlay draws it from step 6.
-            menu: None,
+            menu: menu.as_ref(),
+            shell_menu: self.shell_menu,
         };
         self.scene(&input, scene);
         self.surfaces = surfaces;
+        self.menu = menu;
     }
 
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {

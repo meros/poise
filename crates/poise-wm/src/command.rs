@@ -249,6 +249,8 @@ pub enum WmCommand {
     },
     ToggleSticky,
     SetSticky(bool),
+    /// `urgent enable|disable`: the window asks for attention, or no longer.
+    SetUrgent(bool),
     SetBorderNone(bool),
     SetTitleFormat(String),
     /// Per-window backdrop blur override (`blur enable|disable|toggle`); `None` toggles.
@@ -783,6 +785,14 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 None => WmCommand::ToggleFloating,
             },
         ),
+        // As sway's `cmd_urgent`; `allow` and `deny` decide whether a client may make itself
+        // urgent, and Poise lets every client.
+        "urgent" => match rest.as_slice() {
+            ["enable"] => Ok(WmCommand::SetUrgent(true)),
+            ["disable"] => Ok(WmCommand::SetUrgent(false)),
+            ["allow" | "deny"] => Ok(WmCommand::Nop(None)),
+            _ => Err(expected("urgent enable|disable|allow|deny")),
+        },
         "sticky" => Ok(match parse_toggle(&rest, "sticky enable|disable|toggle")? {
             Some(on) => WmCommand::SetSticky(on),
             None => WmCommand::ToggleSticky,

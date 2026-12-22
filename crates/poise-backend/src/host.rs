@@ -45,6 +45,10 @@ const SNAPSHOT_EVERY: Duration = Duration::from_millis(16);
 const POINTER_EVERY: Duration = Duration::from_millis(250);
 /// The host leaves room for more than this many between two reports.
 const SERIAL_STEP: u32 = 1000;
+/// What Poise holds for an app under the host while the host does not read (a busy machine).
+/// The same as the host's own limit (`poise_host::app::MAX_BACKLOG`), past which it closes an app
+/// that reads too little; the default 4 KiB had Poise close apps that did nothing wrong.
+const HOST_CLIENT_BUFFER: usize = 16 * 1024 * 1024;
 
 /// What the next Poise gets. The host keeps it without looking inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,13 +409,11 @@ impl PoiseState {
             looked: now,
             moved: now,
             look_again: false,
-            animate: self.fx().is_some_and(|fx| fx.config.animate_layout),
+            animate: self.shell.animates_layout(),
             gone: false,
             channel,
         };
-        if let Some(fx) = self.fx_mut() {
-            fx.config.animate_layout = false;
-        }
+        self.shell.set_animate_layout(false);
         if let Some(data) = welcome.snapshot {
             match serde_json::from_value::<Snapshot>(data) {
                 Ok(snapshot) => link.windows = self.restore(snapshot),
@@ -567,6 +569,11 @@ impl PoiseState {
             .insert_client(UnixStream::from(sock), Arc::new(data));
         match client {
             Ok(client) => {
+                // The host reads for the app and decides itself when an app reads too little;
+                // a busy host must not get the app closed by Poise's own small buffer.
+                self.display_handle
+                    .backend_handle()
+                    .set_client_max_buffer_size(client.id(), HOST_CLIENT_BUFFER);
                 let app = HostApp {
                     client: client.id(),
                     surfaces: HashMap::new(),
@@ -643,6 +650,23 @@ impl PoiseState {
             let events = self.wm.close_window(window);
             self.process_wm_events(events);
         }
+        // A window that came back without content (it unmapped while Poise was gone) gives its
+        // place back, as any toplevel that is not mapped: it opens again when it draws.
+        let blank: Vec<(WindowId, WlSurface)> = self
+            .window_toplevels
+            .iter()
+            .filter_map(|(&window, toplevel)| {
+                let surface = toplevel.wl_surface();
+                let sid = self.surface_to_id.get(&surface.id())?;
+                let drawn = self.scene.surfaces.get(*sid).and_then(|s| s.live_buffer);
+                drawn.is_none().then(|| (window, surface.clone()))
+            })
+            .collect();
+        for (window, surface) in blank {
+            if let Some(toplevel) = self.unmap_toplevel(window, &surface) {
+                self.pending_toplevels.insert(surface.id(), toplevel);
+            }
+        }
         if pending
             && matches!(
                 &self.session_lock,
@@ -657,15 +681,15 @@ impl PoiseState {
             self.refresh_keyboard_focus();
         }
         self.sync_scene(0.0);
-        if let Some(fx) = self.fx_mut() {
-            fx.config.animate_layout = animate;
-        }
+        self.shell.set_animate_layout(animate);
         let now = self.now_ms() as u32;
         // The pointer enters what is under it, but the focus stays where it was.
-        let follows =
-            std::mem::replace(&mut self.config.focus_follows_mouse, FocusFollowsMouse::No);
+        let follows = std::mem::replace(
+            &mut self.shell.config.focus_follows_mouse,
+            FocusFollowsMouse::No,
+        );
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
-        self.config.focus_follows_mouse = follows;
+        self.shell.config.focus_follows_mouse = follows;
         self.refresh_pointer_constraint();
         self.scene.damage.mark_full();
     }
@@ -744,7 +768,7 @@ impl PoiseState {
         if !self.host.as_ref().is_some_and(|h| h.settled) {
             return;
         }
-        let config = &self.config.layer_effects;
+        let config = &self.shell.config.layer_effects;
         let mut wm = self.wm.session();
         // The engine gives the window ids out; the next Poise goes on from its counter.
         wm.next_window_id = wm.next_window_id.max(self.world.next_window_id());

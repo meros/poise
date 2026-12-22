@@ -9,14 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides};
 use poise_look_fx::ReconcilerConfig;
 use poise_math::{Rect, Size};
+use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
 use poise_testkit::Fx;
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
-    AgentAnnotation, AgentStatus, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions,
-    SmartBorders, SmartGaps, WmState,
+    AgentAnnotation, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions, SmartBorders,
+    SmartGaps, WmState,
 };
 use proptest::prelude::*;
 

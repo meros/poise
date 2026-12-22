@@ -663,7 +663,6 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
                 old_src_rect: None,
                 old_logical_size: (100.0, 100.0),
                 blend: 0.5,
-                scale_both: false,
                 edge_fill_color: Some(LinearRgba::new(0.0, 0.8, 0.0, 1.0)),
                 edge_fill_alpha: 1.0,
             }),
