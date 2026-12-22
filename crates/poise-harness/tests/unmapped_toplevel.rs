@@ -25,9 +25,12 @@ fn compositor() -> HeadlessCompositor {
     HeadlessCompositor::start_with_config(W, H, config)
 }
 
+/// A window of the tree: its app id, its rect and whether it has the focus.
+type Shown = (String, (i32, i32, i32, i32), bool);
+
 /// The windows of the tree as `(app_id, rect, focused)`, sorted by app id.
-fn windows(comp: &HeadlessCompositor) -> Vec<(String, (i32, i32, i32, i32), bool)> {
-    fn walk(node: &IpcTreeNode, out: &mut Vec<(String, (i32, i32, i32, i32), bool)>) {
+fn windows(comp: &HeadlessCompositor) -> Vec<Shown> {
+    fn walk(node: &IpcTreeNode, out: &mut Vec<Shown>) {
         if let Some(app_id) = &node.app_id {
             let r = &node.rect;
             out.push((app_id.clone(), (r.x, r.y, r.width, r.height), node.focused));
