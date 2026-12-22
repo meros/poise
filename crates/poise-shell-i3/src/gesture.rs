@@ -12,8 +12,12 @@
 //!    lets go with the fingers' speed (`ScrollCommand::Fling`); vertical does nothing.
 //! 4. Anything else goes to the client.
 //!
-//! The begin must be answered before the direction is known, so a gesture in 2 or 3 is the shell's
-//! whichever way it goes.
+//! For 2 and 3 the shell answers the begin with `pending`: the engine holds the begin and the
+//! updates back from the client until the first updates show the direction. A direction the shell
+//! has a use for is the shell's; any other (vertical on a strip, horizontal while the overview is
+//! up) is let go, and the engine replays the begin and the held updates to the client under the
+//! pointer, so no swipe is lost. A `bindgesture` binding takes the gesture at the begin, as in
+//! sway.
 
 use poise_config::{GestureOutcome, InputAction};
 use poise_input::GestureKind as BindKind;
@@ -33,9 +37,12 @@ const DECIDE_PX: f32 = 12.0;
 /// What the shell made of one phase of a gesture.
 #[derive(Debug, Default, PartialEq)]
 pub struct GestureRoute {
-    /// Forward this phase to the client. Only the answer to the begin counts: the engine pairs
-    /// updates and the end with it.
+    /// Forward this phase to the client. The engine pairs updates and the end with the begin's
+    /// answer: a gesture taken at its begin stays the shell's, one forwarded stays the client's.
     pub forward: bool,
+    /// The shell has not decided yet: hold this phase back from the client. The first answer
+    /// that is not pending decides; with `forward`, the engine replays what it held first.
+    pub pending: bool,
     /// The `bindgesture` binding that fired at the end.
     pub binding: Option<InputAction>,
     /// What the engine should do besides, in order.
@@ -52,9 +59,15 @@ impl GestureRoute {
 
     fn taken(actions: Vec<ShellAction>) -> Self {
         Self {
-            forward: false,
-            binding: None,
             actions,
+            ..Self::default()
+        }
+    }
+
+    fn pending() -> Self {
+        Self {
+            pending: true,
+            ..Self::default()
         }
     }
 }
@@ -84,8 +97,6 @@ pub(crate) enum Claim {
     Workspace,
     /// The strip scrolls with it: the travel so far, and its speed.
     Strip { travel: f32, speed: Speed },
-    /// The shell's, and does nothing (a vertical swipe on a strip).
-    Nothing,
 }
 
 const fn bind_kind(kind: GestureKind) -> BindKind {
@@ -131,10 +142,7 @@ impl ShellI3 {
                     Claim::Pending { what, dx, dy } => {
                         let (dx, dy) = (dx + delta.x, dy + delta.y);
                         if dx.hypot(dy) < DECIDE_PX {
-                            (
-                                Claim::Pending { what, dx, dy },
-                                GestureRoute::taken(Vec::new()),
-                            )
+                            (Claim::Pending { what, dx, dy }, GestureRoute::pending())
                         } else {
                             self.decide(wm, what, dx, dy, t)
                         }
@@ -165,7 +173,6 @@ impl ShellI3 {
                             GestureRoute::taken(vec![scroll(ScrollCommand::By(-delta.x))]),
                         )
                     }
-                    Claim::Nothing => (Claim::Nothing, GestureRoute::taken(Vec::new())),
                 };
                 self.gesture_claim = claim;
                 route
@@ -177,16 +184,15 @@ impl ShellI3 {
                     let v = if cancelled { 0.0 } else { speed.at(t) };
                     GestureRoute::taken(vec![scroll(ScrollCommand::Fling(v))])
                 }
-                Claim::Pending { .. } | Claim::Nothing => GestureRoute::taken(Vec::new()),
-                Claim::None => GestureRoute::forward(),
+                // Too short to show a direction: the client gets all of it.
+                Claim::Pending { .. } | Claim::None => GestureRoute::forward(),
                 Claim::Bindings => {
                     match self.gestures.end(&self.config.gesture_bindings, cancelled) {
                         GestureOutcome::Forward => GestureRoute::forward(),
                         GestureOutcome::Consumed => GestureRoute::default(),
                         GestureOutcome::Action(action) => GestureRoute {
-                            forward: false,
                             binding: Some(action),
-                            actions: Vec::new(),
+                            ..GestureRoute::default()
                         },
                     }
                 }
@@ -229,7 +235,7 @@ impl ShellI3 {
             dx: 0.0,
             dy: 0.0,
         };
-        GestureRoute::taken(Vec::new())
+        GestureRoute::pending()
     }
 
     /// Which of the shell's swipes a gesture with `fingers` can be, if any.
@@ -265,7 +271,7 @@ impl ShellI3 {
             (Use::Overview, true) => {
                 let was_open = self.mode_stack.overview().is_some();
                 if !self.mode_stack.hold_overview(t) {
-                    return (Claim::Nothing, GestureRoute::taken(Vec::new()));
+                    return (Claim::None, GestureRoute::forward());
                 }
                 if let Some(o) = self.mode_stack.overview_mut() {
                     o.follow(dy, t);
@@ -279,7 +285,7 @@ impl ShellI3 {
             }
             (Use::Overview, false) if self.mode_stack.overview().is_none() => {
                 let Some(mut swipe) = WorkspaceSwipe::begin(wm, t) else {
-                    return (Claim::Nothing, GestureRoute::taken(Vec::new()));
+                    return (Claim::None, GestureRoute::forward());
                 };
                 swipe.follow(dx, t);
                 self.swipe = Some(swipe);
@@ -297,7 +303,8 @@ impl ShellI3 {
                     GestureRoute::taken(vec![scroll(ScrollCommand::By(-dx))]),
                 )
             }
-            _ => (Claim::Nothing, GestureRoute::taken(Vec::new())),
+            // No use for this direction: the client gets the swipe, from its begin.
+            _ => (Claim::None, GestureRoute::forward()),
         }
     }
 

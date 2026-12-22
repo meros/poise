@@ -493,3 +493,57 @@ fn a_three_finger_swipe_scrolls_a_strip_with_the_fingers() {
     assert_eq!(inspect(&comp)["active"], false);
     let _ = idb;
 }
+
+/// Swipes the shell has no use for reach the client under the pointer, whole: the engine held the
+/// begin and the first updates while the shell waited for the direction, and replays them.
+#[test]
+fn a_swipe_the_shell_lets_go_reaches_the_client_whole() {
+    use poise_harness::input_client::InputTestClient;
+
+    let comp = start(config());
+    run(&comp, "poise_engine scrolling");
+    let mut app = InputTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("app");
+    app.bind_pointer();
+    app.bind_swipe_gestures();
+    comp.tick_ms(400.0);
+    run(&comp, "poise_motion_abs 300 300");
+    assert!(app.wait_until(|s| s.pointer_inside));
+
+    // Vertical with three fingers on a strip: the strip has no use for it.
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update 0 -5");
+    run(&comp, "poise_gesture_update 0 -5");
+    app.pump_for(Duration::from_millis(30));
+    assert!(
+        app.state.swipe_begins.is_empty(),
+        "held back while the direction is open"
+    );
+    run(&comp, "poise_gesture_update 0 -40");
+    run(&comp, "poise_gesture_update 0 -20");
+    run(&comp, "poise_gesture_end");
+    assert!(app.wait_until(|s| s.swipe_ends.len() == 1));
+    assert_eq!(app.state.swipe_begins, [3]);
+    let dy: f64 = app.state.swipe_updates.iter().map(|u| u.1).sum();
+    assert!((dy + 70.0).abs() < 0.01, "{:?}", app.state.swipe_updates);
+    assert_eq!(app.state.swipe_updates.len(), 4, "every update, in order");
+    assert_eq!(app.state.swipe_ends, [false]);
+
+    // Horizontal with four fingers while the overview is up: the overview has no use for it.
+    run(&comp, "poise_overview");
+    run(&comp, "poise_gesture swipe 4 -200 0");
+    assert!(app.wait_until(|s| s.swipe_ends.len() == 2));
+    assert_eq!(app.state.swipe_begins, [3, 4]);
+    assert_eq!(inspect(&comp)["active"], true, "the overview stays up");
+
+    // Vertical with four fingers is the overview's: the client gets none of it.
+    run(&comp, "poise_gesture swipe 4 0 300");
+    assert_eq!(inspect(&comp)["active"], false, "a swipe down closed it");
+    app.pump_for(Duration::from_millis(50));
+    assert_eq!(app.state.swipe_begins, [3, 4]);
+
+    // A three-finger tap too short to show a direction is the client's as well.
+    run(&comp, "poise_gesture swipe 3 2 1");
+    assert!(app.wait_until(|s| s.swipe_ends.len() == 3));
+    assert_eq!(app.state.swipe_begins, [3, 4, 3]);
+}
