@@ -665,10 +665,8 @@ fn golden_overview_live_windows() {
         .output_metrics(wm.outputs.keys().copied())
         .clone();
     let mut desktop = reconciler.cache.desktop(&wm, &metrics, &styles).clone();
-    let mut overview = OverviewMode {
-        hovered: Some(w1),
-        ..OverviewMode::default()
-    };
+    let mut overview = OverviewMode::default();
+    overview.hovered = Some(w1);
     poise_shell_i3::overview::apply(&mut desktop, &mut overview, |_| Some(OUTPUT));
     assert_eq!(overview.tiles.len(), 4);
     let world = poise_testkit::world_of(&wm);

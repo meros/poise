@@ -648,7 +648,7 @@ mod tests {
         let mut back = OverviewMode::held(0);
         back.follow(-200.0, 100);
         for i in 1..=4 {
-            back.follow(20.0, 400 + i * 10);
+            back.follow(10.0, 400 + i * 10);
         }
         assert!(back.progress > 0.5);
         assert_eq!(back.release(false, 445), Released::Closed);
