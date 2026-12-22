@@ -16,7 +16,7 @@ pub use bindings::{
 };
 use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
 use poise_math::{Oklch, SpringConfig};
-use poise_types::FontDescription;
+use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
     BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
     SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
@@ -297,6 +297,17 @@ pub struct InputConfig {
     /// Compositor escape combo that is never inhibited and toggles the focused client's
     /// keyboard-shortcuts inhibitor (Sway-style combo, default `Mod4+Escape`).
     pub shortcuts_inhibit_escape: String,
+    /// Sway `seat * xcursor_theme <theme> [<size>]`: the pointer theme of the seat and of the
+    /// programs Poise starts (`XCURSOR_THEME`, `XCURSOR_SIZE`). `None` keeps the environment's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xcursor_theme: Option<XcursorTheme>,
+}
+
+/// A pointer theme and its size in logical pixels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XcursorTheme {
+    pub name: String,
+    pub size: u32,
 }
 
 impl Default for InputConfig {
@@ -312,6 +323,7 @@ impl Default for InputConfig {
             touchpad: TouchpadConfig::default(),
             shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
             shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
+            xcursor_theme: None,
         }
     }
 }
@@ -445,6 +457,11 @@ pub struct AppearanceConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub font: Option<FontDescription>,
+    /// Title bars drawn as sway draws them, with their height from the font: what a sway config
+    /// gives, with sway's defaults for what it leaves out. `None` keeps Poise's own tabs, whose
+    /// height is `tab_bar_height`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<TitleBars>,
 }
 
 impl Default for AppearanceConfig {
@@ -468,6 +485,7 @@ impl Default for AppearanceConfig {
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
             font: None,
+            titles: None,
         }
     }
 }

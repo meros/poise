@@ -8,6 +8,7 @@ pub mod id;
 pub mod layer;
 pub mod output;
 pub mod text;
+pub mod title_bar;
 pub mod wallpaper;
 pub mod window_effects;
 
@@ -23,5 +24,6 @@ pub use output::{
     parse_output_directives, split_output_directives,
 };
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
+pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

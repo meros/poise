@@ -165,8 +165,8 @@ fn dropped_output_settings_warn() {
 
 #[test]
 fn dropped_seat_settings_warn() {
-    let text = only("seat * {\nxcursor_theme capitaine-cursors 32\n}");
-    assert!(text.contains("XCURSOR_THEME"), "{text}");
+    assert_silent("seat * {\nxcursor_theme capitaine-cursors 32\n}");
+    assert!(only("seat * xcursor_theme").contains("xcursor_theme <theme>"));
     assert!(only("seat * hide_cursr 5").contains("unknown seat setting"));
     assert!(only("seat * shortcuts_inhibitor maybe").contains("cannot read"));
     assert_silent("seat * shortcuts_inhibitor disable");
@@ -177,7 +177,9 @@ fn other_dropped_directives_warn() {
     for src in [
         "font pango:",
         "no_focus [app_id=\"a\"]",
-        "client.urgent #cc241d #cc241d #ebdbb2",
+        "client.urgent #cc241d #cc241d",
+        "titlebar_padding wide",
+        "title_align middle",
         "bar {\nposition top\n}",
         "workspace 1 gaps inner 5",
         "layer_effects \"bar\" {\nblur enable;\nblurr enable;\n}",

@@ -284,6 +284,9 @@ impl Builder<'_> {
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
+        let in_focus = wm
+            .focused_node
+            .is_some_and(|f| f == id || wm.has_ancestor(id, f));
         Placement {
             window: meta.window,
             space,
@@ -300,9 +303,12 @@ impl Builder<'_> {
                 ..View::REST
             }),
             motion: Motion::Jump,
-            in_focus: wm
-                .focused_node
-                .is_some_and(|f| f == id || wm.has_ancestor(id, f)),
+            in_focus,
+            focused_inactive: !in_focus
+                && container
+                    .parent
+                    .is_some_and(|p| wm.active_child(p) == Some(id)),
+            urgent: meta.urgent,
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,
@@ -498,8 +504,7 @@ impl Builder<'_> {
                     label: wm.container_tab_label(child).0,
                     active: is_active,
                     focused: focus_in(child) || (focus_around && is_active),
-                    // Poise does not keep urgency yet.
-                    urgent: false,
+                    urgent: wm.has_urgent(child),
                     style: window
                         .and_then(|w| window_styles.get(&w).copied().cloned())
                         .unwrap_or_default(),

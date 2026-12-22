@@ -179,6 +179,11 @@ pub struct Placement {
     /// The window, or a container around it, is what the user has selected. With a whole
     /// container selected this holds for all of its windows and `plan.states.activated` for none.
     pub in_focus: bool,
+    /// Not in focus, but what its container focuses next: the last one used there (sway's
+    /// `focused_inactive_child`).
+    pub focused_inactive: bool,
+    /// Asks for attention.
+    pub urgent: bool,
     pub plan: WindowPlan,
     pub frame: Frame,
 }

@@ -1004,6 +1004,7 @@ impl PoiseState {
             )
             .env("XDG_SESSION_TYPE", "wayland");
         crate::child_env::sanitize_child_env(&mut child);
+        crate::xcursor::apply_child_env(&mut child);
         self.apply_display_env(&mut child);
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");
@@ -3961,7 +3962,16 @@ impl PoiseState {
                 ShellAction::ReloadOutputs => self.reload_outputs(),
                 ShellAction::SetWallpaper(wallpaper) => self.set_wallpaper(wallpaper),
                 ShellAction::DamageAll => self.scene.damage.mark_full(),
-                ShellAction::ApplyInput(input) => self.apply_input_config(&input),
+                ShellAction::ApplyInput(input) => {
+                    // Programs started from now on get the new pointer theme.
+                    crate::xcursor::configure_theme(
+                        input
+                            .xcursor_theme
+                            .as_ref()
+                            .map(|t| (t.name.clone(), t.size)),
+                    );
+                    self.apply_input_config(&input);
+                }
             }
         }
     }
@@ -4885,10 +4895,13 @@ impl XdgActivationHandler for PoiseState {
             }
             FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
         };
-        if should_focus {
-            let events = self.wm.apply(WmCommand::FocusWindow(win));
-            self.process_wm_events(events);
-        }
+        // As sway's `view_request_activate`: what is not focused asks for attention instead.
+        let events = match self.shell.config.focus_on_window_activation {
+            _ if should_focus => self.wm.apply(WmCommand::FocusWindow(win)),
+            FocusOnWindowActivation::None => return,
+            _ => self.wm.set_urgent(win, true),
+        };
+        self.process_wm_events(events);
     }
 }
 

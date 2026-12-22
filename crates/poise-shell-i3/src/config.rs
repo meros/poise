@@ -80,6 +80,8 @@ impl ShellI3 {
             if let Some(fx) = self.fx_mut() {
                 fx.config.border_width = next.appearance.border_width;
                 fx.config.tab_bar_height = next.appearance.tab_bar_height;
+                fx.config.titles = next.appearance.titles;
+                fx.config.font.clone_from(&next.appearance.font);
                 fx.config.corner_radius = next.appearance.corner_radius;
                 fx.config.corner_exponent = next.appearance.corner_exponent;
                 fx.config.focused_border = next.appearance.focused_border;

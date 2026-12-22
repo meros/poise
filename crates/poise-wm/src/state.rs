@@ -1210,6 +1210,7 @@ impl WmState {
             blur: None,
             shadows: None,
             view_scale: 1.0,
+            urgent: false,
         }
     }
 

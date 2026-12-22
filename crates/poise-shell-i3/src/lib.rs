@@ -347,6 +347,12 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
             settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+            titles: config.appearance.titles,
+            font: config.appearance.font.clone(),
+            // Title bars are as high as the renderer's font.
+            text_measure: Some(std::sync::Arc::new(
+                poise_render::font::RendererTextMeasure::new(),
+            )),
             ..ReconcilerConfig::default()
         })),
         // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.

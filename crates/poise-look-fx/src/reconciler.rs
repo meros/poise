@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, GroupId, GroupInsets, GroupKind, Insets, Item, ItemKey,
@@ -10,7 +11,10 @@ use poise_scene::{
     SceneNodeKind, SurfaceId, TextFont, Transition,
 };
 use poise_shell::{Edges, World};
-use poise_types::{GlassSurfaceKind, LayerEffects, OutputId, WindowBlur, WindowId, WindowShadow};
+use poise_types::{
+    FontDescription, FontFamily, GlassSurfaceKind, LayerEffects, OutputId, TextMeasure, TitleBars,
+    TitleClass, WindowBlur, WindowId, WindowShadow,
+};
 
 use crate::overlays::OverlayNodes;
 use crate::settle::Settle;
@@ -19,7 +23,7 @@ use crate::settle::Settle;
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
 
 /// Visual tuning for `SceneReconciler`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ReconcilerConfig {
     pub spring: SpringConfig,
     pub border_width: f32,
@@ -46,7 +50,66 @@ pub struct ReconcilerConfig {
     /// once, as scene-only callers expect; the compositor uses
     /// [`crate::settle::SETTLE_TIMEOUT_MS`].
     pub settle_timeout_ms: u64,
+    /// Draw titles and window borders as sway does, with these colours and paddings. `None`
+    /// keeps the look's own tabs.
+    pub titles: Option<TitleBars>,
+    /// The configured font of titles (sway's `font`). Its size and its height, as `text_measure`
+    /// gives it, make the height of sway title bars.
+    pub font: Option<FontDescription>,
+    /// How the renderer measures text. Without it, sway title bars keep `tab_bar_height`.
+    pub text_measure: Option<Arc<dyn TextMeasure>>,
 }
+
+/// Every field counts, so that a change of the config always draws anew; the measure counts by
+/// identity, as it has no value to compare. A new field fails to compile here until it is added.
+impl PartialEq for ReconcilerConfig {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            spring,
+            border_width,
+            tab_bar_height,
+            corner_radius,
+            corner_exponent,
+            focused_border,
+            unfocused_border,
+            blur,
+            shadow,
+            background_color,
+            animate_layout,
+            animation_duration_ms,
+            open_scale,
+            settle_timeout_ms,
+            titles,
+            font,
+            text_measure,
+        } = self;
+        let same_measure = match (text_measure, &other.text_measure) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        same_measure
+            && *spring == other.spring
+            && *border_width == other.border_width
+            && *tab_bar_height == other.tab_bar_height
+            && *corner_radius == other.corner_radius
+            && *corner_exponent == other.corner_exponent
+            && *focused_border == other.focused_border
+            && *unfocused_border == other.unfocused_border
+            && *blur == other.blur
+            && *shadow == other.shadow
+            && *background_color == other.background_color
+            && *animate_layout == other.animate_layout
+            && *animation_duration_ms == other.animation_duration_ms
+            && *open_scale == other.open_scale
+            && *settle_timeout_ms == other.settle_timeout_ms
+            && *titles == other.titles
+            && *font == other.font
+    }
+}
+
+/// Sway's default font, `monospace 10`, is 10 points: this many pixels.
+const SWAY_DEFAULT_FONT_PX: f32 = 10.0 * 96.0 / 72.0;
 
 impl Default for ReconcilerConfig {
     fn default() -> Self {
@@ -65,6 +128,9 @@ impl Default for ReconcilerConfig {
             animation_duration_ms: 250.0,
             open_scale: 0.92,
             settle_timeout_ms: 0,
+            titles: None,
+            font: None,
+            text_measure: None,
         }
     }
 }
@@ -74,8 +140,65 @@ impl ReconcilerConfig {
         Squircle::new(radius, self.corner_exponent)
     }
 
+    /// The size in pixels titles are drawn at, in sway's title bars.
+    #[must_use]
+    pub fn title_font_px(&self) -> f32 {
+        self.font
+            .as_ref()
+            .and_then(FontDescription::size_px)
+            .unwrap_or(SWAY_DEFAULT_FONT_PX)
+    }
+
+    /// The font of titles in sway's title bars: the configured one, else sway's `monospace`.
+    #[must_use]
+    pub fn title_font(&self) -> TextFont {
+        TextFont {
+            family: if self.font.is_some() {
+                FontFamily::Configured
+            } else {
+                FontFamily::Monospace
+            },
+            ..TextFont::default()
+        }
+    }
+
+    /// Height of one row of titles. Sway's bars are the font's height and twice the vertical
+    /// padding (`container_titlebar_height`); the look's own tabs are `tab_bar_height`, or higher
+    /// for a configured font that needs it.
+    #[must_use]
+    pub fn title_bar_height(&self) -> f32 {
+        match (&self.titles, &self.text_measure) {
+            (Some(titles), Some(measure)) => {
+                let font_height = measure.line_height(&self.title_font(), self.title_font_px());
+                titles.bar_height(font_height)
+            }
+            // The look's own tabs grow when a configured font would not fit with sway's
+            // default padding.
+            (None, Some(measure)) if self.font.is_some() => {
+                let font_height = measure.line_height(&self.title_font(), self.title_font_px());
+                self.tab_bar_height
+                    .max(TitleBars::default().bar_height(font_height))
+            }
+            _ => self.tab_bar_height,
+        }
+    }
+
+    /// What decides [`Self::metrics`]: when it is the same, so are they.
+    fn metrics_key(&self) -> MetricsKey {
+        MetricsKey {
+            border_width: self.border_width,
+            tab_bar_height: self.tab_bar_height,
+            titles: self.titles,
+            font: self.font.clone(),
+            measure: self
+                .text_measure
+                .as_ref()
+                .map(|m| Arc::as_ptr(m).cast::<()>() as usize),
+        }
+    }
+
     /// What layout must know about this look: a border on every edge, and one row of titles per
-    /// group. The same on every output until the height follows the font.
+    /// group. The same on every output, as sway's font height is.
     #[must_use]
     pub fn metrics(&self) -> LookMetrics {
         let mut metrics = LookMetrics::default();
@@ -86,7 +209,7 @@ impl ReconcilerConfig {
         metrics.frames.insert(FrameKind::Normal, frame);
         let titles = GroupInsets {
             insets: Insets::default(),
-            per_slot: self.tab_bar_height,
+            per_slot: self.title_bar_height(),
         };
         metrics.groups.insert(GroupKind::Tabs, titles);
         metrics.groups.insert(GroupKind::Stack, titles);
@@ -95,6 +218,17 @@ impl ReconcilerConfig {
 }
 
 pub use poise_desktop::Surroundings;
+
+/// The config values that [`ReconcilerConfig::metrics`] depends on.
+#[derive(Debug, Clone, PartialEq)]
+struct MetricsKey {
+    border_width: f32,
+    tab_bar_height: f32,
+    titles: Option<TitleBars>,
+    font: Option<FontDescription>,
+    /// Which measure, by address.
+    measure: Option<usize>,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct WindowNodes {
@@ -149,11 +283,17 @@ struct SpaceSeen {
 }
 
 /// The title bars as last drawn, with the hovered slot and the colours they were drawn with.
-type LastBars = (
-    Vec<BarDraw>,
-    Option<(GroupId, ItemKey)>,
-    (Oklch, Oklch, f32),
-);
+type LastBars = (Vec<BarDraw>, Option<(GroupId, ItemKey)>, BarStyle);
+
+/// What title bars are drawn with, beside their content.
+#[derive(Debug, Clone, PartialEq)]
+struct BarStyle {
+    focused: Oklch,
+    unfocused: Oklch,
+    corner_radius: f32,
+    titles: Option<TitleBars>,
+    font_px: f32,
+}
 
 /// One title bar as drawn, to know when it has to be drawn anew.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +313,7 @@ struct SlotDraw {
     label: String,
     active: bool,
     focused: bool,
+    urgent: bool,
     dot: Option<Oklch>,
 }
 
@@ -357,7 +498,7 @@ pub struct SceneReconciler {
     previews: Vec<((Option<SpaceId>, PreviewKind), PreviewNode)>,
     /// Height of each item of the desktop drawn last, in its order. Kept to reuse the memory.
     heights: Vec<i32>,
-    metrics: (f32, f32, LookMetrics),
+    metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     overlays: OverlayState,
     overlay_nodes: OverlayNodes,
@@ -397,7 +538,7 @@ struct LastInputs {
 impl SceneReconciler {
     #[must_use]
     pub fn new(config: ReconcilerConfig) -> Self {
-        let metrics = (config.border_width, config.tab_bar_height, config.metrics());
+        let metrics = (config.metrics_key(), config.metrics());
         Self {
             config,
             background_node: None,
@@ -434,7 +575,7 @@ impl SceneReconciler {
         outputs: impl IntoIterator<Item = OutputId> + Clone,
     ) -> &BTreeMap<OutputId, LookMetrics> {
         self.look_metrics();
-        let metrics = &self.metrics.2;
+        let metrics = &self.metrics.1;
         let same = self.output_metrics.len() == outputs.clone().into_iter().count()
             && outputs
                 .clone()
@@ -452,7 +593,7 @@ impl SceneReconciler {
     pub fn metrics_of(&self, output: Option<OutputId>) -> &LookMetrics {
         output
             .and_then(|o| self.output_metrics.get(&o))
-            .unwrap_or(&self.metrics.2)
+            .unwrap_or(&self.metrics.1)
     }
 
     /// Buffer IDs still referenced by active resize crossfade snapshots or closing/hiding ghosts
@@ -695,11 +836,11 @@ impl SceneReconciler {
     }
 
     fn look_metrics(&mut self) -> &LookMetrics {
-        let key = (self.config.border_width, self.config.tab_bar_height);
-        if (self.metrics.0, self.metrics.1) != key {
-            self.metrics = (key.0, key.1, self.config.metrics());
+        let key = self.config.metrics_key();
+        if self.metrics.0 != key {
+            self.metrics = (key, self.config.metrics());
         }
-        &self.metrics.2
+        &self.metrics.1
     }
 
     fn spring_for(&self, motion: Motion) -> Transition {
@@ -1350,7 +1491,7 @@ impl SceneReconciler {
             let is_focused = p.in_focus;
             let style = &p.frame.style;
 
-            let border_w = self.metrics.2.border_width(p.frame.kind, style);
+            let border_w = self.metrics.1.border_width(p.frame.kind, style);
             let corner_radius = self.config.corner_radius;
             let outer_clip = if corner_radius > 0.0 && !is_fullscreen {
                 Some(self.config.window_corner(corner_radius))
@@ -1374,6 +1515,10 @@ impl SceneReconciler {
             };
             let border_color = if let Some(accent) = style.accent {
                 lit(accent)
+            } else if let Some(titles) = &self.config.titles {
+                // Sway's `child_border` of the window's class.
+                let class = TitleClass::of(p.urgent, p.in_focus, p.focused_inactive);
+                titles.colors(class).child_border.to_linear()
             } else if is_focused {
                 focused_color
             } else {
@@ -2388,6 +2533,7 @@ impl SceneReconciler {
                         label: s.label.clone(),
                         active: s.active,
                         focused: s.focused,
+                        urgent: s.urgent,
                         dot: s.style.badge.as_ref().map(|b| b.dot),
                     })
                     .collect(),
@@ -2398,11 +2544,13 @@ impl SceneReconciler {
             .get("tab-strip")
             .filter(|fx| fx.has_backdrop_effect())
             .cloned();
-        let style_key = (
-            self.config.focused_border,
-            self.config.unfocused_border,
-            self.config.corner_radius,
-        );
+        let style_key = BarStyle {
+            focused: self.config.focused_border,
+            unfocused: self.config.unfocused_border,
+            corner_radius: self.config.corner_radius,
+            titles: self.config.titles,
+            font_px: self.config.title_font_px(),
+        };
 
         let unchanged = self.last_bars.as_ref().is_some_and(|(last, hover, style)| {
             *last == bars && *hover == self.hovered_tab && *style == style_key
@@ -2416,6 +2564,17 @@ impl SceneReconciler {
         self.last_tab_glass.clone_from(&tab_glass);
         let bars = &self.last_bars.insert((bars, self.hovered_tab, style_key)).0;
         if bars.is_empty() {
+            return;
+        }
+        if let Some(titles) = &self.config.titles {
+            self.tab_bar_nodes = sway_title_bars(
+                bars,
+                titles,
+                &self.config.title_font(),
+                self.config.title_font_px(),
+                self.config.text_measure.as_deref(),
+                scene,
+            );
             return;
         }
 
@@ -2665,6 +2824,96 @@ impl SceneReconciler {
         }
         self.tab_bar_nodes = added;
     }
+}
+
+/// Title bars as sway 1.12 draws them (`container_arrange_title_bar`, `container_update`): for
+/// each slot a frame `border_thickness` wide in the class's `border` colour, its inside in
+/// `background`, and the title in `text`, placed by `title_align` between the horizontal
+/// paddings and centred in height. Returns the nodes it added.
+fn sway_title_bars(
+    bars: &[BarDraw],
+    titles: &TitleBars,
+    font: &TextFont,
+    font_px: f32,
+    measure: Option<&dyn TextMeasure>,
+    scene: &mut SceneGraph,
+) -> Vec<SceneNodeId> {
+    let mut added = Vec::new();
+    for bar in bars {
+        let mut add = |scene: &mut SceneGraph, kind: SceneNodeKind, rect: Rect, z: i32| {
+            let id = scene.add_node(bar.parent, kind, rect);
+            if let Some(node) = scene.get_mut(id) {
+                node.z_index = z;
+            }
+            added.push(id);
+        };
+        for slot in &bar.slots {
+            let class = TitleClass::of(slot.urgent, slot.focused, slot.active);
+            let colors = titles.colors(class);
+            let r = slot.rect;
+            let t = titles
+                .border_thickness
+                .min(r.w * 0.5)
+                .min(r.h * 0.5)
+                .max(0.0);
+            let inside = Rect::new(r.x + t, r.y + t, r.w - 2.0 * t, r.h - 2.0 * t);
+            let border = colors.border.to_linear();
+            if t > 0.0 {
+                // Four edges, so that a translucent frame never lies over the background.
+                for edge in [
+                    Rect::new(r.x, r.y, r.w, t),
+                    Rect::new(r.x, r.bottom() - t, r.w, t),
+                    Rect::new(r.x, inside.y, t, inside.h),
+                    Rect::new(inside.right(), inside.y, t, inside.h),
+                ] {
+                    add(
+                        scene,
+                        SceneNodeKind::SolidRect { color: border },
+                        edge,
+                        bar.z,
+                    );
+                }
+            }
+            // The slot itself is what `poise-input` hit-tests and turns back into a slot.
+            let (child, is_leaf) = match slot.item {
+                ItemKey::Window(w) => (w.raw(), true),
+                ItemKey::Group(g) => (g.raw(), false),
+            };
+            add(
+                scene,
+                SceneNodeKind::TabSlot {
+                    container: bar.group.raw(),
+                    child,
+                    window: slot.window,
+                    is_leaf,
+                    active: slot.active,
+                    focused: slot.focused,
+                    color: colors.background.to_linear(),
+                },
+                inside,
+                bar.z + 1,
+            );
+            let text_w = measure.map_or(r.w, |m| m.text_width(&slot.label, font, font_px));
+            let (x, width) = titles.title_place(r.w, text_w.ceil());
+            // The label may take all the room up to the far padding: the renderer starts the
+            // text at its left edge and cuts it with `…` only where it really does not fit.
+            let room = (r.w - x - titles.padding_h).max(0.0);
+            if width >= 1.0 && inside.h >= 1.0 {
+                add(
+                    scene,
+                    SceneNodeKind::TextLabel {
+                        text: slot.label.clone(),
+                        color: colors.text.to_linear(),
+                        font_size: font_px,
+                        font: font.clone(),
+                    },
+                    Rect::new(r.x + x, inside.y, room, inside.h),
+                    bar.z + 3,
+                );
+            }
+        }
+    }
+    added
 }
 
 /// What [`SceneReconciler::reconcile_decorations`] needs to know about a window as drawn.
@@ -3252,6 +3501,90 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 32);
         assert_ne!(reconciler.tab_bar_node_ids(), initial_ids.as_slice());
         assert!(scene.damage.is_dirty());
+    }
+
+    /// Every text is 8 px per character and the font 17 px high, as Sans 10 is in Pango.
+    #[derive(Debug)]
+    struct FixedMeasure;
+
+    impl TextMeasure for FixedMeasure {
+        fn text_width(&self, text: &str, _font: &TextFont, _size_px: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn line_height(&self, _font: &TextFont, _size_px: f32) -> f32 {
+            17.0
+        }
+    }
+
+    #[test]
+    fn sway_title_bars_follow_the_font_and_the_client_colours() {
+        let mut titles = TitleBars {
+            padding_h: 16.0,
+            padding_v: 10.0,
+            border_thickness: 1.0,
+            align: poise_types::TitleAlign::Center,
+            ..TitleBars::default()
+        };
+        titles.urgent.background = poise_math::Srgba::new(1.0, 0.0, 0.0, 1.0);
+        let config = ReconcilerConfig {
+            animate_layout: false,
+            titles: Some(titles),
+            font: FontDescription::parse("Sans Medium 10"),
+            text_measure: Some(Arc::new(FixedMeasure)),
+            ..ReconcilerConfig::default()
+        };
+        assert_eq!(
+            config.title_bar_height(),
+            37.0,
+            "17 + 2 × 10, the border inside"
+        );
+
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut fx = Fx::new(config);
+        wm.take_look_metrics(&fx.config.metrics());
+        let (a, _) = wm.open_window("abcd", "foot");
+        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+        let (b, _) = wm.open_window("b", "foot");
+        let _ = wm.set_urgent(a, true);
+        let mut scene = SceneGraph::new();
+        fx.reconcile(&wm, &mut scene, 0);
+
+        let paint = scene.collect_paint_order();
+        let slots: Vec<_> = paint
+            .iter()
+            .filter_map(|n| match n.kind {
+                SceneNodeKind::TabSlot { window, color, .. } => Some((window, color, n.local_rect)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots.len(), 2);
+        // The bar is 37 high and the background lies inside of the 1 px frame.
+        let (_, urgent_bg, urgent_rect) = slots[0];
+        assert_eq!(slots[0].0, Some(a));
+        assert_eq!(urgent_rect.h, 35.0);
+        assert_eq!(urgent_bg, titles.urgent.background.to_linear());
+        assert_eq!(slots[1].0, Some(b));
+        assert_eq!(slots[1].1, titles.focused.background.to_linear());
+        let content = fx.content_of(&wm, b, 0);
+        assert_eq!(content.y - urgent_rect.y, 36.0 + fx.config.border_width);
+
+        // "abcd" is 32 px wide, centred in its tab.
+        let label = paint
+            .iter()
+            .find_map(|n| match &n.kind {
+                SceneNodeKind::TextLabel { text, color, .. } if text == "abcd" => {
+                    Some((*color, n.local_rect))
+                }
+                _ => None,
+            })
+            .expect("a title");
+        assert_eq!(label.0, titles.urgent.text.to_linear());
+        let tab_x = urgent_rect.x - 1.0;
+        let tab_w = urgent_rect.w + 2.0;
+        let left = ((tab_w - 32.0) / 2.0).floor();
+        assert_eq!(label.1.x - tab_x, left);
+        assert_eq!(label.1.w, tab_w - left - 16.0);
     }
 
     #[test]
