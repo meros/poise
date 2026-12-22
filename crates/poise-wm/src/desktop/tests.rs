@@ -511,8 +511,5 @@ fn what_the_user_moved_is_lifted_above_the_other_tiles() {
     wm.run_commands("[title=\"b\"] focus");
     wm.run_commands("focus parent");
     wm.run_commands("move right");
-    assert_eq!(
-        order(&mut cache, &wm),
-        [(a, false), (b, true), (c, true)]
-    );
+    assert_eq!(order(&mut cache, &wm), [(a, false), (b, true), (c, true)]);
 }
