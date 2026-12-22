@@ -1085,6 +1085,7 @@ impl PoiseState {
             )
             .env("XDG_SESSION_TYPE", "wayland");
         crate::child_env::sanitize_child_env(&mut child);
+        crate::xcursor::apply_child_env(&mut child);
         self.apply_display_env(&mut child);
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");
@@ -2500,6 +2501,8 @@ impl PoiseState {
                     if let Some(fx) = self.fx_mut() {
                         fx.config.border_width = next.appearance.border_width;
                         fx.config.tab_bar_height = next.appearance.tab_bar_height;
+                        fx.config.titles = next.appearance.titles;
+                        fx.config.font.clone_from(&next.appearance.font);
                         fx.config.corner_radius = next.appearance.corner_radius;
                         fx.config.corner_exponent = next.appearance.corner_exponent;
                         fx.config.focused_border = next.appearance.focused_border;
@@ -2552,6 +2555,14 @@ impl PoiseState {
                 self.config = next;
 
                 if diff.input_changed {
+                    // Programs started from now on get the new pointer theme.
+                    crate::xcursor::configure_theme(
+                        self.config
+                            .input
+                            .xcursor_theme
+                            .as_ref()
+                            .map(|t| (t.name.clone(), t.size)),
+                    );
                     self.wm.input_devices = Self::build_wm_input_devices(&self.config);
                     self.apply_input_config();
                 }
@@ -5421,10 +5432,13 @@ impl XdgActivationHandler for PoiseState {
             }
             FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
         };
-        if should_focus {
-            let events = self.wm.apply(WmCommand::FocusWindow(win));
-            self.process_wm_events(events);
-        }
+        // As sway's `view_request_activate`: what is not focused asks for attention instead.
+        let events = match self.config.focus_on_window_activation {
+            _ if should_focus => self.wm.apply(WmCommand::FocusWindow(win)),
+            FocusOnWindowActivation::None => return,
+            _ => self.wm.set_urgent(win, true),
+        };
+        self.process_wm_events(events);
     }
 }
 
@@ -6153,6 +6167,10 @@ fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
             animation_duration_ms: config.appearance.animation_duration_ms,
             open_scale: config.appearance.open_scale,
             settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+            titles: config.appearance.titles,
+            font: config.appearance.font.clone(),
+            // Title bars are as high as the renderer's font.
+            text_measure: Some(Arc::new(poise_render::font::RendererTextMeasure::new())),
             ..ReconcilerConfig::default()
         })),
         // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.

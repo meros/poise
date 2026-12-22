@@ -305,9 +305,6 @@ struct GlesPipeline {
 
 /// Floats per batched text vertex: position, atlas UV, colour-glyph flag.
 const TEXT_VERTEX_FLOATS: usize = 5;
-/// A configured font size never exceeds this share of its label's height, so a large sway
-/// `font` size cannot overflow a tab bar whose height does not follow the font.
-const CONFIGURED_SIZE_MAX_OF_BAR: f32 = 0.72;
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with per-output linear `F16`
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
@@ -2134,16 +2131,14 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                // Sway's `font … <size>` wins over the size of a label in the configured font,
-                // kept inside the bar.
+                // Sway's `font … <size>` wins over the size of a label in the configured font. Title
+                // bars are as high as that font, so it fits.
                 let configured = if font.family == FontFamily::Configured {
                     self.glyph_atlas.configured_size_px()
                 } else {
                     None
                 };
-                let phys_size = configured.map_or(*font_size * scale, |px| {
-                    (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
-                });
+                let phys_size = configured.unwrap_or(*font_size) * scale;
                 if self.draw_text(
                     gl,
                     xform,

@@ -339,6 +339,9 @@ pub struct WindowMeta {
     /// Per-window drop shadow override (`None` inherits global `appearance.shadow.enabled`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    /// Asked for attention while it was not focused (sway `view_is_urgent`). Focusing it clears it.
+    #[serde(default)]
+    pub urgent: bool,
     /// How much smaller or larger the window is shown than its layout rect, around the rect's
     /// center (`poise_window_scale`). The client is not told: it keeps its size and its output's
     /// scale, stays live, and Sway IPC reports the layout rect.
