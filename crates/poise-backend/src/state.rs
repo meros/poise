@@ -546,10 +546,12 @@ pub struct PoiseState {
     pub xwayland: crate::xwayland::XwaylandState,
     /// Set when `poise-host` owns the connections of the apps.
     pub host: Option<crate::host::HostLink>,
-    /// Selections that apps had before a switch (see [`RestoredSource`]).
+    /// Selections that Poise offers for apps (see [`RestoredSource`]).
     restored_selections: Vec<(SelectionTarget, RestoredSource)>,
-    /// What returning apps offer as primary selection, which Smithay does not tell.
+    /// What apps offer as primary selection, which Smithay does not tell.
     pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
+    /// Who held the keyboard when each serial was given out (see [`crate::selection_focus`]).
+    focus_log: crate::selection_focus::FocusLog,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
@@ -842,6 +844,7 @@ impl PoiseState {
             host: None,
             restored_selections: Vec::new(),
             primary_offers: HashMap::new(),
+            focus_log: Default::default(),
             popups: Default::default(),
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
@@ -5737,6 +5740,10 @@ impl SeatHandler for PoiseState {
     }
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.display_handle.get_client(s.id()).ok());
+        let next = || SERIAL_COUNTER.next_serial();
+        self.focus_log
+            .focus(client.map(|c| c.id()), next, Instant::now());
         self.on_keyboard_focus_changed(focused);
     }
 
@@ -5781,8 +5788,9 @@ impl SelectionHandler for PoiseState {
     }
 }
 
-/// A clipboard that an app had before a switch. Smithay takes a selection only from the app with
-/// the keyboard focus, which need not be the one that copied last, so Poise offers it for the app.
+/// A selection that Poise offers for an app. Smithay takes a selection only from the app with the
+/// keyboard focus, which need not be the one that copied: an app that had a clipboard before a
+/// switch, or one that copies just after it lost the keyboard (see [`crate::selection_focus`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum RestoredSource {
     Clipboard(WlDataSource),
@@ -5815,7 +5823,7 @@ impl RestoredSource {
 }
 
 impl PoiseState {
-    fn restore_selection(&mut self, source: RestoredSource) {
+    fn adopt_selection(&mut self, source: RestoredSource) {
         let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
         let ty = match &source {
             RestoredSource::Clipboard(_) => SelectionTarget::Clipboard,
@@ -5859,6 +5867,34 @@ impl PoiseState {
         }
     }
 
+    /// Whether Poise takes a `set_selection` from `client` itself: it does not have the keyboard,
+    /// but it held it when `serial` was given out, a short while ago, and the selection is not
+    /// older than the current one. A request that goes on to Smithay is noted when Smithay takes
+    /// it (the client has the keyboard).
+    fn adopts_selection(
+        &mut self,
+        client: &Client,
+        device: &ObjectId,
+        ty: SelectionTarget,
+        serial: u32,
+    ) -> bool {
+        let serial = smithay::utils::Serial::from(serial);
+        let focused = self
+            .seat
+            .get_keyboard()
+            .is_some_and(|k| k.client_of_object_has_focus(device));
+        if focused {
+            self.focus_log.taken(ty, serial);
+            return false;
+        }
+        let adopt = self.focus_log.held(&client.id(), serial, Instant::now())
+            && self.focus_log.in_order(ty, serial);
+        if adopt {
+            self.focus_log.taken(ty, serial);
+        }
+        adopt
+    }
+
     /// The process behind a surface, also when `poise-host` is in between.
     pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
         let client = surface.client()?;
@@ -5884,8 +5920,17 @@ impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
             && state.is_returning(client)
         {
             if let Some(source) = source {
-                state.restore_selection(RestoredSource::Clipboard(source.clone()));
+                state.adopt_selection(RestoredSource::Clipboard(source.clone()));
             }
+            return;
+        }
+        if let wl_data_device::Request::SetSelection {
+            source: Some(source),
+            serial,
+        } = &request
+            && state.adopts_selection(client, &device.id(), SelectionTarget::Clipboard, *serial)
+        {
+            state.adopt_selection(RestoredSource::Clipboard(source.clone()));
             return;
         }
         <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::request(
@@ -5915,9 +5960,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, PrimarySourceUserData> for PoiseState
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = &request
-            && state.is_returning(client)
-        {
+        if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = &request {
             let types = state.primary_offers.entry(source.id()).or_default();
             types.push(mime_type.clone());
         }
@@ -5932,6 +5975,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, PrimarySourceUserData> for PoiseState
         source: &ZwpPrimarySelectionSourceV1,
         data: &PrimarySourceUserData,
     ) {
+        state.primary_offers.remove(&source.id());
         <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::destroyed(
             state, client, source, data,
         );
@@ -5952,8 +5996,17 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, PrimaryDeviceUserData> for PoiseState
             && state.is_returning(client)
         {
             if let Some(source) = source {
-                state.restore_selection(RestoredSource::Primary(source.clone()));
+                state.adopt_selection(RestoredSource::Primary(source.clone()));
             }
+            return;
+        }
+        if let zwp_primary_selection_device_v1::Request::SetSelection {
+            source: Some(source),
+            serial,
+        } = &request
+            && state.adopts_selection(client, &device.id(), SelectionTarget::Primary, *serial)
+        {
+            state.adopt_selection(RestoredSource::Primary(source.clone()));
             return;
         }
         <PrimarySelectionState as Dispatch<
