@@ -148,6 +148,7 @@ impl BackendLoopHooks for HeadlessHooks {
         }
         let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
         state.sync_scene(tick_dt);
+        state.rebase_pointer();
         match self.offscreen_gles.as_mut() {
             Some(gles) => {
                 flush_pending_shm_uploads(gles, state);
@@ -402,6 +403,7 @@ pub(crate) fn poll_ipc_full(
                 {
                     let dt_secs = (ms / 1000.0).max(0.0);
                     state.sync_scene(dt_secs);
+                    state.rebase_pointer();
                     let reply_json = json!({
                         "success": true,
                         "tick_ms": ms,
