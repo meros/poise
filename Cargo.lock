@@ -2132,8 +2132,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "smithay"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ceb642472a691bf1bd765ec0373f82bbaf45e0f9437be27bf3daa1e7d1ddd05d"
+source = "git+https://github.com/meros/smithay?rev=bc657cb470434f046dbc11137759bccd4d49ee66#bc657cb470434f046dbc11137759bccd4d49ee66"
 dependencies = [
  "appendlist",
  "atomic_float",
