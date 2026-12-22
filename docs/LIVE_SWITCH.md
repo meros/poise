@@ -149,7 +149,8 @@ Each phase is useful alone and has a point to stop at.
    swaypplet, popups, clipboard and lock. *Stop if* swaypplet, Chrome or X11 cannot be made reliable, or the
    extra hop shows in input latency.
 2. **Real screen.** The host owns libseat and the devices; frozen frame instead of black. Checked on vkms, then by
-   the owner in `poise-try`. The login session does not change.
+   the owner in `poise-try`. The login session does not change. *Being built*; see
+   [Phase 2](#phase-2-the-host-owns-the-seat-design-being-built).
 3. **`poise-switch`.** One command, health check, automatic fallback. Used in `poise-try` first.
 4. **Login session.** `poise-session` uses the host; crashes keep the apps. Then a shorter freeze.
 
@@ -263,6 +264,123 @@ microseconds.
 - The lock rule holds for DRM too: a new Poise starts locked when the host says so and shows no
   content before the lock surface.
 - Freeze today is mostly Poise start; on DRM add GPU setup and connectors (1.0 to 1.6 s measured).
+
+## Phase 2: the host owns the seat (built; checked on vkms)
+
+On the real DRM backend `poise-host --seat` opens the libseat session and the devices, and Poise
+gets them over the control socket (`PROTOCOL = 2`). A killed or replaced Poise leaves its last
+frame on the screen; the apps stay as in phase 1. The login session does not use it yet.
+
+### Two files per card, so a kill leaks nothing
+
+The spike kept the frame because old and new Poise share one open DRM file. But framebuffers, GEM
+buffers and the driver's contexts belong to the open *file*, not the process: if Poise rendered on
+the shared file, every kill would leak all of its GPU memory until logout. So:
+
+- **D, the KMS file**: the card opened by the host through libseat and kept for the session; every
+  Poise gets a copy of it. Used only for KMS: atomic commits, `AddFB2`, reading planes and CRTCs.
+  DRM master stays on it; logind or seatd drop and set it at VT switches.
+- **F, the render file**: Poise's own. The render node (`/dev/dri/renderD128`) when the card has
+  one: no master, no authentication. Otherwise (vkms) a private open of the card authenticated
+  through D (`drmAuthMagic`). GBM, EGL, the renderer, swapchains and the GPU-memory helper live on F,
+  and the kernel frees all of it when Poise dies.
+- **Framebuffers**: a buffer from F or a client's dmabuf (direct scanout) is imported into D with
+  PRIME, gets `AddFB2`, and the GEM handles on D are closed at once, so the framebuffer holds the
+  only reference. The cursor is a dumb buffer on D, closed the same way. No GBM device is ever made
+  on D: its driver screen (buffers, on xe a VM) would stay there after a kill. Explicit-sync
+  timelines of clients are imported into F. Framebuffers stay cached per buffer.
+- **Takeover**: a new Poise lists the framebuffers already on D when it starts (only D's own are
+  listed, and the host makes none): the dead Poise's. Before it creates its DRM device it closes
+  each with `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): the framebuffer leaves D's list but stays on the
+  screen, and the kernel frees it when the new Poise's first flip replaces it. They must go before
+  Smithay starts: it reads the properties of every framebuffer of the file, framebuffers have none,
+  and the call fails (`EINVAL`; this stopped every takeover on vkms). A kernel without `CLOSEFB`
+  removes them instead: the apps survive, but the screen loses the frozen frame until the first
+  flip, and Poise logs a warning.
+- **Left behind per kill**: property blobs (mode, gamma, HDR metadata), a few KB.
+- Poise without the host (today's login session) keeps one file and does not change.
+
+Rejected: DRM leases (the lessee's framebuffers are removed when it dies, so the screen goes dark,
+and a lease is a fixed set of objects); `DRM_IOCTL_MODE_CLOSEFB` after every flip of a running
+Poise (a new framebuffer per frame, and Smithay's framebuffer drop would remove a reused id; at a
+takeover it is used once, see above); removing the dead Poise's framebuffers once no plane shows
+them (Smithay cannot start beside them); closing GEM handles
+by number (cannot reach the driver's contexts).
+
+### Seat, VT switch and input
+
+- `crates/poise-host/src/seat.rs`: the host opens only `/dev/dri/card*` and `/dev/input/event*`;
+  `--allow-device` limits the cards, `--udev-seat` limits everything to one udev seat (vkms tests:
+  `seat-vkms`, so card0 and the owner's input are never opened). A card stays open for the next
+  Poise; input devices belong to one Poise and are closed through libseat when it ends, so the next
+  one starts with fresh descriptors and no stale key events (held keys come back released).
+- Poise opens devices through `drm::host_session::HostSession`, Smithay's `Session` over the
+  control socket (`OpenDevice` → `DeviceOpened` with the descriptor), so libinput and the DRM code
+  work as with libseat.
+- **VT away**: libseat disables the seat; the host sends `Pause` and waits for `Paused` (at most
+  1 s, at once when no Poise runs), then acknowledges. logind or seatd drop master on D and revoke
+  the input files. **Back**: the host sends `Activate`; Poise takes master again, libinput reopens
+  through the host, and the GPU-memory helper brings memory back as without the host.
+- A Poise that ends while the session is away is restarted when it comes back; that is not counted
+  as a failure. Ctrl+Alt+Fn in Poise asks the host (`SwitchVt`). With libseat's noop backend
+  (vkms), `poise-host ctl session away|back` stands in for a VT switch.
+
+### A kill on the screen
+
+- A flip in flight completes in the kernel; its event waits on D. The next Poise reads and drops
+  every event waiting on D before it creates its DRM device, so no stale flip is taken for its own.
+- The first commit names every plane on its CRTC: the cursor plane with or without a buffer, and
+  planes the dead Poise left there (overlays) are turned off in the same commit.
+- Until then the old cursor image stays where it was.
+- **No modeset**: a takeover creates the DRM device without turning outputs off; Smithay reads
+  the kernel's mode as current, so the same mode gives a plain flip. Each output keeps the CRTC its
+  connector already uses (a free one only for a new connector).
+- **Screens the new Poise does not drive** (left off by a new config, or that it failed to enable)
+  are switched off once its outputs are set up, so the last Poise's frame never stays on one,
+  also under a lock. A changed mode (another config)
+  sets it as usual. A `modesets` count per output is in the debug dump.
+- **Screens that are off stay off**: power-off disables the CRTC fully, so the kernel cannot tell
+  it from an unused one. The WM snapshot carries the connector names that are off
+  (`outputs_off`); the next Poise takes those outputs over with power off, until `power on` (or
+  input wakes them).
+
+### Measured on vkms (`dev/run-vkms-hosted.sh`)
+
+Release build, two vkms outputs, Alacritty twice and gnome-calculator, `kms-watch` sampling the
+card every millisecond. Each run: 10 `kill -9`, 2 `ctl switch`, a VT switch (noop seat), a kill
+with one output powered off, a kill with the lock pending and one while locked.
+
+| | quiet machine | loaded machine |
+|---|---|---|
+| Freeze at a kill (old frame until the new Poise's first flip) | 147 to 342 ms, median ~180 | 0.4 to 2.2 s |
+| Freeze at `ctl switch` | 11 to 15 ms | 33 to 75 ms |
+| Modesets at a takeover | 0 | 0 |
+| Dark moments outside the pending lock, the VT switch and power off | 0 | 0 |
+| Apps and windows back | 3/3 and 3/3 at every step | same |
+
+The freeze at a kill is mostly the new Poise starting (GPU init, fonts, the first frame); under
+load even loading fonts took up to 250 ms. At the pending lock the planes went off 27 ms after the
+kill and the next Poise drew the lock colour.
+
+### Lock
+
+- A Poise started while the lock was `Pending` or `Locked` starts locked (`Locked{owner: None}`):
+  its first frame is a solid colour and never the desktop, drawn at once: a locked Poise holds no
+  frames for `Settled`. On DRM
+  `Locked` is reported only after the lock frame was presented, so a frozen frame of a locked
+  session is the lock screen.
+- **Ending while the lock is pending** (asked for, not yet shown): the frozen frame could show the
+  desktop for the whole freeze, seconds with a fallback. The host takes every plane off with one
+  atomic commit on D (`crates/poise-host/src/kms.rs`): no buffer, no drawing, no modeset; the CRTCs
+  stay lit, and the next Poise draws the lock colour on them. No input reaches apps meanwhile.
+- The host waits for the killed Poise to have ended first, so a flip it had already started cannot
+  land after the commit. It blanks before giving the devices back when the session is just going
+  away (a VT switch at that moment).
+- **What can still be seen**: a driver that refuses a lit CRTC without a plane (amdgpu) gets its
+  CRTCs switched off instead: dark too, and the next Poise sets the mode again. If both commits
+  fail, the desktop of the frozen frame stays until the next Poise draws; the host logs it. If
+  the host itself dies, the session ends, as a crash does today, and logind gives the VT back to
+  the greeter.
 
 ## Sources
 

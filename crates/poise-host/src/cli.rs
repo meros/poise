@@ -13,10 +13,11 @@ poise-host: owns the connections of all apps, so that Poise can restart under th
 
 USAGE:
   poise-host [OPTIONS] -- <poise> [ARGS]
-  poise-host ctl status | switch [-- <poise> [ARGS]] | back
+  poise-host ctl status | switch [-- <poise> [ARGS]] | back | vt <n> | session away|back
 
   ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
-  a new Poise (the same build without a command), `back` returns to the build before.
+  a new Poise (the same build without a command), `back` returns to the build before. `vt`
+  switches VT, `session` acts as if the session went away or came back (test seats only).
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
@@ -24,6 +25,9 @@ OPTIONS:
   --hang-limit <s>       Restart Poise when it does not answer for so long; 0 = never (default: 20)
   --switch-limit <s>     Go back to the old build when a new one is not ready by then (default: 20)
   --probation <s>        A build that runs this long is good (default: 10)
+  --seat                 Own the libseat session and hand its devices to Poise (for poise --drm)
+  --allow-device <path>  With --seat: the only DRM card(s) the host opens (repeatable)
+  --udev-seat <name>     With --seat: open only devices that udev puts on this seat
   --version              Print the version";
 
 fn seconds(text: &str) -> Result<Duration, String> {
@@ -41,6 +45,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         switch_limit: Duration::from_secs(20),
         probation: Duration::from_secs(10),
         command: Vec::new(),
+        seat: false,
+        seat_rules: crate::seat::Rules::default(),
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -50,6 +56,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--hang-limit" => options.hang_limit = seconds(&value()?)?,
             "--probation" => options.probation = seconds(&value()?)?,
             "--switch-limit" => options.switch_limit = seconds(&value()?)?,
+            "--seat" => options.seat = true,
+            "--allow-device" => {
+                let path = value()?;
+                let path = std::fs::canonicalize(&path).map_err(|e| format!("{path}: {e}"))?;
+                options.seat_rules.cards.push(path);
+            }
+            "--udev-seat" => options.seat_rules.udev_seat = Some(value()?),
             "--" => {
                 options.command = args.collect();
                 break;
@@ -59,6 +72,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     }
     if options.command.is_empty() {
         return Err("no command for Poise after --".into());
+    }
+    let rules = &options.seat_rules;
+    if !options.seat && (!rules.cards.is_empty() || rules.udev_seat.is_some()) {
+        return Err("--allow-device and --udev-seat need --seat".into());
     }
     Ok(options)
 }
@@ -86,7 +103,19 @@ fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
             }
             Some(other) => return Err(format!("unknown argument: {other}")),
         },
-        _ => return Err("ctl needs status, switch or back".into()),
+        Some("vt") => {
+            let vt: i32 = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .ok_or("vt needs a number")?;
+            serde_json::json!({"cmd": "vt", "vt": vt})
+        }
+        Some("session") => match args.get(1).map(String::as_str) {
+            Some("away") => serde_json::json!({"cmd": "session", "active": false}),
+            Some("back") => serde_json::json!({"cmd": "session", "active": true}),
+            _ => return Err("session needs away or back".into()),
+        },
+        _ => return Err("ctl needs status, switch, back, vt or session".into()),
     };
     let path = socket.map_or_else(admin_socket, Ok)?;
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());

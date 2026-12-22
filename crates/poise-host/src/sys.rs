@@ -169,6 +169,25 @@ pub fn describe(status: i32) -> String {
     }
 }
 
+/// Wait at most `limit` for `pid` to have ended (a zombie or gone), so nothing it started in the
+/// kernel can still land. A killed process ends at once unless it is inside a long syscall.
+pub fn wait_dead(pid: i32, limit: Duration) {
+    let until = std::time::Instant::now() + limit;
+    let path = format!("/proc/{pid}/stat");
+    loop {
+        // The state is the field after the `(comm)`, which may itself hold spaces or parens.
+        let ended = std::fs::read_to_string(&path).map_or(true, |stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_none_or(|state| state == "Z" || state == "X")
+        });
+        if ended || std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub fn kill(pid: i32, signal: i32) {
     if pid > 1 {
         // SAFETY: plain kill(2) on a child that was not reaped yet.

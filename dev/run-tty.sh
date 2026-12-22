@@ -14,6 +14,12 @@
 #   RUN_TTY_SESSION=1      run as the real session: config exec lines + systemd session target
 #                          (default: --no-startup and POISE_SYSTEMD_SESSION=0, safe beside sway)
 #   POISE_LIBGLVND=<path>  libglvnd store path (default: from the flake's nixpkgs)
+#   POISE_HOST=1           run Poise under poise-host, which owns the seat and the screens
+#                          (live switch phase 2): a killed Poise keeps its last frame and the
+#                          apps; the host's Wayland socket is wayland-poise-host, and
+#                          `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host ctl
+#                          status|switch|back|vt N` drives it. No watchdog: the host restarts a
+#                          Poise that hangs.
 #
 # Escape hatches while Poise runs:
 #   Ctrl+Alt+Shift+Escape  emergency exit (hard-wired, not while the session is locked)
@@ -41,18 +47,25 @@ LOG="$STATE_DIR/run-tty-$STAMP.log"
 ln -sfn "$LOG" "$STATE_DIR/run-tty-latest.log"
 IPC_SOCK="$RUNTIME_DIR/poise-tty.$$.sock"
 
+HOSTED="${POISE_HOST:-0}"
 if [[ -n "${POISE_BIN:-}" ]]; then
     BIN="$POISE_BIN"
     CTL="${POISECTL_BIN:-$(dirname "$BIN")/poisectl}"
+    HOST_BIN="${POISE_HOST_BIN:-$(dirname "$BIN")/poise-host}"
 else
-    echo "run-tty: building poise + poisectl ($PROFILE)..."
+    echo "run-tty: building poise + poisectl + poise-host ($PROFILE)..."
     if [[ "$PROFILE" == release ]]; then
-        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl)
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin poise-host)
     else
-        (cd "$ROOT" && cargo build --bin poise --bin poisectl)
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin poise-host)
     fi
     BIN="$ROOT/target/$PROFILE/poise"
     CTL="$ROOT/target/$PROFILE/poisectl"
+    HOST_BIN="$ROOT/target/$PROFILE/poise-host"
+fi
+if [[ "$HOSTED" == 1 && ! -x "$HOST_BIN" ]]; then
+    echo "run-tty: POISE_HOST=1 needs $HOST_BIN (cargo build --release --bin poise-host)" >&2
+    exit 1
 fi
 
 echo "run-tty: checking config..."
@@ -130,7 +143,13 @@ fi
 
 echo "run-tty: starting Poise on $TTY_NAME (log: $LOG)"
 echo "run-tty: emergency exit = Ctrl+Alt+Shift+Escape"
-"$BIN" --drm "${STARTUP_ARGS[@]}" --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
+if [[ "$HOSTED" == 1 ]]; then
+    echo "run-tty: under poise-host; ctl: $HOST_BIN --admin-socket $RUNTIME_DIR/wayland-poise-host.host ctl status"
+    "$HOST_BIN" --seat --socket wayland-poise-host \
+        -- "$BIN" --drm "${STARTUP_ARGS[@]}" --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
+else
+    "$BIN" --drm "${STARTUP_ARGS[@]}" --ipc-socket "$IPC_SOCK" "$@" >>"$LOG" 2>&1 &
+fi
 POISE_PID=$!
 
 watchdog() {
@@ -162,8 +181,10 @@ watchdog() {
         sleep "$INTERVAL"
     done
 }
-watchdog &
-WATCHDOG_PID=$!
+if [[ "$HOSTED" != 1 ]]; then
+    watchdog &
+    WATCHDOG_PID=$!
+fi
 
 set +e
 wait "$POISE_PID"

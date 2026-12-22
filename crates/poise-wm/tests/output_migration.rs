@@ -88,6 +88,33 @@ fn unplugging_external_moves_its_visible_workspace_off_without_stealing_focus_vi
 }
 
 #[test]
+fn a_focused_empty_workspace_that_goes_home_stays_in_view() {
+    let (mut wm, edp, dp) = laptop_plus_external();
+    wm.apply(WmCommand::FocusOutput(dp));
+    let (a, _) = wm.open_window("a", "a");
+    wm.apply(WmCommand::FocusWorkspace("4".into()));
+    wm.open_window("b", "b");
+    wm.remove_output(dp);
+    // On the laptop the user goes to workspace 2 and closes its last window.
+    wm.apply(WmCommand::FocusWorkspace("2".into()));
+    wm.close_window(a);
+    let ws2 = ws_named(&wm, "2");
+    assert_eq!(wm.outputs[&edp].active_workspace, ws2);
+
+    let (dp2, _) = wm.add_output("DP-1", Rect::new(1920.0, 0.0, 2560.0, 1440.0), 1.0);
+    wm.check_invariants().unwrap();
+    // It goes home and is shown there with the focus, instead of the one DP-1 showed last.
+    assert_eq!(wm.workspaces[&ws2].output, Some(dp2));
+    assert_eq!(wm.outputs[&dp2].active_workspace, ws2);
+    assert_eq!(wm.focused_output, Some(dp2));
+    assert_eq!(wm.workspaces[&ws_named(&wm, "4")].output, Some(dp2));
+    assert_eq!(wm.outputs[&edp].active_workspace, ws_named(&wm, "1"));
+    // Shown, it survives the next command.
+    wm.apply(WmCommand::FocusOutput(edp));
+    assert_eq!(wm.find_workspace_by_name("2"), Some(ws2));
+}
+
+#[test]
 fn explicit_move_to_output_forgets_hotplug_home() {
     let (mut wm, edp, dp) = laptop_plus_external();
     wm.remove_output(dp);

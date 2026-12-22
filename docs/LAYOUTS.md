@@ -39,7 +39,9 @@ fixed number of pixels.
   A window that only moves along when a column opens next to it gets no configure either: a
   configure carries a size, not a place.
 - The viewport reaches the look as `Space.view.offset` of the workspace, and the space is clipped
-  to its output. Columns off screen stay in `Desktop.items` with their real rects, and stay live, so
+  to its output (`Space.clip`). poise-look-fx cuts it with `clip_rect` on a still parent of the
+  space group, since a clip on the group itself would move with the viewport; nothing of a column
+  off screen is drawn or hit on a neighbouring output. Columns off screen stay in `Desktop.items` with their real rects, and stay live, so
   the engine works out output enter and frame callbacks from where a window is drawn.
 - Floating and fullscreen windows of a strip workspace are in a second, still space on the same
   output, which carries the workspace transform but not the viewport.

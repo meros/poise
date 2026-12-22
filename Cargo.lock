@@ -1525,7 +1525,9 @@ dependencies = [
 name = "poise-host"
 version = "0.1.0"
 dependencies = [
+ "drm",
  "libc",
+ "libseat",
  "proptest",
  "serde",
  "serde_json",

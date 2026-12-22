@@ -341,16 +341,18 @@ The tests in `crates/poise-look-win31/tests/win31.rs` draw the i3 WM's `Desktop`
 - Windows inside a tabbed group keep their own title bar below the row of slots, because `content` comes from the frame's metrics and the WM picks the frame kind. A look that wants another frame for grouped windows needs the WM to pick another `FrameKind`.
 - The test WM places icons with `LookMetrics.minimised`. The i3 WM still takes the slot height from `tab_bar_height`; the test sets it from `LookMetrics.groups`, as 3b proposes for the backend.
 
-**Findings: what the 3.1 look could not get, and what it would take.** None of these stopped it.
+**Findings: what the 3.1 look could not get, and what it would take.** None of these stopped it. The first three are done since.
 
 | Wanted | Today | Would need |
 | --- | --- | --- |
-| Crisp one-pixel lines | The solid-rect shader feathers every edge by about 0.65 px, also with no clip and on whole pixels. A notch comes out at 37 instead of 0, the 2 px face at 189 instead of 192 | Box-filter coverage for sharp, axis-aligned rects (`clamp(0.5 - dist / grad, 0, 1)` in place of the smoothstep). It moves the edges of existing goldens a little, so it is its own change |
-| A bitmap system font, bold titles | One embedded vector font (Inter), antialiased; `TextLabel` has no family or weight | A family and weight on `TextLabel` and a pixel font rasterised without antialiasing: the known gap "nearest-neighbour fonts" |
-| `Space.clip` | The renderer works out `ancestor_clips` for a group and does not use them | A clip rectangle for a group in the renderer. Until then the look cuts its own rects and draws windows and text whole or not at all; a scrolling WM will need it |
+| Crisp one-pixel lines | Done (render capabilities, part 1): axis-aligned rects get exact coverage. The notch is 0 and the face 192; the goldens were re-recorded and the notch check asks for black | — |
+| A bitmap system font, bold titles | Done (part 3): `TextLabel.font` with `TextRender::Pixel`. Titles, icon labels and menus use the sans-serif at weight 700 on whole pixels with hard edges (`Theme.font`), measured in the same font (`measure_text_width_in`). The weight works where a bold face exists: with the system fonts the compositor configures, a title measures 131.1 px at 400 and 136.2 px at 700. Tests and goldens use the embedded Inter Regular only (`FontSource::Embedded`, for determinism), which has no bold face, so the goldens show regular strokes | Bold in the goldens: an embedded bold face (Inter Bold, same licence) in `poise-render`. A real bitmap face would need a font file with a licence the repo can ship; any TTF registered with `register_font` can be named in `Theme.font` |
+| `Space.clip` | Done (part 2): the space's group node carries `clip_rect`, so the scene cuts everything under it, text and clients too, and the look's hit test uses the same cut. The look no longer cuts rects itself | — |
 | A hit tag on each node | Only `TabSlot` carries numbers | The look keeps its own node-to-tag table and hit-tests the paint order. When hits move to the engine (step 7), nodes need the opaque hit tag contract 1 describes |
 | Measuring titles | No measure outside `poise-render` | The look takes a measure function from the caller until `World` (step 5) has one |
 | Outputs and their scale | Not in `Desktop` | Passed next to it, as 3b proposes |
+
+**Previews (M3a).** `Desktop.previews` are drawn as 3.1 shows a window being placed: an outline with no fill, a black line outside and a white one inside (there is no XOR in the scene, and two lines show on any background), above the items of their space and cut by its clip. They take no clicks and do not animate.
 
 **The system menu moves later.** In the design it is a shell overlay (step 6). Until then the look draws a `SystemMenu { window, entries, highlighted }` that its caller passes, above everything, below the box or above the icon, and hits its entries as `Target::MenuEntry(i)`. In step 6 the menu's state, its entries and what each one does move to the shell; the look keeps only its style.
 
