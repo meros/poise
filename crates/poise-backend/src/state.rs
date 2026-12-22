@@ -15,12 +15,11 @@ use poise_input::{
     ModeOutcome, Modifiers, PointerButton,
 };
 use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
-use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
+use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind,
-    SceneOverride, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
@@ -1980,28 +1979,7 @@ impl PoiseState {
         self.sync_ime_popup_rects();
 
         if self.is_session_locked() {
-            let mut overrides = vec![SceneOverride::HideBaseLayer {
-                backdrop_color: LinearRgba::BLACK,
-            }];
-            if let Some(lock_surfaces) = self.session_lock.surfaces() {
-                for (idx, (&output_id, entry)) in lock_surfaces.iter().enumerate() {
-                    if let Some(out_rect) = self.output_rect_for(output_id) {
-                        overrides.push(SceneOverride::InjectNode {
-                            id: SceneNodeId(u64::MAX - 50_000 - (idx as u64)),
-                            kind: SceneNodeKind::SurfaceInstance {
-                                surface: entry.surface_id,
-                                window: None,
-                                use_frozen_snapshot: false,
-                            },
-                            local_rect: out_rect,
-                            transform: Mat4::IDENTITY,
-                            opacity: 1.0,
-                            clip: None,
-                            z_index: 10_000,
-                        });
-                    }
-                }
-            }
+            let overrides = self.session_lock_overrides();
             self.scene.set_overrides(overrides);
         } else {
             let overrides =
