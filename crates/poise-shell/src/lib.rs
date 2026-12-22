@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 
 mod event;
+mod gesture;
 pub mod inject;
 mod world;
 
 pub use event::{Event, Request};
+pub use gesture::{Gesture, GestureKind, GesturePhase};
 pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
 pub use world::{
     DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,

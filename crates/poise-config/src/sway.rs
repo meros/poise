@@ -397,6 +397,23 @@ impl ParseCtx {
                         format!("expected '<width> x <height>': {line}"),
                     ),
                 },
+                "poise_overview_gesture" | "poise_strip_gesture" => {
+                    let fingers = match tokens.get(1).map(|v| v.to_ascii_lowercase()) {
+                        Some(v) if v == "off" || v == "none" || v == "0" => Some(0),
+                        Some(v) => v.parse::<u32>().ok().filter(|n| (2..=5).contains(n)),
+                        None => None,
+                    };
+                    match (fingers, head) {
+                        (Some(n), "poise_overview_gesture") => self.cfg.overview_swipe_fingers = n,
+                        (Some(n), _) => self.cfg.strip_swipe_fingers = n,
+                        (None, directive) => self.warn(
+                            current_file,
+                            line_no,
+                            directive,
+                            format!("expected 2..5 or off: {line}"),
+                        ),
+                    }
+                }
                 "floating_snap" => {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.floating_snap = on;
@@ -2036,6 +2053,8 @@ floating_minimum_size 120 x 90
 floating_maximum_size 1600 x 900
 workspace_auto_back_and_forth yes
 floating_snap on
+poise_overview_gesture 3
+poise_strip_gesture off
 smart_gaps inverse_outer
 smart_borders no_gaps
 hide_edge_borders --i3 smart_no_gaps
@@ -2073,6 +2092,13 @@ unknown_magic_directive 42
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
         assert!(cfg.layout.floating_snap);
+        assert_eq!(cfg.overview_swipe_fingers, 3);
+        assert_eq!(cfg.strip_swipe_fingers, 0);
+        assert_eq!(
+            parse_sway_config("poise_overview_gesture off").overview_swipe_fingers,
+            0
+        );
+        assert_eq!(PoiseConfig::default().overview_swipe_fingers, 4);
         assert_eq!(cfg.layout.smart_gaps, SmartGaps::InverseOuter);
         assert_eq!(cfg.appearance.smart_borders, SmartBorders::NoGaps);
         assert_eq!(

@@ -220,6 +220,8 @@ impl PoiseState {
     /// releases never arrive, and a Ctrl+Alt that stays down would keep all bindings from matching.
     pub fn release_held_keys(&mut self) {
         self.shell.release_held_keys();
+        // A gesture the shell holds loses its fingers too.
+        self.cancel_shell_gesture(self.now_ms() as u32);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };

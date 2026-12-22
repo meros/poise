@@ -15,9 +15,11 @@ impl ShellI3 {
     /// A mode binding: overview, agent HUD, peek, clone preview. `None` for any other action.
     pub fn mode_action(&mut self, action: &InputAction, wm: &WmState) -> Option<Vec<ShellAction>> {
         let modes = &mut self.mode_stack;
+        let mut opened = false;
         let payload = match action {
             InputAction::ToggleOverview => {
                 modes.toggle_overview();
+                opened = modes.is_overview_active();
                 json!({
                     "composition_mode": modes.active_mode_name(),
                     "overview_active": modes.is_overview_active(),
@@ -66,10 +68,12 @@ impl ShellI3 {
             }
             _ => return None,
         };
-        Some(vec![
-            ShellAction::Redraw,
-            ShellAction::Notify(Notice::mode(payload)),
-        ])
+        let mut actions = vec![ShellAction::Redraw];
+        if opened {
+            actions.push(ShellAction::DismissPopups);
+        }
+        actions.push(ShellAction::Notify(Notice::mode(payload)));
+        Some(actions)
     }
 
     /// Keep an open agent HUD in step with the live approvals and the focus guard.

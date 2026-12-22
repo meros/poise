@@ -51,17 +51,19 @@ fixed number of pixels.
   scrolled out of view. Bind them with `bindsym` and `bindsym --release`.
 - Sway IPC reports layout rects, not screen positions. That differs from niri on purpose.
 
-### Swipes that follow the fingers (not built yet)
+### Swipes that follow the fingers
 
-The WM half exists: `scroll <px>` per update and `scroll end` on release. What is missing:
+Built in M3b (ENGINE_AND_SHELL.md, "M3b"):
 
-1. The backend delivers touchpad swipes as begin, update (dx, dy) and end (or cancel), not only as
-   `bindgesture` triggers (contract 1 `Event::Gesture`, step 3b).
-2. The shell maps a horizontal swipe on a strip workspace to `ScrollCommand::By(dx * factor)` and its
-   end to `ScrollCommand::End`, and a vertical one to a workspace switch that follows.
-3. `ScrollCommand::End` takes the release velocity, so a flick goes to the column that
-   `viewport + velocity * τ` points at, instead of the nearest one.
-4. The scene already measures what moves with `Follow` and starts the next spring at that speed.
+1. The backend hands touchpad gestures to the shell as begin, update (dx, dy) and end (or cancel),
+   `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). A `bindgesture` binding
+   still takes a gesture first.
+2. On a strip workspace, a horizontal three-finger swipe (`poise_strip_gesture`) sends
+   `ScrollCommand::By(-dx)` per update; the strip follows 1:1, with a rubber band past its ends.
+3. Its release sends `ScrollCommand::Fling(speed)` (`poise_layout scroll end <px/s>`): a flick goes
+   to the column that `viewport + speed / 5.5` points at, instead of the nearest one.
+4. The scene measures what moves with `Follow` and starts the next spring at that speed.
+5. A horizontal four-finger swipe moves between workspaces the same way, following the fingers.
 
 ## Snap-to-edge
 
@@ -103,6 +105,8 @@ than its layout rect, live, without telling the client. It is the base that M3b'
 - **Rules:** the scale told to the client stays its output's; Sway IPC reports the layout rect; no
   configure is sent, and the frozen-frame and resize paths ignore the scale; the window stays
   `plan.live`; a window at a scale other than 1 is never direct scanout.
-- **Look (after 3b):** `Placement.view` offset and scale as a `move_view` on the window's group, with
-  the open scale composed on top. 3b applies only its opacity.
+- **Look:** `Placement.view` offset and scale as a `move_view` on a view node above the window's
+  group, with the open scale composed on top.
+- **M3b's overview** builds on this: the shell sets `Placement.view` of every shown window into an
+  Exposé grid, following a four-finger swipe (see ENGINE_AND_SHELL.md, "M3b").
 - **Engine:** nothing new. Hits go through the drawn scene (M2a's inverse transform).
