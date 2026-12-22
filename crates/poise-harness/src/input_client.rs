@@ -1143,25 +1143,21 @@ mod tests {
         other.open_toplevel("terminal");
         other.bind_keyboard();
         assert!(other.wait_until(|s| s.keyboard_focused));
-        // The terminal now tiles under the cursor, so the game also gets a pointer leave, and
-        // smithay 0.7.1 sends `unlocked` again on a leave even for a lock that is already off:
-        // count changes, not events.
-        assert!(game.wait_until(|s| transitions(&s.constraint_events) == ["locked", "unlocked"]));
+        // The terminal now tiles under the cursor, so the game also gets a pointer leave. The
+        // lock is already off by then: the leave must not send a second `unlocked`.
+        assert!(game.wait_until(|s| s.constraint_events == ["locked", "unlocked"]));
         assert!(inspect(&comp)["constraint"].is_null());
 
-        // Focus returns (click on the game's tile): persistent lock is re-activated.
+        // Focus returns (click on the game's tile): persistent lock is re-activated. An exact
+        // sequence here also catches a late duplicate `unlocked` from the leave.
         let _ = comp.run_command("poise_click 100 360");
         assert!(game.wait_until(|s| s.keyboard_focused));
+        let mut seen = Vec::new();
         assert!(game.wait_until(|s| {
-            transitions(&s.constraint_events) == ["locked", "unlocked", "locked"]
+            seen = s.constraint_events.clone();
+            seen.len() >= 3
         }));
-    }
-
-    /// `events` with repeats in a row left out.
-    fn transitions(events: &[&'static str]) -> Vec<&'static str> {
-        let mut out = events.to_vec();
-        out.dedup();
-        out
+        assert_eq!(seen, ["locked", "unlocked", "locked"]);
     }
 
     /// Chrome draws an invisible shadow margin around its window and declares the real window with
