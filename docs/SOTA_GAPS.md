@@ -36,8 +36,8 @@ are in `crates/poise-backend/src/`.
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
-| 7 | ~~Tab titles know one font~~ Closed on `feat/system-fonts`, except bar height | Bar height does not yet follow the font | Code | S | v0.8 step 3b |
-| 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | Live switch; then M for GPU reset |
+| 7 | ~~Tab titles know one font~~ Closed | Bar height follows the font since `9393447` | Code | S | Done |
+| 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | **Crash and upgrade: done for the trial session** (`POISE_HOST=1 poise-try`), not yet the login session. GPU reset: open |
 | 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7 |
 | 10 | Swipes act only when the fingers lift | Workspace changes do not follow the hand | Code | M | Step 3 and M3 |
 | 11 | No picture under the pointer when dragging | A dragged file or tab is invisible | Code | S–M | **Fixed:** `fix/dnd-icon` (`dnd_icon.rs`); hardware check pending |
@@ -85,6 +85,9 @@ Found while doing the warnings for #6; each is small.
 - **VRR.** Per screen only. niri and Hyprland can limit it to chosen or fullscreen windows.
 - **Colour.** No ICC profile, and the screen's own primaries are not read. The wide-gamut OLED may
   show too strong colours. sway 1.12 can fix both, but not by default.
+- **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator
+  colour on a lone split child, every tab shows as focused when its parent is, no urgent events over
+  IPC, and `seat xcursor_theme` cannot change at runtime through `swaymsg`.
 - **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
   test. sway, niri and Hyprland ship numbered releases with notes.
 
