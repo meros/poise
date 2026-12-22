@@ -15,12 +15,11 @@ use poise_input::{
     ModeOutcome, Modifiers, PointerButton,
 };
 use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
-use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
+use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind,
-    SceneOverride, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
@@ -124,7 +123,7 @@ use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
     delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
     delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
-    delegate_seat, delegate_shm, delegate_single_pixel_buffer,
+    delegate_shm, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use tracing::{debug, info, warn};
@@ -443,6 +442,7 @@ pub struct PoiseState {
 
     // Poise 4-plane state
     pub config: PoiseConfig,
+    /// What `GET_CONFIG` answers: the loaded file's text (see [`config_text`]).
     pub config_raw: String,
     pub wm: WmState,
     pub scene: SceneGraph,
@@ -461,6 +461,8 @@ pub struct PoiseState {
     pub tab_scroll_accum: f64,
     /// The window and the output that the pointer was last seen over (focus follows mouse).
     pointer_over: (Option<WindowId>, Option<OutputId>),
+    /// What [`Self::rebase_pointer`] last looked at and what the pointer was last sent over.
+    pointer_rebase: PointerRebase,
     pub current_modifiers: Modifiers,
     /// Which keys clients hold, and bindings that wait for a release or repeat.
     pub(crate) keys: crate::keys::KeyRouter,
@@ -514,6 +516,15 @@ pub struct PoiseState {
     pub xwayland: crate::xwayland::XwaylandState,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
+}
+
+/// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
+/// the main file it read (includes are not expanded). Clients parse it: swaypplet's held-Super sheet
+/// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
+/// session without a file (built-in defaults) gets the TOML dump.
+fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_else(|| config.to_toml_string())
 }
 
 impl PoiseState {
@@ -695,7 +706,7 @@ impl PoiseState {
         }
 
         let keymap = crate::keys::resolve_keymap(&config);
-        let config_raw = config.to_toml_string();
+        let config_raw = config_text(&config, config_path.as_deref());
         let wallpaper = config.wallpaper.wallpaper();
 
         let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
@@ -765,6 +776,7 @@ impl PoiseState {
             pointer_pos: Point::new(0.0, 0.0),
             tab_scroll_accum: 0.0,
             pointer_over: (None, None),
+            pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
@@ -1987,28 +1999,7 @@ impl PoiseState {
         self.sync_ime_popup_rects();
 
         if self.is_session_locked() {
-            let mut overrides = vec![SceneOverride::HideBaseLayer {
-                backdrop_color: LinearRgba::BLACK,
-            }];
-            if let Some(lock_surfaces) = self.session_lock.surfaces() {
-                for (idx, (&output_id, entry)) in lock_surfaces.iter().enumerate() {
-                    if let Some(out_rect) = self.output_rect_for(output_id) {
-                        overrides.push(SceneOverride::InjectNode {
-                            id: SceneNodeId(u64::MAX - 50_000 - (idx as u64)),
-                            kind: SceneNodeKind::SurfaceInstance {
-                                surface: entry.surface_id,
-                                window: None,
-                                use_frozen_snapshot: false,
-                            },
-                            local_rect: out_rect,
-                            transform: Mat4::IDENTITY,
-                            opacity: 1.0,
-                            clip: None,
-                            z_index: 10_000,
-                        });
-                    }
-                }
-            }
+            let overrides = self.session_lock_overrides();
             self.scene.set_overrides(overrides);
         } else {
             let overrides =
@@ -2236,6 +2227,7 @@ impl PoiseState {
                 WmEvent::WindowCloseRequested { window } => {
                     if let Some(toplevel) = self.window_toplevels.get(window) {
                         toplevel.send_close();
+                        self.ping_window(*window, crate::xdg_ping::PingReason::Close);
                     } else {
                         let closed = self.wm.close_window(*window);
                         for c_ev in &closed {
@@ -2479,7 +2471,7 @@ impl PoiseState {
                     self.set_wallpaper(wp);
                 }
 
-                self.config_raw = next.to_toml_string();
+                self.config_raw = config_text(&next, Some(path.as_path()));
                 let exec_always = next.startup_exec_always.clone();
                 self.config = next;
 
@@ -4155,6 +4147,7 @@ impl PoiseState {
                 self.focus_follows_pointer(hit.and_then(|h| h.window_id));
             }
 
+            self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
             if let Some(pointer) = self.seat.get_pointer() {
                 let focus = hit.and_then(|h| {
                     let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
@@ -4188,10 +4181,151 @@ impl PoiseState {
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
-    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for the scene's springs.
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {
         self.reconciler.has_running_effects(self.now_ms())
+    }
+
+    /// Give pointer focus to what is under a cursor that did not move, once the scene changed
+    /// under it: a window mapped, closed, moved, resized or went with its workspace. Sway calls
+    /// this a cursor rebase. Without it a window that appears under the cursor gets no
+    /// `wl_pointer.enter`, and one that leaves keeps getting scrolls, until the mouse moves.
+    ///
+    /// The backends call it once a frame, after [`Self::sync_scene`]. It looks only when the paint
+    /// list or the pointer changed, and sends events only when the surface under the cursor or
+    /// the position on it did. It never moves keyboard focus: focus follows the mouse only when
+    /// the mouse moves, as in sway.
+    pub fn rebase_pointer(&mut self) {
+        let paint = self.scene.collect_paint_order();
+        let seen = self
+            .pointer_rebase
+            .paint
+            .as_ref()
+            .is_some_and(|last| std::ptr::eq(last.as_ptr(), Arc::as_ptr(&paint)))
+            && self.pointer_rebase.pos == self.pointer_pos;
+        if seen || !self.scene_owns_pointer() {
+            return;
+        }
+        self.pointer_rebase.paint = Some(Arc::downgrade(&paint));
+        self.pointer_rebase.pos = self.pointer_pos;
+        drop(paint);
+        self.point_pointer_at_scene();
+    }
+
+    /// Whether pointer focus follows the scene under the cursor. A lock, held input, a drag, a
+    /// grab, an overlay mode or a pointer constraint each decide themselves where pointer events
+    /// go.
+    fn scene_owns_pointer(&self) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        !(self.is_session_locked()
+            || self.input_held
+            || self.floating_drag.is_some()
+            || pointer.is_grabbed()
+            || self.mode_stack.active_mode_name() != "normal"
+            || self.active_pointer_constraint().is_some())
+    }
+
+    /// Send enter, leave or motion if the surface under the cursor, or the place on it, is not
+    /// the one the pointer was last sent over.
+    fn point_pointer_at_scene(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos).filter(|h| {
+            self.surface_id_to_wl
+                .get(&h.surface_id)
+                .is_some_and(WlSurface::is_alive)
+        });
+        let target = hit.map(|h| (h.surface_id, h.local_pos));
+        // Smithay's focus, not only what was recorded here: a lock, a mode or a grab may have
+        // moved it since.
+        let same_surface = pointer.current_focus().as_ref()
+            == hit.and_then(|h| self.surface_id_to_wl.get(&h.surface_id));
+        let same_place = match (self.pointer_rebase.target, target) {
+            (None, None) => true,
+            (Some((was, at)), Some((now, to))) => {
+                was == now && (at.x - to.x).abs() < 0.5 && (at.y - to.y).abs() < 0.5
+            }
+            _ => false,
+        };
+        if same_surface && same_place {
+            return;
+        }
+        self.pointer_rebase.target = target;
+        let focus = hit.and_then(|h| {
+            let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+            let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+            let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
+            Some((
+                wl_surf,
+                SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
+            ))
+        });
+        self.send_pointer_focus(&pointer, focus);
+    }
+
+    fn send_pointer_focus(
+        &mut self,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        focus: Option<(WlSurface, SmithayPoint<f64, Logical>)>,
+    ) {
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            focus,
+            &smithay::input::pointer::MotionEvent {
+                location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+                serial,
+                time: self.now_ms() as u32,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// `client` asks for a `wl_pointer` (`create` makes it). Smithay sends enter only when the
+    /// focus changes, so a pointer made while its client already has pointer focus would never
+    /// hear that it is over the surface, and the client would ignore it until the cursor left and
+    /// came back. As in wlroots, the new pointer gets an enter: the focus is dropped first (its
+    /// other pointers, if any, get a leave) and given back by [`Self::finish_new_pointers`] once
+    /// the request is done (until then the new object has no user data, and smithay cannot send
+    /// to it).
+    pub(crate) fn create_pointer_for(
+        &mut self,
+        client: &smithay::reexports::wayland_server::Client,
+        create: impl FnOnce(&mut Self),
+    ) {
+        let focused_here = self.seat.get_pointer().is_some_and(|p| {
+            p.current_focus()
+                .and_then(|s| s.client())
+                .is_some_and(|c| c.id() == client.id())
+        });
+        if !focused_here || !self.scene_owns_pointer() {
+            create(self);
+            return;
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            self.send_pointer_focus(&pointer, None);
+        }
+        self.pointer_rebase.target = None;
+        self.pointer_rebase.reenter = true;
+        create(self);
+    }
+
+    /// Give the pointer focus back after [`Self::create_pointer_for`] dropped it. The runtime
+    /// calls this after each round of client requests.
+    pub fn finish_new_pointers(&mut self) {
+        if !std::mem::take(&mut self.pointer_rebase.reenter) {
+            return;
+        }
+        // Looked at again on the next frame, also if the scene does not own the pointer now.
+        self.pointer_rebase.paint = None;
+        if self.scene_owns_pointer() {
+            self.point_pointer_at_scene();
+        }
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -5577,7 +5711,22 @@ delegate_poise_layer_shell!(PoiseState);
 delegate_idle_notify!(PoiseState);
 delegate_idle_inhibit!(PoiseState);
 delegate_foreign_toplevel_list!(PoiseState);
-delegate_seat!(PoiseState);
+// `delegate_seat!`, but `wl_seat` requests go through `crate::late_pointer` first.
+smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatUserData<PoiseState>
+] => crate::late_pointer::SeatRequests);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer: smithay::wayland::seat::PointerUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_keyboard::WlKeyboard: smithay::wayland::seat::KeyboardUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
 delegate_data_device!(PoiseState);
 delegate_primary_selection!(PoiseState);
 delegate_output!(PoiseState);
@@ -5624,3 +5773,16 @@ impl ColorManagementHandler for PoiseState {
 
 delegate_alpha_modifier!(PoiseState);
 delegate_color_management!(PoiseState);
+
+/// The state of [`PoiseState::rebase_pointer`].
+#[derive(Debug, Default)]
+struct PointerRebase {
+    /// The paint list it last looked at (a `Weak`, so it keeps no frame alive).
+    paint: Option<std::sync::Weak<[poise_scene::ResolvedNode]>>,
+    /// The pointer position it last looked at.
+    pos: Point,
+    /// The surface the pointer was last sent over, and where on it.
+    target: Option<(SurfaceId, Point)>,
+    /// A client made a `wl_pointer` while it had pointer focus, which was dropped for it.
+    reenter: bool,
+}

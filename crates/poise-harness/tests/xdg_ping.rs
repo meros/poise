@@ -1,10 +1,9 @@
-//! Tier 3: Poise pings a window's client (`xdg_wm_base.ping`) on focus and click, and
+//! Tier 3: Poise pings a window's client (`xdg_wm_base.ping`) on focus, click and close, and
 //! records a client that stops answering. It only reports it: nothing is killed.
 
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
 use poise_harness::input_client::InputTestClient;
@@ -16,9 +15,6 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-const TIMEOUT: Duration = Duration::from_secs(3);
-/// Poise's ping timeout (5 s) and some slack.
-const PING_WAIT: Duration = Duration::from_secs(8);
 const BTN_LEFT: u32 = 0x110;
 
 fn config() -> PoiseConfig {
@@ -36,23 +32,19 @@ fn ping(comp: &HeadlessCompositor) -> Value {
     dump["xdg_ping"].clone()
 }
 
-/// Wait for `done`, pumping `client` meanwhile: a real client reads its socket all the time,
-/// these only when pumped.
+/// Wait for `done` (see `poise_harness::wait`), pumping `client` meanwhile: a real client reads
+/// its socket all the time, these only when pumped.
 fn wait_ping(
     comp: &HeadlessCompositor,
     client: &mut Client,
-    within: Duration,
+    what: &str,
     done: impl Fn(&Value) -> bool,
 ) -> Value {
-    let deadline = Instant::now() + within;
-    loop {
+    wait::wait_for_some(what, || {
         client.roundtrip();
         let v = ping(comp);
-        if done(&v) || Instant::now() >= deadline {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        done(&v).then_some(v)
+    })
 }
 
 fn unresponsive_apps(v: &Value) -> Vec<String> {
@@ -72,7 +64,7 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
     // A healthy client is pinged when it gets the focus and answers.
     let mut healthy = Client::connect(&comp.wayland_socket);
     healthy.open_toplevel("healthy");
-    let v = wait_ping(&comp, &mut healthy, TIMEOUT, |v| {
+    let v = wait_ping(&comp, &mut healthy, "the focus ping answered", |v| {
         v["answered"].as_u64() >= Some(1)
     });
     assert!(v["sent"].as_u64() >= Some(1), "pinged on focus: {v}");
@@ -90,11 +82,21 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
     ptr.virtual_pointer_motion_absolute(100, 100, 640, 360);
     ptr.virtual_pointer_button(BTN_LEFT, true);
     ptr.virtual_pointer_button(BTN_LEFT, false);
-    let v = wait_ping(&comp, &mut healthy, TIMEOUT, |v| {
+    let v = wait_ping(&comp, &mut healthy, "the click ping answered", |v| {
         v["answered"].as_u64() > Some(sent)
     });
     assert!(v["sent"].as_u64() > Some(sent), "pinged on click: {v}");
     assert_eq!(v["pending"], 0, "the healthy client answered: {v}");
+    assert_eq!(v["timers"], 0, "{v}");
+
+    // Asking it to close pings it too (this client ignores the close).
+    let sent = v["sent"].as_u64().unwrap();
+    let reply = comp.run_command("[app_id=healthy] kill");
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    let v = wait_ping(&comp, &mut healthy, "the close ping answered", |v| {
+        v["answered"].as_u64() > Some(sent)
+    });
+    assert!(v["sent"].as_u64() > Some(sent), "pinged on close: {v}");
     assert_eq!(v["timers"], 0, "{v}");
 
     // A frozen client is pinged when it gets the focus, and reported once the time is up.
@@ -113,7 +115,7 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
         early["timers"], 1,
         "the unanswered ping keeps its timer: {early}"
     );
-    let v = wait_ping(&comp, &mut healthy, PING_WAIT, |v| {
+    let v = wait_ping(&comp, &mut healthy, "the frozen client reported", |v| {
         !unresponsive_apps(v).is_empty()
     });
     assert_eq!(unresponsive_apps(&v), vec!["frozen".to_string()], "{v}");
@@ -133,9 +135,12 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
 
     // When it answers, it is no longer reported.
     frozen.thaw();
-    let v = wait_ping(&comp, &mut frozen, TIMEOUT, |v| {
-        unresponsive_apps(v).is_empty()
-    });
+    let v = wait_ping(
+        &comp,
+        &mut frozen,
+        "the thawed client no longer reported",
+        |v| unresponsive_apps(v).is_empty(),
+    );
     assert!(unresponsive_apps(&v).is_empty(), "answers again: {v}");
 }
 
@@ -204,12 +209,10 @@ impl Client {
         self.state.surface = Some(surface);
         self.state.xdg_surface = Some(xdg);
         self.state.toplevel = Some(toplevel);
-        let deadline = Instant::now() + TIMEOUT;
-        while self.state.configure_serial.is_none() && Instant::now() < deadline {
+        let serial = wait::wait_for_some("the first configure", || {
             self.roundtrip();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let serial = self.state.configure_serial.take().expect("configured");
+            self.state.configure_serial.take()
+        });
         let (w, h) = self
             .state
             .size

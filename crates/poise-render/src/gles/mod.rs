@@ -59,11 +59,14 @@ pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
     BACKDROP_BLUR_FRAG_SHADER, COPY_LINEAR_FRAG_SHADER, CROSSFADE_2D_2D_FRAG_SHADER,
     CROSSFADE_2D_EXT_FRAG_SHADER, CROSSFADE_EXT_2D_FRAG_SHADER, CROSSFADE_EXT_EXT_FRAG_SHADER,
-    ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER,
-    KAWASE_UP_FRAG_SHADER, LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER,
-    LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER,
-    SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER,
-    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
+    CROSSFADE_FETCH_FRAG_SHADERS, CROSSFADE_FETCH_NC_FRAG_SHADERS, ENCODE_SRGB_FRAG_SHADER,
+    FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
+    LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER,
+    QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+    SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER,
+    SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
+    SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER,
+    TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
 };
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
@@ -160,6 +163,95 @@ pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
     }
 }
 
+/// `glFramebufferFetchBarrierEXT`.
+type FetchBarrierFn = unsafe extern "system" fn();
+
+/// Surface programs with framebuffer fetch (`GL_EXT_shader_framebuffer_fetch` or its
+/// `_non_coherent` form): a translucent pixel of an sRGB client is blended in sRGB against the
+/// destination it reads, as SwayFX and every gamma-space compositor blend it. The linear scene
+/// buffer cannot do that with fixed-function blending (a white menu fading in over a white page
+/// turned grey halfway). Off with `POISE_GLES_NO_FETCH=1`.
+struct SurfaceFetch {
+    tex_2d: SurfaceTexProgram,
+    tex_ext: Option<SurfaceTexProgram>,
+    /// Resize crossfades, `[2D/2D, EXT/EXT, 2D/EXT, EXT/2D]` as in `draw_crossfade_surface`.
+    crossfade: [Option<CrossfadeProgram>; 4],
+    /// Set for the non-coherent extension: called before each draw, so it reads what the
+    /// draws before it wrote.
+    barrier: Option<FetchBarrierFn>,
+}
+
+impl SurfaceFetch {
+    fn init(gl: &ffi::Gles2, external: bool) -> Option<Self> {
+        if std::env::var_os("POISE_GLES_NO_FETCH").is_some_and(|v| v != "0") {
+            return None;
+        }
+        let extensions = unsafe {
+            let ptr = gl.GetString(ffi::EXTENSIONS);
+            if ptr.is_null() {
+                return None;
+            }
+            std::ffi::CStr::from_ptr(ptr.cast())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let has = |name: &str| extensions.split_ascii_whitespace().any(|e| e == name);
+        let (frag_2d, frag_ext, frag_crossfade, barrier) = if has("GL_EXT_shader_framebuffer_fetch")
+        {
+            (
+                SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+                SURFACE_TEX_EXT_FETCH_FRAG_SHADER,
+                CROSSFADE_FETCH_FRAG_SHADERS,
+                None,
+            )
+        } else if has("GL_EXT_shader_framebuffer_fetch_non_coherent") {
+            let ptr =
+                unsafe { smithay::backend::egl::get_proc_address("glFramebufferFetchBarrierEXT") };
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: the driver exports this entry point with this signature.
+            let barrier: FetchBarrierFn = unsafe { std::mem::transmute(ptr) };
+            (
+                SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
+                SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
+                CROSSFADE_FETCH_NC_FRAG_SHADERS,
+                Some(barrier),
+            )
+        } else {
+            return None;
+        };
+        let tex_2d = match link_program(gl, QUAD_VERT_SHADER, frag_2d) {
+            Ok(id) => build_surface_tex_program(gl, id),
+            Err(err) => {
+                warn!("framebuffer-fetch surface shader failed ({err}); blending approximately");
+                return None;
+            }
+        };
+        let tex_ext = external
+            .then(|| link_program(gl, QUAD_VERT_SHADER, frag_ext).ok())
+            .flatten()
+            .map(|id| build_surface_tex_program(gl, id));
+        let crossfade = std::array::from_fn(|i| {
+            // Index 0 samples two 2D textures; the rest need external textures.
+            (i == 0 || external)
+                .then(|| link_program(gl, QUAD_VERT_SHADER, frag_crossfade[i]).ok())
+                .flatten()
+                .map(|id| build_crossfade_program(gl, id))
+        });
+        debug!(
+            coherent = barrier.is_none(),
+            "surfaces blend translucent sRGB pixels exactly (framebuffer fetch)"
+        );
+        Some(Self {
+            tex_2d,
+            tex_ext,
+            crossfade,
+            barrier,
+        })
+    }
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
@@ -170,6 +262,8 @@ struct GlesPipeline {
     solid_prog: SolidProgram,
     tex_2d_prog: SurfaceTexProgram,
     tex_ext_prog: Option<SurfaceTexProgram>,
+    /// Surface programs that blend translucent sRGB pixels exactly, when the driver can fetch.
+    surface_fetch: Option<SurfaceFetch>,
     crossfade_2d_2d_prog: CrossfadeProgram,
     crossfade_ext_ext_prog: Option<CrossfadeProgram>,
     crossfade_2d_ext_prog: Option<CrossfadeProgram>,
@@ -691,11 +785,18 @@ impl GlesRenderBackend {
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
                         stats.offscreen_group_passes += 1;
                         if !bounds.is_empty() {
-                            // The size its composite quad snaps to, so it is drawn 1:1.
-                            let (_, gw) =
+                            // Where and how large its composite quad snaps to, so it is drawn
+                            // 1:1. Its pixel (0, 0) is that output pixel: the group's contents
+                            // snap exactly as they would straight on the output, so a window
+                            // looks the same with a subsurface as without (a fractional origin
+                            // snapped them differently, and a buffer a pixel wider than its
+                            // quad went from squeezed to cropped when Chrome's dropdown came).
+                            let (gx, gw) =
                                 crate::graph::snap_span(bounds.x - origin_x, bounds.w, scale);
-                            let (_, gh) =
+                            let (gy, gh) =
                                 crate::graph::snap_span(bounds.y - origin_y, bounds.h, scale);
+                            let group_origin_x = origin_x + gx / scale;
+                            let group_origin_y = origin_y + gy / scale;
                             let gw = gw.max(1.0) as i32;
                             let gh = gh.max(1.0) as i32;
                             let slot = next_group_slot;
@@ -721,8 +822,8 @@ impl GlesRenderBackend {
                                     op,
                                     textures,
                                     &offscreen_group_slots,
-                                    bounds.x,
-                                    bounds.y,
+                                    group_origin_x,
+                                    group_origin_y,
                                     scale,
                                     false,
                                     *bounds,
@@ -848,9 +949,31 @@ impl GlesRenderBackend {
                 scene_damage.iter().copied().map(Some).collect()
             };
 
+            // A blur or glass in a partial frame reads the scene beyond the slice it draws, where
+            // the scene still holds the finished last frame (that glass included). Such a slice is
+            // drawn grown by the reach of what reads it, so the reads see a fresh backdrop, and the
+            // pixels between the slice and the grown rectangle are put back afterwards.
+            let backdrop_reads = if scene_full {
+                Vec::new()
+            } else {
+                partial_backdrop_reads(graph, origin_x, origin_y, scale)
+            };
+            if !backdrop_reads.is_empty() {
+                pipe.output_pools
+                    .get_mut(&pool_key)
+                    .expect("pool")
+                    .ensure_band_save_fbo(gl)?;
+            }
+
             // Count pass/op stats once per frame (independent of scissor slice count).
             let mut counted_main_ops = false;
-            for slice in &scissor_slices {
+            for damage_slice in &scissor_slices {
+                let band = damage_slice.and_then(|s| blur_band(s, &backdrop_reads, out_w, out_h));
+                let slice = &band.map(|(_, grown)| grown).or(*damage_slice);
+                if let Some((_, grown)) = band {
+                    pipe.save_band(gl, pool_key, grown);
+                    stats.blur_band_slices += 1;
+                }
                 let scene_fbo_id = pipe.output_pools[&pool_key].scene_fbo.fbo;
                 let active_scissor = slice.and_then(|r| rect_to_gl_scissor(r, out_w, out_h, false));
                 if slice.is_some() && active_scissor.is_none() {
@@ -1127,6 +1250,9 @@ impl GlesRenderBackend {
                         );
                     }
                 }
+                if let Some((inner, grown)) = band {
+                    pipe.restore_band(gl, pool_key, inner, grown);
+                }
             }
 
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
@@ -1377,6 +1503,7 @@ impl GlesPipeline {
             solid_prog: build_solid_program(gl, solid_prog_id),
             tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
             tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
+            surface_fetch: SurfaceFetch::init(gl, tex_ext_id.is_some()),
             crossfade_2d_2d_prog: build_crossfade_program(gl, crossfade_2d_2d_id),
             crossfade_ext_ext_prog: crossfade_ext_ext_id.map(|id| build_crossfade_program(gl, id)),
             crossfade_2d_ext_prog: crossfade_2d_ext_id.map(|id| build_crossfade_program(gl, id)),
@@ -2509,7 +2636,23 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let prog = if imported.is_external {
+        // Only a translucent sRGB client blends differently, so the rest keeps fixed-function
+        // blending.
+        let fetch = self
+            .surface_fetch
+            .as_ref()
+            .filter(|_| srgb_blend && (!opaque || opacity < 0.999))
+            .and_then(|f| {
+                let prog = if imported.is_external {
+                    f.tex_ext.as_ref()?
+                } else {
+                    &f.tex_2d
+                };
+                Some((prog, f.barrier))
+            });
+        let prog = if let Some((p, _)) = fetch {
+            p
+        } else if imported.is_external {
             match &self.tex_ext_prog {
                 Some(p) => p,
                 None => return,
@@ -2570,7 +2713,19 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_fill_key_tolerance, tolerance);
             gl.Uniform1f(prog.u_fill_key_ramp, ramp);
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some((_, barrier)) = fetch {
+                if let Some(barrier) = barrier {
+                    barrier();
+                }
+                let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
+                gl.Disable(ffi::BLEND);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                if blending {
+                    gl.Enable(ffi::BLEND);
+                }
+            } else {
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
         }
     }
 
@@ -2706,20 +2861,34 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let prog = match (old_tex.is_external, new_tex.is_external) {
-            (false, false) => &self.crossfade_2d_2d_prog,
-            (true, true) => match &self.crossfade_ext_ext_prog {
+        let variant = match (old_tex.is_external, new_tex.is_external) {
+            (false, false) => 0,
+            (true, true) => 1,
+            (false, true) => 2,
+            (true, false) => 3,
+        };
+        // As in `draw_surface`: only translucent sRGB pixels composite through fetch.
+        let fetch = self
+            .surface_fetch
+            .as_ref()
+            .filter(|_| {
+                srgb_blend
+                    && (!old_opaque || !new_opaque || opacity < 0.999 || edge_fill_alpha > 0.001)
+            })
+            .and_then(|f| Some((f.crossfade[variant].as_ref()?, f.barrier)));
+        let prog = if let Some((p, _)) = fetch {
+            p
+        } else {
+            let prog = match variant {
+                0 => Some(&self.crossfade_2d_2d_prog),
+                1 => self.crossfade_ext_ext_prog.as_ref(),
+                2 => self.crossfade_2d_ext_prog.as_ref(),
+                _ => self.crossfade_ext_2d_prog.as_ref(),
+            };
+            match prog {
                 Some(p) => p,
                 None => return,
-            },
-            (false, true) => match &self.crossfade_2d_ext_prog {
-                Some(p) => p,
-                None => return,
-            },
-            (true, false) => match &self.crossfade_ext_2d_prog {
-                Some(p) => p,
-                None => return,
-            },
+            }
         };
         let old_target = if old_tex.is_external {
             ffi::TEXTURE_EXTERNAL_OES
@@ -2809,7 +2978,19 @@ impl GlesPipeline {
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
 
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some((_, barrier)) = fetch {
+                if let Some(barrier) = barrier {
+                    barrier();
+                }
+                let blend_on = gl.IsEnabled(ffi::BLEND) != 0;
+                gl.Disable(ffi::BLEND);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                if blend_on {
+                    gl.Enable(ffi::BLEND);
+                }
+            } else {
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
             gl.ActiveTexture(ffi::TEXTURE0);
         }
     }
@@ -3078,6 +3259,46 @@ impl GlesPipeline {
             .expect("xray")
             .key = cacheable.then_some(key);
         true
+    }
+
+    /// Keep the scene's pixels in `grown` (top-left physical pixels) before a slice draws there.
+    fn save_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, grown: Rect) {
+        let pool = &self.output_pools[&pool_key];
+        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        // SAFETY: the compositor's GL context is current for the whole frame.
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.UseProgram(self.copy_linear_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
+            self.region_pass(gl, pool.width, pool.height, pool.scene_fbo.tex, save, grown);
+        }
+    }
+
+    /// Put back the pixels of `grown` outside `inner` that [`Self::save_band`] kept: there the
+    /// slice only drew a backdrop for the blur, and what it drew on top read beyond `grown`.
+    fn restore_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, inner: Rect, grown: Rect) {
+        let pool = &self.output_pools[&pool_key];
+        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        // SAFETY: the compositor's GL context is current for the whole frame.
+        unsafe {
+            gl.Disable(ffi::BLEND);
+            gl.BindVertexArray(self.vao);
+            gl.UseProgram(self.copy_linear_prog.id);
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
+            for strip in band_strips(inner, grown) {
+                self.region_pass(
+                    gl,
+                    pool.width,
+                    pool.height,
+                    save.tex,
+                    &pool.scene_fbo,
+                    strip,
+                );
+            }
+        }
     }
 
     fn bind_scene(
@@ -3548,6 +3769,102 @@ fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
 }
 
 /// Round each edge of a physical rect to the nearest whole pixel.
+/// Each blur or glass of a frame that reads the scene around where it draws: its physical
+/// footprint and how far beyond it the read reaches, as `draw_backdrop_blur` and
+/// `draw_liquid_glass` grow their regions. The xray blur reads a cache made from a full frame.
+fn partial_backdrop_reads(
+    graph: &RenderGraph,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> Vec<(Rect, f32)> {
+    let mut reads = Vec::new();
+    for pass in &graph.passes {
+        let PassKind::MainComposite { ops } = &pass.kind else {
+            continue;
+        };
+        for op in ops {
+            let reach = match op {
+                DrawOp::BackdropBlurOverlay {
+                    blur,
+                    xray: false,
+                    opacity,
+                    ..
+                } if *opacity > 0.001 => blur.reach() + 16.0,
+                DrawOp::LiquidGlassOverlay { material, .. } => {
+                    material.backdrop_reach() * scale + 16.0
+                }
+                _ => continue,
+            };
+            if let Some(footprint) = op_physical_bounds(op, origin_x, origin_y, scale)
+                && !footprint.is_empty()
+            {
+                reads.push((footprint, reach));
+            }
+        }
+    }
+    reads
+}
+
+/// The damage `slice` snapped out to whole pixels, and that grown by the reach of every read
+/// that meets it, when any does. A read is counted once the grown rectangle meets it, and its
+/// reach adds to the others', since a blur above a blur reads what the lower one drew.
+fn blur_band(slice: Rect, reads: &[(Rect, f32)], out_w: i32, out_h: i32) -> Option<(Rect, Rect)> {
+    if reads.is_empty() {
+        return None;
+    }
+    let full = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
+    let snap_out = |r: Rect| -> Option<Rect> {
+        let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
+        let (x1, y1) = (r.right().ceil().min(full.w), r.bottom().ceil().min(full.h));
+        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+    };
+    let inner = snap_out(slice)?;
+    let mut counted = vec![false; reads.len()];
+    let mut margin = 0.0f32;
+    loop {
+        let grown = inner.expand(margin);
+        let mut added = false;
+        for (i, (footprint, reach)) in reads.iter().enumerate() {
+            if !counted[i] && footprint.expand(*reach).intersects(grown) {
+                counted[i] = true;
+                margin += *reach;
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    if margin <= 0.0 {
+        return None;
+    }
+    let grown = snap_out(inner.expand(margin.ceil()))?;
+    (grown != inner).then_some((inner, grown))
+}
+
+/// `grown` without `inner` as at most four rectangles: the rows above and below, then the
+/// columns left and right of `inner`.
+fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
+    let top = Rect::new(grown.x, grown.y, grown.w, inner.y - grown.y);
+    let bottom = Rect::new(
+        grown.x,
+        inner.bottom(),
+        grown.w,
+        grown.bottom() - inner.bottom(),
+    );
+    let left = Rect::new(grown.x, inner.y, inner.x - grown.x, inner.h);
+    let right = Rect::new(
+        inner.right(),
+        inner.y,
+        grown.right() - inner.right(),
+        inner.h,
+    );
+    [top, bottom, left, right]
+        .into_iter()
+        .filter(|r| r.w > 0.0 && r.h > 0.0)
+}
+
 fn snap_to_pixels(r: Rect) -> Rect {
     let (x0, y0) = (r.x.round(), r.y.round());
     let (x1, y1) = (r.right().round(), r.bottom().round());
@@ -3633,5 +3950,60 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
             acc.map(to_phys)
         }
         DrawOp::XrayBlur { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::{Rect, band_strips, blur_band};
+
+    #[test]
+    fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
+        let reads = [(Rect::new(500.0, 500.0, 100.0, 100.0), 40.0)];
+        assert_eq!(
+            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &reads, 1000, 800),
+            None
+        );
+        assert_eq!(
+            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &[], 1000, 800),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slice_a_blur_reads_grows_by_its_reach_snapped_out_and_clamped() {
+        let reads = [(Rect::new(100.0, 30.0, 300.0, 300.0), 40.0)];
+        let (inner, grown) =
+            blur_band(Rect::new(110.5, 20.25, 20.0, 20.0), &reads, 1000, 800).unwrap();
+        assert_eq!(inner, Rect::new(110.0, 20.0, 21.0, 21.0));
+        assert_eq!(grown, Rect::new(70.0, 0.0, 101.0, 81.0));
+    }
+
+    #[test]
+    fn stacked_blurs_add_their_reach_once_the_grown_slice_meets_them() {
+        // The second read is out of reach of the slice, but within reach of it grown by the first.
+        let reads = [
+            (Rect::new(100.0, 100.0, 50.0, 50.0), 30.0),
+            (Rect::new(195.0, 100.0, 50.0, 50.0), 20.0),
+        ];
+        let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
+        assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
+    }
+
+    #[test]
+    fn strips_tile_the_band_exactly() {
+        let inner = Rect::new(50.0, 40.0, 20.0, 10.0);
+        let grown = Rect::new(30.0, 30.0, 60.0, 40.0);
+        let strips: Vec<Rect> = band_strips(inner, grown).collect();
+        let area: f32 = strips.iter().map(|r| r.w * r.h).sum();
+        assert_eq!(area, grown.w * grown.h - inner.w * inner.h);
+        for (i, a) in strips.iter().enumerate() {
+            assert!(a.intersection(inner).is_none(), "{a:?} overlaps the slice");
+            for b in &strips[i + 1..] {
+                assert!(a.intersection(*b).is_none(), "{a:?} overlaps {b:?}");
+            }
+        }
+        // A slice at the output's edge leaves no strip on that side.
+        assert_eq!(band_strips(grown, grown).count(), 0);
     }
 }
