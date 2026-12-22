@@ -3,9 +3,9 @@
 //!
 //! Two font sources ([`FontSource`]):
 //!
-//! - **Embedded**: only `Inter Regular` (SIL OFL 1.1), compiled in. The default, and what every
-//!   test and golden frame uses, so `nix flake check` and `llvmpipe` goldens never depend on the
-//!   host's fonts.
+//! - **Embedded**: `Inter Regular` and `Inter Bold` 3.019 (SIL OFL 1.1), compiled in. The
+//!   default, and what every test and golden frame uses, so `nix flake check` and `llvmpipe`
+//!   goldens never depend on the host's fonts. Bold is there so tests can exercise weights.
 //! - **System**: the fonts fontconfig's configuration names (read by `fontdb`, no libfontconfig),
 //!   plus Inter as the last resort, with per-glyph fallback to colour emoji and CJK fonts. The
 //!   compositor selects it at startup with [`configure_fonts`]; the database loads on a helper
@@ -27,6 +27,10 @@ use unicode_script::Script;
 
 /// Embedded SIL OFL 1.1 `Inter Regular` vector font bytes (deterministic, zero host dependency).
 pub const EMBEDDED_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+
+/// Embedded SIL OFL 1.1 `Inter Bold` 3.019 (the release's `Inter Desktop/Inter-Bold.otf`,
+/// unmodified), for weights of 600 and up in the embedded source only.
+pub const EMBEDDED_BOLD_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.otf");
 
 /// Default dynamic shelf-packed glyph atlas width in pixels.
 pub const DEFAULT_ATLAS_W: u32 = 1024;
@@ -1086,6 +1090,7 @@ const fn hard_edge(coverage: u8, pixel: bool) -> u8 {
 fn build_embedded_font_system() -> FontSystem {
     let mut db = Database::new();
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
+    db.load_font_source(Source::Binary(Arc::new(EMBEDDED_BOLD_FONT_BYTES)));
     load_registered_fonts(&mut db);
     db.set_sans_serif_family("Inter");
     db.set_serif_family("Inter");
@@ -1274,7 +1279,11 @@ mod tests {
     fn embedded_is_the_default_and_has_no_emoji_or_cjk() {
         let mut atlas = GlyphAtlas::new();
         assert_eq!(atlas.text_style, TextStyle::EMBEDDED_DEFAULT);
-        assert_eq!(atlas.font_system.db().len(), 1, "only Inter");
+        assert_eq!(
+            atlas.font_system.db().len(),
+            2,
+            "only Inter Regular and Bold"
+        );
         let glyphs = atlas.shaped_glyphs("a🎵日");
         assert!(glyphs[0].0 != 0);
         assert!(glyphs[1..].iter().all(|(g, _)| *g == 0), "{glyphs:?}");
@@ -1556,5 +1565,36 @@ mod tests {
         assert_eq!(atlas.line_height(&font, 32.0), 38.0);
         let measure = RendererTextMeasure::new();
         assert!((measure.line_height(&font, 16.0) - lh).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_embedded_source_draws_bold_with_its_bold_face() {
+        let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
+        let regular = TextFont::default();
+        let bold = TextFont::default().with_weight(700);
+        let text = "Program Manager";
+        let face_weight = |atlas: &mut GlyphAtlas, font: &TextFont| {
+            let buf = atlas.shape_single_line(text, font, 16.0, 20.0);
+            let id = buf.layout_runs().next().unwrap().glyphs[0].font_id;
+            atlas.font_system.db().face(id).unwrap().weight.0
+        };
+        assert_eq!(face_weight(&mut atlas, &regular), 400);
+        assert_eq!(face_weight(&mut atlas, &bold), 700);
+        let w400 = atlas.measure_text_width(text, &regular, 16.0);
+        let w700 = atlas.measure_text_width(text, &bold, 16.0);
+        assert!(w700 > w400 * 1.03, "bold is wider: {w700} vs {w400}");
+        // Bold glyphs cover more pixels.
+        let ink = |atlas: &mut GlyphAtlas, font: &TextFont| {
+            let (glyphs, _, _) = atlas.layout_text_line(text, font, 500.0, 16.0);
+            glyph_alphas(atlas, &glyphs)
+                .iter()
+                .map(|&a| u32::from(a))
+                .sum::<u32>()
+        };
+        let (i400, i700) = (ink(&mut atlas, &regular), ink(&mut atlas, &bold));
+        assert!(
+            i700 as f32 > i400 as f32 * 1.2,
+            "bold has more ink: {i700} vs {i400}"
+        );
     }
 }
