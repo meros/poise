@@ -131,14 +131,21 @@ Poise leaves its last frame on the screens, and every app stays open. Opt-in: th
 plain `poise-try` do not change.
 
 **Before you start**
-- Sway stays on VT1 as the way back. Build while `poise-try` is not running:
-  `cargo build --release --bin poise --bin poisectl --bin poise-host`.
+- Sway stays on VT1 as the way back.
+- Which build runs: with `poise-host` in the profile (`nix profile add ~/git/personal/poise` once,
+  `nix profile upgrade poise` for later builds; the package holds `poise-host` next to `poise`),
+  `POISE_HOST=1 poise-try` runs the installed `poise-host` and `poise`. Without it, the checkout's
+  `target/release`; build that while `poise-try` is not running:
+  `cargo build --release --bin poise --bin poisectl --bin poise-host`. `POISE_BIN=<path>` picks the
+  Poise either way.
 - Linux 6.8 or newer (`uname -r`): older kernels lose the frozen frame at a kill (Poise logs
   `the kernel has no CLOSEFB`). Apps still survive.
 - Ctrl+Alt+F3, log in, then: `POISE_HOST=1 poise-try`. The host's control socket is
   `$XDG_RUNTIME_DIR/wayland-poise-host.host` inside the trial's runtime directory; in the trial's
-  Alacritty: `H="$HOME/git/personal/poise/target/release/poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host"`, then
-  `$H ctl status` shows `seat.active: true`, Poise's pid and the apps.
+  Alacritty: `H="poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host"` (with the
+  checkout's build: `$HOME/git/personal/poise/target/release/poise-host` instead of `poise-host`),
+  then `$H ctl status` shows `seat.active: true`, Poise's pid and the apps. `command` is the
+  store path of the Poise that runs, `given` the profile path it was started by.
 
 **Apps to open first:** Alacritty (already there), a GTK4 app (`gnome-calculator &`), Chrome
 (`google-chrome-stable --ozone-platform=wayland --user-data-dir=/tmp/poise-try-chrome &`: its own
@@ -150,6 +157,7 @@ a window on a second workspace and one floating.
 |---|---|---|
 | Crash | `pkill -9 -x poise` (only the trial runs a process named `poise`) | Every screen keeps its last picture; the cursor stays where it was and does not move. On vkms the new Poise's first frame came 150 to 350 ms later (up to 2 s on a loaded machine); on the laptop it may differ, note it. Then every window is back in place, typing works, paste gives the copied text, swaypplet's bar still shows the workspaces. No black screen, no mode change (no flicker or monitor resync). |
 | Deliberate switch | `$H ctl switch`, then `$H ctl back` | The same, with a freeze of a few tens of ms; `ctl switch` answers with `freeze_ms`. |
+| Upgrade without a logout | `nix profile upgrade poise` (here or in sway), then `$H ctl switch` | The new build takes over like a switch: `$H ctl status` shows the new store path in `command` and the old one in `previous`. `$H ctl back` returns to the old build. A switch looks up the profile path again; a crash restarts the build that ran. `poise-host` itself stays the one the trial started until the next trial. |
 | Locked | Lock with swaypplet (or the lock key) and wait for the lock screen. Ctrl+Alt+F1, in sway `pkill -9 -x poise`, then Ctrl+Alt+F3 | The lock screen stays; no window shows at any moment; unlocking works afterwards. `$H ctl switch` is refused while locked. |
 | VT away and back | Ctrl+Alt+F1 (sway), then Ctrl+Alt+F3 | Sway shows normally; back on VT3 Poise draws again and every app is there. A Poise killed while you are away (`pkill -9 -x poise` in sway) comes back when you return. |
 | Screen off | `swaymsg output <name> power off` in the trial (its `SWAYSOCK` is Poise's), then `pkill -9 -x poise` | That screen stays off after the crash; `power on` brings it back. |
@@ -239,6 +247,7 @@ fi
 ```
 
 The package holds everything the session needs: `poise`, `poisectl`, `poise-session`,
+`poise-host` (not started by the session yet),
 `poise-session.target`, the portal preferences, and xwayland-satellite + Xwayland on Poise's PATH.
 This repo has no remote, so it is installed in the user profile instead of as a NixOS flake input:
 
