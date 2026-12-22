@@ -1,6 +1,9 @@
 # Live switch: replace a running Poise while the apps stay open
 
-Status: direction accepted by the owner 2026-12-20 (host + ledger). Not built yet; phase 1 is next. The spike is in `docs/live-switch-spike/`.
+Status: phase 1 is built (2026-12-21): `poise-host` with ledger and replay, for nested and
+offscreen runs, opt-in. Phase 2 (the host owns libseat and the devices) is next, in its own thread.
+The login session does not use the host. Results, numbers and what phase 2 must know are in
+[Phase 1: what was built and measured](#phase-1-what-was-built-and-measured).
 
 ## Recommendation
 
@@ -25,7 +28,7 @@ Smithay next to the window manager, so a "process part" that kept it would conta
 
 ## What the spike showed
 
-A throwaway Python host in front of the unmodified offscreen Poise (release build of 2026-12-19).
+A throwaway Python host (deleted when phase 1 landed; it is in the git history) in front of the unmodified offscreen Poise (release build of 2026-12-19).
 Poise was killed with `kill -9` three times per run, and a new one started.
 
 | App | Result after 3 kills |
@@ -54,8 +57,11 @@ What the spike taught (rules for the real one):
 - Frame callbacks and buffer releases that the old process owed must be sent by the host.
 - A parent that the app destroyed (shm pool, dmabuf params) must be recreated while a child lives.
 - Window order changed at one switch: the tree needs the WM snapshot, replay order is not enough.
-- In one run one connection failed to replay (broken pipe). All three apps survived; I did not find
-  which connection it was.
+- In one run one connection failed to replay (broken pipe). Found in phase 1: GNOME Calculator (GTK4)
+  opens short extra connections, and one closed while Poise was down. The spike noticed a closed app
+  socket only in its main loop, not while it waited for the new Poise, so it replayed into a closed
+  socket. The app was not affected. `poise-host` watches app sockets all the time and never replays an
+  app that left (`an_app_that_leaves_while_poise_is_gone_is_not_moved`).
 
 ## Alternatives
 
@@ -79,16 +85,16 @@ What the spike taught (rules for the real one):
 
 ## What survives
 
-"Expected" follows from the design and is untested.
+Tested in phase 1 (nested and offscreen; real screens are phase 2).
 
 | Thing | At a switch |
 | --- | --- |
-| Wayland apps and GPU buffers | yes, tested |
-| X11 apps | expected: satellite is a Wayland client. The host must own the X11 sockets and start it |
-| swaypplet bar, launcher | expected; the IPC client already reconnects, so the socket path must stay the same |
-| Workspaces, tree, focus, marks, scratchpad | with a WM snapshot: the parts already derive serde, `WmSnapshot` itself does not |
-| Clipboard | expected: the owning app stays, the host replays the selection |
-| Undo history, timeline, AI sessions | lost at first |
+| Wayland apps and GPU buffers | yes |
+| X11 apps | yes: the host owns the X11 sockets and starts xwayland-satellite |
+| swaypplet bar, launcher | yes; its IPC reconnects to the same socket path |
+| Workspaces, tree, focus, marks, scratchpad | yes, by the WM snapshot |
+| Clipboard | yes: the owning app stays, the host replays the selection |
+| Undo history, timeline, AI sessions | lost |
 | Open menus, drags, held keys | cancelled |
 | Screen recording and sharing | interrupted; the app must start it again |
 | Animations | jump to their end |
@@ -138,23 +144,243 @@ New protocols need no host change if Poise gives the host its protocol tables wh
 
 Each phase is useful alone and has a point to stop at.
 
-1. **Host and replay, no hardware.** `poise-host` in Rust with ledger and replay, opt-in for nested and
+1. **Host and replay, no hardware.** *Done 2026-12-21; see below.* `poise-host` in Rust with ledger and replay, opt-in for nested and
    offscreen runs; WM snapshot; harness tests that kill Poise under real clients, including an X11 app,
    swaypplet, popups, clipboard and lock. *Stop if* swaypplet, Chrome or X11 cannot be made reliable, or the
    extra hop shows in input latency.
 2. **Real screen.** The host owns libseat and the devices; frozen frame instead of black. Checked on vkms, then by
-   the owner in `poise-try`. The login session does not change.
+   the owner in `poise-try`. The login session does not change. *Being built*; see
+   [Phase 2](#phase-2-the-host-owns-the-seat-design-being-built).
 3. **`poise-switch`.** One command, health check, automatic fallback. Used in `poise-try` first.
 4. **Login session.** `poise-session` uses the host; crashes keep the apps. Then a shorter freeze.
 
-## Run the spike
+## Phase 1: what was built and measured
 
-`docs/live-switch-spike/` has paths of this machine in it and is deleted when phase 1 lands. It needs `poise`
-and `poisectl` binaries beside `run.sh`:
+### Run it
 
 ```sh
-dev/isolated-session.sh docs/live-switch-spike/run.sh alacritty alacritty
+cargo build --release -p poise-compositor -p poise-host
+dev/run-hosted.sh --exec alacritty     # nested in the current session, desktop of its own
+target/release/poise-host -- target/release/poise --offscreen    # or by hand
+poise-host ctl status                  # from an app inside; also switch, switch -- <cmd>, back
 ```
+
+`poise-host` prints where it listens and logs to stderr. Options: `--socket`, `--admin-socket`,
+`--hang-limit` (20 s), `--switch-limit` (20 s), `--probation` (10 s). Apps, `--exec` commands and
+the config's `exec` lines get the host's `WAYLAND_DISPLAY`, `DISPLAY` and `SWAYSOCK`; `--exec` and
+`exec` run only at the first start, not after a restart.
+
+### How it works
+
+- **Wire.** The host decodes messages with the protocol tables that Poise sends in its hello (all
+  interfaces Poise knows, plus `crates/poise-host/src/rules.rs`: which requests make, destroy or
+  change content, which events pair up, which carry serials). A new protocol in Poise needs no host
+  change. "Down" is the app side, "up" the Poise side; each app has its own connection to Poise and
+  its own id maps. Ledger keys are never reused.
+- **Control socket** (`--host-fd`, u32 length + JSON, fds by `SCM_RIGHTS`, `PROTOCOL = 1`). Poise
+  sends hello, ready, serial, WM snapshot, locked, pong, quit. The host sends welcome (generation,
+  lock state, serial to continue from, last snapshot, X display), one `Client` per app (real pid,
+  sandbox engine and app id, whether it is xwayland-satellite), surfaces, replayed, settled, ping.
+  A sandboxed app (`wp_security_context_v1`) stays sandboxed in every new Poise and gets no
+  privileged global.
+- **Replay** in stages, each ended by `wl_display.sync`: globals, objects, content, live. App
+  requests wait in their socket meanwhile. Serials continue above the old Poise's last one. Configures
+  are acked by the host. Frame callbacks and buffer releases that the old Poise owed are sent by the
+  host. Enter/leave, focus and pressed keys are let go with made-up events whose serials stay below the
+  new Poise's first; Poise sends fresh ones after `settled`.
+- **WM snapshot**: `poise_wm::WmSession`, `SESSION_FORMAT = 1`, sent at most every 16 ms (every 250 ms
+  when only the pointer moved) and at a clean exit. Windows keep their `WindowId`, so workspaces,
+  tree, floating, marks, scratchpad and focus come back. The engine gives the ids out
+  (`poise_shell::World`); its counter travels in `next_window_id`, so a new window never takes the
+  id of one that is gone. An unknown format gives the default layout.
+  Outputs are matched by name.
+- **Supervision.** Poise is restarted when it exits, crashes or stops answering pings for
+  `--hang-limit`. A deliberate switch (`ctl switch`) must be ready within `--switch-limit` and live
+  through `--probation`, or the host goes back to the build before. Four crashes in a row end the
+  session (exit 1), as a crash ends it today. Only Poise's `quit` (logout) ends it on purpose.
+- **Lock.** The host keeps the lock state. A new Poise starts locked (`Locked{owner: None}`), shows
+  only lock surfaces or a solid colour, and a new lock client may take over. A switch is refused while
+  locked.
+- **X11.** The host owns the X display (lock file and sockets) and starts xwayland-satellite on the
+  first X client; satellite is an app like any other and survives a switch.
+
+### Tests
+
+`crates/poise-harness/tests/live_switch*.rs` and `crates/poise-harness/tests/host_relay.rs` run the
+real host and a headless Poise as processes (`test-host`, `test-poise`) and kill, hang and replace
+it under strict raw clients:
+
+| Area | Tests |
+| --- | --- |
+| Kills | windows keep places; many kills leak nothing (objects, fds); a kill at every moment of a move; an app that starts or leaves while Poise is gone; a hung Poise is replaced |
+| Builds | switch and back; a bad build falls back (crash, hang, protocol 99, missing binary); a build that never works; crash loop ends the session; logout ends it; unknown snapshot format; `ctl` |
+| Protocols | nothing announced twice; menus close and can reopen; menu opened while gone; clipboard; keys and pointer let go and come back; frame callbacks and buffer release; state before a commit; layer surfaces and subsurfaces (same pixels); pointer lock comes back; drag cancelled; text input and input method; a protocol the new build lacks |
+| Lock | stays locked and can be unlocked; switch refused; unlock during the crash counts; a dead lock client does not unlock and a new one can take over; no other app takes the lock; pending lock kept or dropped. The screen is sampled throughout and never shows the window |
+| Hostile | same globals direct and via host, also sandboxed; sandbox holds over switches; malformed messages end only their app; fd flood; an app that stops reading; 20 000 objects; bad admin requests; random sessions under random kills |
+| Fuzz | `host_relay`: random apps against a strict fake Poise under random kills (`POISE_SEED`, `POISE_FUZZ`), garbage from apps and from Poise |
+
+### Real apps (release build, offscreen Poise, `dev/isolated-session.sh`)
+
+Three `kill -9` and one `ctl switch` each, twice: Alacritty, GNOME Calculator and Text Editor
+(GTK4), Chrome on Wayland, Chrome on X11 through xwayland-satellite (same satellite pid throughout),
+swaypplet (layer-shell bar), wl-copy. All stayed alive with the same windows in the same places;
+the clipboard still pasted; text typed with `wtype` after each kill arrived in Alacritty; swaypplet's
+bar stayed and it reconnected its sway IPC by itself (the `SWAYSOCK` path is named after the host and
+does not change).
+
+### Numbers
+
+- **Extra hop:** `wl_display.sync` roundtrip, host and plain Poise running at the same time, measured
+  alternately (5 000 samples each, release): median 26 µs via the host against 7 to 13 µs direct,
+  p99 at most 53 µs. So an input event, which crosses the host once, costs about 7 to 10 µs more.
+  Under heavy load from other processes, tails of 1 to 3 ms showed up in single runs, for the direct
+  path too.
+- **Freeze** (old Poise gone until apps are moved, release, with the apps above): 67 to 498 ms, most
+  runs under 110 ms; Poise start is most of it. A debug build: 190 to 1060 ms. In the tests 13 to
+  50 ms.
+
+### Does not survive a switch
+
+Runtime-only changes are lost: `gaps` commands, `output * bg`, the binding mode, WM undo history,
+AI bridge state, workspace transforms, caps lock state, DPMS state. Open menus and popups are closed,
+drags are cancelled, held keys are released. The pointer position of the last 250 ms and WM changes
+of the last 16 ms before a crash are lost. A `zwp_linux_dmabuf_v1` v1 buffer (no `create_immed`)
+shows only from the app's next frame. Screen recording and sharing stop. Animations jump to their
+end. Seen once in three runs: the first line typed right after start was lost while Chrome opened
+(not reproduced; likely Chrome taking focus).
+
+### "Stop if"
+
+Not met: swaypplet, Chrome (Wayland and X11) and the X11 path survived every kill, and the hop costs
+microseconds.
+
+### What phase 2 must know
+
+- The host has no GPU code and must stay so; libseat goes into the host, devices go to Poise through
+  the control socket (fds by `SCM_RIGHTS` already work there).
+- Poise keeps its `WindowId`s and `OutputId`s only through the snapshot; outputs are matched by
+  connector name. A new Poise must not switch outputs off at start (`DrmDevice::new(.., true)`).
+- Frames are held until `settled` or 1.5 s, so a new Poise does not show a half-restored desktop.
+- The lock rule holds for DRM too: a new Poise starts locked when the host says so and shows no
+  content before the lock surface.
+- Freeze today is mostly Poise start; on DRM add GPU setup and connectors (1.0 to 1.6 s measured).
+
+## Phase 2: the host owns the seat (built; checked on vkms)
+
+On the real DRM backend `poise-host --seat` opens the libseat session and the devices, and Poise
+gets them over the control socket (`PROTOCOL = 2`). A killed or replaced Poise leaves its last
+frame on the screen; the apps stay as in phase 1. The login session does not use it yet.
+
+### Two files per card, so a kill leaks nothing
+
+The spike kept the frame because old and new Poise share one open DRM file. But framebuffers, GEM
+buffers and the driver's contexts belong to the open *file*, not the process: if Poise rendered on
+the shared file, every kill would leak all of its GPU memory until logout. So:
+
+- **D, the KMS file**: the card opened by the host through libseat and kept for the session; every
+  Poise gets a copy of it. Used only for KMS: atomic commits, `AddFB2`, reading planes and CRTCs.
+  DRM master stays on it; logind or seatd drop and set it at VT switches.
+- **F, the render file**: Poise's own. The render node (`/dev/dri/renderD128`) when the card has
+  one: no master, no authentication. Otherwise (vkms) a private open of the card authenticated
+  through D (`drmAuthMagic`). GBM, EGL, the renderer, swapchains and the GPU-memory helper live on F,
+  and the kernel frees all of it when Poise dies.
+- **Framebuffers**: a buffer from F or a client's dmabuf (direct scanout) is imported into D with
+  PRIME, gets `AddFB2`, and the GEM handles on D are closed at once, so the framebuffer holds the
+  only reference. The cursor is a dumb buffer on D, closed the same way. No GBM device is ever made
+  on D: its driver screen (buffers, on xe a VM) would stay there after a kill. Explicit-sync
+  timelines of clients are imported into F. Framebuffers stay cached per buffer.
+- **Takeover**: a new Poise lists the framebuffers already on D when it starts (only D's own are
+  listed, and the host makes none): the dead Poise's. Before it creates its DRM device it closes
+  each with `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.8): the framebuffer leaves D's list but stays on the
+  screen, and the kernel frees it when the new Poise's first flip replaces it. They must go before
+  Smithay starts: it reads the properties of every framebuffer of the file, framebuffers have none,
+  and the call fails (`EINVAL`; this stopped every takeover on vkms). A kernel without `CLOSEFB`
+  removes them instead: the apps survive, but the screen loses the frozen frame until the first
+  flip, and Poise logs a warning.
+- **Left behind per kill**: property blobs (mode, gamma, HDR metadata), a few KB.
+- Poise without the host (today's login session) keeps one file and does not change.
+
+Rejected: DRM leases (the lessee's framebuffers are removed when it dies, so the screen goes dark,
+and a lease is a fixed set of objects); `DRM_IOCTL_MODE_CLOSEFB` after every flip of a running
+Poise (a new framebuffer per frame, and Smithay's framebuffer drop would remove a reused id; at a
+takeover it is used once, see above); removing the dead Poise's framebuffers once no plane shows
+them (Smithay cannot start beside them); closing GEM handles
+by number (cannot reach the driver's contexts).
+
+### Seat, VT switch and input
+
+- `crates/poise-host/src/seat.rs`: the host opens only `/dev/dri/card*` and `/dev/input/event*`;
+  `--allow-device` limits the cards, `--udev-seat` limits everything to one udev seat (vkms tests:
+  `seat-vkms`, so card0 and the owner's input are never opened). A card stays open for the next
+  Poise; input devices belong to one Poise and are closed through libseat when it ends, so the next
+  one starts with fresh descriptors and no stale key events (held keys come back released).
+- Poise opens devices through `drm::host_session::HostSession`, Smithay's `Session` over the
+  control socket (`OpenDevice` → `DeviceOpened` with the descriptor), so libinput and the DRM code
+  work as with libseat.
+- **VT away**: libseat disables the seat; the host sends `Pause` and waits for `Paused` (at most
+  1 s, at once when no Poise runs), then acknowledges. logind or seatd drop master on D and revoke
+  the input files. **Back**: the host sends `Activate`; Poise takes master again, libinput reopens
+  through the host, and the GPU-memory helper brings memory back as without the host.
+- A Poise that ends while the session is away is restarted when it comes back; that is not counted
+  as a failure. Ctrl+Alt+Fn in Poise asks the host (`SwitchVt`). With libseat's noop backend
+  (vkms), `poise-host ctl session away|back` stands in for a VT switch.
+
+### A kill on the screen
+
+- A flip in flight completes in the kernel; its event waits on D. The next Poise reads and drops
+  every event waiting on D before it creates its DRM device, so no stale flip is taken for its own.
+- The first commit names every plane on its CRTC: the cursor plane with or without a buffer, and
+  planes the dead Poise left there (overlays) are turned off in the same commit.
+- Until then the old cursor image stays where it was.
+- **No modeset**: a takeover creates the DRM device without turning outputs off; Smithay reads
+  the kernel's mode as current, so the same mode gives a plain flip. Each output keeps the CRTC its
+  connector already uses (a free one only for a new connector).
+- **Screens the new Poise does not drive** (left off by a new config, or that it failed to enable)
+  are switched off once its outputs are set up, so the last Poise's frame never stays on one,
+  also under a lock. A changed mode (another config)
+  sets it as usual. A `modesets` count per output is in the debug dump.
+- **Screens that are off stay off**: power-off disables the CRTC fully, so the kernel cannot tell
+  it from an unused one. The WM snapshot carries the connector names that are off
+  (`outputs_off`); the next Poise takes those outputs over with power off, until `power on` (or
+  input wakes them).
+
+### Measured on vkms (`dev/run-vkms-hosted.sh`)
+
+Release build, two vkms outputs, Alacritty twice and gnome-calculator, `kms-watch` sampling the
+card every millisecond. Each run: 10 `kill -9`, 2 `ctl switch`, a VT switch (noop seat), a kill
+with one output powered off, a kill with the lock pending and one while locked.
+
+| | quiet machine | loaded machine |
+|---|---|---|
+| Freeze at a kill (old frame until the new Poise's first flip) | 147 to 342 ms, median ~180 | 0.4 to 2.2 s |
+| Freeze at `ctl switch` | 11 to 15 ms | 33 to 75 ms |
+| Modesets at a takeover | 0 | 0 |
+| Dark moments outside the pending lock, the VT switch and power off | 0 | 0 |
+| Apps and windows back | 3/3 and 3/3 at every step | same |
+
+The freeze at a kill is mostly the new Poise starting (GPU init, fonts, the first frame); under
+load even loading fonts took up to 250 ms. At the pending lock the planes went off 27 ms after the
+kill and the next Poise drew the lock colour.
+
+### Lock
+
+- A Poise started while the lock was `Pending` or `Locked` starts locked (`Locked{owner: None}`):
+  its first frame is a solid colour and never the desktop, drawn at once: a locked Poise holds no
+  frames for `Settled`. On DRM
+  `Locked` is reported only after the lock frame was presented, so a frozen frame of a locked
+  session is the lock screen.
+- **Ending while the lock is pending** (asked for, not yet shown): the frozen frame could show the
+  desktop for the whole freeze, seconds with a fallback. The host takes every plane off with one
+  atomic commit on D (`crates/poise-host/src/kms.rs`): no buffer, no drawing, no modeset; the CRTCs
+  stay lit, and the next Poise draws the lock colour on them. No input reaches apps meanwhile.
+- The host waits for the killed Poise to have ended first, so a flip it had already started cannot
+  land after the commit. It blanks before giving the devices back when the session is just going
+  away (a VT switch at that moment).
+- **What can still be seen**: a driver that refuses a lit CRTC without a plane (amdgpu) gets its
+  CRTCs switched off instead: dark too, and the next Poise sets the mode again. If both commits
+  fail, the desktop of the frozen frame stays until the next Poise draws; the host logs it. If
+  the host itself dies, the session ends, as a crash does today, and logind gives the VT back to
+  the greeter.
 
 ## Sources
 

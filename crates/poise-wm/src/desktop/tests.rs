@@ -231,3 +231,203 @@ fn switching_to_a_shown_workspace_that_a_transform_faded_out_shows_it() {
     wm.run_commands("workspace 1");
     assert_eq!(opacity(&mut cache, &wm), 1.0);
 }
+
+mod scrolling {
+    use super::*;
+    use poise_desktop::Desktop;
+    use poise_math::Point;
+
+    fn space_of<'a>(desktop: &'a Desktop, wm: &WmState) -> &'a poise_desktop::Space {
+        let ws = wm.active_workspace_id().expect("a workspace");
+        desktop.space(ws.into()).expect("its space")
+    }
+
+    #[test]
+    fn the_viewport_scrolls_the_space_and_is_clipped_to_its_output() {
+        let mut wm = wm();
+        wm.add_output("O1", Rect::new(1000.0, 0.0, 1000.0, 600.0), 1.0);
+        let windows: Vec<WindowId> = (0..3)
+            .map(|i| wm.open_window(format!("w{i}"), "foot").0)
+            .collect();
+        wm.run_commands("poise_engine scrolling");
+        let mut cache = DesktopCache::default();
+        let desktop = cache.desktop(&wm, &metrics(&wm), &BTreeMap::new());
+        let space = space_of(desktop, &wm);
+        // The last column is focused: the strip is scrolled by 500.
+        assert_eq!(space.view.offset, Point::new(-500.0, 0.0));
+        assert_eq!(space.clip, Rect::new(0.0, 0.0, 1000.0, 600.0));
+        // A column off to the side keeps its real rect and stays live.
+        let first = desktop.placement(windows[0]).expect("placed");
+        assert_eq!(first.outer.x, 0.0);
+        assert!(first.plan.live);
+        let last = desktop.placement(windows[2]).expect("placed");
+        assert_eq!(last.outer.x, 1000.0);
+    }
+
+    #[test]
+    fn a_held_viewport_follows_and_settles_when_let_go() {
+        let mut wm = wm();
+        for i in 0..4 {
+            wm.open_window(format!("w{i}"), "foot");
+        }
+        wm.run_commands("poise_engine scrolling; [title=w0] focus");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("poise_layout scroll 300");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Follow);
+        assert_eq!(space.view.offset.x, -300.0);
+        wm.run_commands("poise_layout scroll end");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Settle);
+        assert_eq!(space.view.offset.x, -500.0);
+        // Focus that scrolls the strip settles too.
+        wm.run_commands("focus right; focus right");
+        let space = space_of(cache.desktop(&wm, &m, &styles), &wm);
+        assert_eq!(space.view.motion, Motion::Settle);
+    }
+
+    #[test]
+    fn switching_to_a_scrolled_workspace_has_no_motion() {
+        let mut wm = wm();
+        for i in 0..3 {
+            wm.open_window(format!("w{i}"), "foot");
+        }
+        wm.run_commands("poise_engine scrolling");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("workspace 2");
+        wm.open_window("other", "foot");
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("workspace 1");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let space = space_of(desktop, &wm);
+        assert_eq!(space.view.offset.x, -500.0);
+        assert_eq!(space.view.motion, Motion::Jump);
+    }
+
+    #[test]
+    fn floating_and_fullscreen_windows_do_not_scroll() {
+        let mut wm = wm();
+        let windows: Vec<WindowId> = (0..4)
+            .map(|i| wm.open_window(format!("w{i}"), "foot").0)
+            .collect();
+        wm.run_commands("poise_engine scrolling; [title=w0] floating enable; [title=w1] focus");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        cache.desktop(&wm, &m, &styles);
+        wm.run_commands("[title=w2] focus; poise_layout scroll 200");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let ws = wm.active_workspace_id().expect("a workspace");
+        let strip = desktop.space(ws.into()).expect("the strip");
+        assert!(strip.view.offset.x < 0.0);
+        let still = desktop
+            .space(super::super::still_space(ws))
+            .expect("a still space above the strip");
+        assert_eq!(still.view.offset, Point::ZERO);
+        assert_eq!(still.output, strip.output);
+        let floating = desktop.placement(windows[0]).expect("placed");
+        assert_eq!(floating.space, Some(still.id));
+        assert_eq!(floating.view, None);
+        assert!(floating.plan.live);
+        assert_eq!(
+            desktop.placement(windows[1]).expect("placed").space,
+            Some(strip.id)
+        );
+        // The strip's items come first: spaces are stacked by their first item.
+        let first = |space| {
+            desktop
+                .items
+                .iter()
+                .position(|i| matches!(i, Item::Window(p) if p.space == Some(space)))
+        };
+        assert!(first(strip.id) < first(still.id));
+        wm.run_commands("poise_layout scroll end; [title=w2] fullscreen enable");
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let full = desktop.placement(windows[2]).expect("placed");
+        assert_eq!(full.space, Some(super::super::still_space(ws)));
+    }
+}
+
+mod window_scale {
+    use super::*;
+
+    #[test]
+    fn a_scaled_window_is_shown_smaller_without_a_configure() {
+        let mut wm = wm();
+        let (a, _) = wm.open_window("a", "foot");
+        let (b, _) = wm.open_window("b", "foot");
+        let mut cache = DesktopCache::default();
+        let m = metrics(&wm);
+        let styles = BTreeMap::new();
+        let before = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .clone();
+        let (events, results) = wm.run_commands("poise_window_scale 0.5");
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, crate::state::WmEvent::ConfigureRequested { .. }))
+        );
+        let desktop = cache.desktop(&wm, &m, &styles);
+        let p = desktop.placement(b).expect("b");
+        let view = p.view.expect("scaled");
+        assert_eq!(view.scale, 0.5);
+        assert_eq!(view.motion, Motion::Settle);
+        // Layout, plan and IPC keep the layout rect; the window stays live.
+        assert_eq!(p.outer, before.outer);
+        assert_eq!(p.plan, before.plan);
+        assert_eq!(wm.window_rect(b), Some(p.outer));
+        assert_eq!(desktop.placement(a).expect("a").view, None);
+
+        wm.run_commands("poise_window_scale +0.25");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .view;
+        assert_eq!(view.map(|v| v.scale), Some(0.75));
+        wm.run_commands("poise_window_scale reset");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(b)
+            .expect("b")
+            .view;
+        assert_eq!(
+            view.map(|v| (v.scale, v.motion)),
+            Some((1.0, Motion::Settle))
+        );
+        wm.run_commands("[title=a] poise_window_scale 9");
+        let view = cache
+            .desktop(&wm, &m, &styles)
+            .placement(a)
+            .expect("a")
+            .view;
+        assert_eq!(view.map(|v| v.scale), Some(crate::tree::VIEW_SCALE_RANGE.1));
+    }
+
+    #[test]
+    fn the_scale_is_undone_with_the_rest() {
+        let mut wm = wm();
+        let (a, _) = wm.open_window("a", "foot");
+        let cmds = crate::command::parse_sway_commands("poise_window_scale 0.5").expect("parses");
+        wm.apply_transaction("small", cmds);
+        let scale = |wm: &WmState| {
+            wm.containers[&wm.window_to_node[&a]]
+                .as_leaf()
+                .expect("a window")
+                .view_scale
+        };
+        assert_eq!(scale(&wm), 0.5);
+        wm.undo().expect("a checkpoint");
+        assert_eq!(scale(&wm), 1.0);
+    }
+}

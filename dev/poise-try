@@ -8,7 +8,8 @@
 # Poise gets a session bus and a runtime directory of its own (dev/isolated-session.sh), so its
 # swaypplet and the one in sway do not meet. No idle manager or polkit agent; the lock key and lid
 # start swaypplet's lock screen directly (dev/trial-bin/loginctl).
-# POISE_TRY_PANEL=0 starts Poise without swaypplet.
+# POISE_TRY_PANEL=0 starts Poise without swaypplet. POISE_HOST=1 runs it under poise-host (live
+# switch on the real screens; see dev/run-tty.sh and docs/DOGFOODING.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"

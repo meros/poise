@@ -388,6 +388,18 @@ impl ParseCtx {
                         format!("expected '<width> x <height>': {line}"),
                     ),
                 },
+                "floating_snap" => {
+                    if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
+                        self.cfg.layout.floating_snap = on;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "floating_snap",
+                            format!("expected on|off: {line}"),
+                        );
+                    }
+                }
                 "workspace_auto_back_and_forth" => {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.workspace_auto_back_and_forth = on;
@@ -455,6 +467,18 @@ impl ParseCtx {
                         Some("stacking" | "stacked") => LayoutMode::Stacked,
                         _ => LayoutMode::SplitH,
                     };
+                }
+                "poise_look" => {
+                    if let Some(look) = tokens.get(1).and_then(|v| crate::LookKind::parse(v)) {
+                        self.cfg.appearance.look = look;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "poise_look",
+                            format!("expected fx or win31: {line}"),
+                        );
+                    }
                 }
                 "hide_lone_tab" => {
                     self.cfg.appearance.hide_lone_tab = matches!(
@@ -1799,6 +1823,7 @@ floating_modifier $mod inverse
 floating_minimum_size 120 x 90
 floating_maximum_size 1600 x 900
 workspace_auto_back_and_forth yes
+floating_snap on
 smart_gaps inverse_outer
 smart_borders no_gaps
 hide_edge_borders --i3 smart_no_gaps
@@ -1835,6 +1860,7 @@ unknown_magic_directive 42
         assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
+        assert!(cfg.layout.floating_snap);
         assert_eq!(cfg.layout.smart_gaps, SmartGaps::InverseOuter);
         assert_eq!(cfg.appearance.smart_borders, SmartBorders::NoGaps);
         assert_eq!(

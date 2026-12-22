@@ -1,10 +1,19 @@
 //! Contract 1, between the engine and a shell. See `docs/ENGINE_AND_SHELL.md`.
 //!
-//! So far only the [`Plan`]: what the shell wants clients and the keyboard to be told. `World`,
-//! `Event`, `Effect` and `trait Shell` come in steps 5 to 8. Nothing here knows a workspace, a
-//! group, a tab or a title bar.
+//! [`World`] is what the engine knows, [`Event`] what it tells the shell, and [`Plan`] what the
+//! shell wants clients and the keyboard to be told. `Effect` and `trait Shell` come in steps 6
+//! to 8. Nothing here knows a workspace, a group, a tab or a title bar.
 
 use std::collections::BTreeMap;
+
+mod event;
+mod world;
+
+pub use event::{Event, Request};
+pub use world::{
+    DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,
+    X11Properties,
+};
 
 use poise_math::Size;
 use poise_types::{OutputId, WindowId};

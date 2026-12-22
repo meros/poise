@@ -56,7 +56,9 @@ use wayland_protocols::xdg::shell::client::{
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+pub mod hosted;
 pub mod input_client;
+pub mod raw_client;
 
 pub mod wlrfx_client {
     #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
@@ -658,6 +660,57 @@ impl WaylandTestClient {
             surface.commit();
         }
         let _ = self.queue.flush();
+    }
+
+    /// Pump events until `frames_done` reaches `count`; after the hang guard, return what it is
+    /// for the caller's assertion to show.
+    pub fn wait_for_frames(&mut self, count: usize) -> usize {
+        let mut patience = wait::Patience::new();
+        while self.state.frames_done < count && !patience.exhausted() {
+            let _ = self.queue.roundtrip(&mut self.state);
+            if self.state.frames_done < count {
+                std::thread::sleep(wait::POLL);
+            }
+        }
+        self.state.frames_done
+    }
+
+    /// Pump events for `period` and return `frames_done`: for asserting that a callback is NOT
+    /// answered, where there is no condition to wait for.
+    pub fn frames_after(&mut self, period: Duration) -> usize {
+        let deadline = Instant::now() + period;
+        while Instant::now() < deadline {
+            let _ = self.queue.roundtrip(&mut self.state);
+            std::thread::sleep(wait::POLL);
+        }
+        self.state.frames_done
+    }
+
+    /// Commit a new solid buffer of the last configured size with damage only in `damage`
+    /// (`x, y, w, h` in buffer pixels).
+    pub fn commit_solid_shm_buffer_damaged(&mut self, argb: u32, damage: (i32, i32, i32, i32)) {
+        let (w, h) = self.state.last_configure_size.unwrap_or((128, 128));
+        let (w, h) = (w.max(1), h.max(1));
+        let stride = w * 4;
+        let byte_len = (stride * h) as usize;
+        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
+        let row: Vec<u8> = (0..w).flat_map(|_| argb.to_ne_bytes()).collect();
+        for _ in 0..h {
+            file.write_all(&row).expect("write shm");
+        }
+        file.flush().expect("flush shm");
+        let qh = self.queue.handle();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        if let Some(surface) = &self.state.surface {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(damage.0, damage.1, damage.2, damage.3);
+            surface.commit();
+        }
+        pool.destroy();
+        self._shm_files.push(file);
+        let _ = self.queue.roundtrip(&mut self.state);
     }
 
     pub fn commit_surface(&mut self) {

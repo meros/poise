@@ -18,6 +18,6 @@ poise-shell = { workspace = true }
 [dev-dependencies]
 # Tests drive a real WM and draw what `DesktopCache` makes of it.
 poise-ai = { workspace = true }
-poise-wm = { workspace = true }
+poise-wm = { workspace = true, features = ["test-support"] }
 poise-testkit = { workspace = true }
 proptest = { workspace = true }

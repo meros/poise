@@ -1,0 +1,157 @@
+//! Contract 1 for the i3 WM: the engine's events, read against its `World`.
+//!
+//! The backend calls [`WmState::event`] inline in the protocol handler, after `World` shows the
+//! change. Ids come from the engine; the WM only keeps them.
+
+use poise_shell::{Event, Request, WindowChanges, World};
+
+use crate::id::{OutputId, WindowId};
+use crate::placement::{WindowHints, initial_placement};
+use crate::state::{OpenWindowOptions, WmEvent, WmState};
+use crate::tree::WindowShell;
+
+impl WmState {
+    /// Apply one event of the engine.
+    pub fn event(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
+        match event {
+            Event::WindowOpened { window } => {
+                self.window_opened(world, *window, OpenWindowOptions::default())
+            }
+            Event::WindowChanged { window, changes } => {
+                self.window_changed(world, *window, *changes)
+            }
+            Event::WindowClosed { window, .. } => self.close_window(*window),
+            Event::Request { window, request } => self.window_request(*window, *request),
+            Event::OutputAdded { output } => self.output_added(world, *output),
+            Event::OutputChanged { output } => world
+                .output(*output)
+                .map(|o| self.configure_output(*output, o.rect, o.scale))
+                .unwrap_or_default(),
+            Event::OutputRemoved { output, .. } => self.remove_output(*output),
+        }
+    }
+
+    /// Put a window that the engine has just opened into the tree, with `options` from rules
+    /// outside the WM, and place it as its hints say: float dialogs and fixed sizes.
+    pub fn window_opened(
+        &mut self,
+        world: &World,
+        window: WindowId,
+        options: OpenWindowOptions,
+    ) -> Vec<WmEvent> {
+        let Some(info) = world.window(window) else {
+            return Vec::new();
+        };
+        let mut events =
+            self.open_window_with_options(window, info.title.clone(), info.app_id.clone(), options);
+        events.extend(self.place_opened_window(world, window));
+        events
+    }
+
+    /// The second half of [`Self::window_opened`], for callers that open the window themselves:
+    /// its pid, its shell, floating for dialogs and fixed sizes, and its parent.
+    pub fn place_opened_window(&mut self, world: &World, window: WindowId) -> Vec<WmEvent> {
+        let Some(info) = world.window(window) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if info.pid.is_some() {
+            self.set_window_pid(window, info.pid);
+        }
+        let hints = WindowHints {
+            shell: if info.x11.is_some() {
+                WindowShell::Xwayland
+            } else {
+                WindowShell::XdgShell
+            },
+            has_parent: info.has_parent,
+            min_size: nonzero(info.min_size),
+            max_size: nonzero(info.max_size),
+            x11_modal: info.modal,
+            ..WindowHints::default()
+        };
+        let placement = initial_placement(&hints);
+        events.extend(self.set_window_shell(window, hints.shell));
+        let size = hints.fixed_size().map(|(w, h)| (w as f32, h as f32));
+        events.extend(self.apply_initial_placement(window, placement, size));
+        events.extend(self.set_transient_for(window, info.parent));
+        events
+    }
+
+    /// Title and app id go to the window's meta; a parent named after the window opened floats
+    /// it, like a new dialog.
+    pub fn window_changed(
+        &mut self,
+        world: &World,
+        window: WindowId,
+        changes: WindowChanges,
+    ) -> Vec<WmEvent> {
+        let Some(info) = world.window(window) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if changes.title || changes.app_id {
+            events = self.update_window_metadata(
+                window,
+                changes.title.then(|| info.title.clone()),
+                changes.app_id.then(|| info.app_id.clone()),
+            );
+        }
+        if changes.parent {
+            if info.has_parent {
+                events.extend(self.apply_initial_placement(
+                    window,
+                    crate::placement::Placement::Floating,
+                    None,
+                ));
+            }
+            events.extend(self.set_transient_for(window, info.parent));
+        }
+        events
+    }
+
+    /// As in sway, windows are never maximised or minimised; the engine answers with the state
+    /// they have. Moves and resizes with the pointer are still started by the backend
+    /// (`begin_floating_drag`) until the shell captures the pointer (step 8).
+    fn window_request(&mut self, window: WindowId, request: Request) -> Vec<WmEvent> {
+        match request {
+            Request::Fullscreen {
+                output,
+                before_open,
+            } => {
+                // As in sway, a window that opens on another output does not take the focus there.
+                let follow = !before_open;
+                match output {
+                    Some(output) => self.set_window_fullscreen_on(window, output, follow),
+                    None => self.set_window_fullscreen(window, true),
+                }
+            }
+            Request::Unfullscreen => self.set_window_fullscreen(window, false),
+            Request::Maximise
+            | Request::Unmaximise
+            | Request::Minimise
+            | Request::Move
+            | Request::Resize { .. }
+            | Request::Activate
+            | Request::WindowMenu { .. } => Vec::new(),
+        }
+    }
+
+    fn output_added(&mut self, world: &World, output: OutputId) -> Vec<WmEvent> {
+        let Some(info) = world.output(output) else {
+            return Vec::new();
+        };
+        self.add_output_as(
+            output,
+            info.name.clone(),
+            [info.make.clone(), info.model.clone(), info.serial.clone()],
+            info.rect,
+            info.scale,
+            info.refresh_mhz,
+        )
+    }
+}
+
+fn nonzero(size: (i32, i32)) -> Option<(i32, i32)> {
+    (size.0 > 0 || size.1 > 0).then_some(size)
+}

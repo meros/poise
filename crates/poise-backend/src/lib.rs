@@ -61,12 +61,13 @@ pub mod ai_ipc {
     #[inline]
     pub fn dispatch_local_palette_intent(_state: &mut PoiseState, _query: &str) {}
 }
-pub mod child_env;
+pub use poise_host::child_env;
 pub mod counters;
 pub mod desktop_compat;
 pub mod dnd_icon;
 pub mod drm;
 pub mod headless;
+pub mod host;
 pub mod idle_inhibit;
 pub mod input_protocols;
 pub mod ipc;
@@ -89,6 +90,7 @@ pub mod virtual_input;
 pub mod virtual_input {
     //! Zero-cost stub when the `ai` Cargo feature is disabled.
 }
+pub mod world;
 pub mod xcursor;
 pub mod xdg_ping;
 pub mod xwayland;

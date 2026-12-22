@@ -77,6 +77,27 @@ impl Desk {
         }
     }
 
+    /// The same desk in a new process, whose outputs have other ids. Outputs not in `names` are
+    /// gone.
+    fn switched(&self, names: &[&str]) -> Self {
+        let text = serde_json::to_string(&self.wm.session()).expect("session to JSON");
+        let mut wm = WmState::new();
+        for name in names.iter().rev() {
+            let old = self.wm.outputs.values().find(|o| o.name == *name);
+            let rect = old.map_or(Rect::new(0.0, 0.0, 800.0, 600.0), |o| o.rect);
+            wm.add_output(*name, rect, 1.0);
+        }
+        (wm.inner_gap, wm.outer_gap) = (self.wm.inner_gap, self.wm.outer_gap);
+        wm.restore_session(serde_json::from_str(&text).expect("session from JSON"))
+            .expect("session fits");
+        let desk = Self {
+            wm,
+            windows: self.windows.clone(),
+        };
+        desk.check("switch");
+        desk
+    }
+
     fn node(&self, name: &str) -> NodeId {
         self.wm
             .containers
@@ -865,7 +886,9 @@ fn master_stack_keeps_one_flat_order() {
     desk.run("move up; move up");
     assert_eq!(desk.tree(), "H[c* a b]");
     assert!(desk.rect("c").w > desk.rect("a").w);
-    desk.error("resize grow width 10 px");
+    // Width moves the edge between master and stack; heights are the engine's.
+    desk.run("resize grow width 10 px");
+    desk.error("resize grow height 10 px");
 }
 
 #[test]
@@ -992,6 +1015,27 @@ const COMMANDS: &[&str] = &[
     "agent",
 ];
 
+/// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
+/// switch must not act on that note and move the workspace away.
+#[test]
+fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
+    let mut desk = Desk::new(2);
+    let _ = desk
+        .wm
+        .create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
+    for text in ["move workspace to output right", "splith"] {
+        let commands = parse_sway_commands(text).expect("valid command");
+        desk.wm.apply_transaction(text, commands);
+    }
+    desk.wm.undo().expect("undo");
+    desk.open("w0");
+    let o1 = desk.wm.find_output_by_name("O1").expect("O1");
+    desk.wm.remove_output(o1);
+    desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
+    desk.wm.undo().expect("undo");
+    assert_eq!(desk.switched(&["O0", "O1"]).all(), desk.all());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -1001,85 +1045,146 @@ proptest! {
     fn any_sequence_keeps_the_tree_sound(
         steps in prop::collection::vec((0..COMMANDS.len(), 0usize..8), 1..80)
     ) {
-        let mut desk = Desk::new(2);
-        let _ = desk.wm.create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
-        let mut names = 0;
-        let mut history = Vec::new();
-        for (step, pick) in steps {
-            let command = COMMANDS[step].replace('%', &format!("^w{pick}$"));
-            history.push(command.clone());
-            match command.as_str() {
-                "open" => {
-                    desk.open(&format!("w{names}"));
-                    names += 1;
-                }
-                "close" => {
-                    if !desk.windows.is_empty() {
-                        let window = desk.windows.remove(pick % desk.windows.len());
-                        desk.wm.close_window(window);
-                    }
-                }
-                "agent" => {
-                    if let Some(ws) = desk.wm.find_workspace_by_name("agent") {
-                        let user = desk.wm.focused_node;
-                        let (window, _) = desk
-                            .wm
-                            .open_window_on_workspace(ws, format!("w{names}"), "agent")
-                            .expect("agent window");
-                        desk.windows.push(window);
-                        names += 1;
-                        prop_assert_eq!(desk.wm.focused_node, user);
-                    }
-                }
-                "unplug" => {
-                    if let Some(o) = desk.wm.find_output_by_name("O1") {
-                        desk.wm.remove_output(o);
-                        // Its empty workspace waits for the next command, for a quick replug.
-                        desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
-                    }
-                }
-                "plug" => {
-                    if desk.wm.find_output_by_name("O1").is_none() {
-                        desk.wm.add_output("O1", Rect::new(1000.0, 0.0, 600.0, 900.0), 1.0);
-                    }
-                }
-                "master" | "manual" => {
-                    let engine = if command == "master" {
-                        poise_wm::LayoutEngineKind::MasterStack
-                    } else {
-                        poise_wm::LayoutEngineKind::ManualTree
-                    };
-                    desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
-                }
-                "undo" => {
-                    let before = desk.all();
-                    if desk.wm.undo().is_some() {
-                        prop_assert!(desk.wm.check_invariants().is_ok(), "{history:?}");
-                        desk.wm.redo();
-                        prop_assert_eq!(desk.all(), before, "redo after undo, {:?}", history);
-                        desk.wm.undo();
-                    }
-                }
-                "redo" => {
-                    desk.wm.redo();
-                }
-                text => {
-                    let before = desk.all();
-                    let commands = parse_sway_commands(text).expect("valid command");
-                    let single = commands.len() == 1 && !text.starts_with('[');
-                    let outcome = desk.wm.apply_transaction(text, commands);
-                    if single && !outcome.failures.is_empty() {
-                        prop_assert_eq!(desk.all(), before, "failed but changed: {:?}", history);
-                    }
-                }
-            }
-            if let Err(error) = desk.wm.check_invariants() {
-                prop_assert!(false, "{error}\nafter {history:?}\n{}", desk.all());
-            }
-            let open = desk.windows.iter().filter(|w| desk.wm.window_to_node.contains_key(w));
-            prop_assert_eq!(open.count(), desk.windows.len(), "lost a window: {:?}", history);
-        }
+        replay(&steps)?;
     }
+}
+
+/// Run `steps`, pairs of an index into [`COMMANDS`] and a pick of a window, checking the tree
+/// after each one.
+fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
+    let mut desk = Desk::new(2);
+    let _ = desk
+        .wm
+        .create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
+    let mut names = 0;
+    let mut history = Vec::new();
+    for &(step, pick) in steps {
+        let command = COMMANDS[step].replace('%', &format!("^w{pick}$"));
+        history.push(command.clone());
+        match command.as_str() {
+            "open" => {
+                desk.open(&format!("w{names}"));
+                names += 1;
+            }
+            "close" => {
+                if !desk.windows.is_empty() {
+                    let window = desk.windows.remove(pick % desk.windows.len());
+                    desk.wm.close_window(window);
+                }
+            }
+            "agent" => {
+                if let Some(ws) = desk.wm.find_workspace_by_name("agent") {
+                    let user = desk.wm.focused_node;
+                    let (window, _) = desk
+                        .wm
+                        .open_window_on_workspace(ws, format!("w{names}"), "agent")
+                        .expect("agent window");
+                    desk.windows.push(window);
+                    names += 1;
+                    prop_assert_eq!(desk.wm.focused_node, user);
+                }
+            }
+            "unplug" => {
+                if let Some(o) = desk.wm.find_output_by_name("O1") {
+                    desk.wm.remove_output(o);
+                    // Its empty workspace waits for the next command, for a quick replug.
+                    desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
+                }
+            }
+            "plug" => {
+                if desk.wm.find_output_by_name("O1").is_none() {
+                    desk.wm
+                        .add_output("O1", Rect::new(1000.0, 0.0, 600.0, 900.0), 1.0);
+                }
+            }
+            "master" | "manual" => {
+                let engine = if command == "master" {
+                    poise_wm::LayoutEngineKind::MasterStack
+                } else {
+                    poise_wm::LayoutEngineKind::ManualTree
+                };
+                desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
+            }
+            "undo" => {
+                let before = desk.all();
+                if desk.wm.undo().is_some() {
+                    prop_assert!(desk.wm.check_invariants().is_ok(), "{history:?}");
+                    desk.wm.redo();
+                    prop_assert_eq!(desk.all(), before, "redo after undo, {:?}", history);
+                    desk.wm.undo();
+                }
+            }
+            "redo" => {
+                desk.wm.redo();
+            }
+            text => {
+                let before = desk.all();
+                let commands = parse_sway_commands(text).expect("valid command");
+                let single = commands.len() == 1 && !text.starts_with('[');
+                let outcome = desk.wm.apply_transaction(text, commands);
+                if single && !outcome.failures.is_empty() {
+                    prop_assert_eq!(desk.all(), before, "failed but changed: {:?}", history);
+                }
+            }
+        }
+        if let Err(error) = desk.wm.check_invariants() {
+            prop_assert!(false, "{error}\nafter {history:?}\n{}", desk.all());
+        }
+        let names: Vec<String> = desk.wm.outputs.values().map(|o| o.name.clone()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        prop_assert_eq!(
+            desk.switched(&names).all(),
+            desk.all(),
+            "after a switch, {:?}",
+            history
+        );
+        let open = desk
+            .windows
+            .iter()
+            .filter(|w| desk.wm.window_to_node.contains_key(w));
+        prop_assert_eq!(
+            open.count(),
+            desk.windows.len(),
+            "lost a window: {:?}",
+            history
+        );
+    }
+    Ok(())
+}
+
+/// A sequence proptest once failed on, by command text, each with its window pick.
+fn replay_named(steps: &[(&str, usize)]) -> Result<(), TestCaseError> {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|&(text, pick)| {
+            let index = COMMANDS.iter().position(|c| *c == text);
+            (index.unwrap_or_else(|| panic!("no command {text}")), pick)
+        })
+        .collect();
+    replay(&steps)
+}
+
+#[test]
+fn a_failed_move_after_a_replug_keeps_the_empty_workspace() {
+    replay_named(&[
+        ("agent", 0),
+        ("open", 0),
+        ("focus right", 0),
+        ("open", 0),
+        ("focus prev sibling", 0),
+        ("focus up", 0),
+        ("move workspace to output right", 0),
+        ("splith", 0),
+        ("move up", 0),
+        ("splith", 0),
+        ("workspace back_and_forth", 0),
+        ("unplug", 0),
+        ("workspace 1", 0),
+        ("close", 7),
+        ("plug", 0),
+        ("move left", 0),
+    ])
+    .unwrap();
 }
 
 #[test]

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::Size;
+use poise_shell::World;
 use poise_wm::{
     AgentAnnotation, Container, OpenWindowOptions, WindowId, WmEvent, WmState, WorkspaceId,
 };
@@ -338,17 +339,19 @@ impl SemanticRuleEngine {
         wm.ensure_workspace(target_ws_name)
     }
 
-    /// Open a new window in `wm`, evaluating matching semantic rules atomically before insertion
-    /// so human focus is never disturbed when a rule specifies `NoFocus`, `Peek`, or routes to an
-    /// offscreen agent workspace.
-    pub fn open_window(
+    /// Put a window that the engine has just opened into `wm`, evaluating matching semantic rules
+    /// atomically before insertion so human focus is never disturbed when a rule specifies
+    /// `NoFocus`, `Peek`, or routes to an offscreen agent workspace.
+    pub fn window_opened(
         &self,
         wm: &mut WmState,
-        title: impl Into<String>,
-        app_id: impl Into<String>,
-    ) -> (WindowId, Vec<WmEvent>) {
-        let title = title.into();
-        let app_id = app_id.into();
+        world: &World,
+        window_id: WindowId,
+    ) -> Vec<WmEvent> {
+        let Some(info) = world.window(window_id) else {
+            return Vec::new();
+        };
+        let (title, app_id) = (info.title.clone(), info.app_id.clone());
         let eval = self.evaluate(&app_id, &title, true);
         let mut events = Vec::new();
         let target_workspace = eval
@@ -356,7 +359,8 @@ impl SemanticRuleEngine {
             .as_deref()
             .map(|name| Self::resolve_target_workspace(wm, name, &eval, &mut events));
 
-        let (window_id, mut open_events) = wm.open_window_with_options(
+        events.extend(wm.open_window_with_options(
+            window_id,
             title,
             app_id,
             OpenWindowOptions {
@@ -366,8 +370,7 @@ impl SemanticRuleEngine {
                 floating: eval.floating,
                 annotation: eval.annotation.unwrap_or_default(),
             },
-        );
-        events.append(&mut open_events);
+        ));
 
         if eval.focus_policy == FocusPolicy::Peek
             && let Some(ws_id) = wm.window_workspace(window_id)
@@ -375,8 +378,29 @@ impl SemanticRuleEngine {
         {
             events.push(WmEvent::AgentPeekRequested { workspace: ws_name });
         }
+        events.extend(wm.place_opened_window(world, window_id));
+        events
+    }
 
-        (window_id, events)
+    /// For tests: open a window named as the engine would name it next.
+    #[cfg(test)]
+    pub fn open_window(
+        &self,
+        wm: &mut WmState,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+    ) -> (WindowId, Vec<WmEvent>) {
+        let window = wm.fresh_window_id();
+        let mut world = World::new();
+        world.return_window(
+            window,
+            poise_shell::WindowInfo {
+                title: title.into(),
+                app_id: app_id.into(),
+                ..Default::default()
+            },
+        );
+        (window, self.window_opened(wm, &world, window))
     }
 
     /// Update a window's `title` / `app_id` in `wm` and evaluate dynamic (`!initial_only`)

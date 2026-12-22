@@ -94,7 +94,7 @@ connection. If satellite exits, the sources are re-armed and the next X11 client
 if it exits within 10 s of starting, re-arming backs off (1 s doubling to 60 s) so a broken install
 cannot crash-loop. Satellite needs `XDG_RUNTIME_DIR`; when the session has none (CI sandboxes),
 Poise gives it a private `0700` directory.
-Satellite gets the same sanitized environment as every launched app (`child_env.rs`): Xwayland
+Satellite gets the same sanitized environment as every launched app (`crates/poise-host/src/child_env.rs`): Xwayland
 loaded against Poise's Mesa build segfaults at startup.
 `xwayland disable` (Sway syntax, also `xwayland = "disable"` in TOML) reserves nothing and
 removes `DISPLAY` from children; `xwayland force` starts satellite at startup.
@@ -140,6 +140,19 @@ apps that ignore XSETTINGS (Wine, some Java) need per-app settings (`GDK_SCALE`,
 Wine's DPI setting). This is the same trade-off Sway's `xwayland force`/`scale` discussion and
 niri make; it keeps X11 sharp on the common single-HiDPI-laptop setup without compositor work.
 
+### Live switch: `poise-host` in front of Poise (opt-in)
+
+`poise-host -- poise <args>` puts a small process between the apps and Poise
+([LIVE_SWITCH.md](LIVE_SWITCH.md)). The host accepts every app connection and opens one connection
+per app to Poise, decodes the wire format with the protocol tables Poise sends when it connects, and
+keeps a ledger of the live objects. When Poise exits, crashes or hangs, the host starts a new one
+and replays each ledger into it; the apps never see their socket close. Poise sends the host a WM
+snapshot (`poise_wm::WmSession`, versioned) so windows keep their workspace, place and focus; the
+host also keeps the lock state, serials, global names and the X11 sockets with
+`xwayland-satellite`. The host has no Smithay and no GPU code, and it knows protocols only through
+the tables and a short list of rules (`crates/poise-host/src/rules.rs`). Without the host, Poise
+runs as before.
+
 ---
 
 ## 4. Workspace Crate Layout (Engineered for Fast Rust Recompilation)
@@ -162,6 +175,7 @@ crates/
 ├── poise-backend/     # Smithay integration: DRM/KMS, winit/nested, headless, libinput, Wayland protocol adapters
 ├── poise-compositor/  # Thin binary wiring everything together (`poise`)
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)
+├── poise-host/        # Optional process in front of Poise: owns app connections, ledger + replay, X11 sockets (`poise-host`) — no Smithay, no GPU
 ├── poise-testkit/     # For tests only: the glue between WM, agent presence and look that the backend has (Fx)
 └── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
 ```

@@ -1,0 +1,220 @@
+//! Small wrappers around system calls that the standard library does not have.
+
+use std::io::{self, Write as _};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+use std::time::Duration;
+
+/// Write a line to stderr. Unlike `eprintln!` it does not panic when stderr is gone.
+pub fn log(text: &str) {
+    let _ = writeln!(io::stderr(), "poise-host: {text}");
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub pid: i32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// # Errors
+/// The socket has no peer credentials.
+pub fn peer(sock: &UnixStream) -> io::Result<Peer> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Peer {
+        pid: cred.pid,
+        uid: cred.uid,
+        gid: cred.gid,
+    })
+}
+
+#[must_use]
+pub fn uid() -> u32 {
+    // SAFETY: always succeeds.
+    unsafe { libc::getuid() }
+}
+
+/// Raise the limit of open files to the maximum. Returns the old limit (for children, because old
+/// programs use `select`) and the new one.
+#[must_use]
+pub fn raise_file_limit() -> (libc::rlimit, u64) {
+    let mut old = libc::rlimit {
+        rlim_cur: 1024,
+        rlim_max: 1024,
+    };
+    // SAFETY: valid pointers to a local struct.
+    unsafe {
+        libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut old);
+        let new = libc::rlimit {
+            rlim_cur: old.rlim_max,
+            rlim_max: old.rlim_max,
+        };
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const new) == 0 {
+            return (old, new.rlim_cur);
+        }
+    }
+    (old, old.rlim_cur)
+}
+
+/// Give a child the normal limits and signal mask, and let it inherit `keep`.
+pub fn prepare_child(cmd: &mut Command, files: libc::rlimit, keep: Option<RawFd>) {
+    // SAFETY: runs in the forked child before exec and only makes async-signal-safe calls.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const files);
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
+            if let Some(fd) = keep
+                && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A descriptor that becomes readable for SIGCHLD, SIGTERM, SIGINT and SIGHUP.
+#[derive(Debug)]
+pub struct Signals(OwnedFd);
+
+impl Signals {
+    /// # Errors
+    /// The kernel refused.
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: plain signal set calls on a local set; the new descriptor is ours.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut set);
+            for s in [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::sigaddset(&raw mut set, s);
+            }
+            libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+            let fd = libc::signalfd(-1, &raw const set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(OwnedFd::from_raw_fd(fd)))
+        }
+    }
+
+    #[must_use]
+    pub fn raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// Whether the host was told to stop.
+    #[must_use]
+    pub fn stop_requested(&self) -> bool {
+        let mut stop = false;
+        loop {
+            // SAFETY: reads one struct into a local one of that size.
+            let n = unsafe {
+                let mut info: libc::signalfd_siginfo = std::mem::zeroed();
+                let size = size_of::<libc::signalfd_siginfo>();
+                let n = libc::read(self.raw_fd(), (&raw mut info).cast(), size);
+                stop |= n > 0 && info.ssi_signo != libc::SIGCHLD as u32;
+                n
+            };
+            if n <= 0 {
+                return stop;
+            }
+        }
+    }
+}
+
+/// Children that have ended: pid and wait status.
+#[must_use]
+pub fn reap() -> Vec<(i32, i32)> {
+    let mut ended = Vec::new();
+    loop {
+        let mut status = 0;
+        // SAFETY: valid pointer, does not wait.
+        let pid = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
+        if pid <= 0 {
+            return ended;
+        }
+        ended.push((pid, status));
+    }
+}
+
+/// `status` in words.
+#[must_use]
+pub fn describe(status: i32) -> String {
+    if libc::WIFSIGNALED(status) {
+        format!("killed by signal {}", libc::WTERMSIG(status))
+    } else {
+        format!("exit code {}", libc::WEXITSTATUS(status))
+    }
+}
+
+/// Wait at most `limit` for `pid` to have ended (a zombie or gone), so nothing it started in the
+/// kernel can still land. A killed process ends at once unless it is inside a long syscall.
+pub fn wait_dead(pid: i32, limit: Duration) {
+    let until = std::time::Instant::now() + limit;
+    let path = format!("/proc/{pid}/stat");
+    loop {
+        // The state is the field after the `(comm)`, which may itself hold spaces or parens.
+        let ended = std::fs::read_to_string(&path).map_or(true, |stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_none_or(|state| state == "Z" || state == "X")
+        });
+        if ended || std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub fn kill(pid: i32, signal: i32) {
+    if pid > 1 {
+        // SAFETY: plain kill(2) on a child that was not reaped yet.
+        unsafe {
+            libc::kill(pid, signal);
+        }
+    }
+}
+
+/// Wait for events. `None` waits for ever.
+pub fn poll(fds: &mut [libc::pollfd], timeout: Option<Duration>) {
+    let ms = timeout.map_or(-1, |t| {
+        // Round up, so that a deadline has passed when this returns.
+        i32::try_from(t.as_micros().div_ceil(1000)).unwrap_or(i32::MAX)
+    });
+    // SAFETY: a valid slice of pollfd.
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    if n < 0 {
+        for p in fds {
+            p.revents = 0;
+        }
+    }
+}
+
+/// Take an exclusive lock on a file without waiting.
+#[must_use]
+pub fn lock_file(file: &std::fs::File) -> bool {
+    // SAFETY: an open descriptor.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}

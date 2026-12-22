@@ -3,7 +3,10 @@ use thiserror::Error;
 
 use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
-use crate::layout::{LayoutEngineKind, LayoutTreeNode};
+use crate::layout::{
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, LayoutTreeNode, ScrollCommand,
+    WidthChange,
+};
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
@@ -218,6 +221,11 @@ pub enum WmCommand {
     LayoutDefault,
     LayoutToggle(LayoutToggle),
     SetWorkspaceEngine(LayoutEngineKind),
+    /// `poise_layout ...`: a command for the engine of the focused workspace.
+    Layout(EngineCommand),
+    /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
+    /// `None` toggles.
+    SetFloatingSnap(Option<bool>),
     MoveDirection(Direction),
     /// `move <direction> <px>`: the distance only matters for floating containers.
     MoveDirectionBy {
@@ -247,6 +255,9 @@ pub enum WmCommand {
     SetWindowBlur(Option<bool>),
     /// Per-window drop shadow override (`shadows enable|disable|toggle`); `None` toggles.
     SetWindowShadows(Option<bool>),
+    /// `poise_window_scale <factor>|+d|-d|reset`: show the window at another scale than its
+    /// layout rect, live and without telling the client.
+    SetWindowScale(Adjust),
     /// Register a `for_window [criteria] <command>` rule at runtime.
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
@@ -915,8 +926,38 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some("master-stack" | "master") => {
                 Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack))
             }
+            Some("scrolling" | "scroll" | "strip") => {
+                Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
+            }
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
+        "floating_snap" => match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+            Some("on" | "yes" | "enable" | "true" | "1") => {
+                Ok(WmCommand::SetFloatingSnap(Some(true)))
+            }
+            Some("off" | "no" | "disable" | "false" | "0") => {
+                Ok(WmCommand::SetFloatingSnap(Some(false)))
+            }
+            Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
+            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+        },
+        "poise_window_scale" => match rest.as_slice() {
+            ["reset"] => Ok(WmCommand::SetWindowScale(Adjust::Set(1.0))),
+            [word] => {
+                let value = word.parse::<f32>().ok().filter(|v| v.is_finite());
+                match value {
+                    Some(d) if word.starts_with(['+', '-']) => {
+                        Ok(WmCommand::SetWindowScale(Adjust::By(d)))
+                    }
+                    Some(v) if v > 0.0 => Ok(WmCommand::SetWindowScale(Adjust::Set(v))),
+                    _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+                }
+            }
+            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
+        },
+        "poise_layout" => parse_engine_command(&rest)
+            .map(WmCommand::Layout)
+            .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string())),
         // Accept harmless sway styling/config commands passed over IPC cleanly.
         "corner_radius"
         | "shadow_blur_radius"
@@ -1461,6 +1502,58 @@ fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandE
         dx,
         dy,
     })
+}
+
+/// `poise_layout master_count +1|-1|<n>`, `master_ratio +5|-5|<percent>`,
+/// `column_width cycle|+10|-10|<n>ppt|<n>px`, `scroll <px>|end|center`, `center`,
+/// `consume left|right`, `expel`.
+fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
+    let adjust = |word: &str| -> Option<Adjust> {
+        let value: f32 = word.trim_end_matches("ppt").parse().ok()?;
+        value.is_finite().then_some(())?;
+        Some(if word.starts_with(['+', '-']) {
+            Adjust::By(value)
+        } else {
+            Adjust::Set(value)
+        })
+    };
+    match (words.first()?.to_ascii_lowercase().as_str(), &words[1..]) {
+        ("master_count", [n]) => adjust(n).map(EngineCommand::MasterCount),
+        ("master_ratio", [n]) => adjust(n).map(EngineCommand::MasterRatio),
+        ("column_width", [w]) => {
+            let w = w.to_ascii_lowercase();
+            let change = if w == "cycle" {
+                WidthChange::Cycle
+            } else if let Some(px) = w.strip_suffix("px") {
+                WidthChange::Set(ColumnWidth::Fixed(
+                    px.parse().ok().filter(|v: &f32| *v > 0.0)?,
+                ))
+            } else {
+                match adjust(&w)? {
+                    Adjust::By(ppt) => WidthChange::Grow(ppt),
+                    Adjust::Set(ppt) if ppt > 0.0 && ppt <= 100.0 => {
+                        WidthChange::Set(ColumnWidth::Proportion(ppt / 100.0))
+                    }
+                    Adjust::Set(_) => return None,
+                }
+            };
+            Some(EngineCommand::ColumnWidth(change))
+        }
+        ("scroll", [w]) => match w.to_ascii_lowercase().as_str() {
+            "end" | "release" => Some(EngineCommand::Scroll(ScrollCommand::End)),
+            "center" => Some(EngineCommand::Scroll(ScrollCommand::Center)),
+            px => px
+                .trim_end_matches("px")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| EngineCommand::Scroll(ScrollCommand::By(v))),
+        },
+        ("center", []) => Some(EngineCommand::Scroll(ScrollCommand::Center)),
+        ("consume", [dir]) => Direction::parse(dir).map(EngineCommand::Consume),
+        ("expel", []) => Some(EngineCommand::Expel),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

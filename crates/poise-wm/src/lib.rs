@@ -5,12 +5,15 @@
 pub mod command;
 pub mod criteria;
 pub mod desktop;
+mod engine_ops;
 pub mod exec;
 mod focus;
 pub mod history;
 pub mod id;
 pub mod layout;
 pub mod placement;
+pub mod session;
+pub mod snap;
 pub mod state;
 pub mod tabs;
 pub mod transaction;
@@ -18,6 +21,7 @@ pub mod tree;
 mod tree_ops;
 pub mod workspace_ops;
 pub mod workspace_transform;
+mod world_events;
 
 // These types live in `poise-types`; the old paths keep working.
 pub use poise_types::{glass, layer, output, wallpaper, window_effects};
@@ -42,14 +46,18 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
-    MasterStackLayout, Spacing, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
+    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
+    MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport,
+    WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
+pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
+pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
     ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, OpenWindowOptions, WmEvent,
     WmState,
