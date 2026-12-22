@@ -175,6 +175,8 @@ pub struct FrameStats {
     pub custom_passes: usize,
     /// True when partial-damage `GL_SCISSOR_TEST` restricted rendering to damaged regions.
     pub partial_damage_active: bool,
+    /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
+    pub blur_band_slices: usize,
     /// Number of GPU draw calls emitted for text runs (batched: 1 per text run).
     pub text_draw_calls: usize,
     /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.
