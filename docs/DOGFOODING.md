@@ -255,7 +255,14 @@ rm ~/.config/poise/use-poise-session                                  # next log
   into systemd and starts `sway-session.target`, so swaypplet, the idle manager and the other user
   units start as under sway. Poise starts `poise-session.target` next to it.
 - **Log out:** `swaymsg exit`, which is what swaypplet's log-out button runs. Both targets stop, the
-  session variables leave the systemd user manager, and greetd shows the greeter.
+  session variables leave the systemd user manager, and greetd shows the greeter. Poise also stops
+  `graphical-session.target` by name: xdg-desktop-portal's `Requisite=` on it keeps it running
+  after both targets stop. Every service that is PartOf it would then keep the old login's
+  `XDG_SESSION_ID`, and a polkit agent with a stale id can't register, which breaks pkexec. A
+  login's first Poise also stops a `graphical-session.target` left over from before it starts its
+  own, which covers a sway log-out (Home Manager's line stops only `sway-session.target`). For sway
+  to Poise and sway to sway, end `wayland.windowManager.sway.systemd.extraCommands` with
+  `systemctl --user stop sway-session.target graphical-session.target`.
 - **Config that does not parse:** `poise-session` logs why and starts with the built-in defaults.
 - **Poise does not work:** a crash lands on the greeter, and `poise-session` stops the session units. Log in on tty2 (Ctrl+Alt+F2), remove the
   flag file, and log in again.
