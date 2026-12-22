@@ -264,6 +264,7 @@ impl SharedRuntime {
             }
 
             let _ = self.display.dispatch_clients(state);
+            state.finish_new_pointers();
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
 
