@@ -147,6 +147,7 @@ use crate::protocols::layer_shell::{
     commit_layer_surface_state,
 };
 use crate::protocols::screencopy::ScreencopyState;
+use crate::world::ShownAs;
 use crate::{
     delegate_alpha_modifier, delegate_color_management, delegate_effect_shape,
     delegate_poise_layer_shell,
@@ -2030,7 +2031,7 @@ impl PoiseState {
 
     /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
     /// The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
+    pub(crate) fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
         self.configure_sizes([(window, rect)])[0].1
     }
 
@@ -2288,18 +2289,29 @@ impl PoiseState {
         if !self.window_toplevels.contains_key(&window) {
             return;
         }
-        let (w, h) = self.configure_size(window, rect);
+        let size = self.configure_size(window, rect);
         let Some(toplevel) = self.window_toplevels.get(&window) else {
             return;
         };
-        let is_focused = self.wm.focused_window() == Some(window);
-        let is_fullscreen = self.wm.is_window_fullscreen(window);
-        let is_floating = self
-            .wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| self.wm.is_floating(nid));
-        let is_tiled = !is_fullscreen && !is_floating;
+        let shown = ShownAs {
+            focused: self.wm.focused_window() == Some(window),
+            fullscreen: self.wm.is_window_fullscreen(window),
+            floating: self
+                .wm
+                .window_to_node
+                .get(&window)
+                .is_some_and(|&nid| self.wm.is_floating(nid)),
+        };
+        Self::configure_toplevel(toplevel, size, shown);
+    }
+
+    /// Send `toplevel` a configure with content size `(w, h)` and the states of `shown`.
+    pub(crate) fn configure_toplevel(
+        toplevel: &ToplevelSurface,
+        (w, h): (i32, i32),
+        shown: ShownAs,
+    ) {
+        let is_tiled = !shown.fullscreen && !shown.floating;
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w, h)));
             for edge in [
@@ -2314,12 +2326,12 @@ impl PoiseState {
                     state.states.unset(edge);
                 }
             }
-            if is_focused {
+            if shown.focused {
                 state.states.set(xdg_toplevel::State::Activated);
             } else {
                 state.states.unset(xdg_toplevel::State::Activated);
             }
-            if is_fullscreen {
+            if shown.fullscreen {
                 state.states.set(xdg_toplevel::State::Fullscreen);
             } else {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -4571,14 +4583,46 @@ impl CompositorHandler for PoiseState {
             self.cursor_dirty = true;
         }
 
-        // Materialize pending `xdg_toplevel` surfaces on their initial commit once `title` and
-        // `app_id` are populated, so `SemanticRuleEngine` routes them atomically with zero focus
-        // theft.
+        // Only a mapped toplevel is a window (as in sway). Its initial commit, without a buffer,
+        // gets the initial configure with the rect it will map at; the windows already there are
+        // left alone. Its first commit with a buffer maps it: then it becomes a window, and the
+        // semantic rules route it atomically with zero focus theft. A toplevel destroyed before
+        // that never moved anything. After a live switch a window the last Poise had comes back
+        // on its initial commit: its place is in the layout already.
         let mut just_materialized = false;
         if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
-            self.open_toplevel(surface, toplevel, sid);
+            let initial = !toplevel.is_initial_configure_sent();
+            let returned = if initial {
+                self.take_returning_window(surface)
+            } else {
+                None
+            };
+            if returned.is_some()
+                || self
+                    .scene
+                    .surfaces
+                    .get(sid)
+                    .and_then(|s| s.live_buffer)
+                    .is_some()
+            {
+                self.open_toplevel(surface, toplevel, sid, returned);
+                world_changed = true;
+                just_materialized = true;
+            } else {
+                if initial {
+                    self.configure_unmapped_toplevel(surface, &toplevel, sid);
+                }
+                self.pending_toplevels.insert(surface.id(), toplevel);
+            }
+        } else if buffer_removed && let Some(&window_id) = self.surface_to_window.get(&surface.id())
+        {
+            // A null buffer unmaps the window: it leaves the layout, and starts over as a toplevel
+            // that has not mapped, with the initial commit and configure again.
+            if let Some(toplevel) = self.unmap_toplevel(window_id, surface) {
+                toplevel.reset_initial_configure_sent();
+                self.pending_toplevels.insert(surface.id(), toplevel);
+            }
             world_changed = true;
-            just_materialized = true;
         }
 
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
@@ -4961,19 +5005,8 @@ impl XdgShellHandler for PoiseState {
         let key = surface.wl_surface().id();
         self.pending_toplevels.remove(&key);
         self.toplevel_policy.forget_surface(&key);
-        if let Some(window_id) = self.surface_to_window.remove(&key) {
-            if self
-                .floating_drag
-                .is_some_and(|drag| drag.window == window_id)
-            {
-                self.floating_drag = None;
-            }
-            self.window_toplevels.remove(&window_id);
-            if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
-                handle.send_closed();
-            }
-            self.remove_wlr_foreign_toplevel(window_id);
-            self.close_toplevel(window_id);
+        if let Some(&window_id) = self.surface_to_window.get(&key) {
+            let _ = self.unmap_toplevel(window_id, surface.wl_surface());
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
             self.surface_id_to_wl.remove(&sid);

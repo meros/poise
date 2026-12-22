@@ -322,6 +322,30 @@ impl ShellI3 {
         }
     }
 
+    /// Where a toplevel that has not mapped yet would go: `window`, already in the copy `world`,
+    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, with the semantic
+    /// rules, and made fullscreen if it asked before its first commit. Nothing of the shell
+    /// changes; the engine reads the rect and the states off `wm` for the initial configure.
+    pub fn preview_open(
+        &self,
+        wm: &mut WmState,
+        world: &World,
+        window: WindowId,
+        early_fullscreen: Option<Option<poise_wm::OutputId>>,
+    ) {
+        #[cfg(feature = "ai")]
+        let _ = self.semantic_rules.window_opened(wm, world, window);
+        #[cfg(not(feature = "ai"))]
+        let _ = wm.event(world, &Event::WindowOpened { window });
+        if let Some(output) = early_fullscreen {
+            let request = poise_shell::Request::Fullscreen {
+                output,
+                before_open: true,
+            };
+            let _ = wm.event(world, &Event::Request { window, request });
+        }
+    }
+
     /// One event, after `World` shows it. Without the `ai` feature there are no semantic rules.
     #[cfg(not(feature = "ai"))]
     #[inline]
