@@ -28,6 +28,12 @@ pub enum Handled {
     /// The engine goes on with it: to the popup grab, the layer surface or the client.
     #[default]
     No,
+    /// Only for a gesture's begin and updates: the shell has not decided yet. The engine holds
+    /// the phase back from the client. The first answer that is not `Pending` decides: `Yes`
+    /// drops the held phases, `No` replays them to the client under the pointer, in order, before
+    /// the current one. An end is never answered `Pending`; a held gesture cancelled by a lock or
+    /// a VT switch never reaches the client. Any other event treats `Pending` as `No`.
+    Pending,
 }
 
 impl Handled {
