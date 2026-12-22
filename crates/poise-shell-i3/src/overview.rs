@@ -533,6 +533,7 @@ mod tests {
             in_focus: false,
             focused_inactive: false,
             urgent: false,
+            lifted: false,
             plan: WindowPlan {
                 size: poise_shell::SizeRule::Exact(poise_math::Size::new(outer.w, outer.h)),
                 output: Some(OutputId(1)),
