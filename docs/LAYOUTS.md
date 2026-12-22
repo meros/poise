@@ -55,8 +55,8 @@ fixed number of pixels.
 
 The WM half exists: `scroll <px>` per update and `scroll end` on release. What is missing:
 
-1. The backend delivers touchpad swipes as begin, update (dx, dy) and end (or cancel), not only as
-   `bindgesture` triggers (contract 1 `Event::Gesture`, step 3b).
+1. Done in M3b: the backend hands touchpad gestures to the shell as begin, update (dx, dy) and end
+   (or cancel), `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`).
 2. The shell maps a horizontal swipe on a strip workspace to `ScrollCommand::By(dx * factor)` and its
    end to `ScrollCommand::End`, and a vertical one to a workspace switch that follows.
 3. `ScrollCommand::End` takes the release velocity, so a flick goes to the column that
@@ -103,6 +103,8 @@ than its layout rect, live, without telling the client. It is the base that M3b'
 - **Rules:** the scale told to the client stays its output's; Sway IPC reports the layout rect; no
   configure is sent, and the frozen-frame and resize paths ignore the scale; the window stays
   `plan.live`; a window at a scale other than 1 is never direct scanout.
-- **Look (after 3b):** `Placement.view` offset and scale as a `move_view` on the window's group, with
-  the open scale composed on top. 3b applies only its opacity.
+- **Look:** `Placement.view` offset and scale as a `move_view` on a view node above the window's
+  group, with the open scale composed on top.
+- **M3b's overview** builds on this: the shell sets `Placement.view` of every shown window into an
+  Exposé grid, following a four-finger swipe (see ENGINE_AND_SHELL.md, "M3b").
 - **Engine:** nothing new. Hits go through the drawn scene (M2a's inverse transform).

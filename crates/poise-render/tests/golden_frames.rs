@@ -23,7 +23,7 @@ use poise_scene::{
     SpatialCallout, SpotlightConfig, SurfaceEffectShapeState, WalkthroughGuide, WalkthroughStep,
 };
 use poise_shell_i3::{
-    AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode,
+    AgentHudMode, CommandPaletteMode, CompositionModeStack, LayoutPreviewMode, OverviewMode,
     TimelineScrubKeyframe, TimelineScrubMode,
 };
 use poise_testkit::Fx;
@@ -592,7 +592,7 @@ fn golden_spring_mid_flight_split() {
 }
 
 #[test]
-fn golden_overview_mode_live_clones() {
+fn golden_overview_live_windows() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 6.0;
@@ -655,38 +655,50 @@ fn golden_overview_mode_live_clones() {
         &make_dashboard_buffer(320, 180, 260.0),
     );
 
-    // Activate non-destructive OverviewMode via CompositionModeStack!
-    let mut stack = CompositionModeStack::new();
-    stack.toggle_overview();
-    assert!(stack.is_overview_active());
-    let overrides = stack.scene_overrides(&wm, &|w| reconciler.surface_for_window(w), OUTPUT);
-    scene.set_overrides(overrides);
+    // The overview is the shell changing `view` on placements before the look runs: the
+    // windows are drawn small and live, the first one highlighted.
+    let styles = reconciler
+        .presence
+        .styles(&wm, &reconciler.look.overlays().spotlight, 0);
+    let metrics = reconciler
+        .look
+        .output_metrics(wm.outputs.keys().copied())
+        .clone();
+    let mut desktop = reconciler.cache.desktop(&wm, &metrics, &styles).clone();
+    let mut overview = OverviewMode {
+        hovered: Some(w1),
+        ..OverviewMode::default()
+    };
+    poise_shell_i3::overview::apply(&mut desktop, &mut overview, |_| Some(OUTPUT));
+    assert_eq!(overview.tiles.len(), 4);
+    let world = poise_testkit::world_of(&wm);
+    let frozen = std::collections::BTreeSet::new();
+    let around = poise_look_fx::Surroundings {
+        frozen: &frozen,
+        layer_effects: &wm.layer_effects,
+    };
+    reconciler
+        .look
+        .reconcile(&desktop, &world, &around, &mut scene, 0);
 
     let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
-    let (frame, stats) = gpu.render_graph(&graph).expect("render overview clones");
+    let (frame, stats) = gpu.render_graph(&graph).expect("render the overview");
     assert_eq!(stats.unique_surface_sources, 4);
-    assert_eq!(stats.mipmap_passes, 4, "4 live clones emit 4 mipmap passes");
 
-    // Overview margin backdrop must be very dark.
-    let margin_px = frame.pixel(12, 12);
+    // The corner is outside every cell.
+    let corner = frame.pixel(6, 6);
     assert!(
-        margin_px[0] < 45 && margin_px[1] < 48,
-        "overview margin should be dimmed backdrop, got {margin_px:?}"
-    );
-    // Top-left selected clone tile border should glow bright Oklch cyan!
-    let sel_border = frame.pixel(120, 46);
-    assert!(
-        sel_border[2] > 180 && sel_border[1] > 150,
-        "selected overview clone border should be bright cyan, got {sel_border:?}"
+        corner[0] < 60 && corner[1] < 60 && corner[2] < 80,
+        "the margin of the grid is empty, got {corner:?}"
     );
 
     frame
         .assert_matches_golden(
-            golden_path("overview_mode_live_clones"),
+            golden_path("overview_live_windows"),
             CHANNEL_TOL,
             MAX_DIFF_RATIO,
         )
-        .expect("overview clones golden match");
+        .expect("overview golden match");
 }
 
 #[test]
