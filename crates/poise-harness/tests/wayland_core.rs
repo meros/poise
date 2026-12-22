@@ -48,7 +48,9 @@ fn real_wayland_clients_tile_split_focus_and_close() {
 
     // Toggle overview, click left tile (c1), verify non-destructive overview exits & focuses c1!
     let _ = comp.run_command("poise_overview");
-    let _ = comp.run_command("poise_click 200 300");
+    // c1 has the top-left tile of the overview grid.
+    let pick = comp.run_command("poise_click 330 200");
+    assert!(pick.contains("\"focused_window\":1"), "{pick}");
     let workspaces = comp.get_workspaces();
     assert!(workspaces[0].focused);
 
@@ -653,15 +655,21 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     );
     let overview_png = out_dir.path().join("tier3-overview.png");
     let (overview_frame, overview_meta) = comp.capture_png(&overview_png);
+    // The overview scales the live windows themselves (M3b), so it makes no clones and no
+    // mipmap passes of its own; the three windows are still drawn.
     assert_eq!(
         overview_meta["mipmap_passes"].as_u64(),
-        Some(3),
-        "overview should emit 3 live clone mipmap passes: {overview_meta}"
+        Some(0),
+        "the overview draws the windows, not clones: {overview_meta}"
+    );
+    assert!(
+        overview_meta["draw_op_count"].as_u64() >= Some(3),
+        "the overview should draw the three windows: {overview_meta}"
     );
     let margin = overview_frame.pixel(12, 12);
     assert!(
-        margin[0] < 45 && margin[1] < 48,
-        "overview margin should be dimmed backdrop: {margin:?}"
+        margin[0] < 64 && margin[1] < 64 && margin[2] < 72,
+        "the overview's margin should show the dark backdrop, not a window: {margin:?}"
     );
 }
 

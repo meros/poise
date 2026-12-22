@@ -103,6 +103,10 @@ pub struct InputClientState {
     pub keys: Vec<(u32, bool)>,
     pub buttons: Vec<(u32, bool)>,
     pub swipe_begins: Vec<u32>,
+    /// Every swipe update `(dx, dy)`, in order.
+    pub swipe_updates: Vec<(f64, f64)>,
+    /// Every swipe end: whether it was cancelled.
+    pub swipe_ends: Vec<bool>,
 
     pub text_input_entered: bool,
     pub committed_text: Vec<String>,
@@ -978,8 +982,17 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for InputClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_pointer_gesture_swipe_v1::Event::Begin { fingers, .. } = event {
-            state.swipe_begins.push(fingers);
+        match event {
+            zwp_pointer_gesture_swipe_v1::Event::Begin { fingers, .. } => {
+                state.swipe_begins.push(fingers);
+            }
+            zwp_pointer_gesture_swipe_v1::Event::Update { dx, dy, .. } => {
+                state.swipe_updates.push((dx, dy));
+            }
+            zwp_pointer_gesture_swipe_v1::Event::End { cancelled, .. } => {
+                state.swipe_ends.push(cancelled != 0);
+            }
+            _ => {}
         }
     }
 }

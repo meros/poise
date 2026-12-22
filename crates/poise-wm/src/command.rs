@@ -1549,6 +1549,12 @@ fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
             };
             Some(EngineCommand::ColumnWidth(change))
         }
+        ("scroll", [w, v]) if matches!(w.to_ascii_lowercase().as_str(), "end" | "fling") => v
+            .trim_end_matches("px/s")
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| EngineCommand::Scroll(ScrollCommand::Fling(v))),
         ("scroll", [w]) => match w.to_ascii_lowercase().as_str() {
             "end" | "release" => Some(EngineCommand::Scroll(ScrollCommand::End)),
             "center" => Some(EngineCommand::Scroll(ScrollCommand::Center)),
