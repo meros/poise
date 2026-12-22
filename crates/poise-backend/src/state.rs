@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -9,17 +10,20 @@ use std::time::Instant;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
 use poise_ai::presence::{Presence, ProvenanceKind};
-use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
+use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, LookKind, PoiseConfig};
+use poise_desktop::Look;
 use poise_input::{
     AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
     ModeOutcome, Modifiers, PointerButton,
 };
 use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
+use poise_look_win31::Win31Look;
 use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, OverlayState, SceneGraph, SceneNodeId, SceneNodeKind,
+    SurfaceId,
 };
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
@@ -53,12 +57,20 @@ use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::{
+    zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+    zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+    zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, DisconnectReason, GlobalId, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager;
+use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -96,14 +108,15 @@ use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    set_data_device_focus,
+    self, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, DataDeviceUserData,
+    DataSourceUserData, ServerDndGrabHandler, set_data_device_focus,
 };
 use smithay::wayland::selection::primary_selection::{
-    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+    self, PrimaryDeviceManagerGlobalData, PrimaryDeviceUserData, PrimarySelectionHandler,
+    PrimarySelectionState, PrimarySourceUserData, set_primary_focus,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
     ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
     SessionLockManagerState, SessionLockState, SessionLocker,
@@ -111,7 +124,6 @@ use smithay::wayland::session_lock::{
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::single_pixel_buffer::{SinglePixelBufferState, get_single_pixel_buffer};
@@ -120,9 +132,9 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    delegate_compositor, delegate_cursor_shape, delegate_dmabuf,
     delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_output,
     delegate_shm, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
@@ -152,6 +164,8 @@ pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
     /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
     pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+    /// Set for clients that `poise-host` handed over.
+    pub host: Option<poise_host::control::ClientInfo>,
 }
 
 impl ClientData for PoiseClientState {
@@ -272,7 +286,8 @@ pub enum SessionLockStatus {
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
-        owner: ExtSessionLockV1,
+        /// `None` when the lock is from before this Poise and its client is not back yet.
+        owner: Option<ExtSessionLockV1>,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
     },
 }
@@ -288,7 +303,8 @@ impl SessionLockStatus {
     pub fn owner(&self) -> Option<&ExtSessionLockV1> {
         match self {
             Self::Unlocked => None,
-            Self::Locking { owner, .. } | Self::Locked { owner, .. } => Some(owner),
+            Self::Locking { owner, .. } => Some(owner),
+            Self::Locked { owner, .. } => owner.as_ref(),
         }
     }
 
@@ -446,13 +462,20 @@ pub struct PoiseState {
     pub config_raw: String,
     pub wm: WmState,
     pub scene: SceneGraph,
-    pub reconciler: SceneReconciler,
+    /// The look, chosen at start (`--look`, `appearance.look`). The same interface for every
+    /// look; it becomes the look half of the shell in step 6.
+    pub look: Box<dyn Look>,
     /// What the WM shows the look, kept while nothing in it changes.
     pub desktop_cache: poise_wm::desktop::DesktopCache,
     /// Agent pulses, and the styles that agents and the spotlight give windows.
     pub presence: Presence,
-    /// The outputs as the look reads them, until `World` (step 5).
-    look_outputs: BTreeMap<OutputId, Rect>,
+    /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
+    /// and the look read it; only the protocol handlers change it (`world.rs`).
+    pub world: poise_shell::World,
+    /// The scale of each output in `world`, for the look's metrics.
+    look_scales: BTreeMap<OutputId, f32>,
+    /// Overlay state for a look that draws no overlays.
+    no_overlays: OverlayState,
     pub mode_stack: CompositionModeStack,
     pub keymap: Keymap,
 
@@ -467,6 +490,10 @@ pub struct PoiseState {
     /// Which keys clients hold, and bindings that wait for a release or repeat.
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
+    /// A press on a part of the look holds the pointer until its release.
+    look_press: bool,
+    /// The last press on a part and when, for a double click.
+    last_part_press: Option<(poise_desktop::ItemKey, poise_desktop::Part, u64)>,
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
@@ -514,6 +541,12 @@ pub struct PoiseState {
     pub output_mgmt: crate::outputs::OutputManagement,
     // XWayland (xwayland-satellite), xdg_popup rendering, first-commit window placement
     pub xwayland: crate::xwayland::XwaylandState,
+    /// Set when `poise-host` owns the connections of the apps.
+    pub host: Option<crate::host::HostLink>,
+    /// Selections that apps had before a switch (see [`RestoredSource`]).
+    restored_selections: Vec<(SelectionTarget, RestoredSource)>,
+    /// What returning apps offer as primary selection, which Smithay does not tell.
+    pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
@@ -555,6 +588,7 @@ impl PoiseState {
         // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
+        state.add_virtual_devices();
         let output_id = state.add_managed_output(
             output_name,
             width,
@@ -652,6 +686,7 @@ impl PoiseState {
         wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
         wm.floating_min_size = config.layout.floating_minimum_size;
         wm.floating_max_size = config.layout.floating_maximum_size;
+        wm.snap.enabled = config.layout.floating_snap;
         wm.border_width = config.appearance.border_width;
         wm.floating_border_width = config.appearance.floating_border_width;
         wm.smart_borders = config.appearance.smart_borders;
@@ -670,39 +705,26 @@ impl PoiseState {
         }
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
-            spring: config.appearance.spring_config(),
-            border_width: config.appearance.border_width,
-            tab_bar_height: config.appearance.tab_bar_height,
-            corner_radius: config.appearance.corner_radius,
-            corner_exponent: config.appearance.corner_exponent,
-            focused_border: config.appearance.focused_border,
-            unfocused_border: config.appearance.unfocused_border,
-            blur: config.appearance.blur,
-            shadow: config.appearance.shadow,
-            animate_layout,
-            animation_duration_ms: config.appearance.animation_duration_ms,
-            open_scale: config.appearance.open_scale,
-            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
-            ..ReconcilerConfig::default()
-        });
+        let mut look = make_look(&config, animate_layout);
+        let world = poise_shell::World::new();
+        let look_scales: BTreeMap<OutputId, f32> =
+            world.outputs().map(|(id, o)| (id, o.scale)).collect();
         // Layout takes the height of titles from the look.
-        wm.take_look_metrics(&reconciler.config.metrics());
+        look.output_metrics(&look_scales);
+        wm.take_look_metrics(look.metrics_of(None));
         let mut desktop_cache = poise_wm::desktop::DesktopCache::default();
-        let look_outputs: BTreeMap<OutputId, Rect> =
-            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
         let presence = Presence::default();
         {
-            let styles = presence.styles(&wm, &reconciler.overlays().spotlight, 0);
-            let metrics = reconciler.output_metrics(wm.outputs.keys().copied());
-            let desktop = desktop_cache.desktop(&wm, metrics, &styles);
+            let no_spotlight = poise_scene::SpotlightConfig::default();
+            let spotlight = look.overlays().map_or(&no_spotlight, |o| &o.spotlight);
+            let styles = presence.styles(&wm, spotlight, 0);
+            let metrics = look.output_metrics(&look_scales).clone();
+            let desktop = desktop_cache.desktop(&wm, &metrics, &styles);
             let around = Surroundings {
-                outputs: &look_outputs,
-                focused_output: wm.focused_output,
                 frozen: &std::collections::BTreeSet::new(),
                 layer_effects: &wm.layer_effects,
             };
-            reconciler.reconcile(desktop, &around, &mut scene, 0);
+            look.draw(desktop, &world, &around, &mut scene, 0);
         }
 
         let keymap = crate::keys::resolve_keymap(&config);
@@ -767,10 +789,12 @@ impl PoiseState {
             config_raw,
             wm,
             scene,
-            reconciler,
+            look,
             desktop_cache,
             presence,
-            look_outputs,
+            world,
+            look_scales,
+            no_overlays: OverlayState::default(),
             mode_stack: CompositionModeStack::new(),
             keymap,
             pointer_pos: Point::new(0.0, 0.0),
@@ -780,6 +804,8 @@ impl PoiseState {
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
+            look_press: false,
+            last_part_press: None,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,
@@ -809,6 +835,9 @@ impl PoiseState {
             telemetry: TelemetryBridge::new(),
             pending_screenshot_path: None,
             xwayland: Default::default(),
+            host: None,
+            restored_selections: Vec::new(),
+            primary_offers: HashMap::new(),
             popups: Default::default(),
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
@@ -1018,6 +1047,9 @@ impl PoiseState {
 
     /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
     pub fn run_startup_commands(&self) {
+        if !self.is_first_start() {
+            return;
+        }
         for cmd in self
             .config
             .startup_exec
@@ -1328,7 +1360,7 @@ impl PoiseState {
                 }
             }
         }
-        for id in self.reconciler.retained_buffer_ids() {
+        for id in self.look.retained_buffer_ids() {
             live_ids.insert(id);
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
@@ -1345,7 +1377,7 @@ impl PoiseState {
     /// occluded, minimized, or on an inactive workspace.
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
-        self.reconciler.surface_for_window(window).or_else(|| {
+        self.look.surface_for_window(window).or_else(|| {
             let toplevel = self.window_toplevels.get(&window)?;
             self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
         })
@@ -1399,7 +1431,7 @@ impl PoiseState {
     /// the loop wakes for frames meanwhile, though nothing moves.
     #[must_use]
     pub fn look_settling(&self) -> bool {
-        self.reconciler.is_settling()
+        self.look.is_settling()
     }
 
     #[must_use]
@@ -1426,9 +1458,10 @@ impl PoiseState {
                 info!("ext-session-lock-v1 confirmed locked after cleared frame presentation");
             }
             self.session_lock = SessionLockStatus::Locked {
-                owner: owner.clone(),
+                owner: Some(owner.clone()),
                 surfaces: std::mem::take(surfaces),
             };
+            self.sync_world_lock();
         }
     }
 
@@ -1477,15 +1510,15 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let (output_id, events) = self.wm.add_output_detailed(
-            name,
-            make,
-            model,
-            "",
-            output_rect,
+        let (output_id, events) = self.world_output_added(poise_shell::OutputInfo {
+            name: name.to_string(),
+            make: make.to_string(),
+            model: model.to_string(),
+            serial: String::new(),
+            rect: output_rect,
             scale,
-            refresh_mhz.max(1_000),
-        );
+            refresh_mhz: refresh_mhz.max(1_000),
+        });
         if self.primary_output_id.is_none() {
             self.primary_output_id = Some(output_id);
         }
@@ -1548,7 +1581,7 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.wm.configure_output(output_id, new_rect, scale);
+        let events = self.world_output_changed(output_id, new_rect, scale);
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -1596,7 +1629,7 @@ impl PoiseState {
         {
             self.scene.surfaces.remove(removed.surface_id);
         }
-        let events = self.wm.remove_output(output_id);
+        let events = self.world_output_removed(output_id);
         if self.primary_output_id == Some(output_id) {
             self.primary_output_id = self
                 .wm
@@ -1973,13 +2006,13 @@ impl PoiseState {
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
         for win in expired {
-            if let Some(sid) = self.reconciler.surface_for_window(win) {
+            if let Some(sid) = self.look.surface_for_window(win) {
                 self.scene.surfaces.sync_snapshot_to_live(sid);
             }
         }
-        let retained_before = self.reconciler.retained_buffer_ids().len();
+        let retained_before = self.look.retained_buffer_ids().len();
         self.draw_desktop(now);
-        if self.reconciler.retained_buffer_ids().len() < retained_before {
+        if self.look.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
         self.sync_layer_visibility();
@@ -1988,7 +2021,7 @@ impl PoiseState {
         // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
         let foreign_key = (
             self.desktop_cache.builds(),
-            self.reconciler.surface_facts(&self.scene),
+            self.look.surface_facts(&self.scene),
             self.window_toplevels.len(),
         );
         if self.foreign_toplevels_key != Some(foreign_key) {
@@ -2002,9 +2035,11 @@ impl PoiseState {
             let overrides = self.session_lock_overrides();
             self.scene.set_overrides(overrides);
         } else {
-            let overrides =
-                self.mode_stack
-                    .scene_overrides(&self.wm, &self.reconciler, self.output_rect());
+            let overrides = self.mode_stack.scene_overrides(
+                &self.wm,
+                &|w| self.look.surface_for_window(w),
+                self.output_rect(),
+            );
             self.scene.set_overrides(overrides);
         }
 
@@ -2025,16 +2060,9 @@ impl PoiseState {
         self.presence.prune(&self.wm, now);
         let styles = self
             .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
-        let outputs = || self.wm.outputs.values().map(|o| (o.id, o.rect));
-        if !self
-            .look_outputs
-            .iter()
-            .map(|(&k, &v)| (k, v))
-            .eq(outputs())
-        {
-            self.look_outputs = outputs().collect();
-        }
+            .styles(&self.wm, &self.look_overlays().spotlight, now);
+        self.sync_world_seat();
+        self.refresh_look_scales();
         let frozen: std::collections::BTreeSet<WindowId> = self
             .wm
             .window_to_node
@@ -2042,26 +2070,59 @@ impl PoiseState {
             .copied()
             .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
             .collect();
-        let metrics = self
-            .reconciler
-            .output_metrics(self.wm.outputs.keys().copied());
+        let metrics = self.look.output_metrics(&self.look_scales);
         let (desktop, builds) = self
             .desktop_cache
             .desktop_with_builds(&self.wm, metrics, &styles);
         let around = Surroundings {
-            outputs: &self.look_outputs,
-            focused_output: self.wm.focused_output,
             frozen: &frozen,
             layer_effects: &self.wm.layer_effects,
         };
-        // The look runs only when the desktop (its build count), the surroundings, its own
-        // state or a window's buffer presence changed, or something moves (step 7a).
+        // The look runs only when the desktop (its build count), the world, the surroundings, its
+        // own state or a window's buffer presence changed, or something moves (step 7a).
         if self
-            .reconciler
-            .reconcile_if_changed(builds, desktop, &around, &mut self.scene, now)
+            .look
+            .draw_if_changed(builds, desktop, &self.world, &around, &mut self.scene, now)
         {
             self.telemetry.record_scene_sync();
         }
+    }
+
+    /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
+    /// same.
+    fn refresh_look_scales(&mut self) {
+        let scales = || self.world.outputs().map(|(id, o)| (id, o.scale));
+        if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
+            self.look_scales = scales().collect();
+        }
+    }
+
+    /// The FX look, when it is the one chosen: for its own settings and diagnostics.
+    pub fn fx(&self) -> Option<&SceneReconciler> {
+        self.look.as_any().downcast_ref()
+    }
+
+    pub fn fx_mut(&mut self) -> Option<&mut SceneReconciler> {
+        self.look.as_any_mut().downcast_mut()
+    }
+
+    /// Spotlight, callouts and the walkthrough. A look that draws none keeps them nowhere: the
+    /// state still answers the AI tools, and nothing is drawn.
+    pub fn look_overlays(&self) -> &OverlayState {
+        self.look.overlays().unwrap_or(&self.no_overlays)
+    }
+
+    pub fn look_overlays_mut(&mut self) -> &mut OverlayState {
+        if self.look.overlays().is_some() {
+            self.look.overlays_mut().expect("the look has overlays")
+        } else {
+            &mut self.no_overlays
+        }
+    }
+
+    pub fn fx_overlay_node_count(&self) -> usize {
+        self.fx()
+            .map_or(0, SceneReconciler::projected_overlay_node_count)
     }
 
     /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
@@ -2076,18 +2137,17 @@ impl PoiseState {
         frames: impl IntoIterator<Item = (WindowId, Rect)>,
     ) -> Vec<(WindowId, (i32, i32))> {
         let now = self.now_ms();
+        self.refresh_look_scales();
         let styles = self
             .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
-        let metrics = self
-            .reconciler
-            .output_metrics(self.wm.outputs.keys().copied());
+            .styles(&self.wm, &self.look_overlays().spotlight, now);
+        let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
             .into_iter()
             .map(|(window, rect)| {
                 let content = desktop.placement(window).map_or(rect, |p| {
-                    self.reconciler.metrics_of(p.plan.output).content_rect(
+                    self.look.metrics_of(p.plan.output).content_rect(
                         p.frame.kind,
                         &p.frame.style,
                         rect,
@@ -2115,8 +2175,9 @@ impl PoiseState {
         };
         self.wm.is_output_covered(output)
             && self.wm.outputs.get(&output).is_some_and(|o| {
-                self.reconciler
-                    .space_at_rest(o.active_workspace.into(), &self.scene)
+                // A look that never moves its spaces always has them at rest.
+                self.fx()
+                    .is_none_or(|fx| fx.space_at_rest(o.active_workspace.into(), &self.scene))
             })
     }
 
@@ -2214,7 +2275,7 @@ impl PoiseState {
             self.ai.translate_wm_event(ev, &self.wm, now_ms);
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
-                    if let Some(sid) = self.reconciler.surface_for_window(*window) {
+                    if let Some(sid) = self.look.surface_for_window(*window) {
                         self.scene.surfaces.freeze_current_frame(sid);
                     }
                     self.send_toplevel_configure(*window, *rect);
@@ -2388,7 +2449,7 @@ impl PoiseState {
     /// Live-reload config from `self.config_path`, applying only changed sections via `ConfigDiff`.
     pub fn reload_config(&mut self) {
         // What the look reads of the config is compared, but a reload is rare: draw anew.
-        self.reconciler.invalidate();
+        self.look.invalidate();
         let Some(path) = self.config_path.clone() else {
             self.reload_outputs();
             return;
@@ -2410,6 +2471,7 @@ impl PoiseState {
                         next.layout.workspace_auto_back_and_forth;
                     self.wm.floating_min_size = next.layout.floating_minimum_size;
                     self.wm.floating_max_size = next.layout.floating_maximum_size;
+                    self.wm.snap.enabled = next.layout.floating_snap;
                 }
                 if diff.behavior_changed {
                     self.wm.focus_wrapping = next.focus_wrapping;
@@ -2423,20 +2485,26 @@ impl PoiseState {
                     self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
                     self.wm.default_blur_enabled = next.appearance.blur.enabled;
                     self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
-                    self.reconciler.config.border_width = next.appearance.border_width;
-                    self.reconciler.config.tab_bar_height = next.appearance.tab_bar_height;
-                    self.wm.take_look_metrics(&self.reconciler.config.metrics());
-                    self.reconciler.config.corner_radius = next.appearance.corner_radius;
-                    self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
-                    self.reconciler.config.focused_border = next.appearance.focused_border;
-                    self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
-                    self.reconciler.config.blur = next.appearance.blur;
-                    self.reconciler.config.shadow = next.appearance.shadow;
-                    self.reconciler.config.spring = next.appearance.spring_config();
-                    self.reconciler.config.animate_layout = next.appearance.animate_layout;
-                    self.reconciler.config.animation_duration_ms =
-                        next.appearance.animation_duration_ms;
-                    self.reconciler.config.open_scale = next.appearance.open_scale;
+                    // The look is chosen at start; only the FX look takes its settings live.
+                    if next.appearance.look != self.config.appearance.look {
+                        warn!("appearance.look changes at the next start");
+                    }
+                    if let Some(fx) = self.fx_mut() {
+                        fx.config.border_width = next.appearance.border_width;
+                        fx.config.tab_bar_height = next.appearance.tab_bar_height;
+                        fx.config.corner_radius = next.appearance.corner_radius;
+                        fx.config.corner_exponent = next.appearance.corner_exponent;
+                        fx.config.focused_border = next.appearance.focused_border;
+                        fx.config.unfocused_border = next.appearance.unfocused_border;
+                        fx.config.blur = next.appearance.blur;
+                        fx.config.shadow = next.appearance.shadow;
+                        fx.config.spring = next.appearance.spring_config();
+                        fx.config.animate_layout = next.appearance.animate_layout;
+                        fx.config.animation_duration_ms = next.appearance.animation_duration_ms;
+                        fx.config.open_scale = next.appearance.open_scale;
+                        let metrics = fx.config.metrics();
+                        self.wm.take_look_metrics(&metrics);
+                    }
                     self.scene.damage.mark_full();
                 }
                 if diff.window_rules_changed {
@@ -2494,7 +2562,7 @@ impl PoiseState {
         }
     }
 
-    fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
+    pub(crate) fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
         if !self.window_toplevels.contains_key(&window) {
             return;
         }
@@ -3253,26 +3321,26 @@ impl PoiseState {
                     .and_then(|c| c.as_leaf())
                     .and_then(|m| poise_wm::AgentStatus::from_annotation(&m.annotation));
                 let border_color = self
-                    .reconciler
-                    .border_node_for_window(win)
+                    .fx()
+                    .and_then(|fx| fx.border_node_for_window(win))
                     .and_then(|id| self.scene.get(id))
                     .and_then(|n| match n.kind {
                         SceneNodeKind::HaloOutline { color, .. } => Some(color),
                         _ => None,
                     });
                 let halo_visible = self
-                    .reconciler
-                    .halo_node_for_window(win)
+                    .fx()
+                    .and_then(|fx| fx.halo_node_for_window(win))
                     .and_then(|id| self.scene.get(id))
                     .is_some_and(|n| n.visible);
                 let badge_visible = self
-                    .reconciler
-                    .badge_node_for_window(win)
+                    .fx()
+                    .and_then(|fx| fx.badge_node_for_window(win))
                     .and_then(|id| self.scene.get(id))
                     .is_some_and(|n| n.visible);
                 let provenance_node_visible = self
-                    .reconciler
-                    .pulse_node_for_window(win)
+                    .fx()
+                    .and_then(|fx| fx.pulse_node_for_window(win))
                     .and_then(|id| self.scene.get(id))
                     .is_some_and(|n| n.visible);
                 let pulse = self.presence.active_pulse(win, now);
@@ -3292,7 +3360,7 @@ impl PoiseState {
                 .wm
                 .window_to_node
                 .keys()
-                .filter_map(|&win| self.reconciler.border_node_for_window(win))
+                .filter_map(|&win| self.fx().and_then(|fx| fx.border_node_for_window(win)))
                 .collect();
             let outline_count = paint
                 .iter()
@@ -3746,13 +3814,12 @@ impl PoiseState {
                             && b.height == height
                             && b.opaque == opaque
                     });
-                let pinned_elsewhere =
-                    self.scene.surfaces.get(surface_id).is_some_and(|s| {
-                        s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
-                            || s.frozen_snapshot.is_some_and(|f| {
-                                f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
-                            })
-                    }) || self.reconciler.retained_buffer_ids().contains(&old_id);
+                let pinned_elsewhere = self.scene.surfaces.get(surface_id).is_some_and(|s| {
+                    s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
+                        || s.frozen_snapshot.is_some_and(|f| {
+                            f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
+                        })
+                }) || self.look.retained_buffer_ids().contains(&old_id);
                 same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
             });
 
@@ -3889,7 +3956,7 @@ impl PoiseState {
         let projected =
             |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
-            if projected(self.reconciler.node_for_window(win)) {
+            if projected(self.look.anchor_node(win)) {
                 return;
             }
             self.wm.window_rect(win)
@@ -3922,7 +3989,7 @@ impl PoiseState {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
-            self.reconciler.node_for_window(win)
+            self.look.anchor_node(win)
         } else {
             self.layer_surfaces
                 .get(&root_key)
@@ -4136,7 +4203,7 @@ impl PoiseState {
             )),
             _ => None,
         };
-        if self.reconciler.set_hovered_tab(hovered_tab) {
+        if self.look.set_hovered_tab(hovered_tab) {
             self.tab_scroll_accum = 0.0;
             self.sync_scene(0.0);
         }
@@ -4185,7 +4252,7 @@ impl PoiseState {
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {
-        self.reconciler.has_running_effects(self.now_ms())
+        self.look.has_running_effects(self.now_ms())
     }
 
     /// Give pointer focus to what is under a cursor that did not move, once the scene changed
@@ -4357,6 +4424,81 @@ impl PoiseState {
     }
 
     /// A click focuses the output it is on and brings a floating window to the front.
+    /// What a press on a part of the look does, as the shell will decide from step 6. Returns
+    /// whether the press was on a part.
+    fn press_look_part(&mut self, button_code: u32, now_ms: u64) -> bool {
+        use poise_desktop::{ItemKey, Part, ResizeEdge};
+        const DOUBLE_CLICK_MS: u64 = 400;
+        if self.mode_stack.active_mode_name() != "normal" {
+            return false;
+        }
+        let Some(at) = self.look.part_at(&self.scene, self.pointer_pos) else {
+            return false;
+        };
+        let double = self.last_part_press.is_some_and(|(item, part, t)| {
+            item == at.item && part == at.part && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS
+        });
+        self.last_part_press = (!double).then_some((at.item, at.part, now_ms));
+        let left = button_code == 0x110;
+        let middle = button_code == 0x112;
+        let command = match (at.item, at.part) {
+            (ItemKey::Window(win), Part::Close) if left && double => {
+                Some(WmCommand::CloseWindow(win))
+            }
+            (ItemKey::Window(win), Part::Title | Part::Close | Part::Menu) if left => {
+                self.focus_and_drag(win, FloatingDragKind::Move);
+                None
+            }
+            (ItemKey::Window(win), Part::Edge(edge)) if left => {
+                let (l, r, t, b) = match edge {
+                    ResizeEdge::Left => (true, false, false, false),
+                    ResizeEdge::Right => (false, true, false, false),
+                    ResizeEdge::Top => (false, false, true, false),
+                    ResizeEdge::Bottom => (false, false, false, true),
+                    ResizeEdge::TopLeft => (true, false, true, false),
+                    ResizeEdge::TopRight => (false, true, true, false),
+                    ResizeEdge::BottomLeft => (true, false, false, true),
+                    ResizeEdge::BottomRight => (false, true, false, true),
+                };
+                let kind = FloatingDragKind::Resize {
+                    left: l,
+                    right: r,
+                    top: t,
+                    bottom: b,
+                };
+                self.focus_and_drag(win, kind);
+                None
+            }
+            (ItemKey::Group(group), Part::Slot(slot)) => {
+                let container = poise_wm::NodeId::from(group);
+                let child = match slot {
+                    ItemKey::Window(w) => self.wm.window_to_node.get(&w).copied(),
+                    ItemKey::Group(g) => Some(poise_wm::NodeId::from(g)),
+                };
+                match (child, slot) {
+                    (_, ItemKey::Window(w)) if middle => Some(WmCommand::CloseWindow(w)),
+                    (Some(child), _) if left => Some(WmCommand::ActivateTab { container, child }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
+            let events = self.wm.apply(command);
+            self.process_wm_events(events);
+        }
+        true
+    }
+
+    /// Focus `win`, and drag it when it floats.
+    fn focus_and_drag(&mut self, win: WindowId, kind: FloatingDragKind) {
+        let events = self.wm.apply(WmCommand::FocusWindow(win));
+        self.process_wm_events(events);
+        if let Some(start_rect) = self.wm.begin_floating_drag(win) {
+            self.start_floating_drag(win, kind, start_rect);
+        }
+    }
+
     fn focus_on_press(&mut self) {
         let window =
             poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| hit.window_id);
@@ -4400,6 +4542,8 @@ impl PoiseState {
         self.ai.record_human_input(now_ms);
 
         if !pressed && let Some(drag) = self.floating_drag.take() {
+            // A drag that a part of the look started ends here too.
+            self.look_press = false;
             if drag.kind.is_resize()
                 && let Some(toplevel) = self.window_toplevels.get(&drag.window)
             {
@@ -4464,6 +4608,15 @@ impl PoiseState {
                 FloatingDragKind::Move
             };
             self.start_floating_drag(win, kind, start_rect);
+            return;
+        }
+
+        // Parts the look drew (title bars, resize borders, slots) mean something to the WM.
+        if !pressed && std::mem::take(&mut self.look_press) {
+            return;
+        }
+        if pressed && self.press_look_part(button_code, now_ms) {
+            self.look_press = true;
             return;
         }
 
@@ -4941,46 +5094,8 @@ impl CompositorHandler for PoiseState {
         // theft.
         let mut just_materialized = false;
         if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
-            let (raw_title, raw_app_id) = with_states(surface, |states| {
-                let guard = states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .and_then(|d| d.lock().ok());
-                guard.map_or((None, None), |g| (g.title.clone(), g.app_id.clone()))
-            });
-            let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
-            let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
-
-            let (window_id, mut events) =
-                self.ai
-                    .open_window(&mut self.wm, title.clone(), app_id.clone());
-
-            if let Ok(client) = self.display_handle.get_client(surface.id())
-                && let Ok(creds) = client.get_credentials(&self.display_handle)
-            {
-                self.wm.set_window_pid(window_id, Some(creds.pid));
-            }
-
-            let foreign = self
-                .foreign_toplevel_list
-                .new_toplevel::<Self>(&title, &app_id);
-            self.window_foreign_handles.insert(window_id, foreign);
-
-            self.reconciler.bind_surface(window_id, sid);
-            self.surface_to_window.insert(surface.id(), window_id);
-            self.window_toplevels.insert(window_id, toplevel);
-            events.extend(self.place_new_toplevel(window_id, surface));
-            self.process_wm_events(events);
+            self.open_toplevel(surface, toplevel, sid);
             world_changed = true;
-
-            if self
-                .window_toplevels
-                .get(&window_id)
-                .is_some_and(|t| !t.is_initial_configure_sent())
-                && let Some(rect) = self.wm.window_rect(window_id)
-            {
-                self.send_toplevel_configure(window_id, rect);
-            }
             just_materialized = true;
         }
 
@@ -4993,45 +5108,7 @@ impl CompositorHandler for PoiseState {
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
             world_changed |= self.scene.surfaces.generation() != geometry_gen;
             if !just_materialized {
-                let (title, app_id, initial_sent) = with_states(surface, |states| {
-                    let guard = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .and_then(|d| d.lock().ok());
-                    guard.map_or((None, None, true), |g| {
-                        (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
-                    })
-                });
-                if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-                    let mut changed = false;
-                    if let Some(ref t) = title
-                        && handle.title() != *t
-                    {
-                        handle.send_title(t);
-                        changed = true;
-                    }
-                    if let Some(ref a) = app_id
-                        && handle.app_id() != *a
-                    {
-                        handle.send_app_id(a);
-                        changed = true;
-                    }
-                    if changed {
-                        handle.send_done();
-                        world_changed = true;
-                    }
-                }
-                let rule_events =
-                    self.ai
-                        .update_window_metadata(&mut self.wm, window_id, title, app_id);
-                if !rule_events.is_empty() {
-                    self.process_wm_events(rule_events);
-                    world_changed = true;
-                }
-                if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
-                    self.send_toplevel_configure(window_id, rect);
-                    world_changed = true;
-                }
+                world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
             if self
                 .scene
@@ -5088,7 +5165,7 @@ impl BufferHandler for PoiseState {
             .collect();
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
-            if !self.reconciler.retained_buffer_ids().contains(&id) {
+            if !self.look.retained_buffer_ids().contains(&id) {
                 self.gles_textures.remove(&id);
             }
         }
@@ -5142,6 +5219,12 @@ impl SessionLockHandler for PoiseState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        if !self.may_lock(confirmation.ext_session_lock().client().as_ref()) {
+            warn!("rejecting a lock request while the lock client is on its way back");
+            return;
+        }
+        // The client was told that the lock holds, and nothing was shown since.
+        let confirmed = self.inherits_confirmed_lock();
         match self.session_lock.owner() {
             Some(owner) if owner.is_alive() => {
                 // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
@@ -5163,12 +5246,22 @@ impl SessionLockHandler for PoiseState {
         }
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
-        self.session_lock = SessionLockStatus::Locking {
-            owner: confirmation.ext_session_lock().clone(),
-            locker: Some(confirmation),
-            surfaces: HashMap::new(),
-            since: Instant::now(),
+        let owner = confirmation.ext_session_lock().clone();
+        self.session_lock = if confirmed {
+            confirmation.lock();
+            SessionLockStatus::Locked {
+                owner: Some(owner),
+                surfaces: HashMap::new(),
+            }
+        } else {
+            SessionLockStatus::Locking {
+                owner,
+                locker: Some(confirmation),
+                surfaces: HashMap::new(),
+                since: Instant::now(),
+            }
         };
+        self.sync_world_lock();
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
@@ -5178,6 +5271,7 @@ impl SessionLockHandler for PoiseState {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
         self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
+        self.sync_world_lock();
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
         self.sync_scene(0.0);
@@ -5248,7 +5342,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if matches!(request, ext_session_lock_v1::Request::UnlockAndDestroy)
-            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner, .. } if owner == lock)
+            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner: Some(owner), .. } if owner == lock)
         {
             warn!("rejecting ext-session-lock-v1 unlock from a client without the lock");
             lock.post_error(
@@ -5336,7 +5430,12 @@ impl XdgDecorationHandler for PoiseState {
         }
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        let wish = match mode {
+            DecorationMode::ClientSide => poise_shell::Decoration::Client,
+            _ => poise_shell::Decoration::Server,
+        };
+        self.wished_decoration(&toplevel, Some(wish));
         // Poise tiles with server-side Oklch squircle borders.
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -5347,6 +5446,7 @@ impl XdgDecorationHandler for PoiseState {
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.wished_decoration(&toplevel, None);
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
@@ -5384,14 +5484,11 @@ impl XdgShellHandler for PoiseState {
                 self.floating_drag = None;
             }
             self.window_toplevels.remove(&window_id);
-            self.ai.on_window_closed(window_id);
-            self.toplevel_policy.forget(window_id);
             if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
                 handle.send_closed();
             }
             self.remove_wlr_foreign_toplevel(window_id);
-            let events = self.wm.close_window(window_id);
-            self.process_wm_events(events);
+            self.close_toplevel(window_id);
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
             self.surface_id_to_wl.remove(&sid);
@@ -5427,7 +5524,7 @@ impl XdgShellHandler for PoiseState {
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         if let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) {
-            self.toplevel_parent_changed(window, surface.parent().is_some());
+            self.toplevel_parent_changed(window, &surface);
         }
     }
 
@@ -5481,15 +5578,15 @@ impl XdgShellHandler for PoiseState {
 
     // As in sway, windows are never maximized or minimized: the answer is what they have now.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Maximise);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Unmaximise);
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Minimise);
     }
 }
 
@@ -5656,7 +5753,210 @@ impl SeatHandler for PoiseState {
 }
 
 impl SelectionHandler for PoiseState {
-    type SelectionUserData = ();
+    type SelectionUserData = RestoredSource;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        _source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        self.drop_restored_selection(ty);
+    }
+
+    fn send_selection(
+        &mut self,
+        _ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        source: &RestoredSource,
+    ) {
+        source.send(mime_type, &fd);
+    }
+}
+
+/// A clipboard that an app had before a switch. Smithay takes a selection only from the app with
+/// the keyboard focus, which need not be the one that copied last, so Poise offers it for the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RestoredSource {
+    Clipboard(WlDataSource),
+    Primary(ZwpPrimarySelectionSourceV1),
+}
+
+impl RestoredSource {
+    fn send(&self, mime_type: String, fd: &OwnedFd) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            Self::Primary(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            _ => {}
+        }
+    }
+
+    fn cancel(&self) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.cancelled(),
+            Self::Primary(s) if s.is_alive() => s.cancelled(),
+            _ => {}
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Clipboard(s) => s.is_alive(),
+            Self::Primary(s) => s.is_alive(),
+        }
+    }
+}
+
+impl PoiseState {
+    fn restore_selection(&mut self, source: RestoredSource) {
+        let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+        let ty = match &source {
+            RestoredSource::Clipboard(_) => SelectionTarget::Clipboard,
+            RestoredSource::Primary(_) => SelectionTarget::Primary,
+        };
+        self.drop_restored_selection(ty);
+        match &source {
+            RestoredSource::Clipboard(s) => {
+                let types = data_device::with_source_metadata(s, |m| m.mime_types.clone());
+                let types = types.unwrap_or_default();
+                data_device::set_data_device_selection(&dh, &seat, types, source.clone());
+            }
+            RestoredSource::Primary(s) => {
+                let types = self.primary_offers.remove(&s.id()).unwrap_or_default();
+                primary_selection::set_primary_selection(&dh, &seat, types, source.clone());
+            }
+        }
+        self.restored_selections.push((ty, source));
+    }
+
+    fn drop_restored_selection(&mut self, ty: SelectionTarget) {
+        self.restored_selections.retain(|(t, source)| {
+            if *t == ty {
+                source.cancel();
+            }
+            *t != ty
+        });
+    }
+
+    /// Withdraw what closed apps had copied.
+    pub(crate) fn prune_restored_selections(&mut self) {
+        let dead = |(ty, s): &(SelectionTarget, RestoredSource)| (!s.is_alive()).then_some(*ty);
+        let dead: Vec<SelectionTarget> = self.restored_selections.iter().filter_map(dead).collect();
+        for ty in dead {
+            self.drop_restored_selection(ty);
+            let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+            match ty {
+                SelectionTarget::Clipboard => data_device::clear_data_device_selection(&dh, &seat),
+                SelectionTarget::Primary => primary_selection::clear_primary_selection(&dh, &seat),
+            }
+        }
+    }
+
+    /// The process behind a surface, also when `poise-host` is in between.
+    pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
+        let client = surface.client()?;
+        if let Some(info) = crate::host::host_info(&client) {
+            return Some(info.pid);
+        }
+        let credentials = client.get_credentials(&self.display_handle);
+        credentials.ok().map(|c| c.pid)
+    }
+}
+
+impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &WlDataDevice,
+        request: wl_data_device::Request,
+        data: &DataDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_data_device::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.restore_selection(RestoredSource::Clipboard(source.clone()));
+            }
+            return;
+        }
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::request(
+            state, client, device, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        device: &WlDataDevice,
+        data: &DataDeviceUserData,
+    ) {
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::destroyed(
+            state, client, device, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionSourceV1, PrimarySourceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        source: &ZwpPrimarySelectionSourceV1,
+        request: zwp_primary_selection_source_v1::Request,
+        data: &PrimarySourceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = &request
+            && state.is_returning(client)
+        {
+            let types = state.primary_offers.entry(source.id()).or_default();
+            types.push(mime_type.clone());
+        }
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::request(
+            state, client, source, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        source: &ZwpPrimarySelectionSourceV1,
+        data: &PrimarySourceUserData,
+    ) {
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::destroyed(
+            state, client, source, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionDeviceV1, PrimaryDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &ZwpPrimarySelectionDeviceV1,
+        request: zwp_primary_selection_device_v1::Request,
+        data: &PrimaryDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_device_v1::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.restore_selection(RestoredSource::Primary(source.clone()));
+            }
+            return;
+        }
+        <PrimarySelectionState as Dispatch<
+            ZwpPrimarySelectionDeviceV1,
+            PrimaryDeviceUserData,
+            Self,
+        >>::request(state, client, device, request, data, display, data_init);
+    }
 }
 
 impl DataDeviceHandler for PoiseState {
@@ -5727,8 +6027,11 @@ smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
 smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<PoiseState>
 ] => smithay::input::SeatState<PoiseState>);
-delegate_data_device!(PoiseState);
-delegate_primary_selection!(PoiseState);
+delegate_global_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataSource: DataSourceUserData] => DataDeviceState);
+delegate_global_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: PrimaryDeviceManagerGlobalData] => PrimarySelectionState);
+delegate_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: ()] => PrimarySelectionState);
 delegate_output!(PoiseState);
 delegate_effect_shape!(PoiseState);
 impl ColorManagementHandler for PoiseState {
@@ -5773,6 +6076,33 @@ impl ColorManagementHandler for PoiseState {
 
 delegate_alpha_modifier!(PoiseState);
 delegate_color_management!(PoiseState);
+
+/// The look the config asks for. The only place that names a look; in step 6 it moves to the
+/// shell.
+fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
+    match config.appearance.look {
+        LookKind::Fx => Box::new(SceneReconciler::new(ReconcilerConfig {
+            spring: config.appearance.spring_config(),
+            border_width: config.appearance.border_width,
+            tab_bar_height: config.appearance.tab_bar_height,
+            corner_radius: config.appearance.corner_radius,
+            corner_exponent: config.appearance.corner_exponent,
+            focused_border: config.appearance.focused_border,
+            unfocused_border: config.appearance.unfocused_border,
+            blur: config.appearance.blur,
+            shadow: config.appearance.shadow,
+            animate_layout,
+            animation_duration_ms: config.appearance.animation_duration_ms,
+            open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+            ..ReconcilerConfig::default()
+        })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
+        LookKind::Win31 => Box::new(
+            Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width_in)),
+        ),
+    }
+}
 
 /// The state of [`PoiseState::rebase_pointer`].
 #[derive(Debug, Default)]

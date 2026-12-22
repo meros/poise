@@ -1,0 +1,21 @@
+[package]
+name = "poise-look-win31"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-desktop = { workspace = true }
+poise-math = { workspace = true }
+poise-scene = { workspace = true }
+poise-shell = { workspace = true }
+poise-types = { workspace = true }
+
+[dev-dependencies]
+# The i3 WM's desktop in the tests, and golden frames from the offscreen renderer.
+poise-render = { workspace = true, features = ["gles"] }
+poise-wm = { workspace = true, features = ["test-support"] }

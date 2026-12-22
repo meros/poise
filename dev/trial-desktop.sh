@@ -25,6 +25,12 @@ poise_pid=$PPID
 if [[ "$(cat "/proc/$poise_pid/comm" 2>/dev/null)" == *sh ]]; then
     poise_pid="$(ps -o ppid= -p "$poise_pid" | tr -d ' ')"
 fi
+# Under poise-host (live switch) a Poise may die and be replaced while the apps stay: follow the
+# host, which lives as long as the session.
+host_pid="$(ps -o ppid= -p "$poise_pid" 2>/dev/null | tr -d ' ')"
+if [[ -n "$host_pid" && "$(cat "/proc/$host_pid/comm" 2>/dev/null)" == poise-host ]]; then
+    poise_pid=$host_pid
+fi
 alive() { kill -0 "$poise_pid" 2>/dev/null; }
 
 # Restart a crashed program, as systemd does in the real session, and stop it with Poise

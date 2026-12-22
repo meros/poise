@@ -3,6 +3,7 @@ mod logging;
 
 use std::path::PathBuf;
 
+use poise_backend::host::{host_pid, take_host_fd};
 use poise_backend::safety;
 use poise_backend::{
     DrmConfig, HeadlessConfig, NestedConfig, RendererPreference, run_drm, run_headless, run_nested,
@@ -79,12 +80,14 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut ai_socket: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
+    let mut look_override: Option<poise_config::LookKind> = None;
     let mut run_config_exec = false;
     let mut no_startup = false;
     let mut seat: Option<String> = None;
     let mut drm_devices: Vec<PathBuf> = Vec::new();
     let mut libinput = true;
     let mut renderer_override: Option<RendererPreference> = None;
+    let mut host = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -113,10 +116,21 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     height = v.parse()?;
                 }
             }
+            "--host-fd" => {
+                let fd = args.next().ok_or("--host-fd requires a descriptor")?;
+                host = Some(take_host_fd(fd.parse()?)?);
+            }
             "--socket" => wayland_socket = args.next(),
             "--ipc-socket" => ipc_socket = args.next().map(PathBuf::from),
             "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
+            "--look" => {
+                let val = args.next().ok_or("--look requires fx|win31")?;
+                look_override = Some(
+                    poise_config::LookKind::parse(&val)
+                        .ok_or_else(|| format!("unknown look {val:?}; expected fx or win31"))?,
+                );
+            }
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
                 println!(
@@ -139,7 +153,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
+                       --look <fx|win31>             Which look draws the desktop (default: config, else fx)\n  \
                        --exec <cmd>                  Command to run once compositor is ready\n  \
+                       --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
                        --version                     Print the version\n\n\
                      ENVIRONMENT:\n  \
@@ -170,7 +186,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         explicit => explicit,
     };
 
-    let (config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    let (mut config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    if let Some(look) = look_override {
+        config.appearance.look = look;
+    }
+    info!("look: {}", config.appearance.look.as_str());
     for w in &config.parse_warnings {
         warn!("config warning: {w}");
     }
@@ -188,10 +208,14 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
     // SAFETY: `getuid` is always safe and side-effect free.
     let uid = unsafe { libc::getuid() };
-    let default_ipc =
-        PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{}.sock", std::process::id()));
-    let default_ai =
-        PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{}.sock", std::process::id()));
+    // With a host the paths stay the same for the whole session, so that the next Poise has them too.
+    let pid = host
+        .as_deref()
+        .and_then(host_pid)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .unwrap_or_else(std::process::id);
+    let default_ipc = PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{pid}.sock"));
+    let default_ai = PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{pid}.sock"));
     let ipc_socket = ipc_socket.unwrap_or(default_ipc);
     let ai_socket = Some(ai_socket.unwrap_or(default_ai));
 
@@ -199,6 +223,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         BackendMode::Drm => {
             let cfg = DrmConfig {
                 wayland_socket,
+                host,
                 ipc_socket,
                 ai_socket,
                 config,
@@ -217,6 +242,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 width,
                 height,
                 wayland_socket,
+                host,
                 ipc_socket,
                 ai_socket,
                 config,
@@ -232,6 +258,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 width,
                 height,
                 wayland_socket,
+                host,
                 ipc_socket,
                 ai_socket,
                 config,
@@ -247,6 +274,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 width,
                 height,
                 wayland_socket,
+                host,
                 ipc_socket,
                 ai_socket,
                 config,

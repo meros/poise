@@ -8,6 +8,7 @@ members = [
     "crates/poise-wm",
     "crates/poise-scene",
     "crates/poise-look-fx",
+    "crates/poise-look-win31",
     "crates/poise-input",
     "crates/poise-ipc",
     "crates/poise-config",
@@ -16,6 +17,7 @@ members = [
     "crates/poise-backend",
     "crates/poise-compositor",
     "crates/poisectl",
+    "crates/poise-host",
     "crates/poise-harness",
     "crates/poise-testkit",
     "dev/compare/client",
@@ -48,7 +50,9 @@ poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
+poise-host = { path = "crates/poise-host" }
 poise-look-fx = { path = "crates/poise-look-fx" }
+poise-look-win31 = { path = "crates/poise-look-win31" }
 poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }
@@ -97,6 +101,8 @@ swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
+libseat = { version = "0.2", default-features = false }
+drm = "0.14"
 
 [profile.dev]
 opt-level = 0
