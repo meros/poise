@@ -90,6 +90,9 @@ cosmic-text = { version = "0.19", default-features = false, features = ["std", "
 unicode-script = "0.5"
 calloop = "0.14"
 wayland-server = "0.31"
+# Only for Handle::set_client_max_buffer_size: the feature links nothing while the Rust
+# backend is used (no server_system), it only unlocks the method.
+wayland-backend = { version = "0.3", features = ["libwayland_server_1_23"] }
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }

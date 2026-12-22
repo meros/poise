@@ -45,6 +45,10 @@ const SNAPSHOT_EVERY: Duration = Duration::from_millis(16);
 const POINTER_EVERY: Duration = Duration::from_millis(250);
 /// The host leaves room for more than this many between two reports.
 const SERIAL_STEP: u32 = 1000;
+/// What Poise holds for an app under the host while the host does not read (a busy machine).
+/// The same as the host's own limit (`poise_host::app::MAX_BACKLOG`), past which it closes an app
+/// that reads too little; the default 4 KiB had Poise close apps that did nothing wrong.
+const HOST_CLIENT_BUFFER: usize = 16 * 1024 * 1024;
 
 /// What the next Poise gets. The host keeps it without looking inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -567,6 +571,11 @@ impl PoiseState {
             .insert_client(UnixStream::from(sock), Arc::new(data));
         match client {
             Ok(client) => {
+                // The host reads for the app and decides itself when an app reads too little;
+                // a busy host must not get the app closed by Poise's own small buffer.
+                self.display_handle
+                    .backend_handle()
+                    .set_client_max_buffer_size(client.id(), HOST_CLIENT_BUFFER);
                 let app = HostApp {
                     client: client.id(),
                     surfaces: HashMap::new(),
