@@ -16,13 +16,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use poise_config::{GestureOutcome, InputConfig};
+use poise_config::InputConfig;
 use poise_input::{
-    GestureKind, GestureTracker, InhibitorState, RegionOp, ShortcutsInhibitorPolicy, confine_point,
+    GestureKind, InhibitorState, RegionOp, ShortcutsInhibitorPolicy, confine_point,
     region_contains,
 };
 use poise_math::{Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_shell::{Gesture, GesturePhase};
 use serde_json::json;
 use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{
@@ -121,6 +122,17 @@ pub fn place_ime_popup(cursor: Rect, popup_size: (f32, f32), output: Rect) -> Re
     Rect::new(x, y, pw, ph)
 }
 
+/// Who has the gesture in progress.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GestureOwner {
+    /// The client under the pointer gets every phase.
+    Client,
+    /// The shell took it: no client sees any of it.
+    Shell,
+    /// The shell waits for its direction: the phases so far, held back from the client.
+    Held(Vec<(GesturePhase, u32)>),
+}
+
 /// Protocol globals and runtime state for the dogfood input protocols.
 pub struct InputProtocolState {
     pub text_input: TextInputManagerState,
@@ -143,7 +155,9 @@ pub struct InputProtocolState {
     pub inhibitors: Vec<KeyboardShortcutsInhibitor>,
     /// Surfaces whose inhibitor the user suspended with the escape combo.
     pub suspended_inhibitors: HashSet<ObjectId>,
-    pub gestures: GestureTracker,
+    /// The gesture in progress: its kind, and who has it. Updates and the end go where the
+    /// begin went.
+    pub gesture: Option<(GestureKind, GestureOwner)>,
     pub ime_popups: HashMap<ObjectId, TrackedImePopup>,
     /// Bumped whenever input config changes so backends can re-apply libinput settings.
     pub input_config_generation: u64,
@@ -181,7 +195,7 @@ impl InputProtocolState {
             keyboard_focus: None,
             inhibitors: Vec::new(),
             suspended_inhibitors: HashSet::new(),
-            gestures: GestureTracker::new(),
+            gesture: None,
             ime_popups: HashMap::new(),
             input_config_generation: 0,
             applied_input: input.clone(),
@@ -526,175 +540,246 @@ impl PoiseState {
     // Touchpad gestures (bindgesture first, then zwp_pointer_gestures_v1).
     // ---------------------------------------------------------------------------------------
 
-    fn gesture_bindings_active(&self) -> bool {
-        !self.is_session_locked()
-    }
-
-    fn finish_gesture(&mut self, outcome: GestureOutcome) -> bool {
-        match outcome {
-            GestureOutcome::Forward => true,
-            GestureOutcome::Consumed => false,
-            GestureOutcome::Action(action) => {
-                info!(?action, "gesture binding fired");
-                self.execute_input_action(action);
-                false
+    /// One phase of a touchpad gesture: to the shell first, then to the client under the pointer
+    /// (`zwp_pointer_gestures_v1`) when the shell does not take it. While the shell waits for a
+    /// swipe's direction, the engine holds the begin and the updates; when the shell lets the
+    /// gesture go, they are replayed to the client in order, so no swipe is lost. While the session
+    /// is locked the shell gets nothing.
+    fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
+        if let GesturePhase::Begin { .. } = phase {
+            self.idle_notifier_state.notify_activity(&self.seat);
+            // A begin without the last end: end that one first.
+            self.cancel_shell_gesture(time);
+            self.input_protocols.gesture = None;
+            if self.is_session_locked() {
+                self.input_protocols.gesture = Some((kind, GestureOwner::Client));
+                self.send_gesture(kind, phase, time);
+                return;
             }
+            let route = self.ask_shell(kind, phase, time);
+            let owner = if route.pending {
+                GestureOwner::Held(vec![(phase, time)])
+            } else if route.forward {
+                self.send_gesture(kind, phase, time);
+                GestureOwner::Client
+            } else {
+                GestureOwner::Shell
+            };
+            self.input_protocols.gesture = Some((kind, owner));
+            self.run_gesture_route(route);
+            return;
+        }
+        let end = matches!(phase, GesturePhase::End { .. });
+        let owner = match self.input_protocols.gesture.take() {
+            Some((k, owner)) if k == kind => owner,
+            // An update or an end without its begin goes to the client, as before.
+            other => {
+                self.input_protocols.gesture = other;
+                self.send_gesture(kind, phase, time);
+                return;
+            }
+        };
+        let next = match owner {
+            GestureOwner::Client => {
+                self.send_gesture(kind, phase, time);
+                GestureOwner::Client
+            }
+            GestureOwner::Shell => {
+                let route = self.ask_shell(kind, phase, time);
+                self.run_gesture_route(route);
+                GestureOwner::Shell
+            }
+            GestureOwner::Held(mut held) => {
+                let route = self.ask_shell(kind, phase, time);
+                let next = if route.pending && !end {
+                    held.push((phase, time));
+                    GestureOwner::Held(held)
+                } else if route.forward {
+                    // The shell let it go: the client gets all of it, from the begin.
+                    for (p, t) in held {
+                        self.send_gesture(kind, p, t);
+                    }
+                    self.send_gesture(kind, phase, time);
+                    GestureOwner::Client
+                } else {
+                    GestureOwner::Shell
+                };
+                self.run_gesture_route(route);
+                next
+            }
+        };
+        if !end {
+            self.input_protocols.gesture = Some((kind, next));
         }
     }
 
-    fn gesture_begin_outcome(&mut self, kind: GestureKind, fingers: u32) -> bool {
-        self.idle_notifier_state.notify_activity(&self.seat);
-        if !self.gesture_bindings_active() {
-            return true;
+    fn ask_shell(
+        &mut self,
+        kind: GestureKind,
+        phase: GesturePhase,
+        time: u32,
+    ) -> poise_shell_i3::GestureRoute {
+        let kind = match kind {
+            GestureKind::Swipe => poise_shell::GestureKind::Swipe,
+            GestureKind::Pinch => poise_shell::GestureKind::Pinch,
+            GestureKind::Hold => poise_shell::GestureKind::Hold,
+        };
+        self.shell.gesture(
+            &self.wm,
+            &Gesture {
+                kind,
+                phase,
+                time_ms: time,
+            },
+        )
+    }
+
+    fn run_gesture_route(&mut self, route: poise_shell_i3::GestureRoute) {
+        self.run_shell_actions(route.actions);
+        if let Some(action) = route.binding {
+            info!(?action, "gesture binding fired");
+            self.execute_input_action(action);
         }
-        let outcome =
-            self.input_protocols
-                .gestures
-                .begin(&self.shell.config.gesture_bindings, kind, fingers);
-        outcome == GestureOutcome::Forward
     }
 
-    fn gesture_end_outcome(&mut self, cancelled: bool) -> bool {
-        let outcome = self
-            .input_protocols
-            .gestures
-            .end(&self.shell.config.gesture_bindings, cancelled);
-        self.finish_gesture(outcome)
+    /// End a gesture the shell took or holds, as cancelled: the session locks, the VT is switched
+    /// away, or a new gesture begins without the last one's end. A held gesture is dropped: the
+    /// client never saw its begin.
+    pub(crate) fn cancel_shell_gesture(&mut self, time: u32) {
+        let Some((kind, owner)) = self.input_protocols.gesture.take() else {
+            return;
+        };
+        if matches!(owner, GestureOwner::Client) {
+            self.input_protocols.gesture = Some((kind, owner));
+            return;
+        }
+        let route = self.ask_shell(kind, GesturePhase::End { cancelled: true }, time);
+        self.run_shell_actions(route.actions);
     }
 
-    pub fn gesture_swipe_begin(&mut self, fingers: u32, time: u32) {
-        if self.gesture_begin_outcome(GestureKind::Swipe, fingers)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_swipe_begin(
+    /// Send one phase to the client under the pointer.
+    fn send_gesture(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        match (kind, phase) {
+            (GestureKind::Swipe, GesturePhase::Begin { fingers }) => pointer.gesture_swipe_begin(
                 self,
                 &GestureSwipeBeginEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     fingers,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
-        let forward = self.input_protocols.gestures.update(dx, dy, None, 0.0);
-        if forward && let Some(pointer) = self.seat.get_pointer() {
-            pointer.gesture_swipe_update(
-                self,
-                &GestureSwipeUpdateEvent {
-                    time,
-                    delta: (dx, dy).into(),
-                },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_swipe_end(&mut self, cancelled: bool, time: u32) {
-        if self.gesture_end_outcome(cancelled)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_swipe_end(
+            ),
+            (GestureKind::Swipe, GesturePhase::Update { delta, .. }) => pointer
+                .gesture_swipe_update(
+                    self,
+                    &GestureSwipeUpdateEvent {
+                        time,
+                        delta: (f64::from(delta.x), f64::from(delta.y)).into(),
+                    },
+                ),
+            (GestureKind::Swipe, GesturePhase::End { cancelled }) => pointer.gesture_swipe_end(
                 self,
                 &GestureSwipeEndEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     cancelled,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_pinch_begin(&mut self, fingers: u32, time: u32) {
-        if self.gesture_begin_outcome(GestureKind::Pinch, fingers)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_pinch_begin(
+            ),
+            (GestureKind::Pinch, GesturePhase::Begin { fingers }) => pointer.gesture_pinch_begin(
                 self,
                 &GesturePinchBeginEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     fingers,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_pinch_update(&mut self, dx: f64, dy: f64, scale: f64, rotation: f64, time: u32) {
-        let forward = self
-            .input_protocols
-            .gestures
-            .update(dx, dy, Some(scale), rotation);
-        if forward && let Some(pointer) = self.seat.get_pointer() {
-            pointer.gesture_pinch_update(
-                self,
-                &GesturePinchUpdateEvent {
-                    time,
-                    delta: (dx, dy).into(),
+            ),
+            (
+                GestureKind::Pinch,
+                GesturePhase::Update {
+                    delta,
                     scale,
                     rotation,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_pinch_end(&mut self, cancelled: bool, time: u32) {
-        if self.gesture_end_outcome(cancelled)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_pinch_end(
+            ) => pointer.gesture_pinch_update(
+                self,
+                &GesturePinchUpdateEvent {
+                    time,
+                    delta: (f64::from(delta.x), f64::from(delta.y)).into(),
+                    scale,
+                    rotation,
+                },
+            ),
+            (GestureKind::Pinch, GesturePhase::End { cancelled }) => pointer.gesture_pinch_end(
                 self,
                 &GesturePinchEndEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     cancelled,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_hold_begin(&mut self, fingers: u32, time: u32) {
-        if self.gesture_begin_outcome(GestureKind::Hold, fingers)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_hold_begin(
+            ),
+            (GestureKind::Hold, GesturePhase::Begin { fingers }) => pointer.gesture_hold_begin(
                 self,
                 &GestureHoldBeginEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     fingers,
                 },
-            );
-            pointer.frame(self);
-        }
-    }
-
-    pub fn gesture_hold_end(&mut self, cancelled: bool, time: u32) {
-        if self.gesture_end_outcome(cancelled)
-            && let Some(pointer) = self.seat.get_pointer()
-        {
-            let serial = SERIAL_COUNTER.next_serial();
-            pointer.gesture_hold_end(
+            ),
+            (GestureKind::Hold, GesturePhase::End { cancelled }) => pointer.gesture_hold_end(
                 self,
                 &GestureHoldEndEvent {
-                    serial,
+                    serial: SERIAL_COUNTER.next_serial(),
                     time,
                     cancelled,
                 },
-            );
-            pointer.frame(self);
+            ),
+            (GestureKind::Hold, GesturePhase::Update { .. }) => return,
         }
+        pointer.frame(self);
+    }
+
+    pub fn gesture_swipe_begin(&mut self, fingers: u32, time: u32) {
+        self.gesture_phase(GestureKind::Swipe, GesturePhase::Begin { fingers }, time);
+    }
+
+    pub fn gesture_swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
+        let phase = GesturePhase::Update {
+            delta: Point::new(dx as f32, dy as f32),
+            scale: 1.0,
+            rotation: 0.0,
+        };
+        self.gesture_phase(GestureKind::Swipe, phase, time);
+    }
+
+    pub fn gesture_swipe_end(&mut self, cancelled: bool, time: u32) {
+        self.gesture_phase(GestureKind::Swipe, GesturePhase::End { cancelled }, time);
+    }
+
+    pub fn gesture_pinch_begin(&mut self, fingers: u32, time: u32) {
+        self.gesture_phase(GestureKind::Pinch, GesturePhase::Begin { fingers }, time);
+    }
+
+    pub fn gesture_pinch_update(&mut self, dx: f64, dy: f64, scale: f64, rotation: f64, time: u32) {
+        let phase = GesturePhase::Update {
+            delta: Point::new(dx as f32, dy as f32),
+            scale,
+            rotation,
+        };
+        self.gesture_phase(GestureKind::Pinch, phase, time);
+    }
+
+    pub fn gesture_pinch_end(&mut self, cancelled: bool, time: u32) {
+        self.gesture_phase(GestureKind::Pinch, GesturePhase::End { cancelled }, time);
+    }
+
+    pub fn gesture_hold_begin(&mut self, fingers: u32, time: u32) {
+        self.gesture_phase(GestureKind::Hold, GesturePhase::Begin { fingers }, time);
+    }
+
+    pub fn gesture_hold_end(&mut self, cancelled: bool, time: u32) {
+        self.gesture_phase(GestureKind::Hold, GesturePhase::End { cancelled }, time);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -830,6 +915,42 @@ impl PoiseState {
                 }
                 Some(ok())
             }
+            // One phase at a time, so a test can move the fingers between frames:
+            // `poise_gesture_begin swipe|pinch|hold <fingers>`, `poise_gesture_update <dx> <dy>
+            // [scale] [rotation]`, `poise_gesture_end [cancel]`.
+            "poise_gesture_begin" => {
+                let kind = tokens.next()?;
+                let fingers = tokens.next()?.parse::<u32>().ok()?;
+                match kind {
+                    "swipe" => self.gesture_swipe_begin(fingers, t),
+                    "pinch" => self.gesture_pinch_begin(fingers, t),
+                    "hold" => self.gesture_hold_begin(fingers, t),
+                    _ => return None,
+                }
+                Some(ok())
+            }
+            "poise_gesture_update" if nums.len() >= 2 => {
+                match self.input_protocols.gesture.as_ref().map(|(k, _)| *k) {
+                    Some(GestureKind::Pinch) => self.gesture_pinch_update(
+                        nums[0],
+                        nums[1],
+                        nums.get(2).copied().unwrap_or(1.0),
+                        nums.get(3).copied().unwrap_or(0.0),
+                        t,
+                    ),
+                    _ => self.gesture_swipe_update(nums[0], nums[1], t),
+                }
+                Some(ok())
+            }
+            "poise_gesture_end" => {
+                let cancelled = tokens.next() == Some("cancel");
+                match self.input_protocols.gesture.as_ref().map(|(k, _)| *k) {
+                    Some(GestureKind::Pinch) => self.gesture_pinch_end(cancelled, t),
+                    Some(GestureKind::Hold) => self.gesture_hold_end(cancelled, t),
+                    _ => self.gesture_swipe_end(cancelled, t),
+                }
+                Some(ok())
+            }
             "poise_inspect_input" => {
                 self.sync_scene(0.0);
                 Some(self.inspect_input_json())
@@ -883,7 +1004,7 @@ impl PoiseState {
                 "policy": self.input_protocols.applied_input.shortcuts_inhibitor,
             },
             "gesture_bindings": self.shell.config.gesture_bindings.len(),
-            "gesture_claimed": self.input_protocols.gestures.is_claimed(),
+            "gesture_claimed": self.input_protocols.gesture.as_ref().is_some_and(|(_, o)| *o == GestureOwner::Shell),
             "ime_popups": self.input_protocols.ime_popups.len(),
             "ime_popup_rects": ime_popup_rects,
             "input_config_generation": self.input_protocols.input_config_generation,

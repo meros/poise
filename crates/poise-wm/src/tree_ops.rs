@@ -137,6 +137,13 @@ impl WmState {
         std::iter::successors(self.parent(id), |n| self.parent(*n)).any(|n| n == ancestor)
     }
 
+    /// Whether `id` is the container the user moved last, or inside of it.
+    #[must_use]
+    pub fn is_lifted(&self, id: NodeId) -> bool {
+        self.lifted
+            .is_some_and(|l| l == id || self.has_ancestor(id, l))
+    }
+
     /// `id` and everything below it, parents first.
     #[must_use]
     pub fn subtree(&self, id: NodeId) -> Vec<NodeId> {

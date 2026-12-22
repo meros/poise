@@ -184,6 +184,9 @@ pub struct Placement {
     pub focused_inactive: bool,
     /// Asks for attention.
     pub urgent: bool,
+    /// The window, or a container around it, is what the user moved last. It is drawn above the
+    /// other tiles, so that it never slides under a window it passes on its way.
+    pub lifted: bool,
     pub plan: WindowPlan,
     pub frame: Frame,
 }

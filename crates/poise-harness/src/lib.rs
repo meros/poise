@@ -135,6 +135,12 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, true, manual_clock)
     }
 
+    /// Start with a clock that moves only with [`Self::tick_ms`], so input times and springs are
+    /// the test's to set.
+    pub fn start_with_manual_clock(width: u32, height: u32, config: PoiseConfig) -> Self {
+        Self::start_internal(width, height, config, false, true)
+    }
+
     /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
     pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
         Self::start_cfg(HeadlessConfig {

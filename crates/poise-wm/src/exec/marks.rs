@@ -120,6 +120,7 @@ impl WmState {
         let workspaces = (self.workspace_of(id), self.workspace_of(other));
         let focused = self.focused_node;
         self.swap_places(id, other);
+        self.lifted = Some(id);
         // Focus stays on the workspace it was on: the other container is in its place now.
         if let Some(focused) = focused
             && workspaces.0 != workspaces.1

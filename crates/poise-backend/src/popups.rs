@@ -291,6 +291,22 @@ impl PoiseState {
 
     /// Called on every pointer button press: if the press lands outside every popup, send
     /// `popup_done` to all grabbing popups (the client then destroys them, top-most first).
+    /// Dismiss every popup that holds a grab, innermost first: an overlay of the shell (the
+    /// overview) took the screen.
+    pub(crate) fn dismiss_grabbed_popups(&mut self) {
+        let mut grabbed: Vec<(i32, PopupSurface)> = self
+            .popups
+            .popups
+            .values()
+            .filter(|p| p.grabbed)
+            .map(|p| (p.depth, p.surface.clone()))
+            .collect();
+        grabbed.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+        for (_, popup) in grabbed {
+            popup.send_popup_done();
+        }
+    }
+
     pub(crate) fn dismiss_popups_on_outside_press(&mut self) {
         if !self.popups.popups.values().any(|p| p.grabbed) {
             return;
