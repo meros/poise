@@ -27,6 +27,8 @@ pub(super) const RELEASE_AFTER: Duration = Duration::from_secs(10);
 pub(super) const POOL_RELEASE_AFTER: Duration = Duration::from_secs(60);
 /// The most the mipmap pyramids may hold together (item 10).
 pub(super) const MIPMAP_BUDGET_BYTES: u64 = 64 << 20;
+/// A mipmap pyramid drawn this recently is in use and kept over the byte budget.
+pub(super) const MIPMAP_IN_USE: Duration = Duration::from_secs(1);
 
 /// Whether `used` is older than `after` at `now`.
 pub(super) fn idle_since(used: Option<Instant>, now: Instant, after: Duration) -> bool {

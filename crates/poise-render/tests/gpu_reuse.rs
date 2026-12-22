@@ -1,0 +1,312 @@
+#![cfg(feature = "gles")]
+//! What landing G frees must not come back at a bad moment (docs/EFFICIENCY.md, landing G):
+//! mipmap pyramids over the byte budget are not built again every frame while two outputs draw
+//! them, and blur targets made again after an idle spell cost no missed frame.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use poise_math::Rect;
+use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::{KmsCapabilities, RenderGraph};
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_wm::WindowBlur;
+
+/// The laptop's panel and an external screen to its right, in logical pixels at scale 1.
+const LAPTOP: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 2880.0,
+    h: 1800.0,
+};
+const EXTERNAL: Rect = Rect {
+    x: 2880.0,
+    y: 0.0,
+    w: 2560.0,
+    h: 1440.0,
+};
+
+fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
+    BufferHandle {
+        id,
+        width: w,
+        height: h,
+        opaque,
+        generation: 1,
+    }
+}
+
+fn wallpaper(scene: &mut SceneGraph, id: u64, output: Rect) {
+    let wall = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        wall,
+        Some(buffer(id, output.w as u32, output.h as u32, true)),
+        vec![],
+    );
+    let node = scene.add_node(
+        scene.root,
+        SceneNodeKind::LayerSurface {
+            surface: wall,
+            namespace: "wallpaper".into(),
+        },
+        output,
+    );
+    scene.get_mut(node).unwrap().z_index = -500;
+}
+
+/// An overview on both outputs: every window, drawn at a third of its size from its mipmap
+/// pyramid. Six full-screen windows on the laptop and three on the external screen hold about
+/// 110 MB of pyramids, well over the 64 MiB budget.
+fn overview(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
+    let mut scene = SceneGraph::new();
+    wallpaper(&mut scene, 1, LAPTOP);
+    wallpaper(&mut scene, 2, EXTERNAL);
+    gpu.import_rgba(1, 2880, 1800, &vec![90; 2880 * 1800 * 4])
+        .expect("upload");
+    gpu.import_rgba(2, 2560, 1440, &vec![90; 2560 * 1440 * 4])
+        .expect("upload");
+    let windows = (0..6)
+        .map(|i| (LAPTOP, i, 2880u32, 1800u32))
+        .chain((0..3).map(|i| (EXTERNAL, i, 2560, 1440)));
+    for (n, (output, i, w, h)) in windows.enumerate() {
+        let id = 10 + n as u64;
+        gpu.import_rgba(id, w, h, &vec![60; (w * h * 4) as usize])
+            .expect("upload");
+        let surface = scene.surfaces.create_surface();
+        scene
+            .surfaces
+            .commit_buffer(surface, Some(buffer(id, w, h, true)), vec![]);
+        let thumb = Rect::new(
+            output.x + 40.0 + (i % 3) as f32 * (output.w / 3.0),
+            output.y + 40.0 + (i / 3) as f32 * (output.h / 3.0),
+            output.w / 3.0 - 80.0,
+            output.h / 3.0 - 80.0,
+        );
+        let node = scene.add_node(
+            scene.root,
+            SceneNodeKind::CloneNode {
+                source: surface,
+                window: None,
+                prefer_mipmapped: true,
+            },
+            thumb,
+        );
+        scene.get_mut(node).unwrap().z_index = 10;
+    }
+    scene
+}
+
+fn graph(scene: &SceneGraph, output: Rect) -> RenderGraph {
+    RenderGraph::compile_for_output(
+        scene,
+        output,
+        vec![output],
+        KmsCapabilities::default(),
+        None,
+    )
+}
+
+#[test]
+fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let scene = overview(&mut gpu);
+    let laptop = graph(&scene, LAPTOP);
+    let external = graph(&scene, EXTERNAL);
+    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+
+    let first: usize = [&laptop, &external]
+        .iter()
+        .map(|g| {
+            gpu.render_frame(g, &textures)
+                .expect("render")
+                .mipmap_builds
+        })
+        .sum();
+    assert_eq!(
+        first, 9,
+        "the first frame of each output builds its pyramids"
+    );
+    let held = gpu.backend().gpu_memory().mipmap;
+    assert!(held > 64 << 20, "the overview is over the budget: {held}");
+
+    for frame in 0..6 {
+        for g in [&laptop, &external] {
+            let stats = gpu.render_frame(g, &textures).expect("render");
+            eprintln!(
+                "frame {frame}: builds {} passes {} cached {} bytes {}",
+                stats.mipmap_builds,
+                stats.mipmap_passes,
+                gpu.backend().mipmap_cache_count(),
+                gpu.backend().gpu_memory().mipmap
+            );
+            assert_eq!(stats.mipmap_builds, 0, "frame {frame} built pyramids again");
+        }
+    }
+
+    // Once the overview closes, the next frames bring the pyramids back under the budget.
+    let mut closed = SceneGraph::new();
+    wallpaper(&mut closed, 1, LAPTOP);
+    wallpaper(&mut closed, 2, EXTERNAL);
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..2 {
+        for output in [LAPTOP, EXTERNAL] {
+            gpu.render_frame(&graph(&closed, output), &textures)
+                .expect("render");
+        }
+    }
+    let after = gpu.backend().gpu_memory().mipmap;
+    assert!(
+        after <= 64 << 20,
+        "over the budget after the overview: {after}"
+    );
+    gpu.textures = textures;
+}
+
+/// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
+fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
+    use smithay::backend::allocator::gbm::GbmDevice;
+    use smithay::backend::drm::DrmDeviceFd;
+    use smithay::backend::egl::EGLDisplay;
+    use smithay::utils::DeviceFd;
+    use std::os::fd::OwnedFd;
+
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        .expect("/dev/dri")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
+        })
+        .collect();
+    nodes.sort();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(nodes.first().expect("a render node"))
+        .expect("open the render node");
+    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let gbm = GbmDevice::new(fd).expect("GBM");
+    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
+    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
+    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).expect("GLES")
+}
+
+/// Both outputs with a wallpaper and blurred windows over it, as the owner runs them: two on the
+/// laptop's panel, one on the external screen.
+fn blurred(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
+    let mut scene = SceneGraph::new();
+    wallpaper(&mut scene, 1, LAPTOP);
+    wallpaper(&mut scene, 2, EXTERNAL);
+    gpu.import_rgba(1, 2880, 1800, &vec![90; 2880 * 1800 * 4])
+        .expect("upload");
+    gpu.import_rgba(2, 2560, 1440, &vec![90; 2560 * 1440 * 4])
+        .expect("upload");
+    for (n, rect) in [
+        Rect::new(40.0, 40.0, 1400.0, 1720.0),
+        Rect::new(1440.0, 40.0, 1400.0, 1720.0),
+        Rect::new(2920.0, 40.0, 2480.0, 1360.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 10 + n as u64;
+        let (w, h) = (rect.w as u32, rect.h as u32);
+        gpu.import_rgba(id, w, h, &vec![60; (w * h * 4) as usize])
+            .expect("upload");
+        let surface = scene.surfaces.create_surface();
+        scene
+            .surfaces
+            .commit_buffer(surface, Some(buffer(id, w, h, false)), vec![]);
+        let blur = scene.add_node(
+            scene.root,
+            SceneNodeKind::BackdropBlur {
+                surface,
+                blur: WindowBlur {
+                    enabled: true,
+                    ..WindowBlur::default()
+                },
+                xray: false,
+            },
+            rect,
+        );
+        scene.get_mut(blur).unwrap().z_index = 9;
+        let node = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            rect,
+        );
+        scene.get_mut(node).unwrap().z_index = 10;
+    }
+    scene
+}
+
+fn millis(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// How long a full blurred frame on the GPU takes when its blur targets are there, and when they
+/// were freed after an idle spell and are made again. Run on the machine whose numbers you want,
+/// with the system GL driver:
+///
+/// `cargo test -p poise-render --features gles --release --test gpu_reuse --no-run`, then run the
+/// printed binary with `. nix/system-gl.sh` sourced and `--ignored --nocapture`.
+#[test]
+#[ignore = "needs a GPU render node; prints timings"]
+fn blur_targets_made_again_after_idle_cost_no_missed_frame() {
+    let mut gpu = render_node(2880, 1800);
+    let scene = blurred(&mut gpu);
+    let laptop = graph(&scene, LAPTOP);
+    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+    let frame = |gpu: &mut OffscreenGlesRenderer| {
+        let start = Instant::now();
+        let stats = gpu.render_frame(&laptop, &textures).expect("render");
+        assert!(stats.blur_passes > 0, "{stats:?}");
+        millis(start.elapsed())
+    };
+
+    let cold = frame(&mut gpu);
+    let mut warm: Vec<f64> = (0..60).map(|_| frame(&mut gpu)).collect();
+    let mut again = Vec::new();
+    for _ in 0..20 {
+        gpu.backend
+            .trim(&mut gpu.renderer, Duration::ZERO)
+            .expect("trim");
+        assert_eq!(gpu.backend().gpu_memory().glass, 0);
+        again.push(frame(&mut gpu));
+        for _ in 0..5 {
+            warm.push(frame(&mut gpu));
+        }
+    }
+    let worst = again.iter().copied().fold(0.0, f64::max);
+    let warm_worst = warm.iter().copied().fold(0.0, f64::max);
+    let warm = median(warm);
+    gpu.render_frame(&graph(&scene, EXTERNAL), &textures)
+        .expect("render");
+    let memory = gpu.backend().gpu_memory();
+    println!(
+        "both outputs blurred, GPU memory MiB: total {:.1}, scene {:.1}, blur copies {:.1}, \
+         blur pyramids {:.1}, glyph atlas {:.1}",
+        memory.total as f64 / 1048576.0,
+        memory.scene as f64 / 1048576.0,
+        memory.glass as f64 / 1048576.0,
+        memory.blur_pyramid as f64 / 1048576.0,
+        memory.glyph_atlas as f64 / 1048576.0,
+    );
+    println!(
+        "2880x1800, two blurred windows: cold {cold:.2} ms, warm median {warm:.2} ms, \
+         warm worst {warm_worst:.2} ms; made again median {:.2} ms, worst {worst:.2} ms \
+         (120 Hz frame: 8.33 ms)",
+        median(again.clone())
+    );
+    gpu.textures = textures;
+}

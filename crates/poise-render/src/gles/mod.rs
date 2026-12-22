@@ -43,8 +43,9 @@ pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
-    MIPMAP_BUDGET_BYTES, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER, RELEASE_AFTER, XrayKey,
-    create_fbo, damage_covers_full_output, idle_since, physical_damage_rects, rect_to_gl_scissor,
+    MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
+    RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
+    physical_damage_rects, rect_to_gl_scissor,
 };
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
@@ -802,8 +803,8 @@ impl GlesRenderBackend {
                 match &pass.kind {
                     PassKind::MipmapDownscale { buffer, .. } => {
                         stats.mipmap_passes += 1;
-                        if let Some(tex) = textures.get(&buffer.id) {
-                            pipe.ensure_mipmap_pyramid(
+                        if let Some(tex) = textures.get(&buffer.id)
+                            && pipe.ensure_mipmap_pyramid(
                                 gl,
                                 buffer.id,
                                 tex,
@@ -811,7 +812,9 @@ impl GlesRenderBackend {
                                 &ColorDescription::srgb(),
                                 &working_prim,
                                 RenderingIntent::Perceptual,
-                            );
+                            )
+                        {
+                            stats.mipmap_builds += 1;
                         }
                     }
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
@@ -1738,16 +1741,27 @@ impl GlesPipeline {
                 pyramid.destroy(gl);
             }
         }
-        self.trim_mipmaps(gl, MIPMAP_BUDGET_BYTES);
+        self.trim_mipmaps(gl, MIPMAP_BUDGET_BYTES, now);
     }
 
-    /// Free the least recently used mipmap pyramids until they hold at most `budget` bytes.
-    fn trim_mipmaps(&mut self, gl: &ffi::Gles2, budget: u64) {
+    /// Free the least recently used mipmap pyramids until they hold at most `budget` bytes. A
+    /// pyramid some output drew in its last frame, or in the last [`MIPMAP_IN_USE`], is kept over
+    /// the budget: an overview
+    /// of large windows on two outputs would otherwise evict what the other output's next frame
+    /// draws, and every frame would build its pyramids again.
+    fn trim_mipmaps(&mut self, gl: &ffi::Gles2, budget: u64, now: Instant) {
         let mut total: u64 = self.mipmap_cache.values().map(MipmapPyramid::bytes).sum();
+        // The last frame of every output: what each output drew last time.
+        let recent_frames = self.output_pools.len().max(1) as u64;
+        let frame_seq = self.frame_seq;
         while total > budget {
             let Some(oldest) = self
                 .mipmap_cache
                 .iter()
+                .filter(|(_, p)| {
+                    frame_seq.saturating_sub(p.last_used_frame) > recent_frames
+                        && idle_since(Some(p.last_used), now, MIPMAP_IN_USE)
+                })
                 .min_by_key(|(_, p)| p.last_used_frame)
                 .map(|(k, _)| *k)
             else {
@@ -1800,14 +1814,14 @@ impl GlesPipeline {
         color_desc: &ColorDescription,
         working_prim: &ColorPrimaries,
         intent: RenderingIntent,
-    ) {
+    ) -> bool {
         let tex_id = imported.texture.tex_id();
         if let Some(entry) = self.mipmap_cache.get_mut(&buffer_id)
             && entry.tex_id == tex_id
         {
             entry.last_used_frame = self.frame_seq;
             entry.last_used = Instant::now();
-            return;
+            return false;
         }
         if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
             old.destroy(gl);
@@ -1830,12 +1844,12 @@ impl GlesPipeline {
         let src_w = imported.texture.width().max(1) as i32;
         let src_h = imported.texture.height().max(1) as i32;
         if src_w <= 2 && src_h <= 2 {
-            return;
+            return false;
         }
 
         // Step 0: Decode source surface (2D or External OES) into a base linear F16 FBO.
         let Ok(base_fbo) = create_fbo(gl, src_w, src_h, true) else {
-            return;
+            return false;
         };
         let xform = SurfaceColorTransform::new(color_desc, working_prim, intent);
         unsafe {
@@ -1915,7 +1929,10 @@ impl GlesPipeline {
 
         base_fbo.destroy(gl);
 
-        if !levels.is_empty() {
+        if levels.is_empty() {
+            return false;
+        }
+        {
             self.mipmap_cache.insert(
                 buffer_id,
                 MipmapPyramid {
@@ -1926,6 +1943,7 @@ impl GlesPipeline {
                 },
             );
         }
+        true
     }
 
     fn xray_would_miss(

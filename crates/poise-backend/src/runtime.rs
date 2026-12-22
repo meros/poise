@@ -109,12 +109,15 @@ pub struct SharedRuntime {
     display_poll_token: Option<RegistrationToken>,
     shutdown_token: Option<RegistrationToken>,
     wayland_listener_token: Option<RegistrationToken>,
-    /// When the heap was last given back to the system ([`trim_heap`]).
-    last_heap_trim: Instant,
+    /// When the loop last woke for something other than its own heap trim.
+    last_activity: Instant,
+    /// Something happened since the heap was last given back ([`trim_heap`]).
+    heap_dirty: bool,
 }
 
-/// How often at most the loop gives freed heap back to the system when it goes to sleep.
-const HEAP_TRIM_INTERVAL: Duration = Duration::from_secs(30);
+/// How long the loop must have been quiet before it gives freed heap back to the system, once.
+/// Later wakeups wait for something to happen again.
+pub const HEAP_TRIM_AFTER: Duration = Duration::from_secs(10);
 
 /// Give the pages of freed heap memory back to the system. glibc keeps them after large
 /// transient buffers (a wallpaper decode, a capture, a reload), so a long session's heap grew to
@@ -261,7 +264,8 @@ impl SharedRuntime {
             display_poll_token,
             shutdown_token,
             wayland_listener_token,
-            last_heap_trim: Instant::now(),
+            last_activity: Instant::now(),
+            heap_dirty: true,
         })
     }
 
@@ -325,14 +329,26 @@ impl SharedRuntime {
         while state.running && !safety::shutdown_requested() && !hooks.should_stop() {
             let holding = (!started).then(|| state.hold_frames().unwrap_or_default());
             let wakeup = holding.or_else(|| hooks.next_wakeup(state));
-            let timeout = self.compute_next_wakeup(state, wakeup);
-            // About to sleep until something happens: a good moment to give freed memory back,
-            // without a wakeup of its own.
-            if timeout.is_none() && self.last_heap_trim.elapsed() >= HEAP_TRIM_INTERVAL {
-                trim_heap();
-                self.last_heap_trim = Instant::now();
+            let mut timeout = self.compute_next_wakeup(state, wakeup);
+            // About to sleep until something happens. Once the loop has been quiet for
+            // HEAP_TRIM_AFTER, give freed memory back to the system: at most one wakeup after
+            // activity stops, and none again until something else happens.
+            let mut trim_due = None;
+            if timeout.is_none() && self.heap_dirty {
+                let quiet = self.last_activity.elapsed();
+                if quiet >= HEAP_TRIM_AFTER {
+                    trim_heap();
+                    self.heap_dirty = false;
+                } else {
+                    timeout = Some(HEAP_TRIM_AFTER - quiet);
+                    trim_due = Some(self.last_activity + HEAP_TRIM_AFTER);
+                }
             }
             self.event_loop.dispatch(timeout, state)?;
+            if trim_due.is_none_or(|due| Instant::now() < due) {
+                self.last_activity = Instant::now();
+                self.heap_dirty = true;
+            }
 
             if !state.running || safety::shutdown_requested() || hooks.should_stop() {
                 break;

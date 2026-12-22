@@ -163,6 +163,8 @@ pub struct FrameStats {
     pub direct_scanout: bool,
     pub hardware_cursor_plane: bool,
     pub mipmap_passes: usize,
+    /// Mipmap pyramids built (not reused) in this frame.
+    pub mipmap_builds: usize,
     pub offscreen_group_passes: usize,
     pub liquid_glass_passes: usize,
     pub blur_passes: usize,
