@@ -188,44 +188,60 @@ fn blended(px: [u8; 4]) -> bool {
     cell(px) == Cell::Light && (90..215).contains(&px[1])
 }
 
-/// Panic unless the checkerboard inside `p` is drawn 1:1: neighbouring cells of the content never
-/// share a colour, and most of the area is checkerboard (a scaled one turns grey).
+/// Panic unless the checkerboard inside `p` is drawn 1:1, row by row.
 ///
-/// A run of three or more pixels of one colour is the solid edge colour that fills what neither
-/// frame covers, not content. A stretched checkerboard instead shows runs of exactly two, or
-/// grey, which the coverage check catches.
+/// Drawn 1:1, a checkerboard zigzags: every pixel is much brighter or much darker than both of
+/// its neighbours. That holds mid-fade too, while it blends into the other frame or into the edge
+/// colour. The edge colour that fills what neither frame covers is flat, and long. A stretched
+/// checkerboard breaks the zigzag with short flats (two cells of one colour side by side), or
+/// turns grey, which leaves too little zigzag in the probe.
 fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {
-    let mut checker = 0usize;
+    const STEEP: i32 = 24;
+    let mut zigzag = 0usize;
     let mut total = 0usize;
     for y in (p.y0..p.y1).step_by(7) {
-        let row: Vec<Cell> = (p.x0..p.x1).map(|x| cell(frame.pixel(x, y))).collect();
-        let mut i = 0;
-        while i < row.len() {
-            let mut end = i + 1;
-            while end < row.len() && row[end] == row[i] {
-                end += 1;
+        let lum: Vec<i32> = (p.x0..p.x1)
+            .map(|x| {
+                let [r, g, b, _] = frame.pixel(x, y);
+                (i32::from(r) + i32::from(g) + i32::from(b)) / 3
+            })
+            .collect();
+        // Whether pixel `i` is a zigzag point: steep steps to both neighbours, in opposite signs.
+        let zig: Vec<bool> = (0..lum.len())
+            .map(|i| {
+                i > 0
+                    && i + 1 < lum.len()
+                    && (lum[i] - lum[i - 1]).abs() > STEEP
+                    && (lum[i + 1] - lum[i]).abs() > STEEP
+                    && (lum[i] - lum[i - 1]).signum() != (lum[i + 1] - lum[i]).signum()
+            })
+            .collect();
+        total += lum.len();
+        zigzag += zig.iter().filter(|&&z| z).count();
+        // A flat of one or two pixels between zigzags is a stretched cell.
+        let mut i = 1;
+        while i + 1 < zig.len() {
+            if zig[i] {
+                i += 1;
+                continue;
             }
-            let run = end - i;
-            total += run;
-            if row[i] != Cell::Other {
-                if run == 1 {
-                    checker += 1;
-                } else {
-                    assert!(
-                        run >= 3,
-                        "{what}: ({}, {y}) and the pixel left of it are both {:?}: the content \
-                         is scaled",
-                        p.x0 + i as u32 + 1,
-                        row[i]
-                    );
-                }
+            let start = i;
+            while i + 1 < zig.len() && !zig[i] {
+                i += 1;
             }
-            i = end;
+            let flat = i - start;
+            let inside = start > 1 && i + 1 < zig.len() && zig[start - 1] && zig[i];
+            assert!(
+                !(inside && flat <= 2),
+                "{what}: at ({}, {y}) the checkerboard has two cells of one colour side by side: \
+                 the content is scaled",
+                p.x0 + start as u32
+            );
         }
     }
     assert!(
-        checker * 10 >= total * 7,
-        "{what}: only {checker} of {total} probed pixels show the checkerboard: the content is \
+        zigzag * 10 >= total * 7,
+        "{what}: only {zigzag} of {total} probed pixels show the checkerboard: the content is \
          scaled or missing"
     );
 }
