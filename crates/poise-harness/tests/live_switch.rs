@@ -327,3 +327,69 @@ fn a_crash_loop_ends_the_session() {
     }
     assert_eq!(desk.wait_end(), Some(1));
 }
+
+/// A window that comes back after a crash takes its old place on its initial commit. If it then
+/// turns out to have no content, or goes away, it gives that place back: no empty tile stays.
+#[test]
+fn a_returning_window_without_content_gives_its_place_back() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--hang-limit", "1"], &[]);
+    let mut stays = WaylandTestClient::connect(&desk.wayland_socket);
+    stays.open_toplevel("stays", "stays");
+    let mut blank = WaylandTestClient::connect(&desk.wayland_socket);
+    blank.open_toplevel("blank", "blank");
+    let mut gone = WaylandTestClient::connect(&desk.wayland_socket);
+    gone.open_toplevel("gone", "gone");
+    for app in [&mut stays, &mut blank, &mut gone] {
+        app.pump(Duration::from_millis(30));
+    }
+    let mut before = names(&desk);
+    before.sort();
+    assert_eq!(before, ["blank", "gone", "stays"]);
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Poise hangs, so what `blank` does next reaches only the host, and the next Poise.
+    signal(desk.poise_pid(), libc::SIGSTOP);
+    // While Poise is gone, `blank` unmaps and makes its initial commit again, without a buffer.
+    if let Some(surface) = &blank.state.surface {
+        surface.attach(None, 0, 0);
+        surface.commit();
+        surface.commit();
+    }
+    blank.conn.flush().expect("flush");
+    desk.wait_for(2);
+
+    // Back in the new Poise, `gone` goes away.
+    if let Some(t) = gone.state.toplevel.take() {
+        t.destroy();
+    }
+    if let Some(x) = gone.state.xdg_surface.take() {
+        x.destroy();
+    }
+    if let Some(s) = gone.state.surface.take() {
+        s.destroy();
+    }
+    gone.conn.flush().expect("flush");
+
+    let until = Instant::now() + T;
+    while names(&desk) != ["stays"] && Instant::now() < until {
+        stays.pump(Duration::from_millis(20));
+        blank.pump(Duration::from_millis(20));
+    }
+    assert_eq!(
+        names(&desk),
+        ["stays"],
+        "a returning window without content or gone keeps no tile"
+    );
+
+    // `blank` draws again: it maps as a window again.
+    blank.commit_solid_shm_buffer(0xFF20_C040);
+    let until = Instant::now() + T;
+    while names(&desk).len() < 2 && Instant::now() < until {
+        stays.pump(Duration::from_millis(20));
+        blank.pump(Duration::from_millis(20));
+    }
+    let mut after = names(&desk);
+    after.sort();
+    assert_eq!(after, ["blank", "stays"]);
+}

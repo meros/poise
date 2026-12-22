@@ -650,6 +650,23 @@ impl PoiseState {
             let events = self.wm.close_window(window);
             self.process_wm_events(events);
         }
+        // A window that came back without content (it unmapped while Poise was gone) gives its
+        // place back, as any toplevel that is not mapped: it opens again when it draws.
+        let blank: Vec<(WindowId, WlSurface)> = self
+            .window_toplevels
+            .iter()
+            .filter_map(|(&window, toplevel)| {
+                let surface = toplevel.wl_surface();
+                let sid = self.surface_to_id.get(&surface.id())?;
+                let drawn = self.scene.surfaces.get(*sid).and_then(|s| s.live_buffer);
+                drawn.is_none().then(|| (window, surface.clone()))
+            })
+            .collect();
+        for (window, surface) in blank {
+            if let Some(toplevel) = self.unmap_toplevel(window, &surface) {
+                self.pending_toplevels.insert(surface.id(), toplevel);
+            }
+        }
         if pending
             && matches!(
                 &self.session_lock,
