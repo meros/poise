@@ -110,8 +110,9 @@ impl Target {
     }
 }
 
-/// Measures the width of a line of text in logical pixels, at a font size in logical pixels.
-pub type Measure = Box<dyn Fn(&str, f32) -> f32 + Send>;
+/// Measures the width of a line of text in logical pixels, in a font at a size in logical
+/// pixels, as the renderer draws it.
+pub type Measure = Box<dyn Fn(&str, &poise_scene::TextFont, f32) -> f32 + Send>;
 
 pub struct Win31Look {
     pub theme: Theme,
@@ -150,7 +151,7 @@ impl Win31Look {
     pub fn new(theme: Theme) -> Self {
         let mut look = Self {
             theme,
-            measure: Box::new(|text, size| text.chars().count() as f32 * size * 0.55),
+            measure: Box::new(|text, _, size| text.chars().count() as f32 * size * 0.55),
             widths: RefCell::default(),
             synced: Synced::default(),
             surfaces: BTreeMap::new(),
@@ -219,7 +220,7 @@ impl Win31Look {
             if let Some(w) = self.widths.borrow().get(&key) {
                 return *w;
             }
-            let w = (self.measure)(text, size);
+            let w = (self.measure)(text, &self.theme.font, size);
             self.widths.borrow_mut().insert(key, w);
             w
         };
@@ -237,18 +238,23 @@ impl Win31Look {
     #[must_use]
     pub fn hit_at(&self, scene: &SceneGraph, point: Point) -> Option<Target> {
         let order = scene.collect_paint_order();
+        // What the scene shows of a node: its bounds cut to the clip of its space.
+        let shown = |n: &poise_scene::ResolvedNode| match n.clip_rect {
+            Some(c) => c.intersection(n.world_bounds),
+            None => Some(n.world_bounds),
+        };
         let tag = order.iter().rev().find_map(|node| {
-            if !node.world_bounds.contains(point) {
+            if !shown(node).is_some_and(|b| b.contains(point)) {
                 return None;
             }
             self.synced.tag(node.id)
         })?;
-        // A part is drawn in several pieces; its rect is all of them.
+        // A part is drawn in several pieces; its rect is all of them, as far as they are shown.
         let drawn = || {
             order
                 .iter()
                 .filter(|n| self.synced.tag(n.id) == Some(tag))
-                .map(|n| n.world_bounds)
+                .filter_map(shown)
                 .reduce(union)
                 .unwrap_or(Rect::ZERO)
         };

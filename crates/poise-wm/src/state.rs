@@ -672,7 +672,7 @@ impl WmState {
 
         // Sway semantics: workspaces evacuated from this output (or pinned to it via
         // `workspace <ws> output <name>`) move back; orphaned workspaces are adopted.
-        let returning: Vec<WorkspaceId> = self
+        let mut returning: Vec<WorkspaceId> = self
             .workspaces
             .values()
             .filter(|ws| !ws.kind.is_agent())
@@ -683,8 +683,17 @@ impl WmState {
             })
             .map(|ws| ws.id)
             .collect();
+        // A returning workspace that another output shows stays in view: the focused one (or
+        // else the first) is shown here and keeps the focus, and any other stays where it is.
+        // Hidden here, an empty one would be dropped, though sway keeps it.
+        let shown = |ws: &WorkspaceId| self.outputs.values().any(|o| o.active_workspace == *ws);
+        let focused = self
+            .active_workspace_id()
+            .filter(|ws| returning.contains(ws));
+        let in_view = focused.or_else(|| returning.iter().copied().find(shown));
+        returning.retain(|ws| Some(*ws) == in_view || !shown(ws));
         let remembered = self.output_last_active.remove(&name);
-        let active_ws = match remembered.filter(|w| returning.contains(w)) {
+        let active_ws = match in_view.or(remembered.filter(|w| returning.contains(w))) {
             Some(ws) => ws,
             None => match returning.first() {
                 Some(&ws) => ws,
@@ -740,9 +749,10 @@ impl WmState {
             }
         }
 
-        if self
-            .focused_output
-            .is_none_or(|o| !self.outputs.contains_key(&o))
+        if focused.is_some()
+            || self
+                .focused_output
+                .is_none_or(|o| !self.outputs.contains_key(&o))
         {
             self.focused_output = Some(output_id);
         }

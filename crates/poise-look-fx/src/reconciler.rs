@@ -353,6 +353,9 @@ pub struct SceneReconciler {
     closing_windows: Vec<ClosingWindowAnim>,
     /// Spaces that show moved, scaled or faded, each with the group node their windows are in.
     space_groups: BTreeMap<SpaceId, SceneNodeId>,
+    /// The still parent of each space group: it cuts the space to `Space.clip` (`clip_rect`),
+    /// which the group cannot do itself because its view transform would move the cut too.
+    space_clips: BTreeMap<SpaceId, SceneNodeId>,
     spaces_seen: BTreeMap<SpaceId, SpaceSeen>,
     /// `Desktop.previews` as drawn, by space and kind.
     previews: Vec<((Option<SpaceId>, PreviewKind), PreviewNode)>,
@@ -409,6 +412,7 @@ impl SceneReconciler {
             resize_crossfades: BTreeMap::new(),
             closing_windows: Vec::new(),
             space_groups: BTreeMap::new(),
+            space_clips: BTreeMap::new(),
             spaces_seen: BTreeMap::new(),
             previews: Vec::new(),
             heights: Vec::new(),
@@ -841,6 +845,16 @@ impl SceneReconciler {
         });
     }
 
+    /// Give the windows of `id` back to the root and drop its group and clip.
+    fn drop_space_group(&mut self, id: SpaceId, scene: &mut SceneGraph) {
+        if let Some(group) = self.space_groups.remove(&id) {
+            ungroup(scene, group);
+        }
+        if let Some(clip) = self.space_clips.remove(&id) {
+            ungroup(scene, clip);
+        }
+    }
+
     /// Give a group node to each space that shows moved, scaled or faded, and move it with
     /// `move_view`. A space that is back at rest gives its windows back to the root.
     fn update_spaces(
@@ -859,9 +873,7 @@ impl SceneReconciler {
             .filter(|id| desktop.space(*id).is_none())
             .collect();
         for id in gone {
-            if let Some(group) = self.space_groups.remove(&id) {
-                ungroup(scene, group);
-            }
+            self.drop_space_group(id, scene);
         }
         self.spaces_seen
             .retain(|id, _| desktop.space(*id).is_some());
@@ -883,8 +895,19 @@ impl SceneReconciler {
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
                 None if has_items && moved => {
-                    let group = scene.add_node(
+                    let clip = scene.add_node(
                         scene.root,
+                        SceneNodeKind::Group {
+                            offscreen_required: false,
+                        },
+                        space.clip,
+                    );
+                    if let Some(n) = scene.get_mut(clip) {
+                        n.clip_rect = Some(space.clip);
+                    }
+                    self.space_clips.insert(space.id, clip);
+                    let group = scene.add_node(
+                        clip,
                         SceneNodeKind::Group {
                             offscreen_required: false,
                         },
@@ -915,9 +938,15 @@ impl SceneReconciler {
                 scene.move_view(group, to, space.pivot, transition, now_ms);
                 let back = !moved && scene.node_view_settled(group);
                 if !has_items || back {
-                    self.space_groups.remove(&space.id);
-                    ungroup(scene, group);
+                    self.drop_space_group(space.id, scene);
                 } else if moved {
+                    if let Some(clip) = self.space_clips.get(&space.id).copied()
+                        && let Some(n) = scene.get_mut(clip)
+                        && (n.clip_rect != Some(space.clip) || n.local_rect != space.clip)
+                    {
+                        n.clip_rect = Some(space.clip);
+                        n.local_rect = space.clip;
+                    }
                     // Drawn only where its output is, until it is back at rest: on the way
                     // back the desktop already says all outputs.
                     let only_output = Some(space.clip);
@@ -951,10 +980,17 @@ impl SceneReconciler {
                 continue;
             }
             placed.push(space);
-            if let Some(n) = scene.get_mut(group)
-                && n.z_index != z
+            // The clip parent stacks among the root's children; the group keeps the same
+            // height so that it reads as the space's.
+            for node in [Some(group), self.space_clips.get(&space).copied()]
+                .into_iter()
+                .flatten()
             {
-                n.z_index = z;
+                if let Some(n) = scene.get_mut(node)
+                    && n.z_index != z
+                {
+                    n.z_index = z;
+                }
             }
             z = (z + 1).min(Z_SPACES.1);
         }
@@ -4067,6 +4103,88 @@ mod tests {
         }
         assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
         assert!(scene.get(view_node).is_none());
+    }
+
+    /// A strip is cut to `Space.clip`, its output, by a still parent of its space group: the
+    /// cut stays on the output while the strip scrolls under it, and a column off screen is
+    /// neither drawn nor hit outside it.
+    #[test]
+    fn a_strip_is_cut_to_its_output_while_it_scrolls() {
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", output, 1.0);
+        wm.run_commands("poise_engine scrolling");
+        let (w1, _) = wm.open_window("a", "foot");
+        let (_w2, _) = wm.open_window("b", "foot");
+        let (w3, _) = wm.open_window("c", "foot");
+        let space: SpaceId = wm.active_workspace_id().expect("a workspace").into();
+        let mut scene = SceneGraph::new();
+        let mut fx = Fx::new(ReconcilerConfig::default());
+        let mut now = 0;
+        let mut settle = |fx: &mut Fx, wm: &WmState, scene: &mut SceneGraph| {
+            for _ in 0..240 {
+                now += 16;
+                fx.reconcile(wm, scene, now);
+                scene.tick(1.0 / 60.0);
+            }
+        };
+        settle(&mut fx, &wm, &mut scene);
+
+        let group = fx
+            .look
+            .space_group(space)
+            .expect("a scrolled strip has a group");
+        let clip = scene.get(group).unwrap().parent.expect("a parent");
+        assert_ne!(clip, scene.root);
+        let cut = |scene: &SceneGraph| {
+            let n = scene.get(clip).expect("the clip node");
+            (n.parent, n.clip_rect, n.transform)
+        };
+        assert_eq!(
+            cut(&scene),
+            (Some(scene.root), Some(output), Mat4::IDENTITY)
+        );
+        assert_ne!(
+            scene.node_view(group).expect("a view").offset,
+            poise_math::Point::ZERO,
+            "the strip is scrolled to its last column"
+        );
+
+        // The first column is off screen to the left: nothing of it shows inside the cut.
+        let shown = |scene: &SceneGraph, w: WindowId| -> Vec<Rect> {
+            scene
+                .collect_paint_order()
+                .iter()
+                .filter(|n| n.window_id() == Some(w))
+                .filter_map(|n| {
+                    n.clip_rect
+                        .map_or(Some(n.world_bounds), |c| c.intersection(n.world_bounds))
+                })
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .collect()
+        };
+        assert!(shown(&scene, w1).is_empty(), "{:?}", shown(&scene, w1));
+        let last = shown(&scene, w3);
+        assert!(!last.is_empty());
+        assert!(
+            last.iter().all(|r| output.intersection(*r) == Some(*r)),
+            "{last:?}"
+        );
+
+        // Scrolled back to the start, the cut has not moved with the strip.
+        wm.run_commands("focus left");
+        wm.run_commands("focus left");
+        settle(&mut fx, &wm, &mut scene);
+        if fx.look.space_group(space).is_some() {
+            assert_eq!(
+                cut(&scene),
+                (Some(scene.root), Some(output), Mat4::IDENTITY)
+            );
+        }
+        assert!(
+            !shown(&scene, w1).is_empty(),
+            "the first column shows again"
+        );
     }
 
     #[test]

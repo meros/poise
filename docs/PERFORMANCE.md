@@ -125,6 +125,14 @@ On vkms, with `dev/compare` (`callbacks`, `blink` and `static`, 30 s each, see [
 
 `callbacks` drew a full frame for every callback before (as fast as llvmpipe could, 24 a second) and now answers them from a timer at the refresh rate without drawing. `blink` draws about 2.3 frames a second in both; about 90% of its wakeups are llvmpipe's 8 rasterizer threads (about 5 each per frame, one per flush inside the GLES frame), which a real GPU does not have.
 
+### Re-recorded with blur, counts only (2026-12-21, evening)
+
+Step 0's `578038d` (recorded with `blur enable`) came into the branch, so `baselines/v0.8.json` was recorded again on the merged head `583b923` (main `f922dc8` plus 7a) with `--runs 3`. The load average went from 11 to 106 during the run, so by the owner's rule for that night only the counts (instructions, allocations, scene rebuilds, configures, frames) come from this run; CPU time, latency and wakeups are still those of the recording before, and need a quiet re-record.
+
+Against one run of main `2529332` with blur (same night, also under load), at 40 windows: pointer 611k to 302k instructions and 1.13 to 0.05 rebuilds; client commit 2.04M to 1.63M and 1.77 to 0 rebuilds; idle 0 wakeups on both. The tiled resize did 21 of its 40 configures on main and 39 on 7a under that load, so its counts are not comparable there; against 7a's recording before blur it is 71.5M instructions, 39 configures and 41 rebuilds, against 65.5M, 40 and 43.
+
+What main moved on its own between 7a's first recording and this one (for step 0 to bisect): `workspace_switch/40` from 5.17M to 6.00M instructions with 6 rebuilds before 7a's merge; `pointer_1000hz/10` +11% instructions; idle wakeups of about one per window from the xdg ping timer, fixed by `fix/xdg-ping-timer`.
+
 ## Not covered
 
 GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.
