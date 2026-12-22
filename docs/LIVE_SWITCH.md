@@ -129,7 +129,12 @@ A bug in `poise-host` still ends the session. That is why it must stay small and
 
 `poise-switch` builds the working tree, runs the checks, switches and prints the result;
 `poise-switch --back` returns to the previous build. `poise-session` starts `poise-host`, which starts the
-installed `poise`. After `nix profile upgrade poise` a switch replaces the next login.
+installed `poise`. The flake's package holds `poise-host` next to `poise`. After
+`nix profile upgrade poise`, `poise-host ctl switch` starts the new build without a logout: a
+switch without a command looks up the path the host was started with again (a profile path such
+as `~/.nix-profile/bin/poise` names the new store path now), while a crash restarts the store path
+that ran. `ctl status` shows both: `command` is what runs, `given` the path it was started by
+(proved by the `host-upgrade` VM check, `nix/host-upgrade-test.nix`).
 
 | Change | Needs |
 | --- | --- |
