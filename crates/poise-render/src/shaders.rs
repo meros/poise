@@ -1589,7 +1589,7 @@ uniform int u_flip_y;
 // OutputColorTransform uniforms.
 uniform int u_dst_tf;         // TransferFunction::shader_code() (0 = sRGB, 4 = PQ, 5 = HLG, ...)
 uniform float u_power_exp;    // TransferFunction::power_exponent()
-uniform int u_is_sdr;         // 1 when targeting SDR (gentle specular shoulder above 0.92)
+uniform int u_is_sdr;         // 1 when targeting SDR (content as it is; above white clips)
 uniform float u_src_peak_ref; // scene peak in reference-white units
 uniform float u_dst_peak_ref; // output peak in reference-white units
 uniform float u_encode_scale; // ref_white_to_encoded_scale()
@@ -1714,10 +1714,9 @@ void main() {
     vec3 mapped;
     if (u_src_peak_ref > u_dst_peak_ref * 1.001) {
         mapped = tonemap_bt2408_rgb(rgb, u_src_peak_ref, u_dst_peak_ref);
-    } else if (u_is_sdr != 0) {
-        // Gentle soft shoulder above 0.92 so bright specular glass highlights stay smooth.
-        mapped = rgb / (1.0 + max(rgb - vec3(0.92), vec3(0.0)) * 0.85);
     } else {
+        // SDR content shows as it is, as SwayFX does: a client's full white is 255. On SDR,
+        // light above white (bright glass highlights) clips per channel in the encode.
         mapped = rgb;
     }
 

@@ -16,6 +16,7 @@
 //!    matrix, BT.2408 tone-mapping, target OETF) and IGN triangular dithering, scissored by
 //!    buffer-age damage history.
 
+mod memory;
 mod pool;
 mod programs;
 
@@ -37,6 +38,7 @@ use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
+pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
@@ -75,6 +77,8 @@ pub struct ImportedTexture {
     pub texture: GlesTexture,
     pub is_external: bool,
     pub opaque: bool,
+    /// Imported from a client's DMA-BUF (shared memory), not uploaded by Poise.
+    pub imported: bool,
 }
 
 impl ImportedTexture {
@@ -84,6 +88,7 @@ impl ImportedTexture {
             texture,
             is_external: false,
             opaque,
+            imported: false,
         }
     }
 
@@ -93,6 +98,7 @@ impl ImportedTexture {
             texture,
             is_external,
             opaque,
+            imported: true,
         }
     }
 
@@ -115,6 +121,7 @@ impl From<GlesTexture> for ImportedTexture {
             texture,
             is_external: false,
             opaque: false,
+            imported: false,
         }
     }
 }

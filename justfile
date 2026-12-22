@@ -33,9 +33,9 @@ check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
 
-# Compare performance with the recorded baseline, about 8 minutes (docs/PERFORMANCE.md)
+# Compare performance with the recorded baseline, about 20 minutes with 3 runs (docs/PERFORMANCE.md)
 baseline *ARGS:
-    cargo bench -p poise-harness --bench baseline -- --against "$PWD/docs/baselines/v0.8.json" {{ARGS}}
+    cargo bench -p poise-harness --bench baseline -- --against "$PWD/docs/baselines/v0.9.json" {{ARGS}}
 
 # Format all crates
 fmt:

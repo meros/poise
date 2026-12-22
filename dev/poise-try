@@ -9,7 +9,9 @@
 # swaypplet and the one in sway do not meet. No idle manager or polkit agent; the lock key and lid
 # start swaypplet's lock screen directly (dev/trial-bin/loginctl).
 # POISE_TRY_PANEL=0 starts Poise without swaypplet. POISE_HOST=1 runs it under poise-host (live
-# switch on the real screens; see dev/run-tty.sh and docs/DOGFOODING.md).
+# switch on the real screens; see dev/run-tty.sh and docs/DOGFOODING.md), with the installed
+# poise and poise-host when the profile has them, else the checkout's target/release.
+# POISE_BIN=<path> picks the Poise either way.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -26,6 +28,16 @@ grep -vE '^\s*exec(_always)?\s' "${XDG_CONFIG_HOME:-$HOME/.config}/sway/config" 
 
 # run-tty.sh builds when there is no release binary. It sets the graphics libraries itself; leave
 # them unset here so apps do not inherit them.
+# Under poise-host, the installed Poise (`nix profile add/upgrade`) when there is one. Poise is
+# named by its profile path, not its store path: `poise-host ctl switch` looks that path up again
+# and starts what `nix profile upgrade poise` installed, without a logout.
+if [[ -z "${POISE_BIN:-}" && "${POISE_HOST:-0}" == 1 ]] && command -v poise-host >/dev/null \
+    && command -v poise >/dev/null; then
+    POISE_BIN="$(command -v poise)"
+    POISE_HOST_BIN="$(command -v poise-host)"
+    POISECTL_BIN="$(command -v poisectl || true)"
+    export POISE_BIN POISE_HOST_BIN POISECTL_BIN
+fi
 if [[ -z "${POISE_BIN:-}" && -x "$ROOT/target/release/poise" ]]; then
     export POISE_BIN="$ROOT/target/release/poise"
 fi

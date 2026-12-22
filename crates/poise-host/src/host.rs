@@ -94,7 +94,22 @@ struct Poise {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Build {
+    /// What runs: the program with links and `PATH` followed when the build was chosen, so a
+    /// restart after a crash runs the same build even when the file it was named by has changed.
     pub command: Vec<String>,
+    /// The command as it was given. A switch without a command looks it up again, so that it
+    /// starts what a stable path such as `~/.nix-profile/bin/poise` names now (after
+    /// `nix profile upgrade`), not the store path the session started with.
+    pub given: Vec<String>,
+}
+
+impl Build {
+    fn new(given: &[String]) -> Self {
+        Self {
+            command: resolve(given),
+            given: given.to_vec(),
+        }
+    }
 }
 
 /// A switch that was asked for.
@@ -204,9 +219,7 @@ impl Host {
             .unwrap_or_else(|| path.with_extension("host"));
         let admin_listener = bind(&admin_path)?;
         fs::set_permissions(&admin_path, fs::Permissions::from_mode(0o600))?;
-        let current = Build {
-            command: resolve(&options.command),
-        };
+        let current = Build::new(&options.command);
         let mut cleanup = vec![path.clone(), admin_path];
         if lock.is_some() {
             cleanup.push(lock_path(&path));
@@ -1386,6 +1399,7 @@ impl Host {
             "lock": self.lock_state(),
             "switching": self.switch.is_some(),
             "command": self.current.command,
+            "given": self.current.given,
             "previous": self.previous.as_ref().map(|b| &b.command),
             "last_freeze_ms": self.last_move.map(|d| d.as_millis() as u64),
             "seat": self.seat.as_ref().map(|s| {
@@ -1427,11 +1441,10 @@ impl Host {
                 .map(|v| v.as_str().map(ToOwned::to_owned))
                 .collect();
             let command = command.filter(|c| !c.is_empty()).ok_or("bad command")?;
-            Build {
-                command: resolve(&command),
-            }
+            Build::new(&command)
         } else {
-            self.current.clone()
+            // The same command, looked up again: a rebuilt or upgraded Poise.
+            Build::new(&self.current.given)
         };
         log(&format!("switching to {}", next.command.join(" ")));
         self.switch = Some(Switch {
@@ -1484,7 +1497,8 @@ fn send(conn: &mut Conn, message: &FromHost, fds: Vec<Rc<HeldFd>>) {
     }
 }
 
-/// Follow links and `PATH` now, so that a restart runs the same build after an upgrade.
+/// Follow links and `PATH` now, so that a restart after a crash runs the same build after an
+/// upgrade (a switch looks the given command up again: [`Build::given`]).
 fn resolve(command: &[String]) -> Vec<String> {
     let mut command = command.to_vec();
     let Some(program) = command.first_mut() else {
@@ -1558,4 +1572,38 @@ fn bind_wayland(name: Option<&str>, runtime: Option<PathBuf>) -> io::Result<Boun
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// A profile link that `nix profile upgrade` moves to a new store path: a restart keeps the
+    /// build it resolved, a new `Build` from the given command finds the new one.
+    #[test]
+    fn a_build_follows_the_profile_only_when_chosen_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        fs::write(&old, "").expect("old");
+        fs::write(&new, "").expect("new");
+        let link = dir.path().join("profile-poise");
+        symlink(&old, &link).expect("link");
+
+        let given = vec![link.to_string_lossy().into_owned(), "--drm".to_owned()];
+        let build = Build::new(&given);
+        let canonical = |p: &Path| p.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(build.command, [canonical(&old), "--drm".to_owned()]);
+        assert_eq!(build.given, given);
+
+        fs::remove_file(&link).expect("unlink");
+        symlink(&new, &link).expect("relink");
+        assert_eq!(
+            build.command[0],
+            canonical(&old),
+            "a restart keeps its build"
+        );
+        let again = Build::new(&build.given);
+        assert_eq!(again.command, [canonical(&new), "--drm".to_owned()]);
+    }
 }

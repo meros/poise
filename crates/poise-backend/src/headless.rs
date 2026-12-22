@@ -11,11 +11,17 @@ use tracing::{info, warn};
 
 use crate::host::Pretend;
 use crate::ipc_host::{IpcServer, poll_ipc};
+use crate::nested::{
+    collect_graph_buffers, ensure_graph_dmabufs_imported, flush_pending_shm_uploads_gles,
+};
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
+use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
+use smithay::backend::egl::EGLDisplay;
+use smithay::utils::DeviceFd;
 
 const HEADLESS_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const STOP_FLAG_CHECK_INTERVAL: Duration = Duration::from_millis(20);
@@ -50,6 +56,14 @@ pub struct HeadlessConfig {
     pub manual_clock: bool,
     /// DRM render node to offer `linux-drm-syncobj-v1` on (plus linear DMA-BUFs), for tests.
     pub syncobj_device: Option<DrmDeviceFd>,
+    /// Draw every frame with the GLES renderer on `llvmpipe`, uploading client buffers the way
+    /// DRM does, and draw at most once per refresh (60 Hz) as DRM does, instead of recording the
+    /// render graph whenever there is damage. For the baseline benchmark's renderer numbers
+    /// (docs/EFFICIENCY.md, M1 and M6). Implies `enable_offscreen_gles`.
+    pub render_gles: bool,
+    /// With `render_gles`: draw on the GPU's render node when there is one (the driver path DRM
+    /// uses), not on llvmpipe, which does the GPU's work on the CPU.
+    pub gles_hardware: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -74,6 +88,8 @@ impl Default for HeadlessConfig {
             enable_offscreen_gles: false,
             manual_clock: false,
             syncobj_device: None,
+            render_gles: false,
+            gles_hardware: false,
         }
     }
 }
@@ -91,6 +107,8 @@ struct HeadlessHooks {
     manual_clock: bool,
     stop_flag: Option<Arc<AtomicBool>>,
     force_tick: bool,
+    /// [`HeadlessConfig::render_gles`]: `offscreen_gles` draws every frame.
+    render_gles: bool,
 }
 
 impl HeadlessHooks {
@@ -127,7 +145,10 @@ impl BackendLoopHooks for HeadlessHooks {
             return;
         }
         let elapsed = self.last_tick.elapsed();
-        if !self.force_tick && elapsed < HEADLESS_FRAME_INTERVAL && !state.scene.damage.is_dirty() {
+        // Recording draws as soon as there is damage; GLES draws at most once per refresh, as
+        // DRM does, so that frames per step match the screen.
+        let damage_now = state.scene.damage.is_dirty() && !self.render_gles;
+        if !self.force_tick && elapsed < HEADLESS_FRAME_INTERVAL && !damage_now {
             return;
         }
         let only_callbacks = !self.force_tick
@@ -151,6 +172,18 @@ impl BackendLoopHooks for HeadlessHooks {
         state.sync_scene(tick_dt);
         state.rebase_pointer();
         match self.offscreen_gles.as_mut() {
+            Some(gles) if self.render_gles => {
+                flush_pending_shm_uploads_gles(&mut gles.renderer, state);
+                let wallpaper = state.wallpaper.clone();
+                gles.backend
+                    .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
+                service_captures(
+                    state,
+                    &mut gles.renderer,
+                    &mut gles.backend,
+                    CaptureTextures::State,
+                );
+            }
             Some(gles) => {
                 flush_pending_shm_uploads(gles, state);
                 let wallpaper = state.wallpaper.clone();
@@ -173,7 +206,19 @@ impl BackendLoopHooks for HeadlessHooks {
         if !dmg.is_empty() || state.is_session_locked() {
             let frame_start = Instant::now();
             let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
-            let result = self.renderer.execute(&graph);
+            let result = match self.offscreen_gles.as_mut().filter(|_| self.render_gles) {
+                Some(gles) => {
+                    ensure_graph_dmabufs_imported(&mut gles.renderer, state, &graph);
+                    let sampled = collect_graph_buffers(&graph, state);
+                    let result = gles.render_frame(&graph, &state.gles_textures);
+                    if let Err(err) = &result {
+                        warn!("headless GLES frame failed: {err}");
+                    }
+                    drop(sampled);
+                    result
+                }
+                None => self.renderer.execute(&graph),
+            };
             let shown = result.is_ok();
             let direct_scanout = result.map_or(graph.direct_scanout, |stats| stats.direct_scanout);
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -213,7 +258,21 @@ pub fn run_headless_with_ready<F>(
 where
     F: FnOnce(&str, &std::path::Path),
 {
-    let offscreen_gles = if cfg.enable_offscreen_gles {
+    let offscreen_gles = if cfg.render_gles && cfg.gles_hardware {
+        match render_node_gles(cfg.width, cfg.height) {
+            Ok(gles) => Some(gles),
+            Err(err) => {
+                warn!("no GLES on a GPU render node ({err}); drawing on llvmpipe");
+                Some(OffscreenGlesRenderer::new_software_sized(
+                    cfg.width, cfg.height,
+                )?)
+            }
+        }
+    } else if cfg.render_gles {
+        Some(OffscreenGlesRenderer::new_software_sized(
+            cfg.width, cfg.height,
+        )?)
+    } else if cfg.enable_offscreen_gles {
         Some(OffscreenGlesRenderer::new_software()?)
     } else {
         None
@@ -300,6 +359,7 @@ where
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,
         force_tick: true,
+        render_gles: cfg.render_gles,
     };
     runtime.run(&mut state, &mut hooks)
 }
@@ -330,4 +390,30 @@ pub(crate) fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state:
             }
         }
     }
+}
+
+/// A GLES renderer on the first GPU render node, made the way the DRM backend makes its own:
+/// GBM on the node, EGL on GBM.
+fn render_node_gles(width: u32, height: u32) -> Result<OffscreenGlesRenderer, String> {
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
+        .map_err(|e| format!("/dev/dri: {e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
+        })
+        .collect();
+    nodes.sort();
+    let node = nodes.first().ok_or("no render node")?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .map_err(|e| format!("{}: {e}", node.display()))?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let gbm = GbmDevice::new(fd).map_err(|e| format!("GBM: {e}"))?;
+    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
+    let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("EGL on GBM: {e}"))?;
+    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).map_err(|e| e.to_string())
 }

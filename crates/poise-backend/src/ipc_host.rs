@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use poise_render::RenderGraph;
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::{ClientTextureMemory, OffscreenGlesRenderer};
 use poise_shell_i3::ipc::{self, DrawnFrames, IpcHost, ModeFacts, SessionFacts};
 use poise_wm::{WmEvent, WmState};
 use serde_json::{Value, json};
@@ -89,9 +89,7 @@ impl IpcHost for EngineIpc<'_> {
             "keyboard_focus": keyboard_focus,
             "keyboard_grab": keyboard_grab,
             "idle_inhibit": state.idle_inhibit_json(),
-            "backend": self
-                .backend_debug
-                .map_or_else(|| json!({ "kind": "headless/nested" }), |f| f()),
+            "backend": self.backend_json(),
         })
     }
 
@@ -119,6 +117,23 @@ impl IpcHost for EngineIpc<'_> {
 }
 
 impl EngineIpc<'_> {
+    /// The backend's part of the dump. `gpu_memory` (`poisectl debug gpu-memory`) holds what the
+    /// renderer has on the GPU and the textures it made from client buffers.
+    fn backend_json(&self) -> Value {
+        let mut backend = self
+            .backend_debug
+            .map_or_else(|| json!({ "kind": "headless/nested" }), |f| f());
+        if let Some(gles) = self.offscreen_gles.as_deref() {
+            backend["gl_renderer"] = json!(gles.gl_renderer_name());
+            backend["gpu_memory"] = json!({ "renderer": gles.backend().gpu_memory() });
+        }
+        if let Some(memory) = backend.get_mut("gpu_memory").and_then(Value::as_object_mut) {
+            let clients = ClientTextureMemory::of(&self.state.gles_textures);
+            memory.insert("client_textures".to_string(), json!(clients));
+        }
+        backend
+    }
+
     /// `poise_capture_png PATH`: draw the scene offscreen and save it.
     fn capture_png(&mut self, path: &str) -> Value {
         let state = &mut *self.state;

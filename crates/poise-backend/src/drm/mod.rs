@@ -228,7 +228,14 @@ impl BackendLoopHooks for DrmHooks {
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
         let snapshot = || {
+            // The primary GPU draws every output. Client textures are added by the IPC host,
+            // which has the state. Computed only when a dump is asked for.
+            let gpu_memory = rt_ref
+                .primary_gpu_id
+                .and_then(|id| rt_ref.gpus.get(&id))
+                .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
+                "gpu_memory": gpu_memory,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),

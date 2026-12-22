@@ -10,6 +10,39 @@ use serde_json::{Value, json};
 
 const T: Duration = Duration::from_secs(5);
 
+/// The host's descriptors, without the connections that are still closing. Each status request is
+/// a connection to the host's admin socket, which it closes only when it next sees the client
+/// gone; under load that can be after the count. Such a connection only adds, so the least of
+/// several counts over half a second is what the host keeps.
+fn host_fds(pid: i32) -> usize {
+    (0..10)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::read_dir(format!("/proc/{pid}/fd")).map_or(0, Iterator::count)
+        })
+        .min()
+        .unwrap_or(0)
+}
+
+/// What each descriptor of `pid` points to, one per line.
+fn fd_targets(pid: i32) -> String {
+    let mut lines: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let target = std::fs::read_link(e.path()).map(|t| t.display().to_string());
+            format!(
+                "{} -> {}",
+                e.file_name().to_string_lossy(),
+                target.unwrap_or_default()
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
 fn names(desk: &HostedDesk) -> Vec<String> {
     desk.windows().into_iter().map(|w| w.0).collect()
 }
@@ -134,21 +167,30 @@ fn many_kills_leak_nothing() {
     let mut b = WaylandTestClient::connect(&desk.wayland_socket);
     b.open_toplevel("b", "b");
     b.attach_child_subsurface(10, 10, 50, 50);
-    let usage = |desk: &HostedDesk| {
-        let fds = std::fs::read_dir(format!("/proc/{}/fd", desk.host_pid())).unwrap();
-        let apps = desk.status()["apps"].clone();
-        (fds.count(), apps)
-    };
+    let apps = |desk: &HostedDesk| desk.status()["apps"].clone();
     desk.kill_and_wait();
     a.roundtrip();
     b.pump(Duration::from_millis(20));
-    let before = usage(&desk);
+    let pid = desk.host_pid();
+    let (fds_before, apps_before) = (host_fds(pid), apps(&desk));
     for _ in 0..15 {
         desk.kill_and_wait();
         a.roundtrip();
         b.pump(Duration::from_millis(20));
     }
-    assert_eq!(usage(&desk), before);
+    assert_eq!(apps(&desk), apps_before);
+    // A leak stays and grows with each kill. Give a connection that is still closing time to go.
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut fds_after = host_fds(pid);
+    while fds_after > fds_before && Instant::now() < until {
+        fds_after = host_fds(pid);
+    }
+    assert_eq!(
+        fds_after,
+        fds_before,
+        "fds of the host now:\n{}",
+        fd_targets(pid)
+    );
     assert_eq!(names(&desk), ["a", "b"]);
 }
 
