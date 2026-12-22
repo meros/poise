@@ -11,13 +11,13 @@ cargo bench -p poise-harness --bench baseline -- --quick                 # one s
 cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.8.json   # record new baselines
 ```
 
-Other options: `--windows 1|10|40` measures one scene size, and `--blur` turns on blur (see Findings). The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+Other option: `--windows 1|10|40` measures one scene size. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
 
 ## What it measures
 
 The real headless compositor (`run_headless_with_ready`, the same loop and `PoiseState` that the DRM backend runs) runs on its own thread, pinned to one fast core, and serves real Wayland clients that the tool runs on another fast core. One client opens the windows and answers every configure with a buffer of the new size, as an application does. The other has a virtual pointer and a virtual keyboard. Headless does all the CPU work of a frame up to and including the render graph, but sends nothing to a GPU, so GPU time and driver overhead are not in these numbers.
 
-The scene is 1920x1080 with gaps, 2 px borders, rounded corners, shadows and animations, and the windows tiled in a grid on workspace 1: 1 window, 5x2, or 8x5. Workspace 2 holds one more window. The config is spelled out in the tool, so a new default does not move the baselines.
+The scene is 1920x1080 with gaps, 2 px borders, rounded corners, blur, shadows and animations, and the windows tiled in a grid on workspace 1: 1 window, 5x2, or 8x5. Workspace 2 holds one more window. The config is spelled out in the tool, so a new default does not move the baselines.
 
 Each scene repeats a step at a fixed rate and reads the compositor thread's counters after each step:
 
@@ -29,7 +29,7 @@ Each scene repeats a step at a fixed rate and reads the compositor thread's coun
 | `client_commit_60hz` | one window draws a new buffer and asks for a frame callback |
 | `idle` | 30 s without input, all three sizes at once |
 
-For each step: instructions in user space (`perf_event_open`, on both kinds of cores), allocations (a counting global allocator, compositor thread only), scene rebuilds (`PoiseState::sync_scene`), frames drawn, configures the client got, and the thread's CPU time (median and p95 of the steps, and per frame). For idle: how often the thread woke up (its voluntary context switches), and its CPU time.
+For each step: instructions in user space (`perf_event_open`, on both kinds of cores), allocations (a counting global allocator, compositor thread only), scene rebuilds (passes in which the look drew the desktop anew, `SceneReconciler::reconcile`; until step 7a every `PoiseState::sync_scene` call counted), frames drawn, configures the client got, and the thread's CPU time (median and p95 of the steps, and per frame). For idle: how often the thread woke up (its voluntary context switches), and its CPU time.
 
 Latencies are measured on a compositor at rest, from the moment the event is sent to the moment its result arrives: a motion or a key at the client, a configure after a resize binding, the next frame after a focus binding, and a key typed right after a focus binding at the newly focused window.
 
@@ -45,7 +45,7 @@ Compare times only between runs on the same day and load, for example by running
 
 ## Machine
 
-Intel Core Ultra 7 258V (Lunar Lake: 4 fast cores, 4 low-power cores), 8 threads, 30 GB, governor `performance`, Linux 7.3.8, NixOS, rustc 1.99.0. Recorded 2026-12-20 on commit `b92ad74` (step 1 on main, plus this tool), with the laptop busy with other builds.
+Intel Core Ultra 7 258V (Lunar Lake: 4 fast cores, 4 low-power cores), 8 threads, 30 GB, governor `performance`, Linux 7.3.8, NixOS, rustc 1.99.0. Recorded @DATE@ on commit `@COMMIT@`, with the laptop busy with other builds.
 
 ## Baselines
 
@@ -87,12 +87,52 @@ Value (spread between runs). k = thousand, M = million.
 | `idle` | 40 | 0 (0%) | 0 (0%) |
 ## Findings
 
-- **Blur damage grows exponentially with the number of blurred windows.** `expand_damage_for_region` (`crates/poise-render/src/graph.rs`) adds a grown copy of every damage rectangle for each blurred window, and keeps the originals. With blur on and 40 windows, one frame had about 540,000 damage rectangles, and the compositor could not keep up with a 1000 Hz pointer. With 10 windows, blur costs about 10% more. The DRM path uses the same damage list. Fixed on main in `d94ae51` (thread `t_e03a5e4a5ecebd3a`); these baselines were recorded before that, with blur off, and are re-recorded with blur next.
-- **Headless keeps every frame.** `RecordingBackend` pushes a clone of each render graph into `history` and headless never clears it, so the frame cost above includes that clone and a long headless session grows without bound. Also fixed in `d94ae51`: headless keeps no frames now, so per-frame counts drop when the baselines are re-recorded.
+- **Blur damage grows exponentially with the number of blurred windows.** `expand_damage_for_region` (`crates/poise-render/src/graph.rs`) adds a grown copy of every damage rectangle for each blurred window, and keeps the originals. With blur on and 40 windows, one frame had about 540,000 damage rectangles, and the compositor could not keep up with a 1000 Hz pointer. With 10 windows, blur costs about 10% more. The DRM path uses the same damage list. Fixed in `d94ae51` (thread `t_e03a5e4a5ecebd3a`): damage stays at 64 rectangles or fewer, and blur at 40 windows now costs about as much as without it. The baselines include blur since then.
+- **Headless keeps every frame.** `RecordingBackend` pushes a clone of each render graph into `history` and headless never clears it, so the frame cost above includes that clone and a long headless session grows without bound. Also fixed in `d94ae51`: headless keeps no frames now.
 - **A tiled resize rebuilds the scene once per window.** With 40 windows, one resize step costs 42 scene rebuilds, 127 M instructions and about 15 ms of CPU: every window's commit rebuilds the whole scene. That is the main cost that step 7 (the new loop rules) should remove.
 - **Idle is idle.** The headless loop does not wake up at all in 30 s, with 1, 10 or 40 windows. The DRM backend has other timers (flip watchdog, VBlank) that this does not cover.
-- **Motion costs a scene rebuild.** Every pointer motion runs `sync_scene` (1.0 to 1.24 rebuilds per motion), although the design wants plain motion to draw nothing.
+- **Motion costs a scene rebuild.** Every pointer motion runs `sync_scene` (1.0 to 1.24 rebuilds per motion), although the design wants plain motion to draw nothing. Fixed in step 7a (below).
+
+## Step 7a: no change, no rebuild
+
+Step 7a (`feat/v0.8-s7a-no-change-no-rebuild`, [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md), "Step 7a") re-recorded `baselines/v0.8.json` with `--runs 3` on 2026-12-21 (load average 23 to 33, two cores granted). The table above is still the step-0 recording. Counts per step, the median of 3 runs each, both measured the same day: the base commit `51fb730` (which already has `d94ae51`) against 7a.
+
+| Scene | Windows | Instructions | Allocations | Scene rebuilds |
+| --- | ---: | ---: | ---: | ---: |
+| `pointer_1000hz` | 1 | 40.6 k → 22.3 k (−45%) | 11.8 → 4.6 | 1.00 → 0 |
+| `pointer_1000hz` | 10 | 159 k → 64 k (−60%) | 45.6 → 14.8 | 1.11 → 0.02 |
+| `pointer_1000hz` | 40 | 685 k → 293 k (−57%) | 185 → 66 | 1.23 → 0.05 |
+| `client_commit_60hz` | 1 | 192 k → 164 k (−15%) | 76 → 62 | 2 → 0 |
+| `client_commit_60hz` | 10 | 598 k → 458 k (−23%) | 214 → 160 | 2 → 0 |
+| `client_commit_60hz` | 40 | 2.06 M → 1.49 M (−28%) | 636 → 450 | 2 → 0 |
+| `workspace_switch` | 10 | 1.59 M → 1.16 M (−27%) | 737 → 568 | 6 → 1 |
+| `workspace_switch` | 40 | 5.17 M → 3.49 M (−33%) | 1792 → 1217 | 6 → 1 |
+| `tiled_resize_40hz` | 10 | 6.70 M → 6.68 M (0%) | 3330 → 3052 | 14.8 → 14.8 |
+| `tiled_resize_40hz` | 40 | 68.3 M → 65.5 M (−4%) | 28.5 k → 24.3 k | 43.7 → 43.1 |
+
+Idle stays at 0 wakeups. Frames per step are unchanged. A commit still costs a paint-order rebuild and a damage diff (both O(scene nodes)) and the frame itself; a tiled resize still takes one full pass per answering window: both are for the later rules of step 7.
+
+On vkms, with `dev/compare` (`callbacks`, `blink` and `static`, 30 s each, see [COMPARE.md](COMPARE.md); vkms numbers compare no renderers: Poise composites with llvmpipe, sway with pixman):
+
+| Scene | Metric | Poise before | Poise 7a | sway |
+| --- | --- | ---: | ---: | ---: |
+| `callbacks` | CPU ms/s | 1221 | 15.1 | 8.7 |
+| `callbacks` | wakeups/s | 1380 | 101 | 116 |
+| `callbacks` | callbacks answered/s | 24 | 56 | (60 Hz) |
+| `blink` | CPU ms/s | 2.6 | 2.8 | 0.56 |
+| `blink` | wakeups/s | 113 | 100 | 3.7 |
+| `static` | wakeups/s | 0 | 0 | 0 |
+
+`callbacks` drew a full frame for every callback before (as fast as llvmpipe could, 24 a second) and now answers them from a timer at the refresh rate without drawing. `blink` draws about 2.3 frames a second in both; about 90% of its wakeups are llvmpipe's 8 rasterizer threads (about 5 each per frame, one per flush inside the GLES frame), which a real GPU does not have.
+
+### Re-recorded with blur, counts only (2026-12-21, evening)
+
+Step 0's `578038d` (recorded with `blur enable`) came into the branch, so `baselines/v0.8.json` was recorded again on the merged head `583b923` (main `f922dc8` plus 7a) with `--runs 3`. The load average went from 11 to 106 during the run, so by the owner's rule for that night only the counts (instructions, allocations, scene rebuilds, configures, frames) come from this run; CPU time, latency and wakeups are still those of the recording before, and need a quiet re-record.
+
+Against one run of main `2529332` with blur (same night, also under load), at 40 windows: pointer 611k to 302k instructions and 1.13 to 0.05 rebuilds; client commit 2.04M to 1.63M and 1.77 to 0 rebuilds; idle 0 wakeups on both. The tiled resize did 21 of its 40 configures on main and 39 on 7a under that load, so its counts are not comparable there; against 7a's recording before blur it is 71.5M instructions, 39 configures and 41 rebuilds, against 65.5M, 40 and 43.
+
+What main moved on its own between 7a's first recording and this one (for step 0 to bisect): `workspace_switch/40` from 5.17M to 6.00M instructions with 6 rebuilds before 7a's merge; `pointer_1000hz/10` +11% instructions; idle wakeups of about one per window from the xdg ping timer, fixed by `fix/xdg-ping-timer`.
 
 ## Not covered
 
-GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland, layer-shell panels and blur. Steps that change those parts need their own measurement.
+GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.

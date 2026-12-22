@@ -79,6 +79,18 @@ impl DesktopCache {
         &self.desktop
     }
 
+    /// [`Self::desktop`] and how often it was made anew, so a look can tell that it has drawn
+    /// this one already.
+    pub fn desktop_with_builds(
+        &mut self,
+        wm: &WmState,
+        metrics: &BTreeMap<OutputId, LookMetrics>,
+        styles: &BTreeMap<WindowId, StyleOverrides>,
+    ) -> (&Desktop, u64) {
+        self.desktop(wm, metrics, styles);
+        (&self.desktop, self.builds)
+    }
+
     /// How often the desktop was made anew, for tests and telemetry.
     #[must_use]
     pub const fn builds(&self) -> u64 {

@@ -1268,20 +1268,35 @@ impl DrmRuntime {
     /// Frame callbacks for outputs that have no flip coming: a client that asks for a frame
     /// without new content gets one when the next vblank would have been (once a second on a dark
     /// output), instead of the output redrawing to make a vblank.
-    fn send_idle_frame_callbacks(&mut self, state: &PoiseState) {
+    ///
+    /// Since step 7a a commit that only asks for a frame draws nothing, so this is also how such a
+    /// client is paced on a lit output. `state.frame_callbacks_waiting` (set by a commit that adds
+    /// a callback) keeps the walk over visible surfaces out of every dispatch: once no output owes
+    /// an answer it is cleared, and a callback of a surface no output draws (a hidden workspace)
+    /// waits for the frame that shows it without keeping a timer running.
+    fn send_idle_frame_callbacks(&mut self, state: &mut PoiseState) {
+        if !state.frame_callbacks_waiting {
+            return;
+        }
         let now = Instant::now();
         let time_ms = state.now_ms() as u32;
+        let mut owed = false;
         for p in self.presenters_mut() {
             let Some(interval) = p.idle_frame_interval(DARK_FRAME_INTERVAL) else {
+                // A flip is coming: its vblank answers them.
                 continue;
             };
-            if now.saturating_duration_since(p.frame_done_at) >= interval
-                && state.has_frame_callbacks_waiting(p.output_id)
-            {
+            if !state.has_frame_callbacks_waiting(p.output_id) {
+                continue;
+            }
+            if now.saturating_duration_since(p.frame_done_at) >= interval {
                 state.send_frame_callbacks_for_output(p.output_id, time_ms);
                 p.frame_done_at = now;
+            } else {
+                owed = true;
             }
         }
+        state.frame_callbacks_waiting = owed;
     }
 
     fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
@@ -1947,7 +1962,7 @@ impl DrmRuntime {
         let mut wakeup: Option<Duration> = None;
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
-        if state.scene.has_active_animations() && !any_vblank_pending {
+        if (state.scene.has_active_animations() || state.look_animating()) && !any_vblank_pending {
             wakeup = Some(ANIMATION_TICK_INTERVAL);
         }
         // Arm the flip watchdog ONLY while a page-flip is in flight.
@@ -1970,7 +1985,9 @@ impl DrmRuntime {
         for p in self.presenters() {
             let tick = p
                 .idle_frame_interval(DARK_FRAME_INTERVAL)
-                .filter(|_| state.has_frame_callbacks_waiting(p.output_id))
+                .filter(|_| {
+                    state.frame_callbacks_waiting && state.has_frame_callbacks_waiting(p.output_id)
+                })
                 .map(|i| i.saturating_sub(now.saturating_duration_since(p.frame_done_at)));
             wakeup = wakeup
                 .into_iter()

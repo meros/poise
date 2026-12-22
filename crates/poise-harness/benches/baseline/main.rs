@@ -32,8 +32,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 
-/// Spelled out, so that a new default does not move the baselines. Blur is off until damage no longer
-/// grows exponentially with the number of blurred windows (docs/PERFORMANCE.md); `--blur` turns it on.
+/// Spelled out, so that a new default does not move the baselines.
 const CONFIG: &str = r#"
 xwayland disable
 gaps inner 8
@@ -41,7 +40,7 @@ gaps outer 4
 default_border pixel 2
 corner_radius 12
 animation_duration_ms 250
-blur disable
+blur enable
 shadows enable
 focus_follows_mouse yes
 bindsym Mod4+1 workspace number 1
@@ -91,7 +90,6 @@ struct Options {
     cpu: Option<usize>,
     idle: Duration,
     quick: bool,
-    blur: bool,
     /// Only the grid with this many windows.
     windows: Option<usize>,
 }
@@ -112,18 +110,13 @@ struct Compositor {
 }
 
 impl Compositor {
-    fn start(cpu: Option<usize>, blur: bool) -> Self {
+    fn start(cpu: Option<usize>) -> Self {
         let dir = TempDir::new().expect("temp dir");
-        let config = if blur {
-            CONFIG.replace("blur disable", "blur enable")
-        } else {
-            CONFIG.to_string()
-        };
         // No stop flag: with one, the headless loop polls it every 20 ms.
         let cfg = HeadlessConfig {
             width: WIDTH,
             height: HEIGHT,
-            config: parse_sway_config(&config),
+            config: parse_sway_config(CONFIG),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
@@ -411,7 +404,7 @@ fn idle(options: Options, metrics: &mut Metrics) {
     let mut sessions: Vec<_> = options
         .grids()
         .map(|grid| {
-            let comp = Compositor::start(options.cpu, options.blur);
+            let comp = Compositor::start(options.cpu);
             let app = comp.open_grid(grid);
             (grid, comp, app)
         })
@@ -444,7 +437,7 @@ fn idle(options: Options, metrics: &mut Metrics) {
 fn measure_once(options: Options) -> Metrics {
     let mut metrics = Metrics::new();
     for grid in options.grids() {
-        let comp = Compositor::start(options.cpu, options.blur);
+        let comp = Compositor::start(options.cpu);
         let mut app = comp.open_grid(grid);
         let mut input = Input::connect(&comp.socket());
         Scene {
@@ -576,7 +569,6 @@ fn main() -> ExitCode {
     let mut runs = 5;
     let mut idle_secs = 30;
     let mut quick = false;
-    let mut blur = false;
     let mut windows = None;
     let mut save = None;
     let mut against = None;
@@ -588,14 +580,13 @@ fn main() -> ExitCode {
             "--bench" => {}
             "--runs" => runs = value().parse().expect("--runs: a number"),
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
-            "--blur" => blur = true,
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--save" => save = Some(PathBuf::from(value())),
             "--against" => against = Some(PathBuf::from(value())),
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--blur] [--windows 1|10|40] [--save FILE] [--against FILE]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--save FILE] [--against FILE]"
                 );
                 return ExitCode::FAILURE;
             }
@@ -619,7 +610,6 @@ fn main() -> ExitCode {
         cpu: compositor_cpu,
         idle: Duration::from_secs(idle_secs),
         quick,
-        blur,
         windows,
     };
     let machine = machine();

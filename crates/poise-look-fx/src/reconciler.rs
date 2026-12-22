@@ -19,7 +19,7 @@ use crate::settle::Settle;
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
 
 /// Visual tuning for `SceneReconciler`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReconcilerConfig {
     pub spring: SpringConfig,
     pub border_width: f32,
@@ -354,10 +354,32 @@ pub struct SceneReconciler {
     hovered_tab: Option<(GroupId, ItemKey)>,
     last_bars: Option<LastBars>,
     last_tab_glass: Option<LayerEffects>,
+    /// Bumped by every change of the look's own state made from outside (hover, overlays,
+    /// surfaces bound), so [`Self::reconcile_if_changed`] sees it.
+    revision: u64,
+    /// What `reconcile` read the last time it ran.
+    last_inputs: Option<LastInputs>,
     /// New windows not drawn yet, and the windows that keep their old rect meanwhile.
     settle: Settle,
     /// The order windows are drawn in this frame, those that open last. Kept to reuse the memory.
     window_order: Vec<usize>,
+}
+
+/// What [`SceneReconciler::reconcile`] reads, as it was the last time it ran: when all of it is
+/// the same and nothing moves, running it again changes nothing.
+#[derive(Debug, Clone)]
+struct LastInputs {
+    desktop_rev: u64,
+    outputs: BTreeMap<OutputId, Rect>,
+    focused_output: Option<OutputId>,
+    frozen: BTreeSet<WindowId>,
+    /// Whether each window's surface has a buffer and subsurfaces, folded into one number.
+    surfaces: u64,
+    revision: u64,
+    config: ReconcilerConfig,
+    /// Something moved or ran on time: run once more after it stops, so that what waits for
+    /// rest (a space group handing its windows back) happens.
+    moving: bool,
 }
 
 impl SceneReconciler {
@@ -384,6 +406,8 @@ impl SceneReconciler {
             hovered_tab: None,
             last_bars: None,
             last_tab_glass: None,
+            revision: 0,
+            last_inputs: None,
             settle: Settle::default(),
             window_order: Vec::new(),
         }
@@ -452,6 +476,7 @@ impl SceneReconciler {
             return false;
         }
         self.hovered_tab = hovered;
+        self.revision += 1;
         true
     }
 
@@ -485,6 +510,7 @@ impl SceneReconciler {
     }
 
     pub fn overlays_mut(&mut self) -> &mut OverlayState {
+        self.revision += 1;
         &mut self.overlays
     }
 
@@ -516,10 +542,12 @@ impl SceneReconciler {
 
     pub fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         self.window_surfaces.insert(window, surface);
+        self.revision += 1;
     }
 
     pub fn unbind_surface(&mut self, window: WindowId) {
         self.window_surfaces.remove(&window);
+        self.revision += 1;
     }
 
     #[must_use]
@@ -575,6 +603,18 @@ impl SceneReconciler {
                     .node_view(group)
                     .is_none_or(|v| v == poise_scene::NodeView::REST)
         })
+    }
+
+    /// Whether a timed effect of the look still runs: an open, close or resize animation, or a
+    /// callout that animates or expires (a still spotlight is not one). The loop keeps drawing
+    /// while it does (step 7a); a settling window is [`Self::is_settling`]. Springs of nodes and
+    /// views are the scene's (`SceneGraph::has_active_animations`).
+    #[must_use]
+    pub fn has_running_effects(&self, now_ms: u64) -> bool {
+        !self.open_anims.is_empty()
+            || !self.closing_windows.is_empty()
+            || !self.resize_crossfades.is_empty()
+            || self.overlays.has_animated_or_expiring_callouts(now_ms)
     }
 
     /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`): the loop
@@ -860,6 +900,93 @@ impl SceneReconciler {
             tiles_at = tile.then_some(z);
             self.heights.push(z);
         }
+    }
+
+    /// [`Self::reconcile`], but only when it could change something: `desktop_rev` (how often
+    /// the desktop was made, `DesktopCache::builds`), the surroundings, the look's own state or
+    /// a window's surface (whether it has a buffer or subsurfaces) changed, or something moves
+    /// or runs on time. A buffer commit or a pointer motion that changes none of that walks
+    /// nothing. Returns whether it ran.
+    pub fn reconcile_if_changed(
+        &mut self,
+        desktop_rev: u64,
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let moving = scene.has_active_animations()
+            || self.has_active_visual_effects(desktop, now_ms)
+            || self.overlays.has_active_overlays(now_ms)
+            || self.overlay_nodes.count() > 0;
+        let surfaces = self.surface_facts(scene);
+        let same = self.last_inputs.as_ref().is_some_and(|last| {
+            !last.moving
+                && last.desktop_rev == desktop_rev
+                && last.revision == self.revision
+                && last.surfaces == surfaces
+                && last.focused_output == around.focused_output
+                && &last.outputs == around.outputs
+                && &last.frozen == around.frozen
+                && last.config == self.config
+                && &scene.layer_effects == around.layer_effects
+        });
+        if same && !moving {
+            return false;
+        }
+        self.reconcile(desktop, around, scene, now_ms);
+        match &mut self.last_inputs {
+            Some(last) => {
+                last.desktop_rev = desktop_rev;
+                last.revision = self.revision;
+                last.surfaces = surfaces;
+                last.focused_output = around.focused_output;
+                if &last.outputs != around.outputs {
+                    last.outputs.clone_from(around.outputs);
+                }
+                if &last.frozen != around.frozen {
+                    last.frozen.clone_from(around.frozen);
+                }
+                if last.config != self.config {
+                    last.config.clone_from(&self.config);
+                }
+                last.moving = moving;
+            }
+            None => {
+                self.last_inputs = Some(LastInputs {
+                    desktop_rev,
+                    outputs: around.outputs.clone(),
+                    focused_output: around.focused_output,
+                    frozen: around.frozen.clone(),
+                    surfaces,
+                    revision: self.revision,
+                    config: self.config.clone(),
+                    moving,
+                });
+            }
+        }
+        true
+    }
+
+    /// Forget what was drawn last, so that the next [`Self::reconcile_if_changed`] runs.
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+    }
+
+    /// What `reconcile` reads of the windows' surfaces (which surface, whether it has a buffer
+    /// and subsurfaces), and whether it is mapped, folded into one number.
+    #[must_use]
+    pub fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (&win, &sid) in &self.window_surfaces {
+            let source = scene.surfaces.get(sid);
+            let has_buffer = source.and_then(|s| s.effective_buffer(false)).is_some();
+            let mapped = source.is_some_and(|s| s.live_buffer.is_some());
+            let has_subsurfaces = source.is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
+            (win, sid, has_buffer, mapped, has_subsurfaces).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// Draw `desktop` into `scene`: spring targets, heights, borders, halos, badges and pulses
