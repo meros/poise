@@ -109,6 +109,22 @@ pub struct SharedRuntime {
     display_poll_token: Option<RegistrationToken>,
     shutdown_token: Option<RegistrationToken>,
     wayland_listener_token: Option<RegistrationToken>,
+    /// When the heap was last given back to the system ([`trim_heap`]).
+    last_heap_trim: Instant,
+}
+
+/// How often at most the loop gives freed heap back to the system when it goes to sleep.
+const HEAP_TRIM_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Give the pages of freed heap memory back to the system. glibc keeps them after large
+/// transient buffers (a wallpaper decode, a capture, a reload), so a long session's heap grew to
+/// about 100 MB of mostly free memory that went to swap (docs/EFFICIENCY.md, item 14).
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim has no preconditions; it only releases free memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 impl SharedRuntime {
@@ -245,6 +261,7 @@ impl SharedRuntime {
             display_poll_token,
             shutdown_token,
             wayland_listener_token,
+            last_heap_trim: Instant::now(),
         })
     }
 
@@ -309,6 +326,12 @@ impl SharedRuntime {
             let holding = (!started).then(|| state.hold_frames().unwrap_or_default());
             let wakeup = holding.or_else(|| hooks.next_wakeup(state));
             let timeout = self.compute_next_wakeup(state, wakeup);
+            // About to sleep until something happens: a good moment to give freed memory back,
+            // without a wakeup of its own.
+            if timeout.is_none() && self.last_heap_trim.elapsed() >= HEAP_TRIM_INTERVAL {
+                trim_heap();
+                self.last_heap_trim = Instant::now();
+            }
             self.event_loop.dispatch(timeout, state)?;
 
             if !state.running || safety::shutdown_requested() || hooks.should_stop() {

@@ -47,10 +47,8 @@ pub struct ClientTextureMemory {
     pub imported_count: u64,
 }
 
-/// Bytes per pixel of a 4-channel texture: half floats or 8-bit.
 fn fbo_bytes(fbo: &FboTarget) -> u64 {
-    let per_pixel = if fbo.is_f16 { 8 } else { 4 };
-    fbo.width.max(0) as u64 * fbo.height.max(0) as u64 * per_pixel
+    fbo.bytes()
 }
 
 fn texture_bytes(texture: &ImportedTexture) -> u64 {
@@ -68,8 +66,9 @@ impl GpuMemory {
             .map(fbo_bytes)
             .sum::<u64>();
         if let Some(glass) = &pool.glass_fbos {
-            self.glass +=
-                fbo_bytes(&glass.sharp) + fbo_bytes(&glass.frost) + fbo_bytes(&glass.frost_wide);
+            self.glass += fbo_bytes(&glass.sharp)
+                + fbo_bytes(&glass.frost)
+                + glass.frost_wide.as_ref().map_or(0, fbo_bytes);
         }
         self.xray += pool.xray.as_ref().map_or(0, |x| fbo_bytes(&x.fbo));
         self.snapshot += pool.scene_snapshot_fbo.as_ref().map_or(0, fbo_bytes);

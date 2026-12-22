@@ -354,7 +354,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
-    if cfg.renderer != RendererPreference::Gles {
+    // KMS always draws with GLES; the probe only reports what Vulkan would offer. It loads the
+    // Vulkan loader, the ICDs and a device, which stay mapped, so only when Vulkan is asked for.
+    if cfg.renderer == RendererPreference::Vulkan {
         match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
             Some(caps) => info!(
                 requested = cfg.renderer.as_str(),
