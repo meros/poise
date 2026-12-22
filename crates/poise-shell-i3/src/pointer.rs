@@ -39,6 +39,9 @@ pub enum ShellAction {
     },
     /// Draw again: something the look shows for the shell changed.
     Redraw,
+    /// Dismiss the popups that hold a grab, as for a click outside them: an overlay of the
+    /// shell took the screen.
+    DismissPopups,
     /// Tell the AI clients about a change of the shell's.
     Notify(Notice),
     /// Apply WM commands in order and handle what they changed together. Failures are logged;
@@ -145,6 +148,11 @@ impl ShellI3 {
             }
             return Some(self.release_on_menu(scene, pos));
         }
+        if self.mode_stack.is_overview_active() {
+            self.system_menu = None;
+            self.pointer.captured = true;
+            return Some(self.overview_press(scene, pos, button));
+        }
         if self.mode_stack.active_mode_name() != "normal" {
             self.system_menu = None;
             return None;
@@ -241,6 +249,31 @@ impl ShellI3 {
         };
         self.pointer.captured = true;
         Some(actions)
+    }
+
+    /// A press while the overview is up: no client and no part of the look gets it. The left
+    /// button on a window focuses it and closes the overview; elsewhere it closes the overview.
+    fn overview_press(&mut self, scene: &SceneGraph, pos: Point, button: u32) -> Vec<ShellAction> {
+        if button != BTN_LEFT {
+            return Vec::new();
+        }
+        let picked = self
+            .mode_stack
+            .overview()
+            .and_then(|o| crate::overview::overview_hit(&o.tiles, scene, pos));
+        self.mode_stack.close_overview();
+        let mut actions = Vec::new();
+        if let Some(window) = picked {
+            actions.push(ShellAction::Wm(WmCommand::FocusWindow(window)));
+        }
+        actions.push(ShellAction::Redraw);
+        actions.push(ShellAction::Notify(crate::pointer::Notice::mode(serde_json::json!({
+            "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
+            "composition_mode": self.mode_stack.active_mode_name(),
+            "overview_active": false,
+            "picked_window": picked.map(WindowId::raw),
+        }))));
+        actions
     }
 
     /// The engine ended a drag on a release, so no press of the shell's is held any more.

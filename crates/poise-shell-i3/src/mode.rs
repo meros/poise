@@ -93,6 +93,14 @@ pub trait CompositionMode {
         None
     }
 
+    fn as_overview(&self) -> Option<&OverviewMode> {
+        None
+    }
+
+    fn as_overview_mut(&mut self) -> Option<&mut OverviewMode> {
+        None
+    }
+
     fn as_agent_hud_mut(&mut self) -> Option<&mut AgentHudMode> {
         None
     }
@@ -397,174 +405,7 @@ impl CompositionMode for NormalMode {
     }
 }
 
-/// Non-destructive Exposé / Workspace Overview mode.
-///
-/// Renders zero-copy `CloneNode` tiles for every managed window in an interactive grid
-/// without mutating `poise-wm`; clicking a tile or pressing Enter focuses that window
-/// atomically and exits overview.
-#[derive(Debug, Default)]
-pub struct OverviewMode {
-    pub selected_index: usize,
-    pub hovered_window: Option<WindowId>,
-}
-
-impl OverviewMode {
-    fn all_windows(wm: &WmState) -> Vec<WindowId> {
-        wm.window_to_node.keys().copied().collect()
-    }
-}
-
-impl CompositionMode for OverviewMode {
-    fn name(&self) -> &'static str {
-        "overview"
-    }
-
-    fn handle_event(
-        &mut self,
-        event: &InputEvent,
-        wm: &WmState,
-        scene: &SceneGraph,
-        keymap: &Keymap,
-    ) -> ModeOutcome {
-        let windows = Self::all_windows(wm);
-        match event {
-            InputEvent::PointerMotion { pos } => {
-                self.hovered_window = hit_test(scene, *pos).and_then(|h| h.window_id);
-                if let Some(hw) = self.hovered_window
-                    && let Some(idx) = windows.iter().position(|&w| w == hw)
-                {
-                    self.selected_index = idx;
-                }
-                ModeOutcome::Consumed
-            }
-            InputEvent::PointerButton {
-                pos,
-                button: PointerButton::Left,
-                pressed: true,
-            } => {
-                if let Some(hit) = hit_test(scene, *pos)
-                    && let Some(win) = hit.window_id
-                {
-                    return ModeOutcome::Pop {
-                        commit: Some(WmCommand::FocusWindow(win)),
-                    };
-                }
-                ModeOutcome::Pop { commit: None }
-            }
-            InputEvent::Key {
-                modifiers,
-                key,
-                pressed: true,
-            } => {
-                if matches!(
-                    keymap.lookup(*modifiers, key),
-                    Some(InputAction::ToggleOverview)
-                ) || key.eq_ignore_ascii_case("escape")
-                {
-                    return ModeOutcome::Pop { commit: None };
-                }
-                if key.eq_ignore_ascii_case("return") {
-                    let chosen = self
-                        .hovered_window
-                        .or_else(|| windows.get(self.selected_index).copied());
-                    return ModeOutcome::Pop {
-                        commit: chosen.map(WmCommand::FocusWindow),
-                    };
-                }
-                if !windows.is_empty() {
-                    match key.to_ascii_lowercase().as_str() {
-                        "h" | "left" => {
-                            self.selected_index = self.selected_index.saturating_sub(1);
-                            self.hovered_window = windows.get(self.selected_index).copied();
-                        }
-                        "l" | "right" | "tab" => {
-                            self.selected_index = (self.selected_index + 1) % windows.len();
-                            self.hovered_window = windows.get(self.selected_index).copied();
-                        }
-                        _ => {}
-                    }
-                }
-                ModeOutcome::Consumed
-            }
-            _ => ModeOutcome::Consumed,
-        }
-    }
-
-    fn scene_overrides(
-        &self,
-        wm: &WmState,
-        surfaces: Surfaces<'_>,
-        output_rect: Rect,
-    ) -> Vec<SceneOverride> {
-        let mut overrides = vec![SceneOverride::HideBaseLayer {
-            backdrop_color: LinearRgba::new(0.015, 0.018, 0.03, 1.0),
-        }];
-
-        let windows = Self::all_windows(wm);
-        if windows.is_empty() {
-            return overrides;
-        }
-
-        let count = windows.len();
-        let cols = (count as f32).sqrt().ceil().max(1.0) as usize;
-        let rows = count.div_ceil(cols).max(1);
-        let margin = 48.0;
-        let gap = 28.0;
-        let grid_w =
-            (output_rect.w - 2.0 * margin - gap * (cols.saturating_sub(1) as f32)).max(64.0);
-        let grid_h =
-            (output_rect.h - 2.0 * margin - gap * (rows.saturating_sub(1) as f32)).max(64.0);
-        let cell_w = grid_w / (cols as f32);
-        let cell_h = grid_h / (rows as f32);
-
-        let selected_win = self
-            .hovered_window
-            .or_else(|| windows.get(self.selected_index).copied());
-        let highlight = Oklch::new(0.78, 0.16, 235.0, 1.0).to_linear_rgba();
-        let subtle = Oklch::new(0.32, 0.02, 240.0, 1.0).to_linear_rgba();
-
-        for (i, win) in windows.into_iter().enumerate() {
-            let Some(surface) = surfaces(win) else {
-                continue;
-            };
-            let col = i % cols;
-            let row = i / cols;
-            let x = output_rect.x + margin + (col as f32) * (cell_w + gap);
-            let y = output_rect.y + margin + (row as f32) * (cell_h + gap);
-            let tile_rect = Rect::new(x, y, cell_w, cell_h);
-            let is_selected = selected_win == Some(win);
-            let base_id = u64::MAX - 10_000 - (i as u64) * 2;
-
-            overrides.push(SceneOverride::InjectNode {
-                id: SceneNodeId(base_id),
-                kind: SceneNodeKind::SolidRect {
-                    color: if is_selected { highlight } else { subtle },
-                },
-                local_rect: tile_rect.expand(if is_selected { 3.0 } else { 1.5 }),
-                transform: Mat4::IDENTITY,
-                opacity: 1.0,
-                clip: Some(Squircle::smooth(12.0)),
-                z_index: 500,
-            });
-
-            overrides.push(SceneOverride::InjectNode {
-                id: SceneNodeId(base_id + 1),
-                kind: SceneNodeKind::CloneNode {
-                    source: surface,
-                    window: Some(win),
-                    prefer_mipmapped: true,
-                },
-                local_rect: tile_rect,
-                transform: Mat4::IDENTITY,
-                opacity: 1.0,
-                clip: Some(Squircle::smooth(10.0)),
-                z_index: 501,
-            });
-        }
-
-        overrides
-    }
-}
+pub use crate::overview::OverviewMode;
 
 /// Non-destructive Ghost Layout Preview mode.
 ///
@@ -3770,12 +3611,9 @@ impl CompositionModeStack {
         self.overlays.pop().is_some()
     }
 
+    /// Open the overview by a key, settling open, or close it.
     pub fn toggle_overview(&mut self) {
-        if self.is_overview_active() {
-            self.overlays.pop();
-        } else {
-            self.overlays.push(Box::new(OverviewMode::default()));
-        }
+        self.set_overview(!self.is_overview_active());
     }
 
     pub fn set_overview(&mut self, enabled: bool) {
@@ -3784,6 +3622,36 @@ impl CompositionModeStack {
         } else if !enabled && self.is_overview_active() {
             self.overlays.pop();
         }
+    }
+
+    /// The overview, while it is up: on top, or under another mode opened above it.
+    #[must_use]
+    pub fn overview(&self) -> Option<&OverviewMode> {
+        self.overlays.iter().rev().find_map(|m| m.as_overview())
+    }
+
+    pub fn overview_mut(&mut self) -> Option<&mut OverviewMode> {
+        self.overlays.iter_mut().rev().find_map(|m| m.as_overview_mut())
+    }
+
+    /// Open the overview held by fingers, from closed. `false` when another mode is up.
+    pub fn hold_overview(&mut self, time_ms: u32) -> bool {
+        if self.is_overview_active() {
+            if let Some(o) = self.overview_mut() {
+                o.hold(time_ms);
+            }
+            return true;
+        }
+        if !self.overlays.is_empty() {
+            return false;
+        }
+        self.overlays.push(Box::new(OverviewMode::held(time_ms)));
+        true
+    }
+
+    /// Take the overview away wherever it is in the stack.
+    pub fn close_overview(&mut self) {
+        self.overlays.retain(|m| m.as_overview().is_none());
     }
 
     #[must_use]
@@ -3878,50 +3746,6 @@ mod tests {
     use poise_testkit::Fx;
 
     use super::*;
-
-    #[test]
-    fn overview_mode_is_non_destructive_and_commits_focus_on_click() {
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let (w1, _) = wm.open_window("first", "app");
-        let (w2, _) = wm.open_window("second", "app");
-        assert_eq!(wm.focused_window(), Some(w2));
-
-        let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
-        reconciler.reconcile(&wm, &mut scene, 0);
-
-        let mut stack = CompositionModeStack::new();
-        let keymap = poise_config::default_keymap("foot");
-        stack.toggle_overview();
-        assert!(stack.is_overview_active());
-
-        // Apply non-destructive overrides to scene; WM state is completely untouched.
-        let overrides = stack.scene_overrides(
-            &wm,
-            &|w| reconciler.surface_for_window(w),
-            Rect::new(0.0, 0.0, 1280.0, 720.0),
-        );
-        scene.set_overrides(overrides);
-        assert_eq!(wm.focused_window(), Some(w2));
-
-        // Click first tile in overview grid (left half of 1280x720).
-        let outcome = stack.handle_event(
-            &InputEvent::PointerButton {
-                pos: Point::new(200.0, 300.0),
-                button: PointerButton::Left,
-                pressed: true,
-            },
-            &wm,
-            &scene,
-            &keymap,
-        );
-        assert!(!stack.is_overview_active());
-        assert_eq!(
-            outcome,
-            ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(w1)))
-        );
-    }
 
     #[test]
     fn agent_peek_renders_zero_copy_clones_and_hit_tests_without_stealing_focus() {

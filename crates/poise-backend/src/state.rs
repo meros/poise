@@ -1984,6 +1984,38 @@ impl PoiseState {
         self.refresh_idle_inhibit();
     }
 
+    /// The overview as the harness sees it: whether it is up, how far open, and where each
+    /// window is drawn now (the bounds of its anchor in the scene, after every view).
+    fn inspect_overview_json(&mut self) -> String {
+        self.sync_scene(0.0);
+        let overview = self.shell.mode_stack.overview();
+        let windows: Vec<_> = self
+            .wm
+            .window_to_node
+            .keys()
+            .filter_map(|&w| {
+                let node = self.shell.look.anchor_node(w)?;
+                let r = self.scene.world_bounds(node)?;
+                Some(json!({
+                    "id": w.raw(),
+                    "drawn": [r.x, r.y, r.w, r.h],
+                }))
+            })
+            .collect();
+        json!({
+            "success": true,
+            "active": overview.is_some(),
+            "mode": self.shell.mode_stack.active_mode_name(),
+            "progress": overview.map(|o| o.progress),
+            "held": overview.is_some_and(poise_shell_i3::OverviewMode::is_held),
+            "hovered": overview.and_then(|o| o.hovered).map(WindowId::raw),
+            "tiles": overview.map(|o| o.tiles.iter().map(|w| w.raw()).collect::<Vec<_>>()),
+            "windows": windows,
+            "focused": self.wm.focused_window().map(WindowId::raw),
+        })
+        .to_string()
+    }
+
     /// Make the desktop anew where something changed, with the styles of this moment, and let
     /// the look draw it. Styles change every frame while an agent status breathes or a pulse
     /// fades, and only then.
@@ -2178,8 +2210,13 @@ impl PoiseState {
         let now_ms = self.now_ms();
         for ev in &events {
             self.shell.ai.translate_wm_event(ev, &self.wm, now_ms);
-            // The overview, HUD and peek requests are the shell's.
-            self.shell.wm_event(ev);
+            // The overview, HUD and peek requests are the shell's. An overview that opens takes
+            // the screen from grabbing popups, as a click outside them would.
+            let was_overview = self.shell.mode_stack.is_overview_active();
+            if self.shell.wm_event(ev) && !was_overview && self.shell.mode_stack.is_overview_active()
+            {
+                self.dismiss_grabbed_popups();
+            }
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
                     if let Some(sid) = self.shell.look.surface_for_window(*window) {
@@ -2746,6 +2783,9 @@ impl PoiseState {
         }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
             return Some(reply);
+        }
+        if trimmed == "poise_inspect_overview" {
+            return Some(self.inspect_overview_json());
         }
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
             let nums: Vec<f32> = rest
@@ -3939,6 +3979,7 @@ impl PoiseState {
                     self.focus_and_drag(window, kind);
                 }
                 ShellAction::Redraw => self.sync_scene(0.0),
+                ShellAction::DismissPopups => self.dismiss_grabbed_popups(),
                 // Only mode changes so far, which go out on the mode topic.
                 ShellAction::Notify(notice) => {
                     self.push_ai_event(EventTopic::Mode, notice.kind, notice.payload);
@@ -4770,6 +4811,8 @@ impl SessionLockHandler for PoiseState {
             // Ends the drag as releasing the button does.
             self.forward_pointer_button(0x110, false, self.now_ms() as u32);
         }
+        // A gesture the shell holds ends, as cancelled.
+        self.cancel_shell_gesture(self.now_ms() as u32);
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
         let owner = confirmation.ext_session_lock().clone();

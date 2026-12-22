@@ -18,16 +18,19 @@ pub mod ai;
 pub mod ai;
 pub mod bindings;
 pub mod config;
+pub mod gesture;
 pub mod input;
 pub mod ipc;
 pub mod mode;
 pub mod mode_actions;
+pub mod overview;
 pub mod palette;
 pub mod pointer;
 pub mod system_menu;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
 pub use config::wm_input_devices;
+pub use gesture::GestureRoute;
 pub use input::Routed;
 pub use mode::{
     AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CommandPaletteMode,
@@ -97,6 +100,51 @@ pub struct ShellI3 {
     /// The key and switch bindings, with every key under the name presses are read as.
     pub keymap: Keymap,
     keys: bindings::KeyRouter,
+    /// `bindgesture` matching for the gesture in progress.
+    gestures: poise_input::GestureTracker,
+    /// Who took the gesture in progress.
+    gesture_claim: gesture::Claim,
+    /// The desktop the look last drew, when the shell changed it (the overview).
+    shown: ShownDesktop,
+}
+
+/// The desktop the look draws: the WM's, or the overview's copy of it. `look_builds` changes
+/// whenever what the look is given changes.
+#[derive(Debug, Default)]
+struct ShownDesktop {
+    key: Option<(u64, Option<(u64, u32, poise_desktop::Motion, Option<WindowId>)>)>,
+    look_builds: u64,
+    desktop: Desktop,
+}
+
+impl ShownDesktop {
+    /// What the look should draw for the WM's `desktop` (build `builds`), with the modes'
+    /// overview, and its build number.
+    fn shown<'a>(
+        &'a mut self,
+        modes: &mut CompositionModeStack,
+        desktop: &'a Desktop,
+        builds: Option<u64>,
+        world: &World,
+    ) -> (&'a Desktop, u64) {
+        let before = (builds.unwrap_or(u64::MAX), modes.overview().map(OverviewMode::key));
+        let fresh = builds.is_none() || self.key != Some(before);
+        if fresh {
+            self.look_builds = self.look_builds.wrapping_add(1);
+        }
+        let Some(overview) = modes.overview_mut() else {
+            self.key = Some(before);
+            return (desktop, self.look_builds);
+        };
+        if fresh {
+            self.desktop.clone_from(desktop);
+            overview::apply(&mut self.desktop, overview, |o| {
+                world.output(o).map(|info| info.rect)
+            });
+            self.key = Some((before.0, Some(overview.key())));
+        }
+        (&self.desktop, self.look_builds)
+    }
 }
 
 impl ShellI3 {
@@ -122,6 +170,9 @@ impl ShellI3 {
             config,
             config_path,
             keys: bindings::KeyRouter::default(),
+            gestures: poise_input::GestureTracker::new(),
+            gesture_claim: gesture::Claim::None,
+            shown: ShownDesktop::default(),
         }
     }
 
@@ -238,6 +289,9 @@ impl ShellI3 {
             frozen,
             layer_effects,
         };
+        let (desktop, _) = self
+            .shown
+            .shown(&mut self.mode_stack, desktop, None, world);
         self.look.draw(desktop, world, &around, scene, now_ms);
     }
 
@@ -261,6 +315,9 @@ impl ShellI3 {
             frozen,
             layer_effects,
         };
+        let (desktop, builds) =
+            self.shown
+                .shown(&mut self.mode_stack, desktop, Some(builds), world);
         self.look
             .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
     }
