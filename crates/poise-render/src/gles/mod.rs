@@ -43,9 +43,8 @@ pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
-    MIPMAP_BUDGET_BYTES, POOL_RELEASE_AFTER, RELEASE_AFTER, idle_since,
-    MipmapPyramid, OutputFboPool, XrayKey, create_fbo, damage_covers_full_output,
-    physical_damage_rects, rect_to_gl_scissor,
+    MIPMAP_BUDGET_BYTES, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER, RELEASE_AFTER, XrayKey,
+    create_fbo, damage_covers_full_output, idle_since, physical_damage_rects, rect_to_gl_scissor,
 };
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
@@ -398,7 +397,11 @@ impl GlesRenderBackend {
     /// Free the GPU targets that no frame has needed for `idle_for`: blur, glass, x-ray, snapshot
     /// and band targets, offscreen group slots and mipmap pyramids. Frames do this themselves
     /// with a 10 s limit; this is for an idle compositor and for tests. Output pools stay.
-    pub fn trim(&mut self, renderer: &mut GlesRenderer, idle_for: Duration) -> Result<(), RenderError> {
+    pub fn trim(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        idle_for: Duration,
+    ) -> Result<(), RenderError> {
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
@@ -1767,7 +1770,8 @@ impl GlesPipeline {
     ) -> Result<(), RenderError> {
         let w = w.max(1);
         let h = h.max(1);
-        self.offscreen_group_used.resize(self.offscreen_group_used.len().max(slot + 1), now);
+        self.offscreen_group_used
+            .resize(self.offscreen_group_used.len().max(slot + 1), now);
         self.offscreen_group_used[slot] = now;
         if slot < self.offscreen_group_fbos.len() {
             let cur = &self.offscreen_group_fbos[slot];

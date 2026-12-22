@@ -241,7 +241,11 @@ impl OutputFboPool {
             if let Some(glass) = self.glass_fbos.take() {
                 glass.destroy(gl);
             }
-            for f in self.kawase_down_fbos.drain(..).chain(self.kawase_up_fbos.drain(..)) {
+            for f in self
+                .kawase_down_fbos
+                .drain(..)
+                .chain(self.kawase_up_fbos.drain(..))
+            {
                 f.destroy(gl);
             }
         } else if idle_since(self.wide_used, now, after)

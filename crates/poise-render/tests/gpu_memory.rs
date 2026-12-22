@@ -9,7 +9,7 @@ use std::time::Duration;
 use poise_math::Rect;
 use poise_render::gles::{GpuMemory, OffscreenGlesRenderer};
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
 
 const OUTPUT: Rect = Rect {
@@ -93,6 +93,14 @@ fn scene(effect: Effect) -> SceneGraph {
             scene
                 .surfaces
                 .set_layer_namespace(window, Some("panel".to_string()));
+            scene.surfaces.set_effect_shape(
+                window,
+                SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                    rect: Rect::new(0.0, 0.0, WINDOW.w, WINDOW.h),
+                    radii: [16.0; 4],
+                    feather: 1.0,
+                }]),
+            );
         }
     }
     let kind = if effect == Effect::Glass {
@@ -155,13 +163,13 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
     assert_eq!(memory.glass, 2 * RGBA8, "{memory:?}");
 
     // Still in use: a trim that keeps what was used in the last minute frees nothing.
-    gpu.backend_mut()
+    gpu.backend
         .trim(&mut gpu.renderer, Duration::from_secs(60))
         .expect("trim");
     assert_eq!(gpu.backend().gpu_memory(), memory);
 
     std::thread::sleep(Duration::from_millis(5));
-    gpu.backend_mut()
+    gpu.backend
         .trim(&mut gpu.renderer, Duration::ZERO)
         .expect("trim");
     let trimmed = gpu.backend().gpu_memory();
