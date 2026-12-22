@@ -31,6 +31,7 @@ poise-render = { workspace = true, features = ["gles", "vulkan"] }
 smithay = { workspace = true }
 calloop = { workspace = true }
 wayland-server = { workspace = true }
+wayland-backend = { workspace = true }
 wayland-scanner = { workspace = true }
 wayland-protocols = { workspace = true }
 wayland-protocols-wlr = { workspace = true }
