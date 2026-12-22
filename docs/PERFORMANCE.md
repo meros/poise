@@ -174,6 +174,11 @@ decides before any thread starts: software when `LIBGL_ALWAYS_SOFTWARE` or
 count). A user's own `LP_NUM_THREADS` always wins, the choice is logged at startup, and headless
 and offscreen runs (the test harness) are left alone.
 
+`SOFTWARE_RASTER_THREADS` is 2, chosen for the wakeups (a quarter of 8). Full-redraw times with 2
+and 4 threads were not compared on a quiet machine: the host was loaded and the test's numbers
+were noise. If full redraws on llvmpipe feel slow, measure them with the test and raise it to 4,
+which still halves the wakeups.
+
 The next lever, not taken: on a software renderer, draw straight into the output with the
 transfer function per draw and skip the `F16` intermediate. That is one scene per frame and
 half the wakeups again, but it loses linear-light blending and dithering on that path and needs
