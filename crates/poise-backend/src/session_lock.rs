@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use poise_scene::SceneOverride;
+use poise_wm::LayerPlane;
 use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::warn;
@@ -25,13 +27,6 @@ impl fmt::Display for SessionLocked {
 
 impl std::error::Error for SessionLocked {}
 
-#[cfg(feature = "ai")]
-impl From<SessionLocked> for poise_ai::AiBackendError {
-    fn from(err: SessionLocked) -> Self {
-        Self::SessionLocked(err.to_string())
-    }
-}
-
 /// Whether an output holds back the confirmation of a lock requested at `since`: it can show
 /// something (is not dark), and the frame on it, rendered at `on_screen`, is not from after that.
 pub(crate) fn holds_back_lock(
@@ -43,6 +38,30 @@ pub(crate) fn holds_back_lock(
 }
 
 impl PoiseState {
+    /// What the locked scene shows (`poise_scene::lock`): each output's lock surface with the
+    /// `session-lock` glass, over that output's wallpaper and nothing else of the desktop.
+    pub(crate) fn session_lock_overrides(&self) -> Vec<SceneOverride> {
+        let mut locks: Vec<_> = self
+            .session_lock
+            .surfaces()
+            .into_iter()
+            .flatten()
+            .filter_map(|(&output, entry)| Some((entry.surface_id, self.output_rect_for(output)?)))
+            .collect();
+        locks.sort_by_key(|&(surface, _)| surface);
+        // Background-plane layer surfaces are the wallpaper (mpvpaper), which SwayFX shows
+        // under its lock too (`lock_wallpaper`). Nothing above that plane comes back.
+        let mut backdrops: Vec<_> = self
+            .layer_surfaces
+            .values()
+            .filter(|l| l.mapped && l.layer == LayerPlane::Background && !l.rect.is_empty())
+            .map(|l| (l.id, l.surface_id, l.rect))
+            .collect();
+        backdrops.sort_by_key(|&(id, ..)| id);
+        let backdrops: Vec<_> = backdrops.into_iter().map(|(_, s, r)| (s, r)).collect();
+        poise_scene::session_lock_overrides(&locks, &backdrops)
+    }
+
     /// The one check for what must not happen behind the lock screen: window capture and input
     /// injected into windows, whoever asks. (Wayland screen capture delivers black instead.)
     pub fn refuse_while_locked(&self, what: &'static str) -> Result<(), SessionLocked> {

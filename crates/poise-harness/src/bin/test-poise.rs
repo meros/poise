@@ -1,0 +1,56 @@
+//! A headless Poise as its own process, so that tests can kill it. See `poise_harness::hosted`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use poise_backend::HeadlessConfig;
+use poise_backend::headless::run_headless;
+use poise_backend::host::{Pretend, take_host_fd};
+use poise_config::{PoiseConfig, XwaylandMode};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("POISE_LOG").unwrap_or_else(|_| "info,smithay=warn".into()))
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .init();
+    // As in the real program: SIGTERM ends Poise in order.
+    poise_backend::safety::install_signal_handlers();
+    let mut config = PoiseConfig::default();
+    config.layout.inner_gap = 0.0;
+    config.layout.outer_gap = 0.0;
+    config.appearance.border_width = 0.0;
+    config.appearance.animate_layout = false;
+    // Pictures must be quick on a software renderer that many tests share.
+    config.appearance.blur.enabled = false;
+    config.appearance.shadow.enabled = false;
+    config.appearance.corner_radius = 0.0;
+    config.xwayland = XwaylandMode::Disable;
+    let mut cfg = HeadlessConfig {
+        config,
+        ..HeadlessConfig::default()
+    };
+    let mut pretend = Pretend::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--host-fd" => cfg.host = Some(take_host_fd(value()?.parse()?)?),
+            "--ipc-socket" => cfg.ipc_socket = PathBuf::from(value()?),
+            "--ai-socket" => cfg.ai_socket = Some(PathBuf::from(value()?)),
+            "--exec" => cfg.exec_on_start = Some(value()?),
+            "--gles" => cfg.enable_offscreen_gles = true,
+            "--xwayland" => cfg.config.xwayland = XwaylandMode::default(),
+            "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
+            "--without" => pretend.without.push(value()?),
+            "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
+            "--protocol" => pretend.protocol = Some(value()?.parse()?),
+            // A build that does not work.
+            "--crash" => std::process::abort(),
+            "--hang" => std::thread::sleep(Duration::from_secs(3600)),
+            other => return Err(format!("unknown argument {other}").into()),
+        }
+    }
+    cfg.pretend = pretend;
+    run_headless(cfg)
+}

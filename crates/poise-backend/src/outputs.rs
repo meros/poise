@@ -496,7 +496,7 @@ impl PoiseState {
         }
         let strict = !matches!(request.origin, RequestOrigin::Reconcile);
         let plan = resolve_plan(
-            &self.config,
+            &self.shell.config,
             &request.candidate,
             &self.output_mgmt.heads,
             strict,

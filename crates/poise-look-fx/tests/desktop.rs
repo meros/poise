@@ -9,14 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides};
 use poise_look_fx::ReconcilerConfig;
 use poise_math::{Rect, Size};
+use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
 use poise_testkit::Fx;
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
-    AgentAnnotation, AgentStatus, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions,
-    SmartBorders, SmartGaps, WmState,
+    AgentAnnotation, FullscreenMode, HideEdgeBorders, NodeId, OpenWindowOptions, SmartBorders,
+    SmartGaps, WmState,
 };
 use proptest::prelude::*;
 
@@ -126,7 +127,9 @@ impl World {
     fn open(&mut self, options: OpenWindowOptions) -> WindowId {
         let name = format!("w{}", self.names);
         self.names += 1;
-        let (window, _) = self.wm.open_window_with_options(&name, "app", options);
+        let window = self.wm.fresh_window_id();
+        self.wm
+            .open_window_with_options(window, &name, "app", options);
         self.windows.push(window);
         window
     }

@@ -348,7 +348,34 @@ uniform float u_power_exp;    // TransferFunction::power_exponent()
 uniform float u_decode_scale; // decoded_to_ref_white_scale()
 uniform mat3 u_gamut_mat;     // src linear primaries -> working primaries
 
+// With framebuffer fetch the shader reads what is under it and writes the composite itself
+// (blending off), so a translucent sRGB pixel blends exactly as in sRGB, like SwayFX does.
+#if defined(POISE_FETCH_NONCOHERENT)
+layout(noncoherent) inout highp vec4 frag_color;
+#elif defined(POISE_FETCH)
+inout highp vec4 frag_color;
+#else
 out vec4 frag_color;
+#endif
+
+float srgb_encode_ch(float c) {
+    float v = clamp(c, 0.0, 1.0);
+    return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+vec3 srgb_encode(vec3 c) {
+    return vec3(srgb_encode_ch(c.r), srgb_encode_ch(c.g), srgb_encode_ch(c.b));
+}
+
+// Write a premultiplied working-space colour: over the fetched destination when the shader
+// composites itself, else to fixed-function `ONE, ONE_MINUS_SRC_ALPHA` blending.
+void emit(vec4 premul) {
+#if defined(POISE_FETCH)
+    frag_color = premul + frag_color * (1.0 - premul.a);
+#else
+    frag_color = premul;
+#endif
+}
 "#,
             color_eotf_glsl!(),
             squircle_sdf_glsl!(),
@@ -383,7 +410,7 @@ void main() {
     if (u_src_tf == 6) {
         vec3 lin_premul = u_gamut_mat * (s.rgb * u_decode_scale);
         float k = u_opacity * mask;
-        frag_color = vec4(lin_premul * k, a * k);
+        emit(vec4(lin_premul * k, a * k));
         return;
     }
 
@@ -393,24 +420,36 @@ void main() {
         straight = clamp(straight, 0.0, 1.0);
     }
 
-    vec3 premul_lin;
-    float cover;
     if (u_srgb_blend != 0 && u_src_tf == 0 && eff_a < 0.999) {
-        // Clients pick window opacity for compositors that blend in sRGB. Fold `u_opacity` into
-        // `eff_a` before applying the sRGB-blend transfer equivalence so both buffer alpha and
-        // compositor opacity obey energy conservation (`premul <= cover`) while geometric AA
-        // (`mask`) stays physically linear.
-        vec3 srgb_premul = srgb_to_linear(straight * eff_a) * u_decode_scale;
-        premul_lin = u_gamut_mat * srgb_premul;
-        cover = 1.0 - srgb_eotf_ch(1.0 - eff_a);
+        // Clients pick their alpha (a menu fading in, a translucent terminal) for compositors
+        // that blend in sRGB. `u_opacity` folds into `eff_a`; the geometric AA (`mask`) stays
+        // linear.
+#if defined(POISE_FETCH)
+        // Exact: the destination, back in the surface's sRGB encoding, blended there.
+        vec4 dst = frag_color;
+        float da = clamp(dst.a, 0.0, 1.0);
+        vec3 dst_src = (da > 0.0001) ? (inverse(u_gamut_mat) * (dst.rgb / da)) / u_decode_scale : vec3(0.0);
+        vec3 out_enc = straight * eff_a + srgb_encode(dst_src) * da * (1.0 - eff_a);
+        float out_a = eff_a + da * (1.0 - eff_a);
+        vec3 out_lin = (out_a > 0.0001)
+            ? u_gamut_mat * (srgb_to_linear(out_enc / out_a) * u_decode_scale) * out_a
+            : vec3(0.0);
+        frag_color = mix(dst, vec4(out_lin, out_a), mask);
+#else
+        // Without fetch, an equivalence exact when the source or the destination is black
+        // (shadows): `premul = lin(c * a)`, `cover = 1 - lin(1 - a)`. Light over light comes
+        // out too dark.
+        vec3 premul_lin = u_gamut_mat * (srgb_to_linear(straight * eff_a) * u_decode_scale);
+        float cover = 1.0 - srgb_eotf_ch(1.0 - eff_a);
         frag_color = vec4(premul_lin * mask, cover * mask);
+#endif
         return;
     }
 
     vec3 decoded = decode_transfer(straight, u_src_tf, u_power_exp) * u_decode_scale;
     vec3 working = u_gamut_mat * decoded;
     float k = eff_a * mask;
-    frag_color = vec4(working * k, k);
+    emit(vec4(working * k, k));
 }
 "#
         )
@@ -426,10 +465,37 @@ pub const SURFACE_TEX_EXT_FRAG_SHADER: &str = surface_tex_frag_shader!(
     "samplerExternalOES"
 );
 
+/// [`SURFACE_TEX_2D_FRAG_SHADER`] compositing itself over the fetched destination
+/// (`GL_EXT_shader_framebuffer_fetch_non_coherent`): draw with blending off, after
+/// `glFramebufferFetchBarrierEXT`.
+pub const SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER: &str = surface_tex_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n",
+    "sampler2D"
+);
+
+/// [`SURFACE_TEX_EXT_FRAG_SHADER`] with non-coherent framebuffer fetch.
+pub const SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER: &str = surface_tex_frag_shader!(
+    "#extension GL_OES_EGL_image_external_essl3 : require\n#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n",
+    "samplerExternalOES"
+);
+
+/// [`SURFACE_TEX_2D_FRAG_SHADER`] with coherent framebuffer fetch
+/// (`GL_EXT_shader_framebuffer_fetch`): no barrier needed.
+pub const SURFACE_TEX_2D_FETCH_FRAG_SHADER: &str = surface_tex_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n",
+    "sampler2D"
+);
+
+/// [`SURFACE_TEX_EXT_FRAG_SHADER`] with coherent framebuffer fetch.
+pub const SURFACE_TEX_EXT_FETCH_FRAG_SHADER: &str = surface_tex_frag_shader!(
+    "#extension GL_OES_EGL_image_external_essl3 : require\n#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n",
+    "samplerExternalOES"
+);
+
 /// Single-pass overlap-only resize crossfade shader (SwayFX PR #48 + PR #54) with full
 /// `wp-color-management-v1` EOTF + 3×3 gamut matrix support and `|∇f|` squircle AA.
 macro_rules! crossfade_frag_shader {
-    ($ext:literal, $old_sampler:literal, $new_sampler:literal) => {
+    ($ext:expr, $old_sampler:literal, $new_sampler:literal) => {
         concat!(
             "#version 300 es\n",
             $ext,
@@ -456,7 +522,6 @@ uniform int u_new_opaque;
 uniform vec2 u_new_size_px;
 
 uniform float u_blend;
-uniform int u_scale_both;
 uniform vec4 u_edge_fill_color; // Linear RGBA (unpremultiplied)
 uniform float u_edge_fill_alpha;
 
@@ -471,7 +536,34 @@ uniform float u_power_exp;
 uniform float u_decode_scale;
 uniform mat3 u_gamut_mat;
 
+// With framebuffer fetch, as in the surface shader: a translucent sRGB client is mixed and
+// composited in its sRGB encoding against the destination it reads (blending off), so a window
+// looks the same while it crossfades as when it is drawn alone.
+#if defined(POISE_FETCH_NONCOHERENT)
+layout(noncoherent) inout highp vec4 frag_color;
+#elif defined(POISE_FETCH)
+inout highp vec4 frag_color;
+#else
 out vec4 frag_color;
+#endif
+
+float srgb_encode_ch(float c) {
+    float v = clamp(c, 0.0, 1.0);
+    return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+vec3 srgb_encode(vec3 c) {
+    return vec3(srgb_encode_ch(c.r), srgb_encode_ch(c.g), srgb_encode_ch(c.b));
+}
+
+// Old and new mix in linear light; the result composites in the client's sRGB at the end.
+bool encoded_mode() {
+#if defined(POISE_FETCH)
+    return u_srgb_blend != 0 && u_src_tf == 0;
+#else
+    return false;
+#endif
+}
 "#,
             color_eotf_glsl!(),
             squircle_sdf_glsl!(),
@@ -487,7 +579,7 @@ vec4 decode_sample(vec4 s, int is_opaque) {
         straight = clamp(straight, 0.0, 1.0);
     }
     float eff_a = clamp(a * u_opacity, 0.0, 1.0);
-    if (u_srgb_blend != 0 && u_src_tf == 0 && eff_a < 0.999) {
+    if (!encoded_mode() && u_srgb_blend != 0 && u_src_tf == 0 && eff_a < 0.999) {
         vec3 premul = u_gamut_mat * (srgb_to_linear(straight * eff_a) * u_decode_scale);
         float cover = 1.0 - srgb_eotf_ch(1.0 - eff_a);
         return vec4(premul, cover);
@@ -524,40 +616,52 @@ void main() {
         }
     }
 
-    vec4 out_c;
-    if (u_scale_both != 0) {
-        vec4 old_c = sample_old_at(v_uv);
-        vec4 new_c = sample_new_at(v_uv);
-        out_c = mix(old_c, new_c, clamp(u_blend, 0.0, 1.0));
-    } else {
-        vec2 old_sz = max(u_old_size_px, vec2(1.0));
-        vec2 new_sz = max(u_new_size_px, vec2(1.0));
-        bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
-        bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
-        float b = clamp(u_blend, 0.0, 1.0);
+    // Never stretch: each frame is drawn 1:1 at its own size from the clip's top-left corner.
+    // Where both cover, the old one fades into the new; where only one does, it fades to or from
+    // the old content's edge colour, which also fills what neither covers.
+    vec2 old_sz = max(u_old_size_px, vec2(1.0));
+    vec2 new_sz = max(u_new_size_px, vec2(1.0));
+    bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
+    bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
+    float b = clamp(u_blend, 0.0, 1.0);
+    float fa = clamp(u_edge_fill_color.a * u_opacity * u_edge_fill_alpha, 0.0, 1.0);
+    vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
 
-        if (in_old && in_new) {
-            vec4 old_c = sample_old_at(v_local_px / old_sz);
-            vec4 new_c = sample_new_at(v_local_px / new_sz);
-            out_c = mix(old_c, new_c, b);
-        } else if (in_old) {
-            out_c = sample_old_at(v_local_px / old_sz);
-        } else {
-            float fill_a = clamp(u_edge_fill_alpha, 0.0, 1.0);
-            float fa = clamp(u_edge_fill_color.a * u_opacity, 0.0, 1.0);
-            vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
-            if (in_new) {
-                vec4 new_c = sample_new_at(v_local_px / new_sz);
-                out_c = (fill_a > 0.001) ? mix(new_c, fill_c, fill_a) : new_c;
-            } else if (fill_a > 0.001) {
-                out_c = fill_c * fill_a;
-            } else {
-                discard;
-            }
-        }
+    vec4 out_c;
+    if (in_old && in_new) {
+        out_c = mix(sample_old_at(v_local_px / old_sz), sample_new_at(v_local_px / new_sz), b);
+    } else if (in_old) {
+        out_c = mix(sample_old_at(v_local_px / old_sz), fill_c, b);
+    } else if (in_new) {
+        out_c = mix(fill_c, sample_new_at(v_local_px / new_sz), b);
+    } else if (fa > 0.001) {
+        out_c = fill_c;
+    } else {
+        discard;
     }
 
+#if defined(POISE_FETCH)
+    vec4 dst = frag_color;
+    if (encoded_mode()) {
+        // Exact sRGB `over`, as in the surface shader.
+        float da = clamp(dst.a, 0.0, 1.0);
+        vec3 dst_src = (da > 0.0001) ? (inverse(u_gamut_mat) * (dst.rgb / da)) / u_decode_scale : vec3(0.0);
+        float sa = clamp(out_c.a, 0.0, 1.0);
+        vec3 src_lin = (sa > 0.0001) ? out_c.rgb / sa : vec3(0.0);
+        vec3 src_enc = srgb_encode((inverse(u_gamut_mat) * src_lin) / u_decode_scale);
+        vec3 out_enc = src_enc * sa + srgb_encode(dst_src) * da * (1.0 - sa);
+        float out_a = sa + da * (1.0 - sa);
+        vec3 out_lin = (out_a > 0.0001)
+            ? u_gamut_mat * (srgb_to_linear(out_enc / out_a) * u_decode_scale) * out_a
+            : vec3(0.0);
+        frag_color = mix(dst, vec4(out_lin, out_a), mask);
+    } else {
+        vec4 src = out_c * mask;
+        frag_color = src + dst * (1.0 - src.a);
+    }
+#else
     frag_color = out_c * mask;
+#endif
 }
 "#
         )
@@ -579,6 +683,47 @@ pub const CROSSFADE_EXT_2D_FRAG_SHADER: &str = crossfade_frag_shader!(
     "#extension GL_OES_EGL_image_external_essl3 : require\n",
     "samplerExternalOES",
     "sampler2D"
+);
+
+/// The crossfade shaders with framebuffer fetch: `[2D/2D, EXT/EXT, 2D/EXT, EXT/2D]`, first
+/// coherent (`GL_EXT_shader_framebuffer_fetch`), then non-coherent.
+macro_rules! crossfade_fetch_shaders {
+    ($fetch:literal) => {
+        [
+            crossfade_frag_shader!($fetch, "sampler2D", "sampler2D"),
+            crossfade_frag_shader!(
+                concat!(
+                    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+                    $fetch
+                ),
+                "samplerExternalOES",
+                "samplerExternalOES"
+            ),
+            crossfade_frag_shader!(
+                concat!(
+                    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+                    $fetch
+                ),
+                "sampler2D",
+                "samplerExternalOES"
+            ),
+            crossfade_frag_shader!(
+                concat!(
+                    "#extension GL_OES_EGL_image_external_essl3 : require\n",
+                    $fetch
+                ),
+                "samplerExternalOES",
+                "sampler2D"
+            ),
+        ]
+    };
+}
+
+pub const CROSSFADE_FETCH_FRAG_SHADERS: [&str; 4] = crossfade_fetch_shaders!(
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n"
+);
+pub const CROSSFADE_FETCH_NC_FRAG_SHADERS: [&str; 4] = crossfade_fetch_shaders!(
+    "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n"
 );
 
 /// Separable Lanczos-2 downscale shader operating in linear `F16` space for alias-free

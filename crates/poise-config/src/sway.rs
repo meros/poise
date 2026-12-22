@@ -9,11 +9,10 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use poise_input::{
-    GestureBinding, InputAction, Keybinding, Modifiers, ShortcutsInhibitorPolicy, SwitchBinding,
-    parse_gesture_spec,
-};
+use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
+use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
 use poise_math::Srgba;
+use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
     FocusWrapping, HideEdgeBorders, LayoutMode, SmartBorders, SmartGaps, WorkspaceAssignment,
     parse_assign_rule, parse_for_window_rule, parse_output_directive, parse_sway_commands,
@@ -57,6 +56,8 @@ impl ParseCtx {
         let mut cfg = PoiseConfig::default();
         // A sway config expects SwayFX's round corners.
         cfg.appearance.corner_exponent = 2.0;
+        // And sway's title bars, with sway's defaults until the config says otherwise.
+        cfg.appearance.titles = Some(TitleBars::default());
         Self {
             cfg,
             vars: BTreeMap::new(),
@@ -81,6 +82,14 @@ impl ParseCtx {
             directive: directive.into(),
             message: message.into(),
         });
+    }
+
+    /// The title bars being configured; a sway config always has them.
+    fn titles(&mut self) -> &mut TitleBars {
+        self.cfg
+            .appearance
+            .titles
+            .get_or_insert_with(TitleBars::default)
     }
 
     fn finish(mut self) -> SwayParseResult {
@@ -388,6 +397,18 @@ impl ParseCtx {
                         format!("expected '<width> x <height>': {line}"),
                     ),
                 },
+                "floating_snap" => {
+                    if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
+                        self.cfg.layout.floating_snap = on;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "floating_snap",
+                            format!("expected on|off: {line}"),
+                        );
+                    }
+                }
                 "workspace_auto_back_and_forth" => {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.workspace_auto_back_and_forth = on;
@@ -456,6 +477,18 @@ impl ParseCtx {
                         _ => LayoutMode::SplitH,
                     };
                 }
+                "poise_look" => {
+                    if let Some(look) = tokens.get(1).and_then(|v| crate::LookKind::parse(v)) {
+                        self.cfg.appearance.look = look;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "poise_look",
+                            format!("expected fx or win31: {line}"),
+                        );
+                    }
+                }
                 "hide_lone_tab" => {
                     self.cfg.appearance.hide_lone_tab = matches!(
                         tokens.get(1).map(String::as_str),
@@ -483,16 +516,96 @@ impl ParseCtx {
                         self.cfg.appearance.animate_layout = ms > 0.0;
                     }
                 }
-                "client.focused" => {
-                    if let Some(c) = child_border(&tokens) {
-                        self.cfg.appearance.focused_border = c.to_linear().to_oklab().to_oklch();
+                "client.focused"
+                | "client.focused_inactive"
+                | "client.unfocused"
+                | "client.urgent" => {
+                    let class = match head {
+                        "client.focused" => TitleClass::Focused,
+                        "client.focused_inactive" => TitleClass::FocusedInactive,
+                        "client.unfocused" => TitleClass::Unfocused,
+                        _ => TitleClass::Urgent,
+                    };
+                    match client_colors(&tokens, class) {
+                        Ok(colors) => {
+                            let oklch = colors.child_border.to_linear().to_oklab().to_oklch();
+                            match class {
+                                TitleClass::Focused => self.cfg.appearance.focused_border = oklch,
+                                TitleClass::Unfocused => {
+                                    self.cfg.appearance.unfocused_border = oklch;
+                                }
+                                _ => {}
+                            }
+                            let titles = self.titles();
+                            match class {
+                                TitleClass::Focused => titles.focused = colors,
+                                TitleClass::FocusedInactive => titles.focused_inactive = colors,
+                                TitleClass::Unfocused => titles.unfocused = colors,
+                                TitleClass::Urgent => titles.urgent = colors,
+                            }
+                        }
+                        Err(message) => self.warn(current_file, line_no, head, message),
                     }
                 }
-                "client.unfocused" => {
-                    if let Some(c) = child_border(&tokens) {
-                        self.cfg.appearance.unfocused_border = c.to_linear().to_oklab().to_oklch();
+                "titlebar_padding" => {
+                    let thickness = self.titles().border_thickness;
+                    let read = |t: Option<&String>| {
+                        t.and_then(|v| v.parse::<u16>().ok())
+                            .map(f32::from)
+                            .filter(|&v| v >= thickness)
+                    };
+                    let h = read(tokens.get(1));
+                    let v = if tokens.len() > 2 {
+                        read(tokens.get(2))
+                    } else {
+                        h
+                    };
+                    match (h, v, tokens.len()) {
+                        (Some(h), Some(v), 2 | 3) => {
+                            let titles = self.titles();
+                            titles.padding_h = h;
+                            titles.padding_v = v;
+                        }
+                        _ => self.warn(
+                            current_file,
+                            line_no,
+                            head,
+                            format!(
+                                "expected `titlebar_padding <horizontal> [<vertical>]`, whole \
+                                 pixels no less than titlebar_border_thickness ({thickness}), ignored: {line}"
+                            ),
+                        ),
                     }
                 }
+                "titlebar_border_thickness" => {
+                    let padding_v = self.titles().padding_v;
+                    match tokens
+                        .get(1)
+                        .and_then(|v| v.parse::<u16>().ok())
+                        .map(f32::from)
+                        .filter(|&v| v <= padding_v && tokens.len() == 2)
+                    {
+                        Some(thickness) => self.titles().border_thickness = thickness,
+                        None => self.warn(
+                            current_file,
+                            line_no,
+                            head,
+                            format!(
+                                "expected whole pixels no more than the vertical titlebar_padding \
+                                 ({padding_v}), ignored: {line}"
+                            ),
+                        ),
+                    }
+                }
+                "title_align" => match tokens.get(1).and_then(|v| TitleAlign::parse(v)) {
+                    Some(align) => self.titles().align = align,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        head,
+                        format!("expected `title_align left|center|right`, ignored: {line}"),
+                    ),
+                },
                 "output" if tokens.len() >= 3 => {
                     self.apply_output(&tokens[1], &tokens[2..], current_file, line_no);
                 }
@@ -558,12 +671,7 @@ impl ParseCtx {
                 }
                 // No effect in sway either; there for i3 configs.
                 "client.placeholder" | "client.background" => {}
-                "titlebar_border_thickness"
-                | "titlebar_padding"
-                | "title_align"
-                | "client.focused_inactive"
-                | "client.urgent"
-                | "tiling_drag"
+                "tiling_drag"
                 | "tiling_drag_threshold"
                 | "popup_during_fullscreen"
                 | "show_marks"
@@ -1206,7 +1314,7 @@ fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
     })
 }
 
-/// `seat <name> <setting...>` (only `shortcuts_inhibitor` affects Poise today). `Err` says what
+/// `seat <name> <setting...>` (`shortcuts_inhibitor` and `xcursor_theme` affect Poise). `Err` says what
 /// happens instead.
 fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), String> {
     let key = tokens.first().map_or("", String::as_str);
@@ -1217,8 +1325,24 @@ fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), 
                 .ok_or_else(|| format!("cannot read `{}`, ignored", tokens.join(" ")))?;
             return Ok(());
         }
+        // As sway's `seat_configure_xcursor`; sway's default size is 24.
         "xcursor_theme" => {
-            "the pointer theme comes from the environment (XCURSOR_THEME, XCURSOR_SIZE)"
+            let name = tokens
+                .get(1)
+                .ok_or_else(|| "expected `xcursor_theme <theme> [<size>]`, ignored".to_string())?;
+            let size = match tokens.get(2) {
+                Some(v) => v
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&s| s > 0)
+                    .ok_or_else(|| format!("`{v}` is not a cursor size, ignored"))?,
+                None => 24,
+            };
+            cfg.input.xcursor_theme = Some(crate::XcursorTheme {
+                name: name.clone(),
+                size,
+            });
+            return Ok(());
         }
         "attach" | "fallback" => "Poise has one seat with all devices",
         "cursor" | "hide_cursor" | "idle_inhibit" | "keyboard_grouping" | "lock_exempt"
@@ -1411,8 +1535,33 @@ fn split_tokens(input: &str) -> Vec<String> {
 
 /// The colour around a window in a `client.*` line: `<class> <border> <background> <text>
 /// [<indicator> [<child_border>]]`. Sway uses the background when there is no child border.
-fn child_border(tokens: &[String]) -> Option<Srgba> {
-    parse_hex_rgba(tokens.get(5).or_else(|| tokens.get(2))?)
+/// `client.<class> <border> <background> <text> [<indicator> [<child_border>]]`, as sway's
+/// `sway/commands/client.c` reads it: the indicator defaults per class, the child border to the
+/// background.
+fn client_colors(tokens: &[String], class: TitleClass) -> Result<TitleColors, String> {
+    let colors = &tokens[1..];
+    if !(3..=5).contains(&colors.len()) {
+        return Err(format!(
+            "expected 3 to 5 colours (border background text [indicator [child_border]]), got {}, ignored",
+            colors.len()
+        ));
+    }
+    let parsed: Vec<Srgba> = colors
+        .iter()
+        .map(|c| {
+            parse_hex_rgba(c).ok_or_else(|| format!("`{c}` is not a #rrggbb[aa] colour, ignored"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(TitleColors {
+        border: parsed[0],
+        background: parsed[1],
+        text: parsed[2],
+        indicator: parsed
+            .get(3)
+            .copied()
+            .unwrap_or_else(|| TitleBars::default_indicator(class)),
+        child_border: parsed.get(4).copied().unwrap_or(parsed[1]),
+    })
 }
 
 #[cfg(test)]
@@ -1462,6 +1611,93 @@ mod tests {
         assert_eq!(again.appearance, cfg.appearance);
         assert!(!PoiseConfig::default().appearance.blur.enabled);
         assert!(!parse_sway_config("blur disable").appearance.blur.enabled);
+    }
+
+    #[test]
+    fn title_bar_settings_are_read_as_sway_reads_them() {
+        let src = "\
+client.focused #689d6a99 #689d6a59 #ebdbb2 #689d6a #689d6a
+client.focused_inactive #ebdbb22e #ebdbb214 #ebdbb2 #a89984 #a89984
+client.unfocused #00000000 #00000000 #a89984 #32302f #3c3836
+client.urgent #cc241d99 #cc241d59 #ebdbb2
+titlebar_padding 16 10
+titlebar_border_thickness 1
+title_align center
+";
+        let parsed = parse_sway_config_with_base(src, None, None);
+        assert_eq!(parsed.warnings, vec![], "every title setting has an effect");
+        let titles = parsed
+            .config
+            .appearance
+            .titles
+            .expect("a sway config has sway titles");
+        let hex = |h| parse_hex_rgba(h).unwrap();
+        assert_eq!((titles.padding_h, titles.padding_v), (16.0, 10.0));
+        assert_eq!(titles.border_thickness, 1.0);
+        assert_eq!(titles.align, TitleAlign::Center);
+        assert_eq!(titles.focused.border, hex("#689d6a99"));
+        assert_eq!(titles.focused.background, hex("#689d6a59"));
+        assert_eq!(titles.focused.text, hex("#ebdbb2"));
+        assert_eq!(titles.focused_inactive.child_border, hex("#a89984"));
+        assert_eq!(titles.unfocused.child_border, hex("#3c3836"));
+        // Three colours: the indicator is the class's default, the child border the background.
+        assert_eq!(titles.urgent.indicator, hex("#900000"));
+        assert_eq!(titles.urgent.child_border, hex("#cc241d59"));
+
+        let one = parse_sway_config("titlebar_padding 7")
+            .appearance
+            .titles
+            .unwrap();
+        assert_eq!((one.padding_h, one.padding_v), (7.0, 7.0));
+        let defaults = parse_sway_config("gaps inner 4").appearance.titles.unwrap();
+        assert_eq!(defaults, TitleBars::default());
+        assert_eq!((defaults.padding_h, defaults.padding_v), (5.0, 4.0));
+        assert!(PoiseConfig::default().appearance.titles.is_none());
+    }
+
+    #[test]
+    fn seat_xcursor_theme_sets_the_pointer_theme() {
+        let parsed = parse_sway_config_with_base(
+            "seat \"*\" {\n  xcursor_theme capitaine-cursors 32\n}\n",
+            None,
+            None,
+        );
+        assert_eq!(parsed.warnings, vec![]);
+        let theme = parsed.config.input.xcursor_theme.expect("a theme");
+        assert_eq!((theme.name.as_str(), theme.size), ("capitaine-cursors", 32));
+        let theme = parse_sway_config("seat seat0 xcursor_theme Adwaita")
+            .input
+            .xcursor_theme;
+        assert_eq!(theme.map(|t| t.size), Some(24), "sway's default size");
+        assert!(
+            parse_sway_config("seat * xcursor_theme Adwaita big")
+                .input
+                .xcursor_theme
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn title_bar_settings_sway_refuses_are_warned_and_ignored() {
+        let src = "\
+titlebar_padding 3 2
+titlebar_border_thickness 3
+titlebar_padding 0
+title_align middle
+client.urgent #ff0000 #00ff00
+client.focused #ff0000 #00ff00 nope
+";
+        let parsed = parse_sway_config_with_base(src, None, None);
+        let titles = parsed.config.appearance.titles.unwrap();
+        // The thickness may not exceed the vertical padding, nor the padding go below it.
+        assert_eq!((titles.padding_h, titles.padding_v), (3.0, 2.0));
+        assert_eq!(titles.border_thickness, 1.0);
+        assert_eq!(titles.align, TitleAlign::Left);
+        assert_eq!(titles.urgent, TitleBars::default().urgent);
+        let warned: Vec<_> = parsed.warnings.iter().map(|w| w.line).collect();
+        assert_eq!(warned, vec![2, 3, 4, 5, 6]);
+        let roundtrip = PoiseConfig::from_toml(&parsed.config.to_toml_string()).unwrap();
+        assert_eq!(roundtrip.appearance.titles, Some(titles));
     }
 
     #[test]
@@ -1799,6 +2035,7 @@ floating_modifier $mod inverse
 floating_minimum_size 120 x 90
 floating_maximum_size 1600 x 900
 workspace_auto_back_and_forth yes
+floating_snap on
 smart_gaps inverse_outer
 smart_borders no_gaps
 hide_edge_borders --i3 smart_no_gaps
@@ -1835,6 +2072,7 @@ unknown_magic_directive 42
         assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
+        assert!(cfg.layout.floating_snap);
         assert_eq!(cfg.layout.smart_gaps, SmartGaps::InverseOuter);
         assert_eq!(cfg.appearance.smart_borders, SmartBorders::NoGaps);
         assert_eq!(

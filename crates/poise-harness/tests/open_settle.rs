@@ -2,9 +2,9 @@
 //! ring over the old window, which still shows its old size (dogfood #2).
 //!
 //! One window fills the workspace. A second one opens and takes the right half. Until the new
-//! client has committed a buffer (or the 200 ms settle timeout passes, for a client that never
-//! does), the old window keeps its old rect, and the new window's ring may only appear once the
-//! old window has shrunk out of the new window's rect. Every captured frame in between is checked:
+//! client has committed a buffer, the old window keeps its old rect (a toplevel that never maps
+//! never takes space), and the new window's ring may only appear once the old window has shrunk
+//! out of the new window's rect. Every captured frame in between is checked:
 //! the new window's ring must never sit on top of the old window's content.
 
 use std::time::{Duration, Instant};
@@ -208,13 +208,21 @@ fn a_new_window_that_commits_late_never_rings_over_the_old_one() {
 }
 
 #[test]
-fn a_new_window_that_never_commits_still_appears_after_the_timeout() {
+fn a_new_window_that_never_commits_never_takes_space() {
     let comp = compositor();
     let dir = TempDir::new().unwrap();
     let mut old = first(&comp);
     let _new = second_without_buffer(&comp);
+    // Well past the settle timeout: a toplevel that never maps is not in the layout (as in sway).
     let _ = watch(&comp, &dir, "dead", Duration::from_millis(500), 24, |_| {
         old.pump(Duration::from_millis(1))
     });
-    assert_applied(&comp, &dir, "dead", false);
+    settle(&comp);
+    let (frame, _) = comp.capture_png(dir.path().join("dead-settled.png"));
+    let l = look(&frame);
+    assert!(!l.ring, "dead: no ring for a window that never mapped");
+    assert!(
+        l.old_inside,
+        "dead: the old window keeps the whole workspace"
+    );
 }

@@ -9,7 +9,8 @@ use std::cmp::Reverse;
 
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
-use crate::tree::{Container, FullscreenMode, LayoutMode};
+use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
+use poise_types::WindowId;
 
 impl WmState {
     /// The most recently focused of `ids`; among never focused ones, the oldest.
@@ -111,6 +112,49 @@ impl WmState {
         }
     }
 
+    /// Mark `window` as asking for attention, or no longer, as sway's `view_set_urgent`: the
+    /// focused window never becomes urgent.
+    pub fn set_urgent(&mut self, window: WindowId, urgent: bool) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        if self.mark_urgent(window, urgent) {
+            self.finish_changes(&mut events);
+        }
+        events
+    }
+
+    /// [`Self::set_urgent`] without finishing the change. Returns whether anything changed.
+    pub(crate) fn mark_urgent(&mut self, window: WindowId, urgent: bool) -> bool {
+        if urgent && self.focused_window() == Some(window) {
+            return false;
+        }
+        let Some(&node) = self.window_to_node.get(&window) else {
+            return false;
+        };
+        let Some(ContainerKind::Leaf(meta)) = self.containers.get_mut(&node).map(|c| &mut c.kind)
+        else {
+            return false;
+        };
+        if meta.urgent == urgent {
+            return false;
+        }
+        meta.urgent = urgent;
+        self.mark_dirty_focus();
+        true
+    }
+
+    /// Whether `window`, or any window at or below a container `id`, is urgent (sway's
+    /// `container_has_urgent_child`).
+    #[must_use]
+    pub fn has_urgent(&self, id: NodeId) -> bool {
+        match self.containers.get(&id).map(|c| &c.kind) {
+            Some(ContainerKind::Leaf(meta)) => meta.urgent,
+            Some(ContainerKind::Branch { children, .. }) => {
+                children.iter().any(|&child| self.has_urgent(child))
+            }
+            None => false,
+        }
+    }
+
     /// Put `id` on the stack after its parents and its workspace.
     fn raw_focus_path(&mut self, id: NodeId) {
         let above: Vec<NodeId> =
@@ -177,7 +221,11 @@ impl WmState {
                 self.focused_node = self.root_of(ws);
             }
         }
+        if let Some(window) = self.focused_window() {
+            self.mark_urgent(window, false);
+        }
         if node_before != target || window_before != self.focused_window() {
+            self.engine_focus_changed();
             events.push(WmEvent::FocusChanged {
                 window: self.focused_window(),
             });

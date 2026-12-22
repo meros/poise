@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{
     Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, PartKind,
-    PartSet, Placement, Shown, Slot, Space, StyleOverrides, View,
+    PartSet, Placement, Preview, PreviewKind, Shown, Slot, Space, StyleOverrides, View,
 };
 use poise_math::{Point, Rect, Size};
 use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
@@ -23,7 +23,13 @@ pub(super) fn desktop(
     metrics: &BTreeMap<OutputId, LookMetrics>,
     styles: &BTreeMap<WindowId, StyleOverrides>,
 ) -> Desktop {
-    let spaces: Vec<Space> = wm.workspaces.values().map(|ws| space(wm, ws)).collect();
+    let mut spaces: Vec<Space> = Vec::with_capacity(wm.workspaces.len());
+    for ws in wm.workspaces.values() {
+        spaces.push(space(wm, ws, true));
+        if viewport_of(ws).is_some() {
+            spaces.push(space(wm, ws, false));
+        }
+    }
     let builder = Builder {
         wm,
         metrics,
@@ -73,10 +79,30 @@ pub(super) fn desktop(
     }));
     items.sort_by_key(|(height, _)| *height);
 
+    let previews = wm
+        .snap
+        .preview
+        .iter()
+        .filter_map(|preview| {
+            let ws = wm.outputs.get(&preview.output)?.active_workspace;
+            // Floating windows of a strip are in its still space; so is where they snap to.
+            let space = if wm.workspaces.get(&ws).and_then(viewport_of).is_some() {
+                super::still_space(ws)
+            } else {
+                ws.into()
+            };
+            Some(Preview {
+                space: Some(space),
+                rect: preview.rect,
+                kind: PreviewKind::Snap,
+            })
+        })
+        .collect();
     let mut desktop = Desktop {
         spaces,
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
+        previews,
     };
     // Live is what is drawn.
     let live: Vec<bool> = desktop
@@ -126,7 +152,9 @@ fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> 
         .filter(|_| wm.workspace_output_rect(ws).is_some())
 }
 
-fn space(wm: &WmState, ws: &Workspace) -> Space {
+/// The space of `ws`, or with `strip` false the still space above the strip of a workspace that
+/// scrolls one.
+fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
     let output = ws.output.filter(|o| wm.outputs.contains_key(o));
     let full = match &ws.kind {
         WorkspaceKind::Agent { logical_size, .. } => {
@@ -169,18 +197,45 @@ fn space(wm: &WmState, ws: &Workspace) -> Space {
         .filter(|_| presented == Presented::Peeking)
         .and_then(|t| t.entry_origin)
         .map(|place| view_at(place, 0.0));
-    let clip = if away.is_some() || output.is_none() {
+    // An engine with a strip wider than the output scrolls the whole space: windows keep their
+    // rects, and what is off to the side is not drawn on the next output.
+    let viewport = viewport_of(ws).filter(|_| strip);
+    let (view, enter_from) = match viewport {
+        Some(x) => (scrolled(view, x), enter_from.map(|v| scrolled(v, x))),
+        None => (view, enter_from),
+    };
+    let clip = if away.is_some() || output.is_none() || viewport.is_some() {
         full
     } else {
         wm.total_output_bounds().unwrap_or(full)
     };
     Space {
-        id: ws.id.into(),
+        id: if strip {
+            ws.id.into()
+        } else {
+            super::still_space(ws.id)
+        },
         output,
         clip,
         pivot: full.center(),
         view,
         enter_from,
+    }
+}
+
+/// How far the engine of `ws` has scrolled its strip, if it has one.
+pub(super) fn viewport_of(ws: &Workspace) -> Option<f32> {
+    ws.engine_state
+        .engine(ws.layout_engine)
+        .viewport()
+        .map(|v| v.x)
+}
+
+/// `view` with its content moved `x` to the left, before the scale.
+pub(super) fn scrolled(view: View, x: f32) -> View {
+    View {
+        offset: Point::new(view.offset.x - x * view.scale, view.offset.y),
+        ..view
     }
 }
 
@@ -229,6 +284,9 @@ impl Builder<'_> {
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
+        let in_focus = wm
+            .focused_node
+            .is_some_and(|f| f == id || wm.has_ancestor(id, f));
         Placement {
             window: meta.window,
             space,
@@ -239,11 +297,18 @@ impl Builder<'_> {
             outer,
             content,
             shown,
-            view: None,
+            // Around the center of `outer`. The look draws it so; nothing else changes.
+            view: (meta.view_scale != 1.0).then_some(View {
+                scale: meta.view_scale,
+                ..View::REST
+            }),
             motion: Motion::Jump,
-            in_focus: wm
-                .focused_node
-                .is_some_and(|f| f == id || wm.has_ancestor(id, f)),
+            in_focus,
+            focused_inactive: !in_focus
+                && container
+                    .parent
+                    .is_some_and(|p| wm.active_child(p) == Some(id)),
+            urgent: meta.urgent,
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,
@@ -439,8 +504,7 @@ impl Builder<'_> {
                     label: wm.container_tab_label(child).0,
                     active: is_active,
                     focused: focus_in(child) || (focus_around && is_active),
-                    // Poise does not keep urgency yet.
-                    urgent: false,
+                    urgent: wm.has_urgent(child),
                     style: window
                         .and_then(|w| window_styles.get(&w).copied().cloned())
                         .unwrap_or_default(),
@@ -467,7 +531,24 @@ impl Builder<'_> {
             .global_fullscreen()
             .filter(|_| plainly_away && wm.is_above_fullscreen(container.id))
             .and_then(|global| wm.workspace_of(global));
-        Some(covering.unwrap_or(container.workspace).into())
+        let ws = covering.unwrap_or(container.workspace);
+        // Floating and fullscreen windows stay where they are on the output while a strip under
+        // them scrolls.
+        let still = wm
+            .workspaces
+            .get(&ws)
+            .is_some_and(|w| viewport_of(w).is_some())
+            && (wm.is_floating(container.id)
+                || std::iter::successors(Some(container.id), |n| wm.parent(*n)).any(|n| {
+                    wm.containers
+                        .get(&n)
+                        .is_some_and(|c| c.fullscreen.is_fullscreen())
+                }));
+        Some(if still {
+            super::still_space(ws)
+        } else {
+            ws.into()
+        })
     }
 
     /// The output of `ws`, or where the user is when it has none.

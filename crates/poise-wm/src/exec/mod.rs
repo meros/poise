@@ -144,6 +144,16 @@ impl WmState {
             }
             WmCommand::ToggleSticky => self.sticky_target(target, None),
             WmCommand::SetSticky(on) => self.sticky_target(target, Some(on)),
+            // Sway's `cmd_urgent` acts on a window, never on a container of them.
+            WmCommand::SetUrgent(on) => {
+                let window = target
+                    .container
+                    .and_then(|id| Some(self.containers.get(&id)?.as_leaf()?.window));
+                if let Some(window) = window {
+                    self.mark_urgent(window, on);
+                }
+                Ok(())
+            }
             WmCommand::SetBorderNone(none) => {
                 self.edit_window(target, |meta| meta.border_none = none)
             }
@@ -169,6 +179,12 @@ impl WmState {
                         .unwrap_or(default_on)
                 });
                 self.edit_window(target, |meta| meta.shadows = Some(on))
+            }
+            WmCommand::SetWindowScale(adjust) => {
+                let (min, max) = crate::tree::VIEW_SCALE_RANGE;
+                self.edit_window(target, |meta| {
+                    meta.view_scale = adjust.apply(meta.view_scale).clamp(min, max);
+                })
             }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),

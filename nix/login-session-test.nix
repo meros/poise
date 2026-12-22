@@ -3,7 +3,9 @@
 # docs/DOGFOODING.md), with the startup line Home Manager writes into a sway config.
 { pkgs, poise }:
 let
-  # Home Manager's `wayland.windowManager.sway.systemd` startup line.
+  # Home Manager's `wayland.windowManager.sway.systemd` startup line. Poise runs it too. It stops
+  # only sway-session.target, which leaves a pinned graphical-session.target (see `portal` below)
+  # up after a sway log-out.
   startupLine = ''exec "${pkgs.dbus}/bin/dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID; systemctl --user reset-failed && systemctl --user start sway-session.target && swaymsg -mt subscribe '[]' || true && systemctl --user stop sway-session.target"'';
 
   dispatch = pkgs.writeShellScript "session-dispatch" ''
@@ -58,6 +60,28 @@ pkgs.testers.runNixOSTest {
     };
     systemd.user.services.probe-sway = probe "sway-session.target";
     systemd.user.services.probe-graphical = probe "graphical-session.target";
+    # Like xdg-desktop-portal.service: `Requisite=` on graphical-session.target, which keeps that
+    # StopWhenUnneeded target up for as long as it runs. Only an explicit stop ends the target, and
+    # with it the PartOf services that hold the old login's XDG_SESSION_ID (a polkit agent).
+    systemd.user.services.portal = {
+      description = "Pins graphical-session.target like xdg-desktop-portal";
+      partOf = [ "graphical-session.target" ];
+      requisite = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+    };
+    # Records the XDG_SESSION_ID it started with, as a polkit agent reads it to register.
+    systemd.user.services.probe-session-id = {
+      description = "Records the login session a graphical-session.target service sees";
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      script = ''
+        echo "$XDG_SESSION_ID" > "$XDG_RUNTIME_DIR/probe-session-id"
+        exec ${pkgs.coreutils}/bin/sleep infinity
+      '';
+    };
 
     # initial_session logs alice in once per boot; afterwards greetd shows the greeter.
     services.greetd = {
@@ -92,12 +116,19 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(user("systemctl --user show-environment"))
 
     def session_up(compositor):
-        for unit in ["sway-session.target", "probe-sway.service", "probe-graphical.service"]:
+        for unit in ["sway-session.target", "probe-sway.service", "probe-graphical.service", "portal.service", "probe-session-id.service"]:
             machine.wait_until_succeeds(user(f"systemctl --user is-active {unit}"), timeout=guard(120))
         machine.succeed(f"pgrep -u alice -f '{compositor}'")
         env = manager_env()
         assert "WAYLAND_DISPLAY=" in env and "SWAYSOCK=" in env, env
         assert "XDG_SESSION_ID=" in env, env
+        # Session services started for this login, not left over from the one before.
+        session = machine.succeed("loginctl show-user alice -P Display").strip()
+        assert f"XDG_SESSION_ID={session}\n" in env, (session, env)
+        # The probe writes the file right after it starts; a stale one names the login before.
+        status, _ = machine.execute(f"timeout {guard(10)} sh -c 'until grep -qx {session} /run/user/1000/probe-session-id; do sleep 1; done'")
+        seen = machine.succeed("cat /run/user/1000/probe-session-id").strip()
+        assert status == 0, f"a graphical-session.target service runs with session {seen!r}, the login is {session!r}"
 
     # The startup line ends the session once `swaymsg -mt subscribe '[]'` exits. swaymsg waits
     # SWAYMSG_TIMEOUT for the reply to its subscribe, then for events until the compositor exits.
@@ -119,9 +150,14 @@ pkgs.testers.runNixOSTest {
         for unit in ["sway-session.target", "probe-sway.service"]:
             machine.succeed(user(f"systemctl --user is-active {unit}"))
 
-    def session_down():
+    def session_down(compositor):
         machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=guard(30))
-        for unit in ["sway-session.target", "graphical-session.target", "probe-sway.service", "probe-graphical.service"]:
+        units = ["sway-session.target", "probe-sway.service"]
+        # Poise stops graphical-session.target and its services. Home Manager's sway line does not,
+        # and `portal` keeps it up: the next login's first Poise stops it (session_up checks that).
+        if compositor != SWAY:
+            units += ["graphical-session.target", "probe-graphical.service", "portal.service", "probe-session-id.service"]
+        for unit in units:
             # Ask for the state: a failing `is-active` could also mean there is no manager to ask.
             machine.wait_until_succeeds(
                 user(f"systemctl --user show -P ActiveState {unit}") + " | grep -qx inactive", timeout=guard(30)
@@ -132,7 +168,7 @@ pkgs.testers.runNixOSTest {
         # sway closes the socket before it replies, so swaymsg's status says nothing.
         machine.execute(user(f"{sock} swaymsg exit"))
         machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=guard(30))
-        session_down()
+        session_down(compositor)
 
     SWAY = "bin/sway( |$)"
     POISE = "poise.* --drm"
@@ -168,7 +204,7 @@ pkgs.testers.runNixOSTest {
         login()
         session_up(POISE)
         machine.succeed(f"pkill -KILL -u alice -f '{POISE}'")
-        session_down()
+        session_down(POISE)
         env = manager_env()
         assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
 
@@ -177,7 +213,7 @@ pkgs.testers.runNixOSTest {
         session_up(POISE)
         machine.succeed("pkill -TERM -u alice -f 'bin/poise-session$'")
         machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=guard(30))
-        session_down()
+        session_down(POISE)
 
     with subtest("removing the flag file restores sway"):
         machine.succeed(f"rm {flag}")

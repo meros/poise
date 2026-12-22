@@ -109,7 +109,7 @@ impl PoiseState {
     /// Hook for a config reload, after the keymap and settings were applied: turn Num Lock on
     /// again if the keymap was built again or `xkb_numlock` was just enabled.
     pub(crate) fn reapply_xkb_numlock(&mut self, keymap_rebuilt: bool, was_enabled: bool) {
-        if !self.config.input.xkb_numlock || !(keymap_rebuilt || !was_enabled) {
+        if !self.input_protocols.applied_input.xkb_numlock || !(keymap_rebuilt || !was_enabled) {
             return;
         }
         let Some(keyboard) = self.seat.get_keyboard() else {

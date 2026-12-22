@@ -98,6 +98,77 @@ Check a config without starting anything: `poise --check-config [--config <path>
 It prints a warning, with file and line, for every setting Poise ignores or applies differently;
 warnings do not change the exit code. The same warnings go to the log at start and on reload.
 
+## Recipe: apps survive a Poise restart (`poise-host`, nested)
+
+Live switch phase 1 ([LIVE_SWITCH.md](LIVE_SWITCH.md)): Poise runs nested in sway under
+`poise-host`, which keeps the apps open when Poise is killed or replaced. Opt-in; the login session
+and `poise-try` do not change. Build into the checkout only while `poise-try` is not running:
+
+```sh
+cargo build --release -p poise-compositor -p poise-host
+dev/run-hosted.sh --exec alacritty
+```
+
+In the Alacritty in the nested window (`poise-host` is on its `PATH`; `H=poise-host` below):
+
+1. Start apps: `gnome-calculator &`, `google-chrome-stable --ozone-platform=wayland &`, an X11 app
+   (`google-chrome-stable --ozone-platform=x11 --user-data-dir=/tmp/x11 &`), `swaypplet &`; copy
+   some text; open a few workspaces and a floating window.
+2. `$H ctl status` shows Poise's pid and the apps. `kill -9 <poise_pid>`: the window freezes for a
+   moment (`last_freeze_ms` in `ctl status`), then every app is back in its place; paste still works;
+   swaypplet's bar and workspaces still update; typing works.
+3. `$H ctl switch` (the same build again) and `$H ctl back` behave the same.
+4. Lock with swaypplet, then `kill -9` Poise: the screen stays locked and shows no window; unlocking
+   works; `$H ctl switch` is refused while locked.
+5. Report anything that closed, flickered, lost its place or got stuck keys. The host logs to the
+   terminal it was started from; Poise logs as usual (`journalctl -t poise`).
+
+## Recipe: apps survive a Poise crash on the real screens (`POISE_HOST=1 poise-try`)
+
+Live switch phase 2 ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-2-the-host-owns-the-seat-built-checked-on-vkms)):
+`poise-host` owns the seat and the screens, and Poise gets the devices from it. A killed or replaced
+Poise leaves its last frame on the screens, and every app stays open. Opt-in: the login session and
+plain `poise-try` do not change.
+
+**Before you start**
+- Sway stays on VT1 as the way back. Build while `poise-try` is not running:
+  `cargo build --release --bin poise --bin poisectl --bin poise-host`.
+- Linux 6.8 or newer (`uname -r`): older kernels lose the frozen frame at a kill (Poise logs
+  `the kernel has no CLOSEFB`). Apps still survive.
+- Ctrl+Alt+F3, log in, then: `POISE_HOST=1 poise-try`. The host's control socket is
+  `$XDG_RUNTIME_DIR/wayland-poise-host.host` inside the trial's runtime directory; in the trial's
+  Alacritty: `H="$HOME/git/personal/poise/target/release/poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host"`, then
+  `$H ctl status` shows `seat.active: true`, Poise's pid and the apps.
+
+**Apps to open first:** Alacritty (already there), a GTK4 app (`gnome-calculator &`), Chrome
+(`google-chrome-stable --ozone-platform=wayland --user-data-dir=/tmp/poise-try-chrome &`: its own
+profile, or it opens in sway), an X11 app (`google-chrome-stable --ozone-platform=x11
+--user-data-dir=/tmp/poise-try-x11 &`), swaypplet (already there). Copy some text in Chrome; put
+a window on a second workspace and one floating.
+
+| Step | Command (in the trial's Alacritty) | What you should see |
+|---|---|---|
+| Crash | `pkill -9 -x poise` (only the trial runs a process named `poise`) | Every screen keeps its last picture; the cursor stays where it was and does not move. On vkms the new Poise's first frame came 150 to 350 ms later (up to 2 s on a loaded machine); on the laptop it may differ, note it. Then every window is back in place, typing works, paste gives the copied text, swaypplet's bar still shows the workspaces. No black screen, no mode change (no flicker or monitor resync). |
+| Deliberate switch | `$H ctl switch`, then `$H ctl back` | The same, with a freeze of a few tens of ms; `ctl switch` answers with `freeze_ms`. |
+| Locked | Lock with swaypplet (or the lock key) and wait for the lock screen. Ctrl+Alt+F1, in sway `pkill -9 -x poise`, then Ctrl+Alt+F3 | The lock screen stays; no window shows at any moment; unlocking works afterwards. `$H ctl switch` is refused while locked. |
+| VT away and back | Ctrl+Alt+F1 (sway), then Ctrl+Alt+F3 | Sway shows normally; back on VT3 Poise draws again and every app is there. A Poise killed while you are away (`pkill -9 -x poise` in sway) comes back when you return. |
+| Screen off | `swaymsg output <name> power off` in the trial (its `SWAYSOCK` is Poise's), then `pkill -9 -x poise` | That screen stays off after the crash; `power on` brings it back. |
+
+**If it goes wrong**
+- Frozen: the host restarts a Poise that does not answer for 20 s. After 4 Poises in a row that
+  die within 10 s it gives up, and the trial ends on the text console. Ctrl+Alt+Shift+Escape quits
+  Poise and, with it, the trial.
+- Keyboard dead: Ctrl+Alt+F1 still works (the kernel does it); from sway,
+  `pkill -TERM poise-host` ends the trial cleanly.
+- Black screens that stay: Ctrl+Alt+F1, then back; if they are still black, `pkill -TERM poise-host`.
+
+**Logs to keep** (`dev/collect-logs.sh` bundles the Poise ones):
+- `~/.local/state/poise/run-tty-latest.log`: the host's lines (`poise-host: ...`) and every
+  Poise's, in order. The interesting ones: `took the last Poise's framebuffers off the shared file`,
+  `apps moved to the new Poise, N ms after the old one ended`, `lock pending at the end of Poise`.
+- `~/.local/state/poise/crash-*.log`, and `$H ctl status` right after a step that went wrong.
+- For a flicker or a dark moment: what you saw, on which screen, and the time.
+
 ## Recipe: test the DRM backend on virtual KMS (agents, no screen)
 
 `dev/run-vkms.sh` runs the real `poise --drm` path (udev, libseat, DRM/KMS atomic commits, GBM,
@@ -184,7 +255,14 @@ rm ~/.config/poise/use-poise-session                                  # next log
   into systemd and starts `sway-session.target`, so swaypplet, the idle manager and the other user
   units start as under sway. Poise starts `poise-session.target` next to it.
 - **Log out:** `swaymsg exit`, which is what swaypplet's log-out button runs. Both targets stop, the
-  session variables leave the systemd user manager, and greetd shows the greeter.
+  session variables leave the systemd user manager, and greetd shows the greeter. Poise also stops
+  `graphical-session.target` by name: xdg-desktop-portal's `Requisite=` on it keeps it running
+  after both targets stop. Every service that is PartOf it would then keep the old login's
+  `XDG_SESSION_ID`, and a polkit agent with a stale id can't register, which breaks pkexec. A
+  login's first Poise also stops a `graphical-session.target` left over from before it starts its
+  own, which covers a sway log-out (Home Manager's line stops only `sway-session.target`). For sway
+  to Poise and sway to sway, end `wayland.windowManager.sway.systemd.extraCommands` with
+  `systemctl --user stop sway-session.target graphical-session.target`.
 - **Config that does not parse:** `poise-session` logs why and starts with the built-in defaults.
 - **Poise does not work:** a crash lands on the greeter, and `poise-session` stops the session units. Log in on tty2 (Ctrl+Alt+F2), remove the
   flag file, and log in again.

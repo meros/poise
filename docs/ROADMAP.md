@@ -254,7 +254,7 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 3b change no behaviour. Each step starts from the branch of the step before it, and lands on `main` by itself.
+Steps 1 to 3b change no behaviour. Since landing B, related steps land together as one gated stack (A: 7a; B: 4, M3a, 5, live switch; C: step 6).
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
@@ -263,15 +263,17 @@ Steps 1 to 3b change no behaviour. Each step starts from the branch of the step 
 | 1 | `poise-types` | — | Shipped |
 | 2 | `poise-look-fx`: the reconciler moves out of the scene | 1 | Shipped |
 | 3a | `poise-desktop` and `Plan`; the WM builds a `Desktop` (`feat/v0.8-s3a-desktop`) | 2 | Shipped |
-| 3b | The look reads `Desktop`, not the WM (`feat/v0.8-s3b-look-reads-desktop`; workspace switch at 40 windows −62%) | 3a | Verified, card waiting |
-| 4 | Windows 3.1 look (`poise --look win31`) on the same contract; `Look` trait; brings in `feat/poise-host` (`feat/v0.8-s4-look-win31`) | 3b | Verified, card waiting |
-| R | Engine render capabilities: sharp rects, `SceneNode.clip_rect`, stricter goldens; then text families and pixel fonts (`feat/v0.8-render-capabilities`) | — | Parts 1–2 card waiting; part 3 next |
-| M3a | `v0.7` M3a: stateful layouts (master-stack, scrolling strip), snap-to-edge, live scaled windows (`feat/m3a-layouts`, [LAYOUTS.md](LAYOUTS.md)) | 4 | Verified, re-merging on step 4 |
+| 3b | The look reads `Desktop`, not the WM (`feat/v0.8-s3b-look-reads-desktop`, `main` `6facd7d`; workspace switch at 40 windows −62%) | 3a | Shipped |
+| R | Engine render capabilities: sharp rects, `SceneNode.clip_rect`, stricter goldens, radius and border under scale (`ba07fe6`); text families, pixel fonts and `register_font` (`048adbe`) | — | Shipped; software-renderer thread cap and embedded bold queued |
+| 7a | Loop rule 1: nothing changed, nothing rebuilt — commits that change nothing skip the look, pointer motion rebuilds nothing, frame callbacks only to drawn surfaces, one paced idle timer (`feat/v0.8-s7a-no-change-no-rebuild`, `main` `f2592ab`; pointer/40 −57% instructions, ws_switch/40 6→1 rebuilds, vkms callbacks scene 1221→16 ms/s CPU) | 3b | Shipped (baseline counts re-recorded; timings to re-record quietly) |
+| 4 | Windows 3.1 look (`poise --look win31`, `poise_look win31`) on the same contract: `Look` trait, title, edge, slot and box presses, pixel font, previews (`feat/v0.8-s4-look-win31`, landing B `5225f39`) | 3b | Shipped |
+| M3a | `v0.7` M3a: stateful layouts (master-stack, niri-style scrolling strip), snap-to-edge with previews, live scaled windows, strips cut to their output with `clip_rect` (`feat/m3a-layouts`, landing B `5225f39`, [LAYOUTS.md](LAYOUTS.md)) | 4 | Shipped |
+| 5 | `World` (windows, outputs, devices, seat), window and output ids from the engine, contract-1 events delivered inline (`feat/v0.8-s5-world`, landing B `5225f39`) | 4, M3a | Shipped |
+| LS | Live switch phases 1 and 2: `poise-host` replays clients across a Poise restart, and owns the real screen so a crash never goes dark (landing B `5225f39`, [LIVE_SWITCH.md](LIVE_SWITCH.md)) | — | Shipped; real-screen check in [DOGFOODING.md](DOGFOODING.md) pending |
+| 6 | `poise-shell-i3`: bindings, keymap and config (6a), Sway IPC reporting what is drawn (6b), AI and presence (6c), modes, overlays and the Win 3.1 system menu (6d), on the 6.0 crate and seam; landing C, with main `78c0799` and the title bars `76510ef` (`feat/v0.8-s6a-bindings-config`; edges `input -> wm`, `input -> look-fx`, `backend -> look-fx`, `backend -> desktop`, `backend -> ipc` removed) | 5 | Shipped (landing C) |
 | M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
-| 5 | `World`, and window and output ids from the engine (`feat/v0.8-s5-world`) | 4, M3a | In progress |
-| 6 | Bindings, config, IPC, AI and modes into `poise-shell-i3` (four branches) | 5 | Queued |
-| 7 | The new loop rules, one change each; 7a: frame callbacks and idle wakeups | 0, L, 6 (7a: 3b) | 7a in progress |
-| 8 | `trait Shell` and a small fixture shell | 7 | Queued |
+| 7 | The remaining loop rules: settle for every affected commit (first cut `f922dc8`), a dirty flag for `sync_scene`, batched tiled-resize acks, paint-order cache, engine hit tags | 6 | Queued |
+| 8 | `trait Shell` and a small fixture shell; removes the last three engine-to-shell edges | 7 | Queued |
 
 ## Dogfood readiness
 

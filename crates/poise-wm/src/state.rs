@@ -167,6 +167,9 @@ pub struct ContainerContext {
     pub visible: bool,
     /// Effective border width in logical pixels (`0` when border is `none` or suppressed).
     pub border_width: i32,
+    /// Width of the border when it is shown: the theme's, or the floating one for a floating
+    /// container. Sway keeps it as `current_border_width` under `border none`.
+    pub border_thickness: i32,
 }
 
 /// A window just before it left the tree.
@@ -228,6 +231,8 @@ pub struct WmState {
     next_output_id: u64,
     next_workspace_id: u64,
     next_node_id: u64,
+    /// One above every window id the WM has been given. The engine gives the ids out
+    /// (`poise_shell::World`); this only says how far they went, for sessions and tests.
     next_window_id: u64,
 
     pub outputs: BTreeMap<OutputId, Output>,
@@ -306,6 +311,8 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// Snap-to-edge of dragged floating windows (`floating_snap`).
+    pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
     pub active_binding_trigger: Option<BindingEventInfo>,
     /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
@@ -387,6 +394,7 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
             seat_name: "seat0".to_string(),
@@ -502,6 +510,18 @@ impl WmState {
             .count()
     }
 
+    /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
+    /// borders say: the floating border for a floating container, else the theme's.
+    #[must_use]
+    pub fn border_thickness(&self, id: NodeId) -> f32 {
+        let width = if self.is_floating(id) {
+            self.floating_border_width.unwrap_or(self.border_width)
+        } else {
+            self.border_width
+        };
+        width.max(0.0)
+    }
+
     /// Effective border width in logical pixels for container `id`, honoring `border_none`,
     /// `default_floating_border`, `smart_borders`, `hide_edge_borders`, and fullscreen state.
     #[must_use]
@@ -590,10 +610,12 @@ impl WmState {
         id
     }
 
-    fn alloc_window_id(&mut self) -> WindowId {
-        let id = WindowId(self.next_window_id);
-        self.next_window_id += 1;
-        id
+    /// For tests: the id that the engine would give the next window. The WM never takes one by
+    /// itself.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn fresh_window_id(&self) -> WindowId {
+        WindowId(self.next_window_id)
     }
 
     /// Add an output and assign it an initial workspace (creating workspace "1" or next number).
@@ -617,15 +639,40 @@ impl WmState {
         scale: f32,
         refresh_mhz: i32,
     ) -> (OutputId, Vec<WmEvent>) {
-        let mut events = Vec::new();
         let output_id = self.alloc_output_id();
-        let (name, make, model, serial) = (name.into(), make.into(), model.into(), serial.into());
+        let events = self.add_output_as(
+            output_id,
+            name.into(),
+            [make.into(), model.into(), serial.into()],
+            rect,
+            scale,
+            refresh_mhz,
+        );
+        (output_id, events)
+    }
+
+    /// Add an output that the engine named. The WM's own ids (for tests, and the stand-in output
+    /// while there is none) stay above it.
+    pub(crate) fn add_output_as(
+        &mut self,
+        output_id: OutputId,
+        name: String,
+        [make, model, serial]: [String; 3],
+        rect: Rect,
+        scale: f32,
+        refresh_mhz: i32,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        self.next_output_id = self.next_output_id.max(output_id.raw() + 1);
+        if self.outputs.contains_key(&output_id) {
+            return events;
+        }
         self.disabled_outputs.retain(|d| d.name != name);
         let names = OutputNames::new(&name, &make, &model, &serial);
 
         // Sway semantics: workspaces evacuated from this output (or pinned to it via
         // `workspace <ws> output <name>`) move back; orphaned workspaces are adopted.
-        let returning: Vec<WorkspaceId> = self
+        let mut returning: Vec<WorkspaceId> = self
             .workspaces
             .values()
             .filter(|ws| !ws.kind.is_agent())
@@ -636,8 +683,17 @@ impl WmState {
             })
             .map(|ws| ws.id)
             .collect();
+        // A returning workspace that another output shows stays in view: the focused one (or
+        // else the first) is shown here and keeps the focus, and any other stays where it is.
+        // Hidden here, an empty one would be dropped, though sway keeps it.
+        let shown = |ws: &WorkspaceId| self.outputs.values().any(|o| o.active_workspace == *ws);
+        let focused = self
+            .active_workspace_id()
+            .filter(|ws| returning.contains(ws));
+        let in_view = focused.or_else(|| returning.iter().copied().find(shown));
+        returning.retain(|ws| Some(*ws) == in_view || !shown(ws));
         let remembered = self.output_last_active.remove(&name);
-        let active_ws = match remembered.filter(|w| returning.contains(w)) {
+        let active_ws = match in_view.or(remembered.filter(|w| returning.contains(w))) {
             Some(ws) => ws,
             None => match returning.first() {
                 Some(&ws) => ws,
@@ -693,9 +749,10 @@ impl WmState {
             }
         }
 
-        if self
-            .focused_output
-            .is_none_or(|o| !self.outputs.contains_key(&o))
+        if focused.is_some()
+            || self
+                .focused_output
+                .is_none_or(|o| !self.outputs.contains_key(&o))
         {
             self.focused_output = Some(output_id);
         }
@@ -712,7 +769,7 @@ impl WmState {
             self.sync_focus_to_active_workspace(&mut events);
         }
         events.push(WmEvent::OutputAdded(output_id));
-        (output_id, events)
+        events
     }
 
     /// Make sure `output_id`'s `active_workspace` actually lives on it, picking another of its
@@ -937,6 +994,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         ws_id
@@ -1042,6 +1100,7 @@ impl WmState {
                 root: root_id,
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
+                engine_state: Default::default(),
             },
         );
         events.push(WmEvent::WorkspaceCreated {
@@ -1109,6 +1168,9 @@ impl WmState {
     ///
     /// When `ws_id` is an Agent Workspace, the window is tiled and focused inside that workspace
     /// WITHOUT switching the user's active workspace or stealing human focus.
+    ///
+    /// For tests: the window takes [`Self::fresh_window_id`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_window_on_workspace(
         &mut self,
         ws_id: WorkspaceId,
@@ -1119,8 +1181,8 @@ impl WmState {
             return Err(format!("workspace {ws_id} not found"));
         }
         let mut events = Vec::new();
-        let meta = self.new_window_meta(title.into(), app_id.into());
-        let window_id = meta.window;
+        let window_id = self.fresh_window_id();
+        let meta = self.new_window_meta(window_id, title.into(), app_id.into());
         let node_id = self.insert_new_window(ws_id, meta);
         self.focus_new_window(node_id, &mut events);
         events.push(WmEvent::WindowOpened {
@@ -1132,8 +1194,8 @@ impl WmState {
         Ok((window_id, events))
     }
 
-    fn new_window_meta(&mut self, title: String, app_id: String) -> WindowMeta {
-        let window = self.alloc_window_id();
+    fn new_window_meta(&mut self, window: WindowId, title: String, app_id: String) -> WindowMeta {
+        self.next_window_id = self.next_window_id.max(window.raw() + 1);
         WindowMeta {
             window,
             title,
@@ -1147,6 +1209,8 @@ impl WmState {
             transient_for: None,
             blur: None,
             shadows: None,
+            view_scale: 1.0,
+            urgent: false,
         }
     }
 
@@ -1329,22 +1393,33 @@ impl WmState {
     }
 
     /// Open a new managed window on the active workspace with default options.
+    ///
+    /// For tests: the window takes [`Self::fresh_window_id`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_window(
         &mut self,
         title: impl Into<String>,
         app_id: impl Into<String>,
     ) -> (WindowId, Vec<WmEvent>) {
-        self.open_window_with_options(title, app_id, OpenWindowOptions::default())
+        let window = self.fresh_window_id();
+        let events =
+            self.open_window_with_options(window, title, app_id, OpenWindowOptions::default());
+        (window, events)
     }
 
-    /// Open a new managed window with optional target workspace, focus suppression, marks,
-    /// initial floating state, and structured metadata annotation.
+    /// Open `window`, which the engine named, with optional target workspace, focus suppression,
+    /// marks, initial floating state, and structured metadata annotation. A window the WM has
+    /// already is left alone.
     pub fn open_window_with_options(
         &mut self,
+        window: WindowId,
         title: impl Into<String>,
         app_id: impl Into<String>,
         options: OpenWindowOptions,
-    ) -> (WindowId, Vec<WmEvent>) {
+    ) -> Vec<WmEvent> {
+        if self.window_to_node.contains_key(&window) {
+            return Vec::new();
+        }
         let mut events = Vec::new();
         let active_ws_id = match self.active_workspace_id() {
             Some(id) => id,
@@ -1359,7 +1434,7 @@ impl WmState {
         let title = title.into();
         let app_id = app_id.into();
 
-        let mut meta = self.new_window_meta(title, app_id);
+        let mut meta = self.new_window_meta(window, title, app_id);
         let window_id = meta.window;
         meta.annotation = options.annotation;
         let has_initial_annotation = !meta.annotation.is_empty();
@@ -1409,7 +1484,7 @@ impl WmState {
         }
         self.apply_rules_for_window(window_id, &mut events);
         self.finish_changes(&mut events);
-        (window_id, events)
+        events
     }
 
     /// Find an existing workspace named `name` or create a new user workspace on the focused output.
@@ -1681,7 +1756,7 @@ impl WmState {
         }
     }
 
-    fn clone_without_history(&self) -> Self {
+    pub(crate) fn clone_without_history(&self) -> Self {
         Self {
             next_output_id: self.next_output_id,
             next_workspace_id: self.next_workspace_id,
@@ -1729,6 +1804,7 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
             seat_name: self.seat_name.clone(),
@@ -2056,6 +2132,39 @@ impl WmState {
         }
     }
 
+    /// New ids must not name anything in a restored session.
+    pub(crate) fn raise_ids(&mut self, workspace: u64, node: u64, window: u64) {
+        self.next_workspace_id = self.next_workspace_id.max(workspace);
+        self.next_node_id = self.next_node_id.max(node);
+        self.next_window_id = self.next_window_id.max(window);
+    }
+
+    /// Count the rules that match `window` now as applied.
+    pub(crate) fn skip_matching_rules(&mut self, window: WindowId) {
+        let Some(container) = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get(n))
+        else {
+            return;
+        };
+        let Some(meta) = container.as_leaf() else {
+            return;
+        };
+        let matches = self.window_rules.iter().enumerate().filter(|(_, rule)| {
+            rule.criteria.as_ref().map_or_else(
+                || rule.matches(meta),
+                |c| self.container_matches(container, c),
+            )
+        });
+        let matches: BTreeSet<usize> = matches.map(|(i, _)| i).collect();
+        self.applied_window_rules
+            .entry(window)
+            .or_default()
+            .extend(matches);
+        self.applied_window_assigns.insert(window);
+    }
+
     fn apply_rules_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
         let rule_count = self.window_rules.len();
         for idx in 0..rule_count {
@@ -2235,6 +2344,7 @@ impl WmState {
                 .as_leaf()
                 .is_some_and(|meta| self.is_window_visible(meta.window)),
             border_width: self.effective_border_width(id).round() as i32,
+            border_thickness: self.border_thickness(id).round() as i32,
         })
     }
 
@@ -2425,8 +2535,17 @@ impl WmState {
                 if let Some(ws_id) = self.active_workspace_id() {
                     if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                         ws.layout_engine = engine;
+                        // Nothing holds a strip that is not shown.
+                        ws.engine_state.scrolling.held = false;
                     }
                     self.mark_dirty(ws_id);
+                }
+            }
+            WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
+            WmCommand::SetFloatingSnap(on) => {
+                self.snap.enabled = on.unwrap_or(!self.snap.enabled);
+                if !self.snap.enabled {
+                    self.snap.preview = None;
                 }
             }
             WmCommand::FocusWorkspace(name) => {
@@ -2816,7 +2935,13 @@ impl WmState {
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
-        arrange_workspace(&ws, area, spacing, &mut self.containers);
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            arrange_workspace(ws, area, spacing, &mut self.containers);
+        }
+        // An engine that scrolls keeps the focused window in view, also right after it took over.
+        if self.focused_node.and_then(|id| self.workspace_of(id)) == Some(ws_id) {
+            self.engine_focus_changed();
+        }
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }
@@ -2831,14 +2956,21 @@ impl WmState {
         self.pending.dirty_layout.remove(&ws_id);
         self.layout_rev = self.layout_rev.wrapping_add(1);
 
+        // A configure carries a size, not a place. On a strip, windows that only move along when
+        // a column opens or closes next to them are not told anything.
+        let size_only = ws.layout_engine == LayoutEngineKind::Scrolling;
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
             if c.workspace == ws_id
                 && let ContainerKind::Leaf(meta) = &c.kind
             {
-                let changed = before
-                    .get(&meta.window)
-                    .is_none_or(|prev| !prev.approx_eq(c.rect, 0.5));
+                let changed = before.get(&meta.window).is_none_or(|prev| {
+                    if size_only && !c.floating {
+                        (prev.w - c.rect.w).abs() > 0.5 || (prev.h - c.rect.h).abs() > 0.5
+                    } else {
+                        !prev.approx_eq(c.rect, 0.5)
+                    }
+                });
                 if changed && !c.rect.is_empty() {
                     configures_to_emit.push((meta.window, c.rect));
                 }

@@ -8,14 +8,18 @@ members = [
     "crates/poise-wm",
     "crates/poise-scene",
     "crates/poise-look-fx",
+    "crates/poise-look-win31",
     "crates/poise-input",
     "crates/poise-ipc",
     "crates/poise-config",
     "crates/poise-ai",
+    "crates/poise-presence",
+    "crates/poise-shell-i3",
     "crates/poise-render",
     "crates/poise-backend",
     "crates/poise-compositor",
     "crates/poisectl",
+    "crates/poise-host",
     "crates/poise-harness",
     "crates/poise-testkit",
     "dev/compare/client",
@@ -48,11 +52,15 @@ poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
+poise-host = { path = "crates/poise-host" }
 poise-look-fx = { path = "crates/poise-look-fx" }
+poise-look-win31 = { path = "crates/poise-look-win31" }
 poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }
 poise-ai = { path = "crates/poise-ai" }
+poise-presence = { path = "crates/poise-presence" }
+poise-shell-i3 = { path = "crates/poise-shell-i3", default-features = false }
 poise-render = { path = "crates/poise-render" }
 poise-backend = { path = "crates/poise-backend" }
 poise-testkit = { path = "crates/poise-testkit" }
@@ -69,6 +77,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode",
 
 # Heavy compositor/Wayland dependencies — quarantined in poise-render (optional gles),
 # poise-backend, poise-compositor, and poise-harness.
+xkbcommon = { version = "0.8", default-features = false }
 smithay = { version = "0.7", default-features = false, features = [
     "wayland_frontend",
     "backend_winit",
@@ -86,6 +95,9 @@ cosmic-text = { version = "0.19", default-features = false, features = ["std", "
 unicode-script = "0.5"
 calloop = "0.14"
 wayland-server = "0.31"
+# Only for Handle::set_client_max_buffer_size: the feature links nothing while the Rust
+# backend is used (no server_system), it only unlocks the method.
+wayland-backend = { version = "0.3", features = ["libwayland_server_1_23"] }
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }
@@ -97,6 +109,8 @@ swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
+libseat = { version = "0.2", default-features = false }
+drm = "0.14"
 
 [profile.dev]
 opt-level = 0
@@ -120,3 +134,9 @@ debug = 0
 strip = "debuginfo"
 incremental = true
 lto = "thin"
+
+# smithay 0.7.1 plus upstream master's PointerConstraintRef::deactivate fix: leaving a surface whose
+# lock or confinement is already inactive sent a second unlocked/unconfined. Drop this patch when a
+# smithay release carries the fix (any release after 0.7.1 that includes it).
+[patch.crates-io]
+smithay = { git = "https://github.com/meros/smithay", rev = "bc657cb470434f046dbc11137759bccd4d49ee66" }

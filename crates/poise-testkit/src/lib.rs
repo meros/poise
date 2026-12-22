@@ -2,15 +2,15 @@
 //! (step 6). [`Fx`] keeps a WM's desktop, turns agent annotations, pulses and the spotlight into
 //! style overrides, and lets the look draw it. Only dev-dependencies use this crate.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
-use poise_ai::presence::{Presence, ProvenanceKind};
 use poise_desktop::{GroupId, ItemKey};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
-use poise_math::Rect;
+use poise_presence::{Presence, ProvenanceKind};
 use poise_scene::SceneGraph;
-use poise_types::{OutputId, WindowId};
+use poise_shell::{OutputInfo, World};
+use poise_types::WindowId;
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{TabSlotLayout, WmState};
 
@@ -40,8 +40,7 @@ impl Fx {
             .styles(wm, &self.look.overlays().spotlight, now_ms);
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
         let desktop = self.cache.desktop(wm, metrics, &styles);
-        let outputs: BTreeMap<OutputId, Rect> =
-            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
+        let world = world_of(wm);
         let frozen: BTreeSet<WindowId> = wm
             .window_to_node
             .keys()
@@ -49,12 +48,10 @@ impl Fx {
             .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
             .collect();
         let around = Surroundings {
-            outputs: &outputs,
-            focused_output: wm.focused_output,
             frozen: &frozen,
             layer_effects: &wm.layer_effects,
         };
-        self.look.reconcile(desktop, &around, scene, now_ms);
+        self.look.reconcile(desktop, &world, &around, scene, now_ms);
     }
 
     /// Start a provenance pulse on `window`, as the backend does after an agent acted on it.
@@ -86,4 +83,27 @@ pub fn slot_key(tab: &TabSlotLayout) -> (GroupId, ItemKey) {
         tab.child_id.raw()
     };
     SceneReconciler::slot_of(tab.container_id.raw(), child, tab.is_leaf)
+}
+
+/// The `World` an engine would have beside `wm`: its outputs with the same ids, and its focused
+/// output. Tests that drive the WM alone draw with this.
+#[must_use]
+pub fn world_of(wm: &WmState) -> World {
+    let mut world = World::new();
+    for o in wm.outputs.values() {
+        world.adopt_output(
+            o.id,
+            OutputInfo {
+                name: o.name.clone(),
+                make: o.make.clone(),
+                model: o.model.clone(),
+                serial: o.serial.clone(),
+                rect: o.rect,
+                scale: o.scale,
+                refresh_mhz: o.refresh_mhz,
+            },
+        );
+    }
+    world.set_focused_output(wm.focused_output);
+    world
 }

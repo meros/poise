@@ -1,0 +1,21 @@
+[package]
+name = "poise-presence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# How agents show on windows, as styles for the desktop. The i3 shell owns it; it is compiled
+# with or without the `ai` feature, because annotations also come over sway IPC.
+[dependencies]
+poise-desktop = { workspace = true }
+poise-math = { workspace = true }
+poise-scene = { workspace = true }
+poise-wm = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+poise-wm = { workspace = true, features = ["test-support"] }

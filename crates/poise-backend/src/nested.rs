@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
@@ -23,8 +25,8 @@ use smithay::utils::{Physical, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
-use crate::headless::poll_ipc_with_state_and_gles;
-use crate::ipc::IpcServer;
+use crate::host::Pretend;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
@@ -38,6 +40,8 @@ pub struct NestedConfig {
     pub width: u32,
     pub height: u32,
     pub wayland_socket: Option<String>,
+    /// Control socket of `poise-host`, when that started Poise.
+    pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
     pub config: PoiseConfig,
@@ -56,6 +60,7 @@ impl Default for NestedConfig {
             width: 1280,
             height: 720,
             wayland_socket: None,
+            host: None,
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
@@ -340,6 +345,7 @@ impl NestedHooks {
         self.force_render
             || state.scene.damage.is_dirty()
             || state.scene.has_active_animations()
+            || state.look_animating()
             || state.look_settling()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
@@ -370,6 +376,7 @@ impl BackendLoopHooks for NestedHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.gles_backend
             .ensure_wallpaper(self.backend.renderer(), wallpaper.as_ref());
@@ -443,7 +450,7 @@ impl BackendLoopHooks for NestedHooks {
             );
             let submitted = self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.telemetry.record_frame(frame_us, false);
+            state.record_frame(frame_us, false);
             state.confirm_session_lock(rendered && submitted);
             state.send_frame_callbacks();
             state.send_presentation_feedback();
@@ -482,8 +489,10 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let width = initial_size.w.max(1) as u32;
     let height = initial_size.h.max(1) as u32;
 
-    let runtime = SharedRuntime::new(
-        wayland_spec_from_opt(&cfg.wayland_socket),
+    let mut runtime = SharedRuntime::new(
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
+            wayland_spec_from_opt(&cfg.wayland_socket)
+        })?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -500,7 +509,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
     if let Some(id) = state.primary_output_id {
         let caps = crate::outputs::HeadCaps {
@@ -512,7 +521,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         };
         state.register_virtual_head(id, caps);
     }
-    state.start_xwayland(&runtime.loop_handle);
+    runtime.start_session(&mut state);
 
     // Register winit directly on the single main `calloop::EventLoop` (zero polling!).
     runtime
@@ -559,7 +568,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                         .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
                         .unwrap_or(0.0);
                     let scale = if source == AxisSource::Finger {
-                        state.config.input.touchpad.scroll_factor
+                        state.input_protocols.applied_input.touchpad.scroll_factor
                     } else {
                         1.0
                     };
@@ -593,7 +602,11 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     if cfg.run_config_exec {
         state.run_startup_commands();
     }
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 
@@ -617,6 +630,7 @@ impl OffscreenGlesHooks {
         self.force_render
             || state.scene.damage.is_dirty()
             || state.scene.has_active_animations()
+            || state.look_animating()
             || state.look_settling()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
@@ -627,7 +641,7 @@ impl OffscreenGlesHooks {
 
 impl BackendLoopHooks for OffscreenGlesHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc_with_state_and_gles(ipc_server, state, Some(&mut self.offscreen));
+        poll_ipc(ipc_server, state, Some(&mut self.offscreen), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -651,6 +665,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.offscreen
             .backend
@@ -678,7 +693,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
                 Ok((stats, img)) => {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                    state.telemetry.record_frame(frame_us, stats.direct_scanout);
+                    state.record_frame(frame_us, stats.direct_scanout);
                     state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
                         if let Err(err) = img.save_png(&path) {
@@ -724,8 +739,10 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         );
     }
     let offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
-    let runtime = SharedRuntime::new(
-        wayland_spec_from_opt(&cfg.wayland_socket),
+    let mut runtime = SharedRuntime::new(
+        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
+            wayland_spec_from_opt(&cfg.wayland_socket)
+        })?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -742,9 +759,9 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
         cfg.config.appearance.animate_layout,
     );
-    state.ai_socket_path = runtime.ai_socket_path.clone();
+    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
-    state.start_xwayland(&runtime.loop_handle);
+    runtime.start_session(&mut state);
 
     info!(
         wayland_display = %runtime.wayland_label,
@@ -764,7 +781,11 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     if cfg.run_config_exec {
         state.run_startup_commands();
     }
-    if let Some(cmd) = &cfg.exec_on_start {
+    if let Some(cmd) = cfg
+        .exec_on_start
+        .as_ref()
+        .filter(|_| state.is_first_start())
+    {
         state.spawn_command(cmd);
     }
 

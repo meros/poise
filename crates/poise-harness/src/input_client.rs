@@ -1092,7 +1092,8 @@ mod tests {
     use super::*;
     use crate::HeadlessCompositor;
     use poise_config::PoiseConfig;
-    use poise_input::{GestureBinding, InputAction, parse_gesture_spec};
+    use poise_config::{GestureBinding, InputAction};
+    use poise_input::parse_gesture_spec;
     use poise_wm::WmCommand;
 
     fn inspect(comp: &HeadlessCompositor) -> serde_json::Value {
@@ -1143,13 +1144,21 @@ mod tests {
         other.open_toplevel("terminal");
         other.bind_keyboard();
         assert!(other.wait_until(|s| s.keyboard_focused));
+        // The terminal now tiles under the cursor, so the game also gets a pointer leave. The
+        // lock is already off by then: the leave must not send a second `unlocked`.
         assert!(game.wait_until(|s| s.constraint_events == ["locked", "unlocked"]));
         assert!(inspect(&comp)["constraint"].is_null());
 
-        // Focus returns (click on the game's tile): persistent lock is re-activated.
+        // Focus returns (click on the game's tile): persistent lock is re-activated. An exact
+        // sequence here also catches a late duplicate `unlocked` from the leave.
         let _ = comp.run_command("poise_click 100 360");
         assert!(game.wait_until(|s| s.keyboard_focused));
-        assert!(game.wait_until(|s| { s.constraint_events == ["locked", "unlocked", "locked"] }));
+        let mut seen = Vec::new();
+        assert!(game.wait_until(|s| {
+            seen = s.constraint_events.clone();
+            seen.len() >= 3
+        }));
+        assert_eq!(seen, ["locked", "unlocked", "locked"]);
     }
 
     /// Chrome draws an invisible shadow margin around its window and declares the real window with

@@ -15,7 +15,7 @@ layout(set = 0, binding = 3, std140) uniform CrossfadeParams {
     vec4 blend_params;    // (blend, edge_fill_alpha, power_exponent, 0.0)
     vec4 edge_fill_color; // (r, g, b, a) linear working primaries (straight)
     uvec4 flags0;         // (old_y_inv, old_opaque, new_y_inv, new_opaque)
-    uvec4 flags1;         // (scale_both, srgb_blend, src_tf_code, 0)
+    uvec4 flags1;         // (0, srgb_blend, src_tf_code, 0)
     vec4 gamut_row0;
     vec4 gamut_row1;
     vec4 gamut_row2;
@@ -42,6 +42,25 @@ float srgb_eotf_ch(float c) {
 
 vec3 srgb_to_linear(vec3 c) {
     return vec3(srgb_eotf_ch(c.r), srgb_eotf_ch(c.g), srgb_eotf_ch(c.b));
+}
+
+float srgb_encode_ch(float c) {
+    float v = clamp(c, 0.0, 1.0);
+    return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+vec3 srgb_encode(vec3 c) {
+    return vec3(srgb_encode_ch(c.r), srgb_encode_ch(c.g), srgb_encode_ch(c.b));
+}
+
+// A standard sRGB client: old and new mix in linear light, and the result composites in sRGB
+// against the scene, as in `surface_composite.comp` and as SwayFX blends.
+bool encoded_mode() {
+    return u.flags1.y != 0u && u.flags1.z == 0u;
+}
+
+mat3 gamut_mat() {
+    return transpose(mat3(u.gamut_row0.xyz, u.gamut_row1.xyz, u.gamut_row2.xyz));
 }
 
 float pq_eotf_ch(float e) {
@@ -112,16 +131,9 @@ vec4 decode_sample(vec4 s, uint is_opaque) {
     float a = (is_opaque != 0u) ? 1.0 : clamp(s.a, 0.0, 1.0);
     vec3 straight = (a > 0.001) ? (s.rgb / a) : vec3(0.0);
 
-    vec3 lin;
+    vec3 decoded = decode_transfer(straight, u.flags1.z, u.blend_params.z) * u.clip_params.w;
+    vec3 lin = decoded * a;
     float cover = a;
-    if (u.flags1.y != 0u && u.flags1.z == 0u && a < 0.999) {
-        vec3 clamped = clamp(straight, 0.0, 1.0);
-        lin = srgb_to_linear(clamped * a) * u.clip_params.w;
-        cover = 1.0 - srgb_eotf_ch(1.0 - a);
-    } else {
-        vec3 decoded = decode_transfer(straight, u.flags1.z, u.blend_params.z) * u.clip_params.w;
-        lin = decoded * a;
-    }
 
     vec3 mapped = vec3(
         dot(u.gamut_row0.xyz, lin),
@@ -171,43 +183,50 @@ void main() {
         }
     }
 
-    vec4 out_c;
-    if (u.flags1.x != 0u) {
-        vec2 v_uv = local_px / max(u.rect.zw, vec2(1.0));
-        vec4 old_c = sample_old_at(v_uv);
-        vec4 new_c = sample_new_at(v_uv);
-        out_c = mix(old_c, new_c, clamp(u.blend_params.x, 0.0, 1.0));
-    } else {
-        vec2 old_sz = max(u.sizes_px.xy, vec2(1.0));
-        vec2 new_sz = max(u.sizes_px.zw, vec2(1.0));
-        bool in_old = local_px.x <= old_sz.x && local_px.y <= old_sz.y;
-        bool in_new = local_px.x <= new_sz.x && local_px.y <= new_sz.y;
-        float b = clamp(u.blend_params.x, 0.0, 1.0);
+    // Never stretch: each frame is drawn 1:1 at its own size from the clip's top-left corner.
+    // Where both cover, the old one fades into the new; where only one does, it fades to or from
+    // the old content's edge colour, which also fills what neither covers.
+    vec2 old_sz = max(u.sizes_px.xy, vec2(1.0));
+    vec2 new_sz = max(u.sizes_px.zw, vec2(1.0));
+    bool in_old = local_px.x <= old_sz.x && local_px.y <= old_sz.y;
+    bool in_new = local_px.x <= new_sz.x && local_px.y <= new_sz.y;
+    float b = clamp(u.blend_params.x, 0.0, 1.0);
+    float fa = clamp(u.edge_fill_color.a * u.blend_params.y, 0.0, 1.0);
+    vec4 fill_c = vec4(u.edge_fill_color.rgb * fa, fa);
 
-        if (in_old && in_new) {
-            vec4 old_c = sample_old_at(local_px / old_sz);
-            vec4 new_c = sample_new_at(local_px / new_sz);
-            out_c = mix(old_c, new_c, b);
-        } else if (in_old) {
-            out_c = sample_old_at(local_px / old_sz);
-        } else {
-            float fill_a = clamp(u.blend_params.y, 0.0, 1.0);
-            float fa = clamp(u.edge_fill_color.a, 0.0, 1.0);
-            vec4 fill_c = vec4(u.edge_fill_color.rgb * fa, fa);
-            if (in_new) {
-                vec4 new_c = sample_new_at(local_px / new_sz);
-                out_c = (fill_a > 0.001) ? mix(new_c, fill_c, fill_a) : new_c;
-            } else if (fill_a > 0.001) {
-                out_c = fill_c * fill_a;
-            } else {
-                return;
-            }
-        }
+    vec4 out_c;
+    if (in_old && in_new) {
+        out_c = mix(sample_old_at(local_px / old_sz), sample_new_at(local_px / new_sz), b);
+    } else if (in_old) {
+        out_c = mix(sample_old_at(local_px / old_sz), fill_c, b);
+    } else if (in_new) {
+        out_c = mix(fill_c, sample_new_at(local_px / new_sz), b);
+    } else if (fa > 0.001) {
+        out_c = fill_c;
+    } else {
+        return;
     }
 
+    vec4 dst = imageLoad(u_scene, px);
+    if (encoded_mode() && out_c.a * u.clip_params.z < 0.999) {
+        // Exact sRGB `over`; the geometric AA (`mask`) stays linear.
+        mat3 gamut = gamut_mat();
+        float opacity = u.clip_params.z;
+        float sa = clamp(out_c.a * opacity, 0.0, 1.0);
+        vec3 src_lin = (out_c.a > 0.0001) ? out_c.rgb / out_c.a : vec3(0.0);
+        vec3 src_enc = srgb_encode((inverse(gamut) * src_lin) / u.clip_params.w);
+        float da = clamp(dst.a, 0.0, 1.0);
+        vec3 dst_src = (da > 0.0001) ? (inverse(gamut) * (dst.rgb / da)) / u.clip_params.w : vec3(0.0);
+        vec3 out_enc = src_enc * sa + srgb_encode(dst_src) * da * (1.0 - sa);
+        float out_a = sa + da * (1.0 - sa);
+        vec3 out_lin = (out_a > 0.0001)
+            ? gamut * (srgb_to_linear(out_enc / out_a) * u.clip_params.w) * out_a
+            : vec3(0.0);
+        imageStore(u_scene, px, mix(dst, vec4(out_lin, out_a), mask));
+        return;
+    }
     float k = u.clip_params.z * mask;
     vec4 src = out_c * k;
-    vec4 dst = imageLoad(u_scene, px);
     vec4 blended = src + dst * (1.0 - clamp(src.a, 0.0, 1.0));
     imageStore(u_scene, px, blended);
 }

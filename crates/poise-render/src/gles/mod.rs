@@ -59,11 +59,14 @@ pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
     BACKDROP_BLUR_FRAG_SHADER, COPY_LINEAR_FRAG_SHADER, CROSSFADE_2D_2D_FRAG_SHADER,
     CROSSFADE_2D_EXT_FRAG_SHADER, CROSSFADE_EXT_2D_FRAG_SHADER, CROSSFADE_EXT_EXT_FRAG_SHADER,
-    ENCODE_SRGB_FRAG_SHADER, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER,
-    KAWASE_UP_FRAG_SHADER, LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER,
-    LIQUID_GLASS_FRAG_SHADER, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER,
-    SURFACE_TEX_2D_FRAG_SHADER, SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER,
-    TEXT_GLYPH_FRAG_SHADER, TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
+    CROSSFADE_FETCH_FRAG_SHADERS, CROSSFADE_FETCH_NC_FRAG_SHADERS, ENCODE_SRGB_FRAG_SHADER,
+    FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
+    LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER,
+    QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+    SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER,
+    SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
+    SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER,
+    TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
 };
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
@@ -160,6 +163,95 @@ pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
     }
 }
 
+/// `glFramebufferFetchBarrierEXT`.
+type FetchBarrierFn = unsafe extern "system" fn();
+
+/// Surface programs with framebuffer fetch (`GL_EXT_shader_framebuffer_fetch` or its
+/// `_non_coherent` form): a translucent pixel of an sRGB client is blended in sRGB against the
+/// destination it reads, as SwayFX and every gamma-space compositor blend it. The linear scene
+/// buffer cannot do that with fixed-function blending (a white menu fading in over a white page
+/// turned grey halfway). Off with `POISE_GLES_NO_FETCH=1`.
+struct SurfaceFetch {
+    tex_2d: SurfaceTexProgram,
+    tex_ext: Option<SurfaceTexProgram>,
+    /// Resize crossfades, `[2D/2D, EXT/EXT, 2D/EXT, EXT/2D]` as in `draw_crossfade_surface`.
+    crossfade: [Option<CrossfadeProgram>; 4],
+    /// Set for the non-coherent extension: called before each draw, so it reads what the
+    /// draws before it wrote.
+    barrier: Option<FetchBarrierFn>,
+}
+
+impl SurfaceFetch {
+    fn init(gl: &ffi::Gles2, external: bool) -> Option<Self> {
+        if std::env::var_os("POISE_GLES_NO_FETCH").is_some_and(|v| v != "0") {
+            return None;
+        }
+        let extensions = unsafe {
+            let ptr = gl.GetString(ffi::EXTENSIONS);
+            if ptr.is_null() {
+                return None;
+            }
+            std::ffi::CStr::from_ptr(ptr.cast())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let has = |name: &str| extensions.split_ascii_whitespace().any(|e| e == name);
+        let (frag_2d, frag_ext, frag_crossfade, barrier) = if has("GL_EXT_shader_framebuffer_fetch")
+        {
+            (
+                SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+                SURFACE_TEX_EXT_FETCH_FRAG_SHADER,
+                CROSSFADE_FETCH_FRAG_SHADERS,
+                None,
+            )
+        } else if has("GL_EXT_shader_framebuffer_fetch_non_coherent") {
+            let ptr =
+                unsafe { smithay::backend::egl::get_proc_address("glFramebufferFetchBarrierEXT") };
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: the driver exports this entry point with this signature.
+            let barrier: FetchBarrierFn = unsafe { std::mem::transmute(ptr) };
+            (
+                SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
+                SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
+                CROSSFADE_FETCH_NC_FRAG_SHADERS,
+                Some(barrier),
+            )
+        } else {
+            return None;
+        };
+        let tex_2d = match link_program(gl, QUAD_VERT_SHADER, frag_2d) {
+            Ok(id) => build_surface_tex_program(gl, id),
+            Err(err) => {
+                warn!("framebuffer-fetch surface shader failed ({err}); blending approximately");
+                return None;
+            }
+        };
+        let tex_ext = external
+            .then(|| link_program(gl, QUAD_VERT_SHADER, frag_ext).ok())
+            .flatten()
+            .map(|id| build_surface_tex_program(gl, id));
+        let crossfade = std::array::from_fn(|i| {
+            // Index 0 samples two 2D textures; the rest need external textures.
+            (i == 0 || external)
+                .then(|| link_program(gl, QUAD_VERT_SHADER, frag_crossfade[i]).ok())
+                .flatten()
+                .map(|id| build_crossfade_program(gl, id))
+        });
+        debug!(
+            coherent = barrier.is_none(),
+            "surfaces blend translucent sRGB pixels exactly (framebuffer fetch)"
+        );
+        Some(Self {
+            tex_2d,
+            tex_ext,
+            crossfade,
+            barrier,
+        })
+    }
+}
+
 struct GlesPipeline {
     vao: GLuint,
     _vbo: GLuint,
@@ -170,6 +262,8 @@ struct GlesPipeline {
     solid_prog: SolidProgram,
     tex_2d_prog: SurfaceTexProgram,
     tex_ext_prog: Option<SurfaceTexProgram>,
+    /// Surface programs that blend translucent sRGB pixels exactly, when the driver can fetch.
+    surface_fetch: Option<SurfaceFetch>,
     crossfade_2d_2d_prog: CrossfadeProgram,
     crossfade_ext_ext_prog: Option<CrossfadeProgram>,
     crossfade_2d_ext_prog: Option<CrossfadeProgram>,
@@ -211,9 +305,6 @@ struct GlesPipeline {
 
 /// Floats per batched text vertex: position, atlas UV, colour-glyph flag.
 const TEXT_VERTEX_FLOATS: usize = 5;
-/// A configured font size never exceeds this share of its label's height, so a large sway
-/// `font` size cannot overflow a tab bar whose height does not follow the font.
-const CONFIGURED_SIZE_MAX_OF_BAR: f32 = 0.72;
 
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with per-output linear `F16`
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
@@ -691,11 +782,18 @@ impl GlesRenderBackend {
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
                         stats.offscreen_group_passes += 1;
                         if !bounds.is_empty() {
-                            // The size its composite quad snaps to, so it is drawn 1:1.
-                            let (_, gw) =
+                            // Where and how large its composite quad snaps to, so it is drawn
+                            // 1:1. Its pixel (0, 0) is that output pixel: the group's contents
+                            // snap exactly as they would straight on the output, so a window
+                            // looks the same with a subsurface as without (a fractional origin
+                            // snapped them differently, and a buffer a pixel wider than its
+                            // quad went from squeezed to cropped when Chrome's dropdown came).
+                            let (gx, gw) =
                                 crate::graph::snap_span(bounds.x - origin_x, bounds.w, scale);
-                            let (_, gh) =
+                            let (gy, gh) =
                                 crate::graph::snap_span(bounds.y - origin_y, bounds.h, scale);
+                            let group_origin_x = origin_x + gx / scale;
+                            let group_origin_y = origin_y + gy / scale;
                             let gw = gw.max(1.0) as i32;
                             let gh = gh.max(1.0) as i32;
                             let slot = next_group_slot;
@@ -721,8 +819,8 @@ impl GlesRenderBackend {
                                     op,
                                     textures,
                                     &offscreen_group_slots,
-                                    bounds.x,
-                                    bounds.y,
+                                    group_origin_x,
+                                    group_origin_y,
                                     scale,
                                     false,
                                     *bounds,
@@ -1402,6 +1500,7 @@ impl GlesPipeline {
             solid_prog: build_solid_program(gl, solid_prog_id),
             tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
             tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
+            surface_fetch: SurfaceFetch::init(gl, tex_ext_id.is_some()),
             crossfade_2d_2d_prog: build_crossfade_program(gl, crossfade_2d_2d_id),
             crossfade_ext_ext_prog: crossfade_ext_ext_id.map(|id| build_crossfade_program(gl, id)),
             crossfade_2d_ext_prog: crossfade_2d_ext_id.map(|id| build_crossfade_program(gl, id)),
@@ -2032,16 +2131,14 @@ impl GlesPipeline {
                     origin_y,
                     scale,
                 );
-                // Sway's `font … <size>` wins over the size of a label in the configured font,
-                // kept inside the bar.
+                // Sway's `font … <size>` wins over the size of a label in the configured font. Title
+                // bars are as high as that font, so it fits.
                 let configured = if font.family == FontFamily::Configured {
                     self.glyph_atlas.configured_size_px()
                 } else {
                     None
                 };
-                let phys_size = configured.map_or(*font_size * scale, |px| {
-                    (px * scale).min(qsize.1 * CONFIGURED_SIZE_MAX_OF_BAR)
-                });
+                let phys_size = configured.unwrap_or(*font_size) * scale;
                 if self.draw_text(
                     gl,
                     xform,
@@ -2106,7 +2203,6 @@ impl GlesPipeline {
                 world_transform,
                 world_bounds,
                 blend,
-                scale_both,
                 edge_fill_color,
                 edge_fill_alpha,
                 opacity,
@@ -2137,22 +2233,41 @@ impl GlesPipeline {
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
                         .unwrap_or(LinearRgba::new(0.012, 0.016, 0.025, 1.0)),
                 );
-                match (tex_old, tex_new) {
-                    (Some(old_t), Some(new_t)) => {
+                // A frame whose texture is gone stands in for itself on both sides: still 1:1,
+                // never stretched over the clip.
+                let old_size = (old_logical_size.0 * scale, old_logical_size.1 * scale);
+                let new_size = (new_logical_size.0 * scale, new_logical_size.1 * scale);
+                let pair = match (tex_old, tex_new) {
+                    (Some(o), Some(n)) => Some((
+                        (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size),
+                        (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size),
+                        *blend,
+                    )),
+                    (Some(o), None) => {
+                        let side = (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size);
+                        Some((side, side, 0.0))
+                    }
+                    (None, Some(n)) => {
+                        let side = (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size);
+                        Some((side, side, 1.0))
+                    }
+                    (None, None) => None,
+                };
+                match pair {
+                    Some((old, new, blend)) => {
                         self.draw_crossfade_surface(
                             gl,
                             xform,
                             qsize,
-                            old_t,
-                            old_t.opaque || old_buffer.opaque,
-                            *old_src_rect,
-                            (old_logical_size.0 * scale, old_logical_size.1 * scale),
-                            new_t,
-                            new_t.opaque || new_buffer.opaque,
-                            *new_src_rect,
-                            (new_logical_size.0 * scale, new_logical_size.1 * scale),
-                            *blend,
-                            *scale_both,
+                            old.0,
+                            old.1,
+                            old.2,
+                            old.3,
+                            new.0,
+                            new.1,
+                            new.2,
+                            new.3,
+                            blend,
                             resolved_edge_color,
                             *edge_fill_alpha,
                             *opacity,
@@ -2163,41 +2278,7 @@ impl GlesPipeline {
                             out_h,
                         );
                     }
-                    (Some(t), None) => {
-                        self.draw_surface(
-                            gl,
-                            xform,
-                            qsize,
-                            t,
-                            t.opaque || old_buffer.opaque,
-                            *old_src_rect,
-                            *opacity,
-                            phys_clip,
-                            None,
-                            *srgb_blend,
-                            &color_xform,
-                            out_w,
-                            out_h,
-                        );
-                    }
-                    (None, Some(t)) => {
-                        self.draw_surface(
-                            gl,
-                            xform,
-                            qsize,
-                            t,
-                            t.opaque || new_buffer.opaque,
-                            *new_src_rect,
-                            *opacity,
-                            phys_clip,
-                            None,
-                            *srgb_blend,
-                            &color_xform,
-                            out_w,
-                            out_h,
-                        );
-                    }
-                    (None, None) => {
+                    None => {
                         self.draw_solid_squircle(
                             gl,
                             xform,
@@ -2261,13 +2342,29 @@ impl GlesPipeline {
                         working_prim,
                         *rendering_intent,
                     );
+                    let src = if world_transform.is_pure_2d_translation() {
+                        let full = Rect::new(
+                            0.0,
+                            0.0,
+                            tex.texture.width() as f32,
+                            tex.texture.height() as f32,
+                        );
+                        Some(crate::graph::snapped_src(
+                            src_rect.unwrap_or(full),
+                            *world_bounds,
+                            scale,
+                            qsize,
+                        ))
+                    } else {
+                        *src_rect
+                    };
                     self.draw_surface(
                         gl,
                         xform,
                         qsize,
                         tex,
                         tex.opaque || buffer.opaque,
-                        *src_rect,
+                        src,
                         *opacity,
                         phys_clip,
                         *fill_key,
@@ -2534,7 +2631,23 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let prog = if imported.is_external {
+        // Only a translucent sRGB client blends differently, so the rest keeps fixed-function
+        // blending.
+        let fetch = self
+            .surface_fetch
+            .as_ref()
+            .filter(|_| srgb_blend && (!opaque || opacity < 0.999))
+            .and_then(|f| {
+                let prog = if imported.is_external {
+                    f.tex_ext.as_ref()?
+                } else {
+                    &f.tex_2d
+                };
+                Some((prog, f.barrier))
+            });
+        let prog = if let Some((p, _)) = fetch {
+            p
+        } else if imported.is_external {
             match &self.tex_ext_prog {
                 Some(p) => p,
                 None => return,
@@ -2595,7 +2708,19 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_fill_key_tolerance, tolerance);
             gl.Uniform1f(prog.u_fill_key_ramp, ramp);
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some((_, barrier)) = fetch {
+                if let Some(barrier) = barrier {
+                    barrier();
+                }
+                let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
+                gl.Disable(ffi::BLEND);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                if blending {
+                    gl.Enable(ffi::BLEND);
+                }
+            } else {
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
         }
     }
 
@@ -2721,7 +2846,6 @@ impl GlesPipeline {
         new_src_rect: Option<Rect>,
         new_size_px: (f32, f32),
         blend: f32,
-        scale_both: bool,
         edge_fill_color: LinearRgba,
         edge_fill_alpha: f32,
         opacity: f32,
@@ -2731,20 +2855,34 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let prog = match (old_tex.is_external, new_tex.is_external) {
-            (false, false) => &self.crossfade_2d_2d_prog,
-            (true, true) => match &self.crossfade_ext_ext_prog {
+        let variant = match (old_tex.is_external, new_tex.is_external) {
+            (false, false) => 0,
+            (true, true) => 1,
+            (false, true) => 2,
+            (true, false) => 3,
+        };
+        // As in `draw_surface`: only translucent sRGB pixels composite through fetch.
+        let fetch = self
+            .surface_fetch
+            .as_ref()
+            .filter(|_| {
+                srgb_blend
+                    && (!old_opaque || !new_opaque || opacity < 0.999 || edge_fill_alpha > 0.001)
+            })
+            .and_then(|f| Some((f.crossfade[variant].as_ref()?, f.barrier)));
+        let prog = if let Some((p, _)) = fetch {
+            p
+        } else {
+            let prog = match variant {
+                0 => Some(&self.crossfade_2d_2d_prog),
+                1 => self.crossfade_ext_ext_prog.as_ref(),
+                2 => self.crossfade_2d_ext_prog.as_ref(),
+                _ => self.crossfade_ext_2d_prog.as_ref(),
+            };
+            match prog {
                 Some(p) => p,
                 None => return,
-            },
-            (false, true) => match &self.crossfade_2d_ext_prog {
-                Some(p) => p,
-                None => return,
-            },
-            (true, false) => match &self.crossfade_ext_2d_prog {
-                Some(p) => p,
-                None => return,
-            },
+            }
         };
         let old_target = if old_tex.is_external {
             ffi::TEXTURE_EXTERNAL_OES
@@ -2811,7 +2949,6 @@ impl GlesPipeline {
             );
 
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
-            gl.Uniform1i(prog.u_scale_both, i32::from(scale_both));
             gl.Uniform4f(
                 prog.u_edge_fill_color,
                 edge_fill_color.r,
@@ -2834,7 +2971,19 @@ impl GlesPipeline {
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
 
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some((_, barrier)) = fetch {
+                if let Some(barrier) = barrier {
+                    barrier();
+                }
+                let blend_on = gl.IsEnabled(ffi::BLEND) != 0;
+                gl.Disable(ffi::BLEND);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                if blend_on {
+                    gl.Enable(ffi::BLEND);
+                }
+            } else {
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
             gl.ActiveTexture(ffi::TEXTURE0);
         }
     }

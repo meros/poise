@@ -11,10 +11,11 @@ workspace = true
 
 # Only tests use this crate (dev-dependencies), so it may reach both the WM and the look.
 [dependencies]
-poise-ai = { workspace = true }
+poise-presence = { workspace = true }
 poise-desktop = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-math = { workspace = true }
 poise-scene = { workspace = true }
+poise-shell = { workspace = true }
 poise-types = { workspace = true }
 poise-wm = { workspace = true }

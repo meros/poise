@@ -2,18 +2,21 @@
 //!
 //! Zero Wayland, Smithay, or GPU dependencies.
 
+pub mod bindings;
+mod peek;
 pub mod sway;
 mod sway_input;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use poise_input::{
-    GestureBinding, InputAction, KeyCombo, Keybinding, Keymap, Modifiers, ShortcutsInhibitorPolicy,
-    SwitchBinding,
+pub use bindings::{
+    AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
+    default_keymap,
 };
+use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
 use poise_math::{Oklch, SpringConfig};
-use poise_types::FontDescription;
+use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
     BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
     SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
@@ -294,6 +297,17 @@ pub struct InputConfig {
     /// Compositor escape combo that is never inhibited and toggles the focused client's
     /// keyboard-shortcuts inhibitor (Sway-style combo, default `Mod4+Escape`).
     pub shortcuts_inhibit_escape: String,
+    /// Sway `seat * xcursor_theme <theme> [<size>]`: the pointer theme of the seat and of the
+    /// programs Poise starts (`XCURSOR_THEME`, `XCURSOR_SIZE`). `None` keeps the environment's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xcursor_theme: Option<XcursorTheme>,
+}
+
+/// A pointer theme and its size in logical pixels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XcursorTheme {
+    pub name: String,
+    pub size: u32,
 }
 
 impl Default for InputConfig {
@@ -309,6 +323,7 @@ impl Default for InputConfig {
             touchpad: TouchpadConfig::default(),
             shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
             shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
+            xcursor_theme: None,
         }
     }
 }
@@ -351,6 +366,9 @@ pub struct LayoutConfig {
     pub floating_minimum_size: (i32, i32),
     /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
     pub floating_maximum_size: (i32, i32),
+    /// `floating_snap on|off` (Poise): a floating window dragged to an output edge or corner
+    /// snaps to half or a quarter of it on release. Off, as in i3 and sway.
+    pub floating_snap: bool,
 }
 
 impl Default for LayoutConfig {
@@ -363,6 +381,37 @@ impl Default for LayoutConfig {
             workspace_auto_back_and_forth: false,
             floating_minimum_size: (75, 50),
             floating_maximum_size: (-1, -1),
+            floating_snap: false,
+        }
+    }
+}
+
+/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LookKind {
+    /// Borders, blur, shadows and springs, as SwayFX.
+    #[default]
+    Fx,
+    /// Grey frames, blue title bars and no motion, as Windows 3.1.
+    Win31,
+}
+
+impl LookKind {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "fx" | "swayfx" => Some(Self::Fx),
+            "win31" | "windows31" => Some(Self::Win31),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fx => "fx",
+            Self::Win31 => "win31",
         }
     }
 }
@@ -370,6 +419,8 @@ impl Default for LayoutConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
+    /// Which look draws the desktop. Chosen at start; `--look` overrides it.
+    pub look: LookKind,
     pub border_width: f32,
     /// Optional border width for floating containers (`default_floating_border`);
     /// `None` inherits `border_width`.
@@ -406,11 +457,17 @@ pub struct AppearanceConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub font: Option<FontDescription>,
+    /// Title bars drawn as sway draws them, with their height from the font: what a sway config
+    /// gives, with sway's defaults for what it leaves out. `None` keeps Poise's own tabs, whose
+    /// height is `tab_bar_height`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<TitleBars>,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
+            look: LookKind::Fx,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,
@@ -428,6 +485,7 @@ impl Default for AppearanceConfig {
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
             font: None,
+            titles: None,
         }
     }
 }
@@ -942,7 +1000,7 @@ impl PoiseConfig {
     #[must_use]
     pub fn build_keymap(&self) -> Keymap {
         if self.custom_keybindings.is_empty() {
-            let mut km = Keymap::default_sway_like(self.terminal.clone());
+            let mut km = default_keymap(self.terminal.clone());
             km.switch_bindings = self.switch_bindings.clone();
             return km;
         }

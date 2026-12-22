@@ -1,0 +1,207 @@
+//! Tier 3: the i3 WM with the Windows 3.1 look (`appearance.look = "win31"`, `--look win31`).
+//! Configures leave room for the 3.1 title bar and border, presses on its parts reach the WM, and
+//! the shell's system menu opens from the box.
+
+use std::time::Duration;
+
+use poise_config::{LookKind, PoiseConfig};
+use poise_harness::input_client::InputTestClient;
+use poise_harness::{HeadlessCompositor, WaylandTestClient};
+
+const W: u32 = 1280;
+const H: u32 = 720;
+/// Of the 3.1 look at scale 1: the resize border, and the title bar with its line.
+const BORDER: i32 = 4;
+const TITLE: i32 = 19;
+
+fn win31() -> HeadlessCompositor {
+    let mut config = PoiseConfig::default();
+    config.layout.inner_gap = 0.0;
+    config.layout.outer_gap = 0.0;
+    config.appearance.animate_layout = false;
+    config.appearance.look = LookKind::Win31;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    HeadlessCompositor::start_with_config(W, H, config)
+}
+
+fn find<'a>(node: &'a serde_json::Value, app_id: &str) -> Option<&'a serde_json::Value> {
+    if node["app_id"] == app_id {
+        return Some(node);
+    }
+    node["nodes"]
+        .as_array()
+        .into_iter()
+        .chain(node["floating_nodes"].as_array())
+        .flatten()
+        .find_map(|n| find(n, app_id))
+}
+
+fn tree(comp: &HeadlessCompositor) -> serde_json::Value {
+    serde_json::to_value(comp.get_tree()).expect("tree")
+}
+
+fn click(ptr: &mut InputTestClient, x: u32, y: u32) {
+    ptr.virtual_pointer_motion_absolute(x, y, W, H);
+    ptr.virtual_pointer_button(0x110, true);
+    ptr.virtual_pointer_button(0x110, false);
+}
+
+#[test]
+fn a_lone_window_is_told_the_size_inside_the_31_frame() {
+    let comp = win31();
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("Notepad", "notepad");
+    let size = app.wait_for_size((W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
+    assert_eq!(size, (W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
+}
+
+#[test]
+fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
+    let comp = win31();
+    let mut left = WaylandTestClient::connect(&comp.wayland_socket);
+    left.open_toplevel("Write", "write");
+    left.commit_solid_shm_buffer(0xffff_ffff);
+    let mut right = WaylandTestClient::connect(&comp.wayland_socket);
+    right.open_toplevel("Cardfile", "cardfile");
+    right.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+    assert_eq!(find(&tree(&comp), "cardfile").unwrap()["focused"], true);
+
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    // The middle of the left tile's title bar.
+    let title_y = (BORDER + TITLE / 2) as u32;
+    click(&mut ptr, W / 4, title_y);
+    comp.tick_ms(16.0);
+    assert_eq!(find(&tree(&comp), "write").unwrap()["focused"], true);
+
+    // One click on the box opens the system menu and does not close; two close, as in 3.1.
+    let box_x = (BORDER + 9) as u32;
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    left.pump(Duration::from_millis(50));
+    assert!(!left.state.close_requested, "one click asked it to close");
+    // Past the double-click time, so the next two clicks are a pair of their own.
+    std::thread::sleep(Duration::from_millis(450));
+    click(&mut ptr, box_x, title_y);
+    click(&mut ptr, box_x, title_y);
+    let closed = left.pump_until(|state| state.close_requested);
+    assert!(
+        closed,
+        "a double click on the box did not ask the window to close"
+    );
+    assert!(!right.state.close_requested);
+}
+
+/// Drawn by the real compositor: the focused tile has a blue title bar, the other a white one.
+#[test]
+fn the_compositor_draws_31_title_bars() {
+    let mut config = PoiseConfig::default();
+    config.layout.inner_gap = 0.0;
+    config.layout.outer_gap = 0.0;
+    config.appearance.animate_layout = false;
+    config.appearance.look = LookKind::Win31;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let comp = HeadlessCompositor::start_with_gles(W, H, config, true);
+    let mut left = WaylandTestClient::connect(&comp.wayland_socket);
+    left.open_toplevel("Write - LETTER.WRI", "write");
+    left.commit_solid_shm_buffer(0xffff_ffff);
+    let mut right = WaylandTestClient::connect(&comp.wayland_socket);
+    right.open_toplevel("Cardfile", "cardfile");
+    right.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+    let path = std::env::var_os("POISE_WIN31_SHOT").map_or_else(
+        || std::env::temp_dir().join("poise-win31-compositor.png"),
+        std::path::PathBuf::from,
+    );
+    let (frame, _) = comp.capture_png(&path);
+    let y = (BORDER + 3) as u32;
+    let focused = frame.pixel(W * 3 / 4 + 100, y);
+    let other = frame.pixel(W / 4 + 100, y);
+    assert!(
+        focused[2] > 100 && focused[0] < 30 && focused[1] < 30,
+        "focused title {focused:?}"
+    );
+    assert!(other[..3].iter().all(|c| *c > 230), "other title {other:?}");
+}
+
+/// The system menu is the shell's (v0.8 step 6d). Of the 3.1 look at scale 1, it opens below the
+/// box at the content's top, one line inside its frame, with 18 px entries and an 8 px
+/// separator: Restore, Move, Size, Minimize, Maximize, a separator, Close.
+fn menu_entry_y(index: u32) -> u32 {
+    let top = (BORDER + TITLE + 1) as u32;
+    let separator_above = if index >= 6 { 8 - 18 } else { 0 };
+    (top as i32 + index as i32 * 18 + separator_above + 9) as u32
+}
+
+#[test]
+fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
+    let comp = win31();
+    let mut left = WaylandTestClient::connect(&comp.wayland_socket);
+    left.open_toplevel("Write", "write");
+    left.commit_solid_shm_buffer(0xffff_ffff);
+    let mut right = WaylandTestClient::connect(&comp.wayland_socket);
+    right.open_toplevel("Cardfile", "cardfile");
+    right.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let title_y = (BORDER + TITLE / 2) as u32;
+    let box_x = (BORDER + 9) as u32;
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    assert_eq!(
+        find(&tree(&comp), "write").unwrap()["focused"],
+        true,
+        "opening the menu focuses its window"
+    );
+
+    // i3 cannot minimise a window: the entry is drawn, greyed, and does nothing.
+    click(&mut ptr, 40, menu_entry_y(3));
+    comp.tick_ms(16.0);
+    left.pump(Duration::from_millis(50));
+    assert!(!left.state.close_requested);
+
+    // The menu is still open, and Close closes the window it belongs to.
+    click(&mut ptr, 40, menu_entry_y(6));
+    let closed = left.pump_until(|state| state.close_requested);
+    assert!(closed, "Close in the system menu did not close the window");
+    right.pump(Duration::from_millis(50));
+    assert!(!right.state.close_requested);
+}
+
+#[test]
+fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
+    let comp = win31();
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("Notepad", "notepad");
+    app.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let title_y = (BORDER + TITLE / 2) as u32;
+    let box_x = (BORDER + 9) as u32;
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    // A click on the title closes the menu, and does nothing else.
+    click(&mut ptr, W / 2, title_y);
+    comp.tick_ms(16.0);
+    // Where Close was is now the window's content.
+    click(&mut ptr, 40, menu_entry_y(6));
+    comp.tick_ms(16.0);
+    app.pump(Duration::from_millis(50));
+    assert!(!app.state.close_requested, "the menu stayed open");
+    assert_eq!(find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"], 0);
+
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    click(&mut ptr, 40, menu_entry_y(4));
+    comp.tick_ms(16.0);
+    assert_eq!(
+        find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"],
+        1,
+        "Maximize makes the i3 window fullscreen"
+    );
+}

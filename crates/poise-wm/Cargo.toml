@@ -17,5 +17,11 @@ regex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# Lets tests open windows without an engine: the WM takes the next id itself.
+test-support = []
+
 [dev-dependencies]
+poise-wm = { path = ".", features = ["test-support"] }
 proptest = { workspace = true }
+serde_json = { workspace = true }

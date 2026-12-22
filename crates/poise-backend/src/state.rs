@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -8,27 +9,24 @@ use std::time::Instant;
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
-use poise_ai::presence::{Presence, ProvenanceKind};
+use poise_config::InputAction;
 use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
-use poise_input::{
-    AgentPeekStyle, CompositionModeStack, InputAction, InputEvent, Keymap, LayoutPreviewMode,
-    ModeOutcome, Modifiers, PointerButton,
-};
-use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
-use poise_math::{ColorDescription, LinearRgba, Mat4, Point, Rect};
+use poise_input::Modifiers;
+use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
-    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind,
-    SceneOverride, SurfaceId,
+    BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
+use poise_shell_i3::ShellI3;
+use poise_shell_i3::{InputEvent, LayoutPreviewMode, ModeOutcome, PointerButton, ShellAction};
 use poise_wm::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
     WmCommand, WmEvent, WmState, arrange_layers,
 };
 use serde_json::json;
 
-use crate::ai_bridge::{AiRuntimeBridge, EventTopic, TelemetryBridge};
+use poise_shell_i3::ai::EventTopic;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{
@@ -54,12 +52,20 @@ use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::{
+    zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+    zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+    zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, DisconnectReason, GlobalId, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager;
+use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -97,14 +103,15 @@ use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    set_data_device_focus,
+    self, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, DataDeviceUserData,
+    DataSourceUserData, ServerDndGrabHandler, set_data_device_focus,
 };
 use smithay::wayland::selection::primary_selection::{
-    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+    self, PrimaryDeviceManagerGlobalData, PrimaryDeviceUserData, PrimarySelectionHandler,
+    PrimarySelectionState, PrimarySourceUserData, set_primary_focus,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
     ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
     SessionLockManagerState, SessionLockState, SessionLocker,
@@ -112,7 +119,6 @@ use smithay::wayland::session_lock::{
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::single_pixel_buffer::{SinglePixelBufferState, get_single_pixel_buffer};
@@ -121,10 +127,10 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    delegate_compositor, delegate_cursor_shape, delegate_dmabuf,
     delegate_drm_syncobj, delegate_foreign_toplevel_list, delegate_fractional_scale,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
-    delegate_seat, delegate_shm, delegate_single_pixel_buffer,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_output,
+    delegate_shm, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use tracing::{debug, info, warn};
@@ -141,6 +147,7 @@ use crate::protocols::layer_shell::{
     commit_layer_surface_state,
 };
 use crate::protocols::screencopy::ScreencopyState;
+use crate::world::ShownAs;
 use crate::{
     delegate_alpha_modifier, delegate_color_management, delegate_effect_shape,
     delegate_poise_layer_shell,
@@ -153,6 +160,8 @@ pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
     /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
     pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+    /// Set for clients that `poise-host` handed over.
+    pub host: Option<poise_host::control::ClientInfo>,
 }
 
 impl ClientData for PoiseClientState {
@@ -273,7 +282,8 @@ pub enum SessionLockStatus {
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
-        owner: ExtSessionLockV1,
+        /// `None` when the lock is from before this Poise and its client is not back yet.
+        owner: Option<ExtSessionLockV1>,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
     },
 }
@@ -289,7 +299,8 @@ impl SessionLockStatus {
     pub fn owner(&self) -> Option<&ExtSessionLockV1> {
         match self {
             Self::Unlocked => None,
-            Self::Locking { owner, .. } | Self::Locked { owner, .. } => Some(owner),
+            Self::Locking { owner, .. } => Some(owner),
+            Self::Locked { owner, .. } => owner.as_ref(),
         }
     }
 
@@ -375,12 +386,12 @@ pub struct FloatingDrag {
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
 pub struct PoiseState {
     pub start_time: Instant,
+    /// The time [`Self::now_ms`] gives when the harness drives the clock (`poise_tick`), so the
+    /// look's timed effects (fades, the settle timeout) advance with the springs, not the wall.
+    pub manual_clock_ms: Option<u64>,
     pub running: bool,
     pub display_handle: DisplayHandle,
-    pub config_path: Option<PathBuf>,
     pub wayland_display_name: String,
-    pub ipc_socket_path: PathBuf,
-    pub ai_socket_path: PathBuf,
 
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
@@ -442,33 +453,39 @@ pub struct PoiseState {
     pub wallpaper: Option<Wallpaper>,
 
     // Poise 4-plane state
-    pub config: PoiseConfig,
-    pub config_raw: String,
     pub wm: WmState,
     pub scene: SceneGraph,
-    pub reconciler: SceneReconciler,
+    /// The i3 shell: the config and the bindings, the semantic rules in front of the WM, the
+    /// modes, and the look chosen at start (`--look`, `appearance.look`). The WM is still `wm`.
+    pub shell: ShellI3,
     /// What the WM shows the look, kept while nothing in it changes.
     pub desktop_cache: poise_wm::desktop::DesktopCache,
-    /// Agent pulses, and the styles that agents and the spotlight give windows.
-    pub presence: Presence,
-    /// The outputs as the look reads them, until `World` (step 5).
-    look_outputs: BTreeMap<OutputId, Rect>,
-    pub mode_stack: CompositionModeStack,
-    pub keymap: Keymap,
+    /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
+    /// and the look read it; only the protocol handlers change it (`world.rs`).
+    pub world: poise_shell::World,
+    /// The scale of each output in `world`, for the look's metrics.
+    pub(crate) look_scales: BTreeMap<OutputId, f32>,
 
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
-    pub tab_scroll_accum: f64,
     /// The window and the output that the pointer was last seen over (focus follows mouse).
     pointer_over: (Option<WindowId>, Option<OutputId>),
+    /// What [`Self::rebase_pointer`] last looked at and what the pointer was last sent over.
+    pointer_rebase: PointerRebase,
     pub current_modifiers: Modifiers,
-    /// Which keys clients hold, and bindings that wait for a release or repeat.
+    /// The virtual keyboards' XKB state; which keys bindings took is the shell's.
     pub(crate) keys: crate::keys::KeyRouter,
     pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     pub cursor_dirty: bool,
+    /// A surface asked for a frame callback since callbacks were last answered without a
+    /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
+    pub frame_callbacks_waiting: bool,
+    /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
+    /// windows' surface facts and how many toplevels there are.
+    foreign_toplevels_key: Option<(u64, u64, usize)>,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
@@ -495,17 +512,20 @@ pub struct PoiseState {
     /// Lazily populated CPU RGBA8 snapshots (single-pixel buffers and frozen snapshots when
     /// explicitly captured); live `wl_shm` buffers are decoded on demand without commit-time clones.
     pub cpu_buffer_snapshots: HashMap<u64, RgbaFrame>,
-    pub queued_ipc_events: Vec<WmEvent>,
-    /// Cohesive AI control-plane runtime bridge (zero-sized no-op when `--no-default-features`).
-    pub ai: AiRuntimeBridge,
-    /// Real-time compositor and AI control-plane telemetry hook (zero-sized no-op when `ai` off).
-    pub telemetry: TelemetryBridge,
     pub pending_screenshot_path: Option<PathBuf>,
 
     /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
     pub output_mgmt: crate::outputs::OutputManagement,
     // XWayland (xwayland-satellite), xdg_popup rendering, first-commit window placement
     pub xwayland: crate::xwayland::XwaylandState,
+    /// Set when `poise-host` owns the connections of the apps.
+    pub host: Option<crate::host::HostLink>,
+    /// Selections that Poise offers for apps (see [`RestoredSource`]).
+    restored_selections: Vec<(SelectionTarget, RestoredSource)>,
+    /// What apps offer as primary selection, which Smithay does not tell.
+    pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
+    /// Who held the keyboard when each serial was given out (see [`crate::selection_focus`]).
+    focus_log: crate::selection_focus::FocusLog,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
@@ -538,6 +558,7 @@ impl PoiseState {
         // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
+        state.add_virtual_devices();
         let output_id = state.add_managed_output(
             output_name,
             width,
@@ -554,7 +575,7 @@ impl PoiseState {
         state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
         let init_ts = state.now_ms();
-        state.ai.record_initial_timeline(init_ts, &state.wm);
+        state.shell.ai.record_initial_timeline(init_ts, &state.wm);
         state
     }
 
@@ -626,82 +647,43 @@ impl PoiseState {
             config.input.xkb_numlock,
         );
 
+        let wallpaper = config.wallpaper.wallpaper();
+        let mut shell = ShellI3::new(config, config_path, animate_layout);
+        shell.ipc.socket_path.clone_from(&ipc_socket_path);
         let mut wm = WmState::new();
-        wm.default_layout = config.layout.default_layout;
-        wm.focus_wrapping = config.focus_wrapping;
-        wm.inner_gap = config.layout.inner_gap;
-        wm.outer_gap = config.layout.outer_gap;
-        wm.smart_gaps = config.layout.smart_gaps;
-        wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
-        wm.floating_min_size = config.layout.floating_minimum_size;
-        wm.floating_max_size = config.layout.floating_maximum_size;
-        wm.border_width = config.appearance.border_width;
-        wm.floating_border_width = config.appearance.floating_border_width;
-        wm.smart_borders = config.appearance.smart_borders;
-        wm.hide_edge_borders = config.appearance.hide_edge_borders;
-        wm.hide_lone_tab = config.appearance.hide_lone_tab;
-        wm.default_blur_enabled = config.appearance.blur.enabled;
-        wm.default_shadows_enabled = config.appearance.shadow.enabled;
-        wm.set_window_rules(config.window_rules.clone());
-        wm.set_window_assigns(config.window_assigns.clone());
-        wm.workspace_outputs = config.workspace_outputs.clone();
-        wm.workspace_bindings = config.bound_workspaces();
+        shell.configure_wm(&mut wm);
         wm.seat_name = seat.name().to_string();
-        wm.input_devices = Self::build_wm_input_devices(&config);
-        for (ns, fx) in &config.layer_effects {
-            wm.layer_effects.insert(ns.clone(), fx.clone());
-        }
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = SceneReconciler::new(ReconcilerConfig {
-            spring: config.appearance.spring_config(),
-            border_width: config.appearance.border_width,
-            tab_bar_height: config.appearance.tab_bar_height,
-            corner_radius: config.appearance.corner_radius,
-            corner_exponent: config.appearance.corner_exponent,
-            focused_border: config.appearance.focused_border,
-            unfocused_border: config.appearance.unfocused_border,
-            blur: config.appearance.blur,
-            shadow: config.appearance.shadow,
-            animate_layout,
-            animation_duration_ms: config.appearance.animation_duration_ms,
-            open_scale: config.appearance.open_scale,
-            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
-            ..ReconcilerConfig::default()
-        });
+        let world = poise_shell::World::new();
+        let look_scales: BTreeMap<OutputId, f32> =
+            world.outputs().map(|(id, o)| (id, o.scale)).collect();
         // Layout takes the height of titles from the look.
-        wm.take_look_metrics(&reconciler.config.metrics());
+        shell.look.output_metrics(&look_scales);
+        wm.take_look_metrics(shell.look.metrics_of(None));
         let mut desktop_cache = poise_wm::desktop::DesktopCache::default();
-        let look_outputs: BTreeMap<OutputId, Rect> =
-            wm.outputs.values().map(|o| (o.id, o.rect)).collect();
-        let presence = Presence::default();
         {
-            let styles = presence.styles(&wm, &reconciler.overlays().spotlight, 0);
-            let metrics = reconciler.output_metrics(wm.outputs.keys().copied());
-            let desktop = desktop_cache.desktop(&wm, metrics, &styles);
-            let around = Surroundings {
-                outputs: &look_outputs,
-                focused_output: wm.focused_output,
-                frozen: &std::collections::BTreeSet::new(),
-                layer_effects: &wm.layer_effects,
-            };
-            reconciler.reconcile(desktop, &around, &mut scene, 0);
+            let styles = shell.presence.styles(&wm, &shell.overlays().spotlight, 0);
+            let metrics = shell.look.output_metrics(&look_scales).clone();
+            let desktop = desktop_cache.desktop(&wm, &metrics, &styles);
+            shell.draw(
+                desktop,
+                &world,
+                &std::collections::BTreeSet::new(),
+                &wm.layer_effects,
+                &mut scene,
+                0,
+            );
         }
 
-        let keymap = crate::keys::resolve_keymap(&config);
-        let config_raw = config.to_toml_string();
-        let wallpaper = config.wallpaper.wallpaper();
-
-        let ai_socket_path = crate::ai_ipc::default_ai_socket_for_ipc(&ipc_socket_path);
+        shell.ai_socket_path = poise_shell_i3::ai::default_ai_socket_for_ipc(&ipc_socket_path);
 
         Self {
             start_time: Instant::now(),
+            manual_clock_ms: None,
             running: true,
             display_handle,
-            config_path,
             wayland_display_name,
-            ipc_socket_path,
-            ai_socket_path,
             compositor_state,
             xdg_shell_state,
             xdg_ping: crate::xdg_ping::XdgPing::default(),
@@ -746,25 +728,23 @@ impl PoiseState {
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
             wallpaper,
-            config,
-            config_raw,
             wm,
             scene,
-            reconciler,
+            shell,
             desktop_cache,
-            presence,
-            look_outputs,
-            mode_stack: CompositionModeStack::new(),
-            keymap,
+            world,
+            look_scales,
             pointer_pos: Point::new(0.0, 0.0),
-            tab_scroll_accum: 0.0,
             pointer_over: (None, None),
+            pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
             floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,
+            frame_callbacks_waiting: false,
+            foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             window_foreign_handles: HashMap::new(),
@@ -784,11 +764,12 @@ impl PoiseState {
             gles_textures: HashMap::new(),
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
-            queued_ipc_events: Vec::new(),
-            ai: AiRuntimeBridge::new(),
-            telemetry: TelemetryBridge::new(),
             pending_screenshot_path: None,
             xwayland: Default::default(),
+            host: None,
+            restored_selections: Vec::new(),
+            primary_offers: HashMap::new(),
+            focus_log: Default::default(),
             popups: Default::default(),
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
@@ -998,13 +979,11 @@ impl PoiseState {
 
     /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
     pub fn run_startup_commands(&self) {
-        for cmd in self
-            .config
-            .startup_exec
-            .iter()
-            .chain(self.config.startup_exec_always.iter())
-        {
-            self.spawn_command(cmd);
+        if !self.is_first_start() {
+            return;
+        }
+        for cmd in self.shell.startup_commands() {
+            self.spawn_command(&cmd);
         }
     }
 
@@ -1017,15 +996,16 @@ impl PoiseState {
             .arg("-c")
             .arg(cmd_str)
             .env("WAYLAND_DISPLAY", &self.wayland_display_name)
-            .env("SWAYSOCK", &self.ipc_socket_path)
-            .env("I3SOCK", &self.ipc_socket_path)
-            .env("POISE_AI_SOCK", &self.ai_socket_path)
+            .env("SWAYSOCK", &self.shell.ipc.socket_path)
+            .env("I3SOCK", &self.shell.ipc.socket_path)
+            .env("POISE_AI_SOCK", &self.shell.ai_socket_path)
             .env(
                 "XDG_CURRENT_DESKTOP",
                 crate::session_env::XDG_CURRENT_DESKTOP,
             )
             .env("XDG_SESSION_TYPE", "wayland");
         crate::child_env::sanitize_child_env(&mut child);
+        crate::xcursor::apply_child_env(&mut child);
         self.apply_display_env(&mut child);
         if let Err(err) = child.spawn() {
             warn!(command = %cmd_str, "failed to spawn: {err}");
@@ -1174,7 +1154,9 @@ impl PoiseState {
             && out.power != power
         {
             out.power = power;
-            self.queued_ipc_events
+            self.shell
+                .ipc
+                .events
                 .push(WmEvent::OutputPowerChanged { output, power });
         }
     }
@@ -1308,7 +1290,7 @@ impl PoiseState {
                 }
             }
         }
-        for id in self.reconciler.retained_buffer_ids() {
+        for id in self.shell.look.retained_buffer_ids() {
             live_ids.insert(id);
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
@@ -1325,7 +1307,7 @@ impl PoiseState {
     /// occluded, minimized, or on an inactive workspace.
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
-        self.reconciler.surface_for_window(window).or_else(|| {
+        self.shell.look.surface_for_window(window).or_else(|| {
             let toplevel = self.window_toplevels.get(&window)?;
             self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
         })
@@ -1379,12 +1361,13 @@ impl PoiseState {
     /// the loop wakes for frames meanwhile, though nothing moves.
     #[must_use]
     pub fn look_settling(&self) -> bool {
-        self.reconciler.is_settling()
+        self.shell.look.is_settling()
     }
 
     #[must_use]
     pub fn now_ms(&self) -> u64 {
-        self.start_time.elapsed().as_millis() as u64
+        self.manual_clock_ms
+            .unwrap_or_else(|| self.start_time.elapsed().as_millis() as u64)
     }
 
     #[must_use]
@@ -1406,9 +1389,10 @@ impl PoiseState {
                 info!("ext-session-lock-v1 confirmed locked after cleared frame presentation");
             }
             self.session_lock = SessionLockStatus::Locked {
-                owner: owner.clone(),
+                owner: Some(owner.clone()),
                 surfaces: std::mem::take(surfaces),
             };
+            self.sync_world_lock();
         }
     }
 
@@ -1457,15 +1441,15 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let (output_id, events) = self.wm.add_output_detailed(
-            name,
-            make,
-            model,
-            "",
-            output_rect,
+        let (output_id, events) = self.world_output_added(poise_shell::OutputInfo {
+            name: name.to_string(),
+            make: make.to_string(),
+            model: model.to_string(),
+            serial: String::new(),
+            rect: output_rect,
             scale,
-            refresh_mhz.max(1_000),
-        );
+            refresh_mhz: refresh_mhz.max(1_000),
+        });
         if self.primary_output_id.is_none() {
             self.primary_output_id = Some(output_id);
         }
@@ -1528,7 +1512,7 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.wm.configure_output(output_id, new_rect, scale);
+        let events = self.world_output_changed(output_id, new_rect, scale);
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -1576,7 +1560,7 @@ impl PoiseState {
         {
             self.scene.surfaces.remove(removed.surface_id);
         }
-        let events = self.wm.remove_output(output_id);
+        let events = self.world_output_removed(output_id);
         if self.primary_output_id == Some(output_id) {
             self.primary_output_id = self
                 .wm
@@ -1949,54 +1933,44 @@ impl PoiseState {
     /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
     /// Session Lock) overrides, and tick springs.
     pub fn sync_scene(&mut self, dt_secs: f32) {
-        self.telemetry.record_scene_sync();
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
         let expired = self.wm.configures.expire_timeouts(now);
         for win in expired {
-            if let Some(sid) = self.reconciler.surface_for_window(win) {
+            if let Some(sid) = self.shell.look.surface_for_window(win) {
                 self.scene.surfaces.sync_snapshot_to_live(sid);
             }
         }
-        let retained_before = self.reconciler.retained_buffer_ids().len();
+        let retained_before = self.shell.look.retained_buffer_ids().len();
         self.draw_desktop(now);
-        if self.reconciler.retained_buffer_ids().len() < retained_before {
+        if self.shell.look.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
         self.sync_layer_visibility();
         self.sync_subsurface_rects();
-        self.sync_wlr_foreign_toplevels();
+        // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
+        // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
+        let foreign_key = (
+            self.desktop_cache.builds(),
+            self.shell.look.surface_facts(&self.scene),
+            self.window_toplevels.len(),
+        );
+        if self.foreign_toplevels_key != Some(foreign_key) {
+            self.foreign_toplevels_key = Some(foreign_key);
+            self.sync_wlr_foreign_toplevels();
+        }
         self.sync_popup_rects();
         self.sync_ime_popup_rects();
 
         if self.is_session_locked() {
-            let mut overrides = vec![SceneOverride::HideBaseLayer {
-                backdrop_color: LinearRgba::BLACK,
-            }];
-            if let Some(lock_surfaces) = self.session_lock.surfaces() {
-                for (idx, (&output_id, entry)) in lock_surfaces.iter().enumerate() {
-                    if let Some(out_rect) = self.output_rect_for(output_id) {
-                        overrides.push(SceneOverride::InjectNode {
-                            id: SceneNodeId(u64::MAX - 50_000 - (idx as u64)),
-                            kind: SceneNodeKind::SurfaceInstance {
-                                surface: entry.surface_id,
-                                window: None,
-                                use_frozen_snapshot: false,
-                            },
-                            local_rect: out_rect,
-                            transform: Mat4::IDENTITY,
-                            opacity: 1.0,
-                            clip: None,
-                            z_index: 10_000,
-                        });
-                    }
-                }
-            }
+            let overrides = self.session_lock_overrides();
             self.scene.set_overrides(overrides);
         } else {
-            let overrides =
-                self.mode_stack
-                    .scene_overrides(&self.wm, &self.reconciler, self.output_rect());
+            let overrides = self.shell.mode_stack.scene_overrides(
+                &self.wm,
+                &|w| self.shell.look.surface_for_window(w),
+                self.output_rect(),
+            );
             self.scene.set_overrides(overrides);
         }
 
@@ -2014,19 +1988,13 @@ impl PoiseState {
     /// the look draw it. Styles change every frame while an agent status breathes or a pulse
     /// fades, and only then.
     fn draw_desktop(&mut self, now: u64) {
-        self.presence.prune(&self.wm, now);
+        self.shell.presence.prune(&self.wm, now);
         let styles = self
+            .shell
             .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
-        let outputs = || self.wm.outputs.values().map(|o| (o.id, o.rect));
-        if !self
-            .look_outputs
-            .iter()
-            .map(|(&k, &v)| (k, v))
-            .eq(outputs())
-        {
-            self.look_outputs = outputs().collect();
-        }
+            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        self.sync_world_seat();
+        self.refresh_look_scales();
         let frozen: std::collections::BTreeSet<WindowId> = self
             .wm
             .window_to_node
@@ -2034,23 +2002,36 @@ impl PoiseState {
             .copied()
             .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
             .collect();
-        let metrics = self
-            .reconciler
-            .output_metrics(self.wm.outputs.keys().copied());
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
-        let around = Surroundings {
-            outputs: &self.look_outputs,
-            focused_output: self.wm.focused_output,
-            frozen: &frozen,
-            layer_effects: &self.wm.layer_effects,
-        };
-        self.reconciler
-            .reconcile(desktop, &around, &mut self.scene, now);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
+        let (desktop, builds) = self
+            .desktop_cache
+            .desktop_with_builds(&self.wm, metrics, &styles);
+        // The look runs only when what it reads changed, or something moves (step 7a).
+        if self.shell.draw_if_changed(
+            builds,
+            desktop,
+            &self.world,
+            &frozen,
+            &self.wm.layer_effects,
+            &mut self.scene,
+            now,
+        ) {
+            crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
+    /// same.
+    pub(crate) fn refresh_look_scales(&mut self) {
+        let scales = || self.world.outputs().map(|(id, o)| (id, o.scale));
+        if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
+            self.look_scales = scales().collect();
+        }
     }
 
     /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
     /// The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
+    pub(crate) fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
         self.configure_sizes([(window, rect)])[0].1
     }
 
@@ -2060,18 +2041,18 @@ impl PoiseState {
         frames: impl IntoIterator<Item = (WindowId, Rect)>,
     ) -> Vec<(WindowId, (i32, i32))> {
         let now = self.now_ms();
+        self.refresh_look_scales();
         let styles = self
+            .shell
             .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight, now);
-        let metrics = self
-            .reconciler
-            .output_metrics(self.wm.outputs.keys().copied());
+            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
             .into_iter()
             .map(|(window, rect)| {
                 let content = desktop.placement(window).map_or(rect, |p| {
-                    self.reconciler.metrics_of(p.plan.output).content_rect(
+                    self.shell.look.metrics_of(p.plan.output).content_rect(
                         p.frame.kind,
                         &p.frame.style,
                         rect,
@@ -2098,10 +2079,11 @@ impl PoiseState {
             return false;
         };
         self.wm.is_output_covered(output)
-            && self.wm.outputs.get(&output).is_some_and(|o| {
-                self.reconciler
-                    .space_at_rest(o.active_workspace.into(), &self.scene)
-            })
+            && self
+                .wm
+                .outputs
+                .get(&output)
+                .is_some_and(|o| self.shell.space_at_rest(o.active_workspace, &self.scene))
     }
 
     fn sync_layer_visibility(&mut self) {
@@ -2195,10 +2177,12 @@ impl PoiseState {
         self.update_all_surface_scales();
         let now_ms = self.now_ms();
         for ev in &events {
-            self.ai.translate_wm_event(ev, &self.wm, now_ms);
+            self.shell.ai.translate_wm_event(ev, &self.wm, now_ms);
+            // The overview, HUD and peek requests are the shell's.
+            self.shell.wm_event(ev);
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
-                    if let Some(sid) = self.reconciler.surface_for_window(*window) {
+                    if let Some(sid) = self.shell.look.surface_for_window(*window) {
                         self.scene.surfaces.freeze_current_frame(sid);
                     }
                     self.send_toplevel_configure(*window, *rect);
@@ -2211,22 +2195,17 @@ impl PoiseState {
                 WmEvent::WindowCloseRequested { window } => {
                     if let Some(toplevel) = self.window_toplevels.get(window) {
                         toplevel.send_close();
+                        self.ping_window(*window, crate::xdg_ping::PingReason::Close);
                     } else {
                         let closed = self.wm.close_window(*window);
                         for c_ev in &closed {
-                            self.ai.translate_wm_event(c_ev, &self.wm, now_ms);
+                            self.shell.ai.translate_wm_event(c_ev, &self.wm, now_ms);
                         }
-                        self.queued_ipc_events.extend(closed);
+                        self.shell.ipc.events.extend(closed);
                     }
                 }
                 WmEvent::SpawnRequested(cmd_str) => {
                     self.spawn_command(cmd_str);
-                }
-                WmEvent::OverviewToggled => {
-                    self.mode_stack.toggle_overview();
-                }
-                WmEvent::AgentHudToggled => {
-                    self.mode_stack.toggle_agent_hud();
                 }
                 WmEvent::TimelineScrubToggled => {
                     self.toggle_timeline_scrub_action();
@@ -2234,17 +2213,8 @@ impl PoiseState {
                 WmEvent::CommandPaletteToggled => {
                     self.toggle_command_palette_action();
                 }
-                WmEvent::AgentPeekRequested { workspace } => {
-                    self.mode_stack
-                        .set_agent_peek(Some(workspace.clone()), AgentPeekStyle::Pip);
-                }
                 WmEvent::WindowClosed { window, .. } => {
-                    self.ai.on_window_closed(*window);
-                }
-                WmEvent::WorkspaceDestroyed { name, .. } => {
-                    if self.mode_stack.peek_workspace() == Some(name.as_str()) {
-                        self.mode_stack.clear_agent_peek();
-                    }
+                    self.shell.ai.on_window_closed(*window);
                 }
                 WmEvent::ReloadRequested => {
                     self.reload_config();
@@ -2290,9 +2260,10 @@ impl PoiseState {
         }
         self.sync_toplevel_fullscreen();
         let timeline_now = self.now_ms();
-        self.ai
+        self.shell
+            .ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
-        self.queued_ipc_events.extend(events);
+        self.shell.ipc.events.extend(events);
         self.sync_scene(0.0);
     }
 
@@ -2304,193 +2275,43 @@ impl PoiseState {
         }
     }
 
-    fn build_wm_input_devices(config: &PoiseConfig) -> Vec<poise_wm::InputDeviceInfo> {
-        let ptr_accel_name = match config.input.pointer.accel_profile {
-            poise_config::AccelProfile::Adaptive => "adaptive",
-            poise_config::AccelProfile::Flat => "flat",
-        };
-        let tp_accel_name = match config.input.touchpad.accel_profile {
-            poise_config::AccelProfile::Adaptive => "adaptive",
-            poise_config::AccelProfile::Flat => "flat",
-        };
-        vec![
-            poise_wm::InputDeviceInfo {
-                identifier: "1:1:poise-keyboard".to_string(),
-                name: "Poise Keyboard".to_string(),
-                input_type: "keyboard".to_string(),
-                vendor: 1,
-                product: 1,
-                repeat_delay: Some(config.input.repeat_delay),
-                repeat_rate: Some(config.input.repeat_rate),
-                natural_scroll: None,
-                accel_profile: None,
-                pointer_accel: None,
-                tap: None,
-                dwt: None,
-                middle_emulation: None,
-                click_method: None,
-                scroll_factor: None,
-            },
-            poise_wm::InputDeviceInfo {
-                identifier: "2:1:poise-pointer".to_string(),
-                name: "Poise Pointer".to_string(),
-                input_type: "pointer".to_string(),
-                vendor: 2,
-                product: 1,
-                repeat_delay: None,
-                repeat_rate: None,
-                natural_scroll: Some(config.input.pointer.natural_scroll),
-                accel_profile: Some(ptr_accel_name.to_string()),
-                pointer_accel: Some(config.input.pointer.pointer_accel),
-                tap: None,
-                dwt: None,
-                middle_emulation: None,
-                click_method: None,
-                scroll_factor: None,
-            },
-            poise_wm::InputDeviceInfo {
-                identifier: "2:2:poise-touchpad".to_string(),
-                name: "Poise Touchpad".to_string(),
-                input_type: "touchpad".to_string(),
-                vendor: 2,
-                product: 2,
-                repeat_delay: None,
-                repeat_rate: None,
-                natural_scroll: Some(config.input.touchpad.natural_scroll),
-                accel_profile: Some(tp_accel_name.to_string()),
-                pointer_accel: Some(config.input.touchpad.pointer_accel),
-                tap: Some(config.input.touchpad.tap),
-                dwt: Some(config.input.touchpad.dwt),
-                middle_emulation: Some(config.input.touchpad.middle_emulation),
-                click_method: Some(config.input.touchpad.click_method.clone()),
-                scroll_factor: Some(config.input.touchpad.scroll_factor),
-            },
-        ]
-    }
-
-    /// Live-reload config from `self.config_path`, applying only changed sections via `ConfigDiff`.
+    /// Read the config again; the shell applies what changed, and the engine its part.
     pub fn reload_config(&mut self) {
-        let Some(path) = self.config_path.clone() else {
-            self.reload_outputs();
-            return;
-        };
-        match PoiseConfig::load_file(&path) {
-            Ok(next) => {
-                info!(path = %path.display(), "reloaded config");
-                for w in &next.parse_warnings {
-                    warn!("config warning: {w}");
-                }
-                let diff = self.config.diff(&next);
-
-                if diff.layout_changed {
-                    self.wm.default_layout = next.layout.default_layout;
-                    self.wm.inner_gap = next.layout.inner_gap;
-                    self.wm.outer_gap = next.layout.outer_gap;
-                    self.wm.smart_gaps = next.layout.smart_gaps;
-                    self.wm.workspace_auto_back_and_forth =
-                        next.layout.workspace_auto_back_and_forth;
-                    self.wm.floating_min_size = next.layout.floating_minimum_size;
-                    self.wm.floating_max_size = next.layout.floating_maximum_size;
-                }
-                if diff.behavior_changed {
-                    self.wm.focus_wrapping = next.focus_wrapping;
-                }
-                if diff.appearance_changed {
-                    crate::update_font_description(next.appearance.font.clone());
-                    self.wm.border_width = next.appearance.border_width;
-                    self.wm.floating_border_width = next.appearance.floating_border_width;
-                    self.wm.smart_borders = next.appearance.smart_borders;
-                    self.wm.hide_edge_borders = next.appearance.hide_edge_borders;
-                    self.wm.hide_lone_tab = next.appearance.hide_lone_tab;
-                    self.wm.default_blur_enabled = next.appearance.blur.enabled;
-                    self.wm.default_shadows_enabled = next.appearance.shadow.enabled;
-                    self.reconciler.config.border_width = next.appearance.border_width;
-                    self.reconciler.config.tab_bar_height = next.appearance.tab_bar_height;
-                    self.wm.take_look_metrics(&self.reconciler.config.metrics());
-                    self.reconciler.config.corner_radius = next.appearance.corner_radius;
-                    self.reconciler.config.corner_exponent = next.appearance.corner_exponent;
-                    self.reconciler.config.focused_border = next.appearance.focused_border;
-                    self.reconciler.config.unfocused_border = next.appearance.unfocused_border;
-                    self.reconciler.config.blur = next.appearance.blur;
-                    self.reconciler.config.shadow = next.appearance.shadow;
-                    self.reconciler.config.spring = next.appearance.spring_config();
-                    self.reconciler.config.animate_layout = next.appearance.animate_layout;
-                    self.reconciler.config.animation_duration_ms =
-                        next.appearance.animation_duration_ms;
-                    self.reconciler.config.open_scale = next.appearance.open_scale;
-                    self.scene.damage.mark_full();
-                }
-                if diff.window_rules_changed {
-                    // Preserves `applied_window_rules` for unchanged rules so `for_window`
-                    // (e.g. `floating toggle`) never re-fires on reload.
-                    self.wm.set_window_rules(next.window_rules.clone());
-                    self.wm.set_window_assigns(next.window_assigns.clone());
-                }
-                if diff.workspace_outputs_changed {
-                    self.wm.workspace_outputs = next.workspace_outputs.clone();
-                }
-                if diff.keymap_changed {
-                    self.wm.workspace_bindings = next.bound_workspaces();
-                    self.keymap = crate::keys::resolve_keymap(&next);
-                }
-                if diff.layer_effects_changed {
-                    // Replace the entire map so deleted `layer_effects` namespaces are removed.
-                    // World-space diffing in `sync_scene` damages only affected glass nodes.
-                    self.wm.layer_effects = next.layer_effects.clone();
-                }
-                if diff.wallpaper_changed || diff.outputs_changed {
-                    let wp = self
-                        .wm
-                        .focused_output
-                        .or(self.primary_output_id)
-                        .and_then(|oid| self.wm.outputs.get(&oid))
-                        .and_then(|o| {
-                            let id = format!("{} {} {}", o.make, o.model, o.serial);
-                            next.wallpaper_for_output(&o.name, id.trim())
-                        })
-                        .or_else(|| next.wallpaper.wallpaper());
-                    self.set_wallpaper(wp);
-                }
-
-                self.config_raw = next.to_toml_string();
-                let exec_always = next.startup_exec_always.clone();
-                self.config = next;
-
-                if diff.input_changed {
-                    self.wm.input_devices = Self::build_wm_input_devices(&self.config);
-                    self.apply_input_config();
-                }
-                if diff.layout_changed || diff.appearance_changed {
-                    let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
-                    self.process_wm_events(events);
-                }
-                if diff.outputs_changed || diff.workspace_outputs_changed {
-                    self.reload_outputs();
-                }
-                for cmd in &exec_always {
-                    self.spawn_command(cmd);
-                }
-            }
-            Err(err) => warn!(path = %path.display(), "config reload failed: {err}"),
-        }
+        // What the look reads of the config is compared, but a reload is rare: draw anew.
+        self.shell.look.invalidate();
+        let actions = self
+            .shell
+            .reload_config(&mut self.wm, self.primary_output_id);
+        self.run_shell_actions(actions);
     }
 
-    fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
+    pub(crate) fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
         if !self.window_toplevels.contains_key(&window) {
             return;
         }
-        let (w, h) = self.configure_size(window, rect);
+        let size = self.configure_size(window, rect);
         let Some(toplevel) = self.window_toplevels.get(&window) else {
             return;
         };
-        let is_focused = self.wm.focused_window() == Some(window);
-        let is_fullscreen = self.wm.is_window_fullscreen(window);
-        let is_floating = self
-            .wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| self.wm.is_floating(nid));
-        let is_tiled = !is_fullscreen && !is_floating;
+        let shown = ShownAs {
+            focused: self.wm.focused_window() == Some(window),
+            fullscreen: self.wm.is_window_fullscreen(window),
+            floating: self
+                .wm
+                .window_to_node
+                .get(&window)
+                .is_some_and(|&nid| self.wm.is_floating(nid)),
+        };
+        Self::configure_toplevel(toplevel, size, shown);
+    }
+
+    /// Send `toplevel` a configure with content size `(w, h)` and the states of `shown`.
+    pub(crate) fn configure_toplevel(
+        toplevel: &ToplevelSurface,
+        (w, h): (i32, i32),
+        shown: ShownAs,
+    ) {
+        let is_tiled = !shown.fullscreen && !shown.floating;
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w, h)));
             for edge in [
@@ -2505,12 +2326,12 @@ impl PoiseState {
                     state.states.unset(edge);
                 }
             }
-            if is_focused {
+            if shown.focused {
                 state.states.set(xdg_toplevel::State::Activated);
             } else {
                 state.states.unset(xdg_toplevel::State::Activated);
             }
-            if is_fullscreen {
+            if shown.fullscreen {
                 state.states.set(xdg_toplevel::State::Fullscreen);
             } else {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -2706,44 +2527,16 @@ impl PoiseState {
         set_primary_focus(&self.display_handle, &self.seat, None);
     }
 
-    /// Trigger a visual provenance pulse on `window` in `SceneReconciler`.
-    pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind) {
-        let now = self.now_ms();
-        self.presence.trigger(window, kind, now);
-    }
-
-    /// Trigger visual provenance pulses on all windows affected by an AI arrangement transaction.
+    /// Pulses on every window an arrangement touched (the shell's presence).
     pub fn trigger_arrange_provenance(&mut self, diff: &LayoutDiff, commands: &[WmCommand]) {
         let now = self.now_ms();
-        let mut windows = HashSet::new();
-        for wc in &diff.window_changes {
-            windows.insert(wc.window);
-        }
-        if diff.focus_after != diff.focus_before
-            && let Some(fw) = diff.focus_after
-        {
-            windows.insert(fw);
-        }
-        for cmd in commands {
-            match cmd {
-                WmCommand::AnnotateWindow { window, .. }
-                | WmCommand::FocusWindow(window)
-                | WmCommand::AssignWindowToWorkspace { window, .. } => {
-                    windows.insert(*window);
-                }
-                WmCommand::ApplyLayoutTree {
-                    root: Some(tree), ..
-                } => {
-                    for win in tree.window_ids() {
-                        windows.insert(win);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for win in windows {
-            self.presence.trigger(win, ProvenanceKind::Arrange, now);
-        }
+        self.shell.trigger_arrange_provenance(diff, commands, now);
+    }
+
+    /// Count a presented frame (the engine's counter) and hand its time to the shell's telemetry.
+    pub fn record_frame(&mut self, frame_us: u64, direct_scanout: bool) {
+        crate::counters::FRAMES.fetch_add(1, Ordering::Relaxed);
+        self.shell.telemetry.record_frame(frame_us, direct_scanout);
     }
 
     /// Enter non-destructive Ghost Layout Preview Mode without mutating `poise-wm`.
@@ -2753,48 +2546,25 @@ impl PoiseState {
         commands: Vec<WmCommand>,
         diff: LayoutDiff,
     ) {
-        self.mode_stack
-            .enter_layout_preview(LayoutPreviewMode::new(label.clone(), commands, diff));
-        self.sync_scene(0.0);
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "action": "enter_preview",
-                "composition_mode": self.mode_stack.active_mode_name(),
-                "preview_active": true,
-                "preview_label": label,
-            }),
-        );
+        let actions = self
+            .shell
+            .enter_layout_preview(LayoutPreviewMode::new(label, commands, diff));
+        self.run_shell_actions(actions);
     }
 
     /// Enter non-destructive Ghost Layout Preview Mode for a historical timeline keyframe restore
     /// without mutating `poise-wm`.
     pub fn enter_timeline_restore_preview(&mut self, seq: u64, label: String, diff: LayoutDiff) {
-        self.mode_stack
-            .enter_layout_preview(LayoutPreviewMode::from_timeline_restore(
-                label.clone(),
-                seq,
-                diff,
-            ));
-        self.sync_scene(0.0);
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "action": "enter_preview",
-                "composition_mode": self.mode_stack.active_mode_name(),
-                "preview_active": true,
-                "preview_label": label,
-                "restore_seq": seq,
-            }),
-        );
+        let actions = self
+            .shell
+            .enter_layout_preview(LayoutPreviewMode::from_timeline_restore(label, seq, diff));
+        self.run_shell_actions(actions);
     }
 
     /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
     /// checkpoint) and emit a `mode.changed` notification.
     pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
-        let preview = self.mode_stack.take_layout_preview()?;
+        let preview = self.shell.mode_stack.take_layout_preview()?;
         let outcome = if let Some(seq) = preview.restore_seq {
             self.restore_timeline_keyframe_for_current_actor(seq).ok()?
         } else {
@@ -2810,7 +2580,7 @@ impl PoiseState {
             "mode.changed",
             json!({
                 "action": "commit_preview",
-                "composition_mode": self.mode_stack.active_mode_name(),
+                "composition_mode": self.shell.mode_stack.active_mode_name(),
                 "preview_active": false,
                 "preview_label": preview.label,
                 "checkpoint_id": outcome.checkpoint_id,
@@ -2821,31 +2591,27 @@ impl PoiseState {
 
     /// Dismiss the active Ghost Layout Preview Mode cleanly with zero `poise-wm` mutation.
     pub fn cancel_layout_preview(&mut self) -> Option<String> {
-        let preview = self.mode_stack.cancel_layout_preview()?;
-        self.sync_scene(0.0);
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "action": "cancel_preview",
-                "composition_mode": self.mode_stack.active_mode_name(),
-                "preview_active": false,
-                "preview_label": preview.label,
-            }),
-        );
-        Some(preview.label)
+        let (label, actions) = self.shell.cancel_layout_preview()?;
+        self.run_shell_actions(actions);
+        Some(label)
     }
 
-    /// Route a high-level `InputEvent` through Plane 3 (`CompositionModeStack` + inverse-transform hit-test).
+    /// Route a high-level `InputEvent` through the shell's modes (and its system menu).
     pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        self.sync_scene(0.0);
-        let prev_preview = self
-            .mode_stack
-            .active_layout_preview()
-            .map(|p| p.label.clone());
-        let outcome = self
-            .mode_stack
-            .handle_event(&event, &self.wm, &self.scene, &self.keymap);
+        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
+        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
+        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
+        // frames are drawn then anyway, and the pointer must find what is there now.
+        if !matches!(event, InputEvent::PointerMotion { .. })
+            || self.scene.has_active_animations()
+            || self.look_animating()
+            || self.look_settling()
+        {
+            self.sync_scene(0.0);
+        }
+        let routed = self.shell.route_input(&event, &self.wm, &self.scene);
+        self.run_shell_actions(routed.actions);
+        let outcome = routed.outcome;
         match &outcome {
             ModeOutcome::Action(action) => self.execute_input_action(action.clone()),
             ModeOutcome::Consumed => {
@@ -2857,9 +2623,7 @@ impl PoiseState {
             | ModeOutcome::PopAction(_)
             | ModeOutcome::PopTransaction { .. } => {}
         }
-        if let Some(label) = prev_preview
-            && !self.mode_stack.is_layout_preview_active()
-        {
+        if let Some(label) = routed.preview_closed {
             let action = if matches!(
                 outcome,
                 ModeOutcome::Action(
@@ -2876,7 +2640,7 @@ impl PoiseState {
                 "mode.changed",
                 json!({
                     "action": action,
-                    "composition_mode": self.mode_stack.active_mode_name(),
+                    "composition_mode": self.shell.mode_stack.active_mode_name(),
                     "preview_active": false,
                     "preview_label": label,
                 }),
@@ -2885,29 +2649,15 @@ impl PoiseState {
         outcome
     }
 
+    /// Run a binding's or a mode's action: what a binding does is the shell's to say
+    /// ([`ShellI3::binding_actions`]); the transactions, the timeline, the palette, approvals and
+    /// the modes are still run here.
     pub fn execute_input_action(&mut self, action: InputAction) {
+        if let Some(actions) = ShellI3::binding_actions(&action) {
+            self.run_shell_actions(actions);
+            return;
+        }
         match action {
-            InputAction::Wm(cmd) => {
-                let (events, result) = self.wm.try_apply(cmd);
-                if let Err(err) = result {
-                    info!("binding command failed: {err}");
-                }
-                self.process_wm_events(events);
-            }
-            InputAction::WmSequence { commands, .. } => {
-                let mut all_events = Vec::new();
-                for cmd in commands {
-                    let (events, result) = self.wm.try_apply(cmd);
-                    all_events.extend(events);
-                    if let Err(err) = result {
-                        info!("binding command failed: {err}");
-                        if err.ends_list() {
-                            break;
-                        }
-                    }
-                }
-                self.process_wm_events(all_events);
-            }
             InputAction::CommitTransaction { label, commands } => {
                 let outcome = self.wm.apply_transaction(label, commands.clone());
                 self.trigger_arrange_provenance(&outcome.diff, &commands);
@@ -2922,8 +2672,8 @@ impl PoiseState {
                     "mode.changed",
                     json!({
                         "action": "timeline_restore",
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "timeline_scrub_active": self.mode_stack.is_timeline_scrub_active(),
+                        "composition_mode": self.shell.mode_stack.active_mode_name(),
+                        "timeline_scrub_active": self.shell.mode_stack.is_timeline_scrub_active(),
                         "restored_seq": seq,
                     }),
                 );
@@ -2935,109 +2685,43 @@ impl PoiseState {
                 self.toggle_command_palette_action();
             }
             InputAction::SubmitPaletteIntent { query } => {
-                crate::ai_ipc::dispatch_local_palette_intent(self, &query);
+                poise_shell_i3::ai::dispatch_local_palette_intent(self, &query);
                 self.sync_scene(0.0);
                 self.push_ai_event(
                     EventTopic::Mode,
                     "mode.changed",
                     json!({
                         "action": "palette_submit",
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "command_palette_active": self.mode_stack.is_command_palette_active(),
+                        "composition_mode": self.shell.mode_stack.active_mode_name(),
+                        "command_palette_active": self.shell.mode_stack.is_command_palette_active(),
                         "query": query,
                     }),
                 );
             }
             InputAction::ApprovePendingRequest { workspace, window } => {
-                crate::ai_ipc::dispatch_local_approval_action(self, true, workspace, window);
+                poise_shell_i3::ai::dispatch_local_approval_action(self, true, workspace, window);
                 self.sync_agent_hud_state();
                 self.sync_scene(0.0);
             }
             InputAction::RejectPendingRequest { workspace, window } => {
-                crate::ai_ipc::dispatch_local_approval_action(self, false, workspace, window);
+                poise_shell_i3::ai::dispatch_local_approval_action(self, false, workspace, window);
                 self.sync_agent_hud_state();
                 self.sync_scene(0.0);
             }
-            InputAction::Spawn(cmd) => self.spawn_command(&cmd),
-            InputAction::ToggleOverview => {
-                self.mode_stack.toggle_overview();
-                self.sync_scene(0.0);
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "overview_active": self.mode_stack.is_overview_active(),
-                        "agent_hud_active": self.mode_stack.is_agent_hud_active(),
-                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
-                        "peek_workspace": self.mode_stack.peek_workspace(),
-                    }),
-                );
-            }
-            InputAction::ToggleAgentHud => {
-                self.mode_stack.toggle_agent_hud();
-                self.sync_agent_hud_state();
-                self.sync_scene(0.0);
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "overview_active": self.mode_stack.is_overview_active(),
-                        "agent_hud_active": self.mode_stack.is_agent_hud_active(),
-                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
-                        "peek_workspace": self.mode_stack.peek_workspace(),
-                        "pending_approvals": self.ai.pending_approvals(),
-                        "focus_guard_active": self.ai.focus_guard_enabled(),
-                    }),
-                );
-            }
-            InputAction::PeekWorkspace { workspace, style } => {
-                if let Some(ws) = workspace {
-                    if self.wm.find_workspace_by_name(&ws).is_some() {
-                        self.mode_stack.set_agent_peek(Some(ws), style);
-                    }
-                } else {
-                    self.mode_stack.clear_agent_peek();
+            InputAction::ToggleOverview
+            | InputAction::ToggleAgentHud
+            | InputAction::PeekWorkspace { .. }
+            | InputAction::ToggleClonePreview => {
+                if let Some(actions) = self.shell.mode_action(&action, &self.wm) {
+                    self.run_shell_actions(actions);
                 }
-                self.sync_scene(0.0);
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "peek_workspace": self.mode_stack.peek_workspace(),
-                        "peek_style": self.mode_stack.peek_style().map(|s| s.as_str()),
-                        "peek_active": self.mode_stack.peek_workspace().is_some(),
-                    }),
-                );
             }
-            InputAction::ToggleClonePreview => {
-                let focused = self.wm.focused_window();
-                self.mode_stack.toggle_clone_preview(focused);
-                self.sync_scene(0.0);
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": self.mode_stack.active_mode_name(),
-                        "overview_active": self.mode_stack.is_overview_active(),
-                        "pip_window": self.mode_stack.clone_preview_window().map(WindowId::raw),
-                        "peek_workspace": self.mode_stack.peek_workspace(),
-                    }),
-                );
-            }
-            InputAction::SwitchVt(vt) => {
-                info!(vt, "VT switch requested");
-                self.pending_vt_switch = Some(vt);
-            }
-            InputAction::ReloadConfig => {
-                self.reload_config();
-            }
-            InputAction::Quit => {
-                info!("quit keybind pressed");
-                self.running = false;
-            }
+            InputAction::Wm(_)
+            | InputAction::WmSequence { .. }
+            | InputAction::Spawn(_)
+            | InputAction::SwitchVt(_)
+            | InputAction::ReloadConfig
+            | InputAction::Quit => unreachable!("the shell's binding actions"),
         }
     }
 
@@ -3048,31 +2732,20 @@ impl PoiseState {
             "lid:off" => self.output_mgmt.lid_closed = Some(false),
             _ => {}
         }
-        let locked = self.is_session_locked();
-        let bindings: Vec<Vec<WmCommand>> = self
-            .keymap
-            .lookup_switch(trigger, locked)
-            .into_iter()
-            .map(|b| b.commands.clone())
-            .collect();
-        for cmds in bindings {
-            let mut events = Vec::new();
-            for cmd in cmds {
-                events.extend(self.wm.apply(cmd));
-            }
-            self.process_wm_events(events);
-        }
+        let actions = self.shell.switch_actions(trigger, self.is_session_locked());
+        self.run_shell_actions(actions);
     }
 
-    /// Handle Poise-specific diagnostic/harness IPC commands (`poise_click`, `poise_screenshot`,
-    /// `poise_inspect_layers`, `poise_inspect_glass`, `poise_inspect_v2`, `poise_set_scale`).
-    pub fn handle_custom_ipc_command(&mut self, cmd_str: &str) -> Option<(String, Vec<WmEvent>)> {
+    /// The engine's own diagnostic and test commands that the shell's IPC hands over
+    /// (`poise_click`, `poise_screenshot`, `poise_inspect_layers`, `poise_inspect_glass`,
+    /// `poise_inspect_v2`, `poise_set_scale`, ...): the reply, or `None` for any other command.
+    pub fn handle_engine_command(&mut self, cmd_str: &str) -> Option<String> {
         let trimmed = cmd_str.trim();
         if trimmed == "poise_xwayland" {
-            return Some((self.xwayland_ipc_status(), Vec::new()));
+            return Some(self.xwayland_ipc_status());
         }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
-            return Some((reply, Vec::new()));
+            return Some(reply);
         }
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
             let nums: Vec<f32> = rest
@@ -3094,15 +2767,15 @@ impl PoiseState {
                     "success": true,
                     "focused_window": self.wm.focused_window().map(WindowId::raw),
                     "focused_layer": focused_layer_ns,
-                    "mode": self.mode_stack.active_mode_name(),
+                    "mode": self.shell.mode_stack.active_mode_name(),
                 }])
                 .to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
         } else if let Some(path) = trimmed.strip_prefix("poise_screenshot ") {
             if let Err(err) = self.refuse_while_locked("screenshot") {
                 let reply = json!([{ "success": false, "error": err.to_string() }]);
-                return Some((reply.to_string(), Vec::new()));
+                return Some(reply.to_string());
             }
             let p = PathBuf::from(path.trim());
             self.pending_screenshot_path = Some(p.clone());
@@ -3112,7 +2785,7 @@ impl PoiseState {
                 "path": p.display().to_string(),
             }])
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_layers" {
             self.sync_scene(0.0);
             let usable = self
@@ -3165,7 +2838,7 @@ impl PoiseState {
                 "layers": layers,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_glass" {
             self.sync_scene(0.0);
             let paint = self.scene.collect_paint_order();
@@ -3203,86 +2876,14 @@ impl PoiseState {
                 })
                 .collect();
             let reply = json!({
-                "mode": self.mode_stack.active_mode_name(),
+                "mode": self.shell.mode_stack.active_mode_name(),
                 "locked": self.is_session_locked(),
                 "layer_effects": self.wm.layer_effects,
                 "surfaces": surfaces,
                 "resolved_glass": resolved_glass,
             })
             .to_string();
-            return Some((reply, Vec::new()));
-        } else if trimmed == "poise_inspect_visuals" {
-            self.sync_scene(0.0);
-            let now = self.now_ms();
-            let paint = self.scene.collect_paint_order();
-            let mut windows = Vec::new();
-            for (&win, &nid) in &self.wm.window_to_node {
-                let status = self
-                    .wm
-                    .containers
-                    .get(&nid)
-                    .and_then(|c| c.as_leaf())
-                    .and_then(|m| poise_wm::AgentStatus::from_annotation(&m.annotation));
-                let border_color = self
-                    .reconciler
-                    .border_node_for_window(win)
-                    .and_then(|id| self.scene.get(id))
-                    .and_then(|n| match n.kind {
-                        SceneNodeKind::HaloOutline { color, .. } => Some(color),
-                        _ => None,
-                    });
-                let halo_visible = self
-                    .reconciler
-                    .halo_node_for_window(win)
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let badge_visible = self
-                    .reconciler
-                    .badge_node_for_window(win)
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let provenance_node_visible = self
-                    .reconciler
-                    .pulse_node_for_window(win)
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|n| n.visible);
-                let pulse = self.presence.active_pulse(win, now);
-                windows.push(json!({
-                    "window_id": win.raw(),
-                    "status": status.map(poise_wm::AgentStatus::as_str),
-                    "border_color": border_color,
-                    "halo_visible": halo_visible,
-                    "badge_visible": badge_visible,
-                    "provenance_visible": provenance_node_visible,
-                    "provenance_kind": pulse.map(|(p, _)| p.kind.as_str()),
-                    "provenance_intensity": pulse.map(|(_, i)| i),
-                }));
-            }
-            let clone_count = paint.iter().filter(|n| n.is_clone()).count();
-            let window_borders: HashSet<_> = self
-                .wm
-                .window_to_node
-                .keys()
-                .filter_map(|&win| self.reconciler.border_node_for_window(win))
-                .collect();
-            let outline_count = paint
-                .iter()
-                .filter(|n| matches!(n.kind, SceneNodeKind::HaloOutline { .. }))
-                .filter(|n| !window_borders.contains(&n.id))
-                .count();
-            let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
-            let reply = json!({
-                "mode": self.mode_stack.active_mode_name(),
-                "preview_active": self.mode_stack.is_layout_preview_active(),
-                "preview_label": self.mode_stack.active_layout_preview().map(|p| p.label.clone()),
-                "windows": windows,
-                "clone_count": clone_count,
-                "outline_count": outline_count,
-                "glass_count": glass_count,
-                "paint_node_count": paint.len(),
-            })
-            .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_v2" {
             let outputs: Vec<_> = self
                 .outputs
@@ -3325,7 +2926,7 @@ impl PoiseState {
                 "lid_closed": self.output_mgmt.lid_closed,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if trimmed == "poise_inspect_color" {
             let outputs: Vec<_> = self
                 .outputs
@@ -3364,7 +2965,7 @@ impl PoiseState {
                 "surfaces": surfaces,
             })
             .to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {
@@ -3392,12 +2993,12 @@ impl PoiseState {
                 false
             };
             let reply = json!([{ "success": ok }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(trigger) = trimmed.strip_prefix("poise_switch ") {
             // Simulate a hardware switch (`poise_switch lid:on`) for tests and debugging.
             self.handle_switch_trigger(trigger.trim());
             let reply = json!([{ "success": true }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_add_virtual_output ") {
             // Simulated hotplug for virtual backends: `poise_add_virtual_output NAME W H`.
             let parts: Vec<&str> = rest.split_whitespace().collect();
@@ -3432,10 +3033,10 @@ impl PoiseState {
                 self.request_output_reconcile();
                 self.process_virtual_output_requests();
                 let reply = json!([{ "success": true }]).to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
             let reply = json!([{ "success": false, "error": "bad or duplicate output" }]);
-            return Some((reply.to_string(), Vec::new()));
+            return Some(reply.to_string());
         } else if let Some(name) = trimmed.strip_prefix("poise_remove_virtual_output ") {
             let name = name.trim().to_string();
             let ok = self.output_mgmt.heads.contains_key(&name);
@@ -3445,7 +3046,7 @@ impl PoiseState {
                 self.process_virtual_output_requests();
             }
             let reply = json!([{ "success": ok }]).to_string();
-            return Some((reply, Vec::new()));
+            return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_scale ") {
             if let Ok(scale) = rest.trim().parse::<f32>()
                 && let Some(id) = self.primary_output_id
@@ -3456,7 +3057,7 @@ impl PoiseState {
                 self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
                 self.sync_head_from_output(id, false);
                 let reply = json!([{ "success": true, "scale": scale }]).to_string();
-                return Some((reply, Vec::new()));
+                return Some(reply);
             }
         }
         None
@@ -3723,7 +3324,7 @@ impl PoiseState {
                             || s.frozen_snapshot.is_some_and(|f| {
                                 f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
                             })
-                    }) || self.reconciler.retained_buffer_ids().contains(&old_id);
+                    }) || self.shell.look.retained_buffer_ids().contains(&old_id);
                 same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
             });
 
@@ -3850,18 +3451,34 @@ impl PoiseState {
         }
 
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
+        // A surface whose node exists but is not in the paint order is not drawn (a window on a
+        // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
         };
         let key = wl_surf.id();
+        let projected =
+            |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
+            if projected(self.shell.look.anchor_node(win)) {
+                return;
+            }
             self.wm.window_rect(win)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            if projected(Some(layer.scene_node)) {
+                return;
+            }
             Some(layer.rect)
         } else if let Some(sub) = self.subsurfaces.get(&surface_id) {
+            if projected(Some(sub.scene_node)) {
+                return;
+            }
             self.scene.world_bounds(sub.scene_node)
         } else if let Some(node_id) = self.popups.scene_node_for(&key) {
+            if projected(Some(node_id)) {
+                return;
+            }
             self.scene.world_bounds(node_id)
         } else {
             None
@@ -3877,7 +3494,7 @@ impl PoiseState {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
-            self.reconciler.node_for_window(win)
+            self.shell.look.anchor_node(win)
         } else {
             self.layer_surfaces
                 .get(&root_key)
@@ -4002,18 +3619,13 @@ impl PoiseState {
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     /// Keep any active `AgentHudMode` synchronized with live pending approvals & Focus Guard state.
     pub fn sync_agent_hud_state(&mut self) {
-        let pending = self.ai.pending_approvals();
-        let fg_active = self.ai.focus_guard_enabled();
-        if let Some(hud) = self.mode_stack.active_agent_hud_mut() {
-            hud.pending_approvals = pending;
-            hud.focus_guard_active = fg_active;
-        }
+        self.shell.sync_agent_hud();
     }
 
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.wm.pointer = Some(self.pointer_pos);
         self.sync_dnd_icon();
@@ -4083,25 +3695,24 @@ impl PoiseState {
         let outcome = self.dispatch_input_event(InputEvent::PointerMotion {
             pos: self.pointer_pos,
         });
-        let hovered_tab = match poise_input::hit_test_scene(&self.scene, self.pointer_pos) {
-            Some(poise_input::SceneHit::Tab(tab)) => Some(SceneReconciler::slot_of(
-                tab.container_id.raw(),
-                tab.child,
-                tab.is_leaf,
-            )),
-            _ => None,
-        };
-        if self.reconciler.set_hovered_tab(hovered_tab) {
-            self.tab_scroll_accum = 0.0;
+        if self.shell.pointer_motion(&self.scene, self.pointer_pos) {
             self.sync_scene(0.0);
         }
+        // The shell's menu takes the pointer from the window below it.
+        let outcome = if self.shell.pointer_over_menu(&self.scene, self.pointer_pos) {
+            ModeOutcome::Consumed
+        } else {
+            outcome
+        };
         if let ModeOutcome::ForwardToClient { hit } = outcome {
             // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
-            if self.config.focus_follows_mouse.is_enabled() && self.focused_layer_surface.is_none()
+            if self.shell.config.focus_follows_mouse.is_enabled()
+                && self.focused_layer_surface.is_none()
             {
                 self.focus_follows_pointer(hit.and_then(|h| h.window_id));
             }
 
+            self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
             if let Some(pointer) = self.seat.get_pointer() {
                 let focus = hit.and_then(|h| {
                     let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
@@ -4134,11 +3745,159 @@ impl PoiseState {
         }
     }
 
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.shell.look.has_running_effects(self.now_ms())
+    }
+
+    /// Give pointer focus to what is under a cursor that did not move, once the scene changed
+    /// under it: a window mapped, closed, moved, resized or went with its workspace. Sway calls
+    /// this a cursor rebase. Without it a window that appears under the cursor gets no
+    /// `wl_pointer.enter`, and one that leaves keeps getting scrolls, until the mouse moves.
+    ///
+    /// The backends call it once a frame, after [`Self::sync_scene`]. It looks only when the paint
+    /// list or the pointer changed, and sends events only when the surface under the cursor or
+    /// the position on it did. It never moves keyboard focus: focus follows the mouse only when
+    /// the mouse moves, as in sway.
+    pub fn rebase_pointer(&mut self) {
+        let paint = self.scene.collect_paint_order();
+        let seen = self
+            .pointer_rebase
+            .paint
+            .as_ref()
+            .is_some_and(|last| std::ptr::eq(last.as_ptr(), Arc::as_ptr(&paint)))
+            && self.pointer_rebase.pos == self.pointer_pos;
+        if seen || !self.scene_owns_pointer() {
+            return;
+        }
+        self.pointer_rebase.paint = Some(Arc::downgrade(&paint));
+        self.pointer_rebase.pos = self.pointer_pos;
+        drop(paint);
+        self.point_pointer_at_scene();
+    }
+
+    /// Whether pointer focus follows the scene under the cursor. A lock, held input, a drag, a
+    /// grab, an overlay mode or a pointer constraint each decide themselves where pointer events
+    /// go.
+    fn scene_owns_pointer(&self) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        !(self.is_session_locked()
+            || self.input_held
+            || self.floating_drag.is_some()
+            || pointer.is_grabbed()
+            || self.shell.mode_stack.active_mode_name() != "normal"
+            || self.active_pointer_constraint().is_some())
+    }
+
+    /// Send enter, leave or motion if the surface under the cursor, or the place on it, is not
+    /// the one the pointer was last sent over.
+    fn point_pointer_at_scene(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos).filter(|h| {
+            self.surface_id_to_wl
+                .get(&h.surface_id)
+                .is_some_and(WlSurface::is_alive)
+        });
+        let target = hit.map(|h| (h.surface_id, h.local_pos));
+        // Smithay's focus, not only what was recorded here: a lock, a mode or a grab may have
+        // moved it since.
+        let same_surface = pointer.current_focus().as_ref()
+            == hit.and_then(|h| self.surface_id_to_wl.get(&h.surface_id));
+        let same_place = match (self.pointer_rebase.target, target) {
+            (None, None) => true,
+            (Some((was, at)), Some((now, to))) => {
+                was == now && (at.x - to.x).abs() < 0.5 && (at.y - to.y).abs() < 0.5
+            }
+            _ => false,
+        };
+        if same_surface && same_place {
+            return;
+        }
+        self.pointer_rebase.target = target;
+        let focus = hit.and_then(|h| {
+            let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+            let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+            let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
+            Some((
+                wl_surf,
+                SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
+            ))
+        });
+        self.send_pointer_focus(&pointer, focus);
+    }
+
+    fn send_pointer_focus(
+        &mut self,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        focus: Option<(WlSurface, SmithayPoint<f64, Logical>)>,
+    ) {
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            focus,
+            &smithay::input::pointer::MotionEvent {
+                location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+                serial,
+                time: self.now_ms() as u32,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// `client` asks for a `wl_pointer` (`create` makes it). Smithay sends enter only when the
+    /// focus changes, so a pointer made while its client already has pointer focus would never
+    /// hear that it is over the surface, and the client would ignore it until the cursor left and
+    /// came back. As in wlroots, the new pointer gets an enter: the focus is dropped first (its
+    /// other pointers, if any, get a leave) and given back by [`Self::finish_new_pointers`] once
+    /// the request is done (until then the new object has no user data, and smithay cannot send
+    /// to it).
+    pub(crate) fn create_pointer_for(
+        &mut self,
+        client: &smithay::reexports::wayland_server::Client,
+        create: impl FnOnce(&mut Self),
+    ) {
+        let focused_here = self.seat.get_pointer().is_some_and(|p| {
+            p.current_focus()
+                .and_then(|s| s.client())
+                .is_some_and(|c| c.id() == client.id())
+        });
+        if !focused_here || !self.scene_owns_pointer() {
+            create(self);
+            return;
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            self.send_pointer_focus(&pointer, None);
+        }
+        self.pointer_rebase.target = None;
+        self.pointer_rebase.reenter = true;
+        create(self);
+    }
+
+    /// Give the pointer focus back after [`Self::create_pointer_for`] dropped it. The runtime
+    /// calls this after each round of client requests.
+    pub fn finish_new_pointers(&mut self) {
+        if !std::mem::take(&mut self.pointer_rebase.reenter) {
+            return;
+        }
+        // Looked at again on the next frame, also if the scene does not own the pointer now.
+        self.pointer_rebase.paint = None;
+        if self.scene_owns_pointer() {
+            self.point_pointer_at_scene();
+        }
+    }
+
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
     fn focus_follows_pointer(&mut self, window: Option<WindowId>) {
         let output = self.wm.output_at(self.pointer_pos);
         let under = (window, output);
-        let always = self.config.focus_follows_mouse == FocusFollowsMouse::Always;
+        let always = self.shell.config.focus_follows_mouse == FocusFollowsMouse::Always;
         if self.pointer_over == under {
             if always
                 && let Some(win) = window
@@ -4160,6 +3919,82 @@ impl PoiseState {
         };
         let events = self.wm.apply(command);
         self.process_wm_events(events);
+    }
+
+    /// Do what the shell decided about an input event, a binding or a reload.
+    pub(crate) fn run_shell_actions(&mut self, actions: Vec<ShellAction>) {
+        for action in actions {
+            match action {
+                ShellAction::Wm(command) => {
+                    let events = self.wm.apply(command);
+                    self.process_wm_events(events);
+                }
+                ShellAction::FocusAndDrag { window, edge } => {
+                    let kind = edge.map_or(FloatingDragKind::Move, |e| FloatingDragKind::Resize {
+                        left: e.left,
+                        right: e.right,
+                        top: e.top,
+                        bottom: e.bottom,
+                    });
+                    self.focus_and_drag(window, kind);
+                }
+                ShellAction::Redraw => self.sync_scene(0.0),
+                // Only mode changes so far, which go out on the mode topic.
+                ShellAction::Notify(notice) => {
+                    self.push_ai_event(EventTopic::Mode, notice.kind, notice.payload);
+                }
+                ShellAction::WmList {
+                    commands,
+                    stop_at_list_end,
+                } => {
+                    let mut all_events = Vec::new();
+                    for cmd in commands {
+                        let (events, result) = self.wm.try_apply(cmd);
+                        all_events.extend(events);
+                        if let Err(err) = result {
+                            info!("binding command failed: {err}");
+                            if stop_at_list_end && err.ends_list() {
+                                break;
+                            }
+                        }
+                    }
+                    self.process_wm_events(all_events);
+                }
+                ShellAction::WmEvents(events) => self.process_wm_events(events),
+                ShellAction::Spawn(cmd) => self.spawn_command(&cmd),
+                ShellAction::SwitchVt(vt) => {
+                    info!(vt, "VT switch requested");
+                    self.pending_vt_switch = Some(vt);
+                }
+                ShellAction::ReloadConfig => self.reload_config(),
+                ShellAction::Quit => {
+                    info!("quit keybind pressed");
+                    self.running = false;
+                }
+                ShellAction::ReloadOutputs => self.reload_outputs(),
+                ShellAction::SetWallpaper(wallpaper) => self.set_wallpaper(wallpaper),
+                ShellAction::DamageAll => self.scene.damage.mark_full(),
+                ShellAction::ApplyInput(input) => {
+                    // Programs started from now on get the new pointer theme.
+                    crate::xcursor::configure_theme(
+                        input
+                            .xcursor_theme
+                            .as_ref()
+                            .map(|t| (t.name.clone(), t.size)),
+                    );
+                    self.apply_input_config(&input);
+                }
+            }
+        }
+    }
+
+    /// Focus `win`, and drag it when it floats.
+    fn focus_and_drag(&mut self, win: WindowId, kind: FloatingDragKind) {
+        let events = self.wm.apply(WmCommand::FocusWindow(win));
+        self.process_wm_events(events);
+        if let Some(start_rect) = self.wm.begin_floating_drag(win) {
+            self.start_floating_drag(win, kind, start_rect);
+        }
     }
 
     /// A click focuses the output it is on and brings a floating window to the front.
@@ -4203,9 +4038,11 @@ impl PoiseState {
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
 
         if !pressed && let Some(drag) = self.floating_drag.take() {
+            // A drag that a part of the look started ends here too.
+            self.shell.release_capture();
             if drag.kind.is_resize()
                 && let Some(toplevel) = self.window_toplevels.get(&drag.window)
             {
@@ -4246,16 +4083,13 @@ impl PoiseState {
 
         // Configured `floating_modifier` + Left/Right drag to move/resize floating windows.
         if pressed
-            && self
-                .config
-                .floating_modifier
-                .matches(self.current_modifiers)
-            && matches!(button_code, 0x110 | 0x111)
+            && let Some(is_resize) = self
+                .shell
+                .floating_modifier_drag(button_code, self.current_modifiers)
             && let Some(hit) = poise_input::hit_test(&self.scene, self.pointer_pos)
             && let Some(win) = hit.window_id
             && let Some(start_rect) = self.wm.begin_floating_drag(win)
         {
-            let is_resize = (button_code == 0x111) ^ self.config.floating_modifier.inverse;
             let kind = if is_resize {
                 let center = start_rect.center();
                 let left = self.pointer_pos.x < center.x;
@@ -4270,6 +4104,26 @@ impl PoiseState {
                 FloatingDragKind::Move
             };
             self.start_floating_drag(win, kind, start_rect);
+            return;
+        }
+
+        // A drag that holds no button (Move or Size from the system menu) ends with the next
+        // click: the press is eaten here and its release ends the drag above.
+        if pressed && self.floating_drag.is_some() {
+            return;
+        }
+
+        // The shell first: the parts the look drew (title bars, resize borders, slots, the
+        // system-menu box) and the system menu.
+        if let Some(actions) = self.shell.pointer_button(
+            &self.wm,
+            &self.scene,
+            self.pointer_pos,
+            button_code,
+            pressed,
+            now_ms,
+        ) {
+            self.run_shell_actions(actions);
             return;
         }
 
@@ -4342,29 +4196,16 @@ impl PoiseState {
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.idle_notifier_state.notify_activity(&self.seat);
         let now_ms = self.now_ms();
-        self.ai.record_human_input(now_ms);
+        self.shell.ai.record_human_input(now_ms);
 
         // Scroll wheel / touchpad swipe over a tab bar cycles active tabs without scrolling clients.
-        if !self.is_session_locked() && self.mode_stack.active_mode_name() == "normal" {
+        if !self.is_session_locked() && self.shell.takes_wheel() {
             self.sync_scene(0.0);
-            if let Some(poise_input::SceneHit::Tab(tab)) =
-                poise_input::hit_test_scene(&self.scene, self.pointer_pos)
+            if let Some(actions) =
+                self.shell
+                    .pointer_axis(&self.scene, self.pointer_pos, frame.axis)
             {
-                let (hx, vy) = frame.axis;
-                let primary = if vy.abs() >= hx.abs() { vy } else { hx };
-                if primary.abs() > 0.0 {
-                    self.tab_scroll_accum += primary;
-                    let threshold = 10.0;
-                    if self.tab_scroll_accum.abs() >= threshold {
-                        let delta = if self.tab_scroll_accum > 0.0 { 1 } else { -1 };
-                        self.tab_scroll_accum = 0.0;
-                        let events = self.wm.apply(WmCommand::CycleTab {
-                            container: tab.container_id,
-                            delta,
-                        });
-                        self.process_wm_events(events);
-                    }
-                }
+                self.run_shell_actions(actions);
                 return;
             }
         }
@@ -4646,22 +4487,46 @@ impl CompositorHandler for PoiseState {
     fn commit(&mut self, surface: &WlSurface) {
         // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
         // BEFORE `on_commit_buffer_handler` consumes them.
-        let (acquire_point, buffer_removed) = with_states(surface, |states| {
+        let (acquire_point, buffer_removed, new_buffer) = with_states(surface, |states| {
             let acquire = {
                 let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                 cached.current().acquire_point.clone()
             };
-            let removed = {
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                matches!(attrs.current().buffer, Some(BufferAssignment::Removed))
-            };
-            (acquire, removed)
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            let buffer = &attrs.current().buffer;
+            let removed = matches!(buffer, Some(BufferAssignment::Removed));
+            let new = matches!(buffer, Some(BufferAssignment::NewBuffer(_)));
+            (acquire, removed, new)
         });
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
+        // The DRM idle timer answers frame callbacks only while this is set. A synchronized
+        // subsurface's callback becomes current with its parent's commit, so look at the tree.
+        if !self.frame_callbacks_waiting {
+            let any = std::cell::Cell::new(false);
+            with_surface_tree_downward(
+                surface,
+                (),
+                |_, _, ()| TraversalAction::DoChildren(()),
+                |_, states, ()| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    if !attrs.current().frame_callbacks.is_empty() {
+                        any.set(true);
+                    }
+                },
+                |_, _, ()| !any.get(),
+            );
+            self.frame_callbacks_waiting = any.get();
+        }
         let sid = self.ensure_surface_id(surface);
+        // Step 7a: a commit that changes nothing in the world goes to the surface store and
+        // damage only. Whatever else it changes asks for the full pass at the end.
+        let scene_gen = self.scene.generation();
+        let surfaces_gen = self.scene.surfaces.generation();
         self.sync_surface_attributes(surface, sid);
+        let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
+        let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
 
         if buffer_removed {
             let damaged: Vec<Rect> = self
@@ -4681,8 +4546,17 @@ impl CompositorHandler for PoiseState {
             } else {
                 self.scene.damage.add_rects(damaged);
             }
-        } else {
+        } else if new_buffer {
+            // A commit without a new buffer (only a frame callback, say) leaves the content as
+            // it is: no upload and no damage.
             self.record_committed_buffer(surface, sid, acquire_point);
+            let now_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
+            let same_shape = |a: BufferHandle, b: BufferHandle| {
+                a.width == b.width && a.height == b.height && a.opaque == b.opaque
+            };
+            if !matches!((had_buffer, now_buffer), (Some(a), Some(b)) if same_shape(a, b)) {
+                world_changed = true;
+            }
         }
 
         // Resolve root surface if this commit came from a subsurface and sync subsurface tree.
@@ -4693,6 +4567,10 @@ impl CompositorHandler for PoiseState {
         self.sync_subsurface_tree(&root_surface);
         if self.input_protocols.ime_popups.contains_key(&surface.id()) {
             self.sync_ime_popup_rects();
+            world_changed = true;
+        }
+        if self.popups.scene_node_for(&surface.id()).is_some() {
+            world_changed = true;
         }
         self.dnd_icon_committed(surface);
 
@@ -4705,96 +4583,58 @@ impl CompositorHandler for PoiseState {
             self.cursor_dirty = true;
         }
 
-        // Materialize pending `xdg_toplevel` surfaces on their initial commit once `title` and
-        // `app_id` are populated, so `SemanticRuleEngine` routes them atomically with zero focus
-        // theft.
+        // Only a mapped toplevel is a window (as in sway). Its initial commit, without a buffer,
+        // gets the initial configure with the rect it will map at; the windows already there are
+        // left alone. Its first commit with a buffer maps it: then it becomes a window, and the
+        // semantic rules route it atomically with zero focus theft. A toplevel destroyed before
+        // that never moved anything. After a live switch a window the last Poise had comes back
+        // on its initial commit: its place is in the layout already.
         let mut just_materialized = false;
         if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
-            let (raw_title, raw_app_id) = with_states(surface, |states| {
-                let guard = states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .and_then(|d| d.lock().ok());
-                guard.map_or((None, None), |g| (g.title.clone(), g.app_id.clone()))
-            });
-            let title = raw_title.unwrap_or_else(|| "Untitled".to_string());
-            let app_id = raw_app_id.unwrap_or_else(|| "unknown".to_string());
-
-            let (window_id, mut events) =
-                self.ai
-                    .open_window(&mut self.wm, title.clone(), app_id.clone());
-
-            if let Ok(client) = self.display_handle.get_client(surface.id())
-                && let Ok(creds) = client.get_credentials(&self.display_handle)
+            let initial = !toplevel.is_initial_configure_sent();
+            let returned = if initial {
+                self.take_returning_window(surface)
+            } else {
+                None
+            };
+            if returned.is_some()
+                || self
+                    .scene
+                    .surfaces
+                    .get(sid)
+                    .and_then(|s| s.live_buffer)
+                    .is_some()
             {
-                self.wm.set_window_pid(window_id, Some(creds.pid));
+                self.open_toplevel(surface, toplevel, sid, returned);
+                world_changed = true;
+                just_materialized = true;
+            } else {
+                if initial {
+                    self.configure_unmapped_toplevel(surface, &toplevel, sid);
+                }
+                self.pending_toplevels.insert(surface.id(), toplevel);
             }
-
-            let foreign = self
-                .foreign_toplevel_list
-                .new_toplevel::<Self>(&title, &app_id);
-            self.window_foreign_handles.insert(window_id, foreign);
-
-            self.reconciler.bind_surface(window_id, sid);
-            self.surface_to_window.insert(surface.id(), window_id);
-            self.window_toplevels.insert(window_id, toplevel);
-            events.extend(self.place_new_toplevel(window_id, surface));
-            self.process_wm_events(events);
-
-            if self
-                .window_toplevels
-                .get(&window_id)
-                .is_some_and(|t| !t.is_initial_configure_sent())
-                && let Some(rect) = self.wm.window_rect(window_id)
-            {
-                self.send_toplevel_configure(window_id, rect);
+        } else if buffer_removed && let Some(&window_id) = self.surface_to_window.get(&surface.id())
+        {
+            // A null buffer unmaps the window: it leaves the layout, and starts over as a toplevel
+            // that has not mapped, with the initial commit and configure again.
+            if let Some(toplevel) = self.unmap_toplevel(window_id, surface) {
+                toplevel.reset_initial_configure_sent();
+                self.pending_toplevels.insert(surface.id(), toplevel);
             }
-            just_materialized = true;
+            world_changed = true;
         }
 
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+            let geometry_gen = self.scene.surfaces.generation();
             self.scene
                 .surfaces
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
+            world_changed |= self.scene.surfaces.generation() != geometry_gen;
             if !just_materialized {
-                let (title, app_id, initial_sent) = with_states(surface, |states| {
-                    let guard = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .and_then(|d| d.lock().ok());
-                    guard.map_or((None, None, true), |g| {
-                        (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
-                    })
-                });
-                if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-                    let mut changed = false;
-                    if let Some(ref t) = title
-                        && handle.title() != *t
-                    {
-                        handle.send_title(t);
-                        changed = true;
-                    }
-                    if let Some(ref a) = app_id
-                        && handle.app_id() != *a
-                    {
-                        handle.send_app_id(a);
-                        changed = true;
-                    }
-                    if changed {
-                        handle.send_done();
-                    }
-                }
-                let rule_events =
-                    self.ai
-                        .update_window_metadata(&mut self.wm, window_id, title, app_id);
-                if !rule_events.is_empty() {
-                    self.process_wm_events(rule_events);
-                }
-                if !initial_sent && let Some(rect) = self.wm.window_rect(window_id) {
-                    self.send_toplevel_configure(window_id, rect);
-                }
+                world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
             if self
                 .scene
@@ -4805,17 +4645,19 @@ impl CompositorHandler for PoiseState {
             {
                 if let Some(pending) = self.wm.configures.pending_for(window_id) {
                     self.wm.configures.ack_commit(window_id, pending.serial);
+                    world_changed = true;
                 }
                 self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
-                    self.ai.mark_window_visually_dirty(window_id);
+                    self.shell.ai.mark_window_visually_dirty(window_id);
                 }
             }
         }
 
         // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
         // and re-run the exclusive-zone solver.
-        if commit_layer_surface_state(surface).is_some()
+        // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
+        if let Some(state_changed) = commit_layer_surface_state(surface)
             && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
         {
             let has_buf = self
@@ -4824,11 +4666,19 @@ impl CompositorHandler for PoiseState {
                 .get(sid)
                 .and_then(|s| s.live_buffer)
                 .is_some();
-            layer_entry.mapped = has_buf;
-            self.arrange_layer_surfaces();
+            if state_changed || layer_entry.mapped != has_buf {
+                layer_entry.mapped = has_buf;
+                self.arrange_layer_surfaces();
+                world_changed = true;
+            }
         }
 
-        self.sync_scene(0.0);
+        // A new buffer of the same size, or no buffer at all, is damage only: the scene, the
+        // look and the WM have nothing to do (step 7a). Anything that moved a scene node, a role
+        // or a window's state takes the full pass, as before.
+        if world_changed || self.scene.generation() != scene_gen {
+            self.sync_scene(0.0);
+        }
     }
 }
 
@@ -4841,7 +4691,7 @@ impl BufferHandler for PoiseState {
             .collect();
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
-            if !self.reconciler.retained_buffer_ids().contains(&id) {
+            if !self.shell.look.retained_buffer_ids().contains(&id) {
                 self.gles_textures.remove(&id);
             }
         }
@@ -4895,6 +4745,12 @@ impl SessionLockHandler for PoiseState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        if !self.may_lock(confirmation.ext_session_lock().client().as_ref()) {
+            warn!("rejecting a lock request while the lock client is on its way back");
+            return;
+        }
+        // The client was told that the lock holds, and nothing was shown since.
+        let confirmed = self.inherits_confirmed_lock();
         match self.session_lock.owner() {
             Some(owner) if owner.is_alive() => {
                 // Per ext-session-lock-v1 spec: reject duplicate lock attempts by dropping
@@ -4916,12 +4772,22 @@ impl SessionLockHandler for PoiseState {
         }
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
-        self.session_lock = SessionLockStatus::Locking {
-            owner: confirmation.ext_session_lock().clone(),
-            locker: Some(confirmation),
-            surfaces: HashMap::new(),
-            since: Instant::now(),
+        let owner = confirmation.ext_session_lock().clone();
+        self.session_lock = if confirmed {
+            confirmation.lock();
+            SessionLockStatus::Locked {
+                owner: Some(owner),
+                surfaces: HashMap::new(),
+            }
+        } else {
+            SessionLockStatus::Locking {
+                owner,
+                locker: Some(confirmation),
+                surfaces: HashMap::new(),
+                since: Instant::now(),
+            }
         };
+        self.sync_world_lock();
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
@@ -4931,6 +4797,7 @@ impl SessionLockHandler for PoiseState {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
         self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
+        self.sync_world_lock();
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
         self.sync_scene(0.0);
@@ -5001,7 +4868,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if matches!(request, ext_session_lock_v1::Request::UnlockAndDestroy)
-            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner, .. } if owner == lock)
+            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner: Some(owner), .. } if owner == lock)
         {
             warn!("rejecting ext-session-lock-v1 unlock from a client without the lock");
             lock.post_error(
@@ -5065,17 +4932,20 @@ impl XdgActivationHandler for PoiseState {
         let Some(&win) = self.surface_to_window.get(&surface.id()) else {
             return;
         };
-        let should_focus = match self.config.focus_on_window_activation {
+        let should_focus = match self.shell.config.focus_on_window_activation {
             FocusOnWindowActivation::Focus => true,
             FocusOnWindowActivation::Smart => {
                 self.wm.window_workspace(win) == self.wm.active_workspace_id()
             }
             FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
         };
-        if should_focus {
-            let events = self.wm.apply(WmCommand::FocusWindow(win));
-            self.process_wm_events(events);
-        }
+        // As sway's `view_request_activate`: what is not focused asks for attention instead.
+        let events = match self.shell.config.focus_on_window_activation {
+            _ if should_focus => self.wm.apply(WmCommand::FocusWindow(win)),
+            FocusOnWindowActivation::None => return,
+            _ => self.wm.set_urgent(win, true),
+        };
+        self.process_wm_events(events);
     }
 }
 
@@ -5089,7 +4959,12 @@ impl XdgDecorationHandler for PoiseState {
         }
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        let wish = match mode {
+            DecorationMode::ClientSide => poise_shell::Decoration::Client,
+            _ => poise_shell::Decoration::Server,
+        };
+        self.wished_decoration(&toplevel, Some(wish));
         // Poise tiles with server-side Oklch squircle borders.
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -5100,6 +4975,7 @@ impl XdgDecorationHandler for PoiseState {
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.wished_decoration(&toplevel, None);
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
@@ -5129,22 +5005,8 @@ impl XdgShellHandler for PoiseState {
         let key = surface.wl_surface().id();
         self.pending_toplevels.remove(&key);
         self.toplevel_policy.forget_surface(&key);
-        if let Some(window_id) = self.surface_to_window.remove(&key) {
-            if self
-                .floating_drag
-                .is_some_and(|drag| drag.window == window_id)
-            {
-                self.floating_drag = None;
-            }
-            self.window_toplevels.remove(&window_id);
-            self.ai.on_window_closed(window_id);
-            self.toplevel_policy.forget(window_id);
-            if let Some(handle) = self.window_foreign_handles.remove(&window_id) {
-                handle.send_closed();
-            }
-            self.remove_wlr_foreign_toplevel(window_id);
-            let events = self.wm.close_window(window_id);
-            self.process_wm_events(events);
+        if let Some(&window_id) = self.surface_to_window.get(&key) {
+            let _ = self.unmap_toplevel(window_id, surface.wl_surface());
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
             self.surface_id_to_wl.remove(&sid);
@@ -5180,7 +5042,7 @@ impl XdgShellHandler for PoiseState {
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         if let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) {
-            self.toplevel_parent_changed(window, surface.parent().is_some());
+            self.toplevel_parent_changed(window, &surface);
         }
     }
 
@@ -5234,15 +5096,15 @@ impl XdgShellHandler for PoiseState {
 
     // As in sway, windows are never maximized or minimized: the answer is what they have now.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Maximise);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Unmaximise);
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        Self::answer_with_configure(&surface);
+        self.toplevel_requested(&surface, poise_shell::Request::Minimise);
     }
 }
 
@@ -5388,6 +5250,10 @@ impl SeatHandler for PoiseState {
     }
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.display_handle.get_client(s.id()).ok());
+        let next = || SERIAL_COUNTER.next_serial();
+        self.focus_log
+            .focus(client.map(|c| c.id()), next, Instant::now());
         self.on_keyboard_focus_changed(focused);
     }
 
@@ -5409,7 +5275,256 @@ impl SeatHandler for PoiseState {
 }
 
 impl SelectionHandler for PoiseState {
-    type SelectionUserData = ();
+    type SelectionUserData = RestoredSource;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        _source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        self.drop_restored_selection(ty);
+    }
+
+    fn send_selection(
+        &mut self,
+        _ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        source: &RestoredSource,
+    ) {
+        source.send(mime_type, &fd);
+    }
+}
+
+/// A selection that Poise offers for an app. Smithay takes a selection only from the app with the
+/// keyboard focus, which need not be the one that copied: an app that had a clipboard before a
+/// switch, or one that copies just after it lost the keyboard (see [`crate::selection_focus`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RestoredSource {
+    Clipboard(WlDataSource),
+    Primary(ZwpPrimarySelectionSourceV1),
+}
+
+impl RestoredSource {
+    fn send(&self, mime_type: String, fd: &OwnedFd) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            Self::Primary(s) if s.is_alive() => s.send(mime_type, fd.as_fd()),
+            _ => {}
+        }
+    }
+
+    fn cancel(&self) {
+        match self {
+            Self::Clipboard(s) if s.is_alive() => s.cancelled(),
+            Self::Primary(s) if s.is_alive() => s.cancelled(),
+            _ => {}
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Clipboard(s) => s.is_alive(),
+            Self::Primary(s) => s.is_alive(),
+        }
+    }
+}
+
+impl PoiseState {
+    fn adopt_selection(&mut self, source: RestoredSource) {
+        let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+        let ty = match &source {
+            RestoredSource::Clipboard(_) => SelectionTarget::Clipboard,
+            RestoredSource::Primary(_) => SelectionTarget::Primary,
+        };
+        self.drop_restored_selection(ty);
+        match &source {
+            RestoredSource::Clipboard(s) => {
+                let types = data_device::with_source_metadata(s, |m| m.mime_types.clone());
+                let types = types.unwrap_or_default();
+                data_device::set_data_device_selection(&dh, &seat, types, source.clone());
+            }
+            RestoredSource::Primary(s) => {
+                let types = self.primary_offers.remove(&s.id()).unwrap_or_default();
+                primary_selection::set_primary_selection(&dh, &seat, types, source.clone());
+            }
+        }
+        self.restored_selections.push((ty, source));
+    }
+
+    fn drop_restored_selection(&mut self, ty: SelectionTarget) {
+        self.restored_selections.retain(|(t, source)| {
+            if *t == ty {
+                source.cancel();
+            }
+            *t != ty
+        });
+    }
+
+    /// Withdraw what closed apps had copied.
+    pub(crate) fn prune_restored_selections(&mut self) {
+        let dead = |(ty, s): &(SelectionTarget, RestoredSource)| (!s.is_alive()).then_some(*ty);
+        let dead: Vec<SelectionTarget> = self.restored_selections.iter().filter_map(dead).collect();
+        for ty in dead {
+            self.drop_restored_selection(ty);
+            let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
+            match ty {
+                SelectionTarget::Clipboard => data_device::clear_data_device_selection(&dh, &seat),
+                SelectionTarget::Primary => primary_selection::clear_primary_selection(&dh, &seat),
+            }
+        }
+    }
+
+    /// Whether Poise takes a `set_selection` from `client` itself: it does not have the keyboard,
+    /// but it held it when `serial` was given out, a short while ago, and the selection is not
+    /// older than the current one. A request that goes on to Smithay is noted when Smithay takes
+    /// it (the client has the keyboard).
+    fn adopts_selection(
+        &mut self,
+        client: &Client,
+        device: &ObjectId,
+        ty: SelectionTarget,
+        serial: u32,
+    ) -> bool {
+        let serial = smithay::utils::Serial::from(serial);
+        let focused = self
+            .seat
+            .get_keyboard()
+            .is_some_and(|k| k.client_of_object_has_focus(device));
+        if focused {
+            self.focus_log.taken(ty, serial);
+            return false;
+        }
+        let adopt = self.focus_log.held(&client.id(), serial, Instant::now())
+            && self.focus_log.in_order(ty, serial);
+        if adopt {
+            self.focus_log.taken(ty, serial);
+        }
+        adopt
+    }
+
+    /// The process behind a surface, also when `poise-host` is in between.
+    pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
+        let client = surface.client()?;
+        if let Some(info) = crate::host::host_info(&client) {
+            return Some(info.pid);
+        }
+        let credentials = client.get_credentials(&self.display_handle);
+        credentials.ok().map(|c| c.pid)
+    }
+}
+
+impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &WlDataDevice,
+        request: wl_data_device::Request,
+        data: &DataDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_data_device::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.adopt_selection(RestoredSource::Clipboard(source.clone()));
+            }
+            return;
+        }
+        if let wl_data_device::Request::SetSelection {
+            source: Some(source),
+            serial,
+        } = &request
+            && state.adopts_selection(client, &device.id(), SelectionTarget::Clipboard, *serial)
+        {
+            state.adopt_selection(RestoredSource::Clipboard(source.clone()));
+            return;
+        }
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::request(
+            state, client, device, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        device: &WlDataDevice,
+        data: &DataDeviceUserData,
+    ) {
+        <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::destroyed(
+            state, client, device, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionSourceV1, PrimarySourceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        source: &ZwpPrimarySelectionSourceV1,
+        request: zwp_primary_selection_source_v1::Request,
+        data: &PrimarySourceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = &request {
+            let types = state.primary_offers.entry(source.id()).or_default();
+            types.push(mime_type.clone());
+        }
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::request(
+            state, client, source, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        source: &ZwpPrimarySelectionSourceV1,
+        data: &PrimarySourceUserData,
+    ) {
+        state.primary_offers.remove(&source.id());
+        <PrimarySelectionState as Dispatch<_, PrimarySourceUserData, Self>>::destroyed(
+            state, client, source, data,
+        );
+    }
+}
+
+impl Dispatch<ZwpPrimarySelectionDeviceV1, PrimaryDeviceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        device: &ZwpPrimarySelectionDeviceV1,
+        request: zwp_primary_selection_device_v1::Request,
+        data: &PrimaryDeviceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_primary_selection_device_v1::Request::SetSelection { source, .. } = &request
+            && state.is_returning(client)
+        {
+            if let Some(source) = source {
+                state.adopt_selection(RestoredSource::Primary(source.clone()));
+            }
+            return;
+        }
+        if let zwp_primary_selection_device_v1::Request::SetSelection {
+            source: Some(source),
+            serial,
+        } = &request
+            && state.adopts_selection(client, &device.id(), SelectionTarget::Primary, *serial)
+        {
+            state.adopt_selection(RestoredSource::Primary(source.clone()));
+            return;
+        }
+        <PrimarySelectionState as Dispatch<
+            ZwpPrimarySelectionDeviceV1,
+            PrimaryDeviceUserData,
+            Self,
+        >>::request(state, client, device, request, data, display, data_init);
+    }
 }
 
 impl DataDeviceHandler for PoiseState {
@@ -5464,9 +5579,27 @@ delegate_poise_layer_shell!(PoiseState);
 delegate_idle_notify!(PoiseState);
 delegate_idle_inhibit!(PoiseState);
 delegate_foreign_toplevel_list!(PoiseState);
-delegate_seat!(PoiseState);
-delegate_data_device!(PoiseState);
-delegate_primary_selection!(PoiseState);
+// `delegate_seat!`, but `wl_seat` requests go through `crate::late_pointer` first.
+smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatUserData<PoiseState>
+] => crate::late_pointer::SeatRequests);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer: smithay::wayland::seat::PointerUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_keyboard::WlKeyboard: smithay::wayland::seat::KeyboardUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
+    smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<PoiseState>
+] => smithay::input::SeatState<PoiseState>);
+delegate_global_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
+delegate_dispatch!(PoiseState: [WlDataSource: DataSourceUserData] => DataDeviceState);
+delegate_global_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: PrimaryDeviceManagerGlobalData] => PrimarySelectionState);
+delegate_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: ()] => PrimarySelectionState);
 delegate_output!(PoiseState);
 delegate_effect_shape!(PoiseState);
 impl ColorManagementHandler for PoiseState {
@@ -5511,3 +5644,16 @@ impl ColorManagementHandler for PoiseState {
 
 delegate_alpha_modifier!(PoiseState);
 delegate_color_management!(PoiseState);
+
+/// The state of [`PoiseState::rebase_pointer`].
+#[derive(Debug, Default)]
+struct PointerRebase {
+    /// The paint list it last looked at (a `Weak`, so it keeps no frame alive).
+    paint: Option<std::sync::Weak<[poise_scene::ResolvedNode]>>,
+    /// The pointer position it last looked at.
+    pos: Point,
+    /// The surface the pointer was last sent over, and where on it.
+    target: Option<(SurfaceId, Point)>,
+    /// A client made a `wl_pointer` while it had pointer focus, which was dropped for it.
+    reenter: bool,
+}

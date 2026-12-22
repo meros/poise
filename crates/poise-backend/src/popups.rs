@@ -105,7 +105,7 @@ impl PoiseState {
     ) -> Option<(Point, bool, Mat4, f32, Option<Rect>)> {
         let key = parent.id();
         let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
-            self.reconciler.node_for_window(win)?
+            self.shell.look.anchor_node(win)?
         } else if let Some(p) = self.popups.popups.get(&key) {
             p.scene_node
         } else {

@@ -7,6 +7,7 @@
 
 mod frame;
 mod hit;
+mod look;
 
 use poise_math::{Point, Rect};
 use poise_shell::{Focus, Plan, WindowPlan};
@@ -17,6 +18,7 @@ pub use frame::{
     StyleOverrides,
 };
 pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
+pub use look::{Look, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");
 define_id!(GroupId, "group");
@@ -32,6 +34,25 @@ pub struct Desktop {
     pub items: Vec<Item>,
     /// Who should get the keys.
     pub focus: Focus,
+    /// Shapes that show what will happen while something is held, such as where a dragged
+    /// window snaps to when it is let go. They are not windows: nothing in them takes focus or
+    /// clicks. Bottom to top, above the items of their space.
+    pub previews: Vec<Preview>,
+}
+
+/// A shape the look draws to show what will happen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preview {
+    /// The space it is in, as for a window.
+    pub space: Option<SpaceId>,
+    pub rect: Rect,
+    pub kind: PreviewKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    /// Where a dragged floating window goes when it is let go at an edge or a corner.
+    Snap,
 }
 
 /// A plane that windows live on and move with, such as a workspace.
@@ -158,6 +179,11 @@ pub struct Placement {
     /// The window, or a container around it, is what the user has selected. With a whole
     /// container selected this holds for all of its windows and `plan.states.activated` for none.
     pub in_focus: bool,
+    /// Not in focus, but what its container focuses next: the last one used there (sway's
+    /// `focused_inactive_child`).
+    pub focused_inactive: bool,
+    /// Asks for attention.
+    pub urgent: bool,
     pub plan: WindowPlan,
     pub frame: Frame,
 }
