@@ -126,3 +126,9 @@ debug = 0
 strip = "debuginfo"
 incremental = true
 lto = "thin"
+
+# smithay 0.7.1 plus upstream master's PointerConstraintRef::deactivate fix: leaving a surface whose
+# lock or confinement is already inactive sent a second unlocked/unconfined. Drop this patch when a
+# smithay release carries the fix (any release after 0.7.1 that includes it).
+[patch.crates-io]
+smithay = { git = "https://github.com/meros/smithay", rev = "bc657cb470434f046dbc11137759bccd4d49ee66" }
