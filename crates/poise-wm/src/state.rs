@@ -311,6 +311,9 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// The tiled container the user moved last: drawn above the other tiles while it passes
+    /// them, and left there, where at rest it overlaps nothing.
+    pub(crate) lifted: Option<NodeId>,
     /// Snap-to-edge of dragged floating windows (`floating_snap`).
     pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
@@ -394,6 +397,7 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            lifted: None,
             snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
@@ -1804,6 +1808,7 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            lifted: self.lifted,
             snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),

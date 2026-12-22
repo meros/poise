@@ -1144,15 +1144,18 @@ impl SceneReconciler {
     /// The items are in the order they are drawn in, so no item takes a lower band than one
     /// before it: what comes after something fullscreen is above it too. Tiles next to each other
     /// in that order never overlap and share one height, as they always did, so that a hidden
-    /// tab's ghost (two below) stays under all of them. What is not drawn takes no rank, so that
+    /// tab's ghost (two below) stays under all of them. What the user moved last
+    /// ([`Placement::lifted`]) does overlap the tiles it passes, so it starts a run of its own,
+    /// above them: the WM puts it after them. What is not drawn takes no rank, so that
     /// windows on other workspaces neither use up a band nor move what is on screen.
     fn update_heights(&mut self, desktop: &Desktop) {
         self.heights.clear();
         let mut next = [Z_TILES.0, Z_RAISED.0, Z_FULLSCREEN.0];
         let tops = [Z_TILES.1, Z_RAISED.1, Z_FULLSCREEN.1];
         let mut floor = 0;
-        // The height of the run of tiles that the last ranked item belongs to.
-        let mut tiles_at: Option<i32> = None;
+        // The height of the run of tiles that the last ranked item belongs to, and whether that
+        // run is what the user moved last: those are above the others, never in their run.
+        let mut tiles_at: Option<(i32, bool)> = None;
         for item in &desktop.items {
             let fullscreen = match item {
                 Item::Window(p) => {
@@ -1181,15 +1184,16 @@ impl SceneReconciler {
             floor = band;
             let tile =
                 band == 0 && matches!(item, Item::Window(p) if p.plan.states.tiled == Edges::ALL);
+            let lifted = matches!(item, Item::Window(p) if p.lifted);
             let z = match tiles_at {
-                Some(z) if tile => z,
+                Some((z, run_lifted)) if tile && run_lifted == lifted => z,
                 _ => {
                     let z = next[band];
                     next[band] = (z + Z_STEP).min(tops[band] - (Z_STEP - 1));
                     z
                 }
             };
-            tiles_at = tile.then_some(z);
+            tiles_at = tile.then_some((z, lifted));
             self.heights.push(z);
         }
     }

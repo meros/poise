@@ -75,6 +75,7 @@ impl WmState {
 
     /// Keep focus on a focused container that went to another workspace, and announce the move.
     fn after_move(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        self.lifted = Some(id);
         if let Some(focused) = self.focused_node
             && (focused == id || self.has_ancestor(focused, id))
         {
@@ -477,6 +478,7 @@ impl WmState {
         if let Some(parent) = parent {
             self.reap_empty(parent);
         }
+        self.lifted = Some(id);
         self.announce_window(id, ContainerChange::Move, events);
         Ok(())
     }

@@ -309,6 +309,7 @@ impl Builder<'_> {
                     .parent
                     .is_some_and(|p| wm.active_child(p) == Some(id)),
             urgent: meta.urgent,
+            lifted: tiled && wm.is_lifted(id),
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,
@@ -612,6 +613,8 @@ impl Builder<'_> {
             // Among the other workspaces of a switcher, and below the bar.
             Presented::Transformed if fullscreen => 10,
             _ if fullscreen => 500,
+            // What the user moved last is above the other tiles and their titles.
+            _ if floating.is_none() && wm.is_lifted(id) => 30 + boost,
             _ if floating.is_none() => 10 + boost,
             _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
             _ => 100 + step(140, 10) + boost,
