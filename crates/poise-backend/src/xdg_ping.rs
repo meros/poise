@@ -1,9 +1,8 @@
 //! Frozen apps: ping a window's client (`xdg_wm_base.ping`) when the user deals with it, and
 //! record a client that does not answer in time.
 //!
-//! A window is pinged when it gets the keyboard focus and when the user clicks it. Pinging when
-//! it is asked to close needs a hook in `process_wm_events`, which v0.8 step 3b rewrites: it
-//! comes after 3b (`PingReason::Close` is ready for it).
+//! A window is pinged when it gets the keyboard focus, when the user clicks it and when it is
+//! asked to close (`kill`, or a taskbar's close over foreign-toplevel management).
 //!
 //! A client that has not answered after [`PING_TIMEOUT`] (Mutter's default) is "not
 //! responding": the log says so, and `poisectl debug dump` lists it with its windows under

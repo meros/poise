@@ -40,6 +40,15 @@ vec3 srgb_to_linear(vec3 c) {
     return vec3(srgb_eotf_ch(c.r), srgb_eotf_ch(c.g), srgb_eotf_ch(c.b));
 }
 
+float srgb_encode_ch(float c) {
+    float v = clamp(c, 0.0, 1.0);
+    return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+vec3 srgb_encode(vec3 c) {
+    return vec3(srgb_encode_ch(c.r), srgb_encode_ch(c.g), srgb_encode_ch(c.b));
+}
+
 float pq_eotf_ch(float e) {
     float c = clamp(e, 0.0, 1.0);
     if (c <= 0.0) return 0.0;
@@ -189,11 +198,24 @@ void main() {
 
     vec3 lin;
     float cover = a;
-    // Preserve Sway/sRGB-style translucent window blending only for standard sRGB surfaces.
-    if (u.flags.z != 0u && u.flags.w == 0u && a < 0.999) {
-        vec3 clamped = clamp(straight, 0.0, 1.0);
-        lin = srgb_to_linear(clamped * a) * u.clip_params.w;
-        cover = 1.0 - srgb_eotf_ch(1.0 - a);
+    // A translucent pixel of a standard sRGB client blends in sRGB, as SwayFX and every
+    // gamma-space compositor blend it: the destination goes back to the surface's sRGB
+    // encoding, the two mix there, and the result comes back to linear. Clients pick their
+    // alpha for that (a menu fading in, a translucent terminal); a white menu over a white page
+    // stays white all through its fade. The geometric AA (`mask`) stays linear.
+    float eff_a = clamp(a * u.clip_params.z, 0.0, 1.0);
+    if (u.flags.z != 0u && u.flags.w == 0u && eff_a < 0.999) {
+        mat3 gamut = transpose(mat3(u.gamut_row0.xyz, u.gamut_row1.xyz, u.gamut_row2.xyz));
+        vec4 dst = imageLoad(u_scene, px);
+        float da = clamp(dst.a, 0.0, 1.0);
+        vec3 dst_src = (da > 0.0001) ? (inverse(gamut) * (dst.rgb / da)) / u.clip_params.w : vec3(0.0);
+        vec3 out_enc = clamp(straight, 0.0, 1.0) * eff_a + srgb_encode(dst_src) * da * (1.0 - eff_a);
+        float out_a = eff_a + da * (1.0 - eff_a);
+        vec3 out_lin = (out_a > 0.0001)
+            ? gamut * (srgb_to_linear(out_enc / out_a) * u.clip_params.w) * out_a
+            : vec3(0.0);
+        imageStore(u_scene, px, mix(dst, vec4(out_lin, out_a), mask));
+        return;
     } else {
         vec3 decoded = decode_transfer(straight, u.flags.w, u.fill_key_params.z) * u.clip_params.w;
         lin = decoded * a;

@@ -6,12 +6,16 @@
 //! visible: on a workspace that is shown, not hidden in the scratchpad, not behind a fullscreen
 //! window or an inactive tab. Poise also asks that its output be on: a screen turned off with
 //! `output … power off` shows nothing to keep awake. An inhibitor on a layer surface counts while
-//! it is mapped and shown on an output that is on. On any other surface (a lock surface, a bare
-//! surface) it counts, as in sway.
+//! it is mapped and shown on an output that is on. On any other surface (a bare surface) it counts.
+//!
+//! While the session is locked (from the lock request, before it is confirmed, until unlock) only
+//! an inhibitor on a mapped lock surface counts, as in sway 1.12 (`sway_idle_inhibit_v1_is_active`):
+//! a video playing behind the lock screen must not keep the screen lit.
 //!
 //! Visibility changes with the tree, so `refresh_idle_inhibit` runs at the end of every
-//! `sync_scene`: after workspace switches, closes, scratchpad moves, tab changes, fullscreen and
-//! output power changes. It only tells the idle notifier when the answer changes.
+//! `sync_scene`: after workspace switches, closes, scratchpad moves, tab changes, fullscreen,
+//! output power changes, lock, unlock and commits (a lock surface getting its buffer). It only
+//! tells the idle notifier when the answer changes.
 
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
@@ -91,6 +95,14 @@ impl PoiseState {
         let mut root = surface;
         while let Some(parent) = get_parent(&root) {
             root = parent;
+        }
+        if self.is_session_locked() {
+            return self
+                .session_lock
+                .surfaces()
+                .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
+                .and_then(|l| self.scene.surfaces.get(l.surface_id))
+                .is_some_and(|s| s.live_buffer.is_some());
         }
         let root_key = root.id();
         if let Some(&window) = self.surface_to_window.get(&root_key) {

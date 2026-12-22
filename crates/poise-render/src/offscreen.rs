@@ -2297,7 +2297,8 @@ void main() {
         );
         scene.get_mut(pn).unwrap().clip = Some(Squircle::new(4.0, 2.0));
         scene.get_mut(pn).unwrap().z_index = 30;
-        let sn = scene.add_node(pn, instance(sub), Rect::new(14.0, 10.0, 22.0, 14.0));
+        // Node rects are in world units (a child is not offset by its parent's rect).
+        let sn = scene.add_node(pn, instance(sub), Rect::new(19.0, 71.0, 22.0, 14.0));
         scene.get_mut(sn).unwrap().z_index = 31;
 
         let graph = RenderGraph::compile_for_output(

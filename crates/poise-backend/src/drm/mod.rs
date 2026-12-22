@@ -1552,6 +1552,7 @@ impl DrmRuntime {
                     let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
+                    state.rebase_pointer();
                     self.distribute_scene_damage(state);
                     should_render = self
                         .gpus
@@ -1914,6 +1915,7 @@ impl DrmRuntime {
         };
         self.last_tick = Instant::now();
         state.sync_scene(dt);
+        state.rebase_pointer();
 
         if self.gpu_restoring() {
             // No GL on this thread until the helper is done: it would block behind it.

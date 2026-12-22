@@ -864,6 +864,10 @@ impl RenderGraph {
                                 &mut unique_sources,
                                 &mut group_ops,
                             );
+                            // The group covers what the surface alone would: its quad, not
+                            // the node's bounds, which a buffer a pixel wider than the logical
+                            // size makes a fraction larger and which would move the clip's
+                            // anti-aliased edge out by a pixel when a subsurface appears.
                             let pass_id = PassId(passes.len());
                             passes.push(RenderPass {
                                 id: pass_id,
@@ -872,14 +876,14 @@ impl RenderGraph {
                                     node_id: node.id,
                                     surface: *surface,
                                     clip,
-                                    bounds: node.world_bounds,
+                                    bounds: node.surface_bounds,
                                     ops: group_ops,
                                 },
                             });
                             main_deps.push(pass_id);
                             ops.push(DrawOp::OffscreenGroup {
                                 pass_id,
-                                bounds: node.world_bounds,
+                                bounds: node.surface_bounds,
                                 local_rect: node.local_rect,
                                 world_transform: node.world_transform,
                                 clip,
@@ -1495,10 +1499,16 @@ fn collect_subsurface_group_ops(
 /// At a fractional scale a logical origin can land between two pixels (5 at 1.5 is 7.5); a
 /// buffer drawn at the output's scale and sampled linearly there would be smeared across two
 /// pixels in each axis.
+///
+/// Halves round up, not away from zero, and a 1/1024 pixel short of a half still counts as one,
+/// so the result moves with a whole-pixel shift of the origin even after `f32` rounding: an
+/// offscreen group, whose origin is an output pixel, snaps its contents exactly as the output
+/// does (a span at 1.5 on the output starts at -0.5000001 in a group whose origin is pixel 2).
 #[must_use]
 pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
-    let p0 = (start * scale).round();
-    let p1 = ((start + len) * scale).round();
+    const HALF: f32 = 0.5 + 1.0 / 1024.0;
+    let p0 = (start * scale + HALF).floor();
+    let p1 = ((start + len) * scale + HALF).floor();
     (p0, (p1 - p0).max(0.0))
 }
 
