@@ -165,6 +165,11 @@ impl Watched {
             width: w,
         }
     }
+
+    /// The same window, checked on the row of `other` instead of its own.
+    fn on_row_of(self, other: &Self) -> Self {
+        Self { y: other.y, ..self }
+    }
 }
 
 /// Capture the move frame by frame: the moved windows are never cut short, and some frame shows
@@ -325,7 +330,11 @@ fn a_moved_container_is_drawn_above_as_a_whole() {
         Watched::of(&comp, "a", Hue::Red),
         Watched::of(&comp, "c", Hue::Green),
     ];
-    let neighbours = [Watched::of(&comp, "b", Hue::Blue)];
+    // The middle row of `b` lies in the gap between `a` and `c`: look at it where they pass.
+    let neighbours = [
+        Watched::of(&comp, "b", Hue::Blue).on_row_of(&moved[0]),
+        Watched::of(&comp, "b", Hue::Blue).on_row_of(&moved[1]),
+    ];
     ok(&comp, "move right");
     assert_moved_on_top(
         &comp,
