@@ -58,25 +58,6 @@ fn srgb_over(src: u32, a: u32, dst: u32) -> f64 {
     f64::from(src) * a + f64::from(dst) * (1.0 - a)
 }
 
-/// The 8-bit value an SDR output shows for the sRGB value `v` (0..=255) once Poise's present
-/// pass has run, highlight shoulder above linear 0.92 included (`TONEMAP_PRESENT_FRAG_SHADER`).
-/// Compares the blend alone, whatever the present pass does to white.
-fn presented(v: f64) -> f64 {
-    let c = v / 255.0;
-    let lin = if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    };
-    let mapped = lin / (1.0 + (lin - 0.92).max(0.0) * 0.85);
-    let enc = if mapped <= 0.003_130_8 {
-        mapped * 12.92
-    } else {
-        1.055 * mapped.powf(1.0 / 2.4) - 0.055
-    };
-    enc * 255.0
-}
-
 /// A Chrome-like window filling the output, opaque `page` grey.
 fn open_page(comp: &HeadlessCompositor, page: u32) -> WaylandTestClient {
     let mut chrome = WaylandTestClient::connect(&comp.wayland_socket);
@@ -171,7 +152,7 @@ fn fade_in_over(page: u32) {
         chrome.pump(Duration::from_millis(30));
         let frame = cap.capture_wlr(None).expect("capture");
         let got = grey_in(&frame, origin, MENU);
-        let want = presented(srgb_over(255, alpha, page));
+        let want = srgb_over(255, alpha, page);
         if (got - want).abs() > 3.0 {
             wrong.push(format!("alpha {alpha:#04x}: {got:.1}, SwayFX {want:.1}"));
         }
@@ -179,6 +160,30 @@ fn fade_in_over(page: u32) {
     assert!(
         wrong.is_empty(),
         "a white menu fading in over a page of grey {page} must look as in SwayFX: {wrong:?}"
+    );
+}
+
+/// An SDR output shows an opaque client's sRGB values as they are, as SwayFX does: full white is
+/// 255, not rolled off by a highlight shoulder.
+#[test]
+fn an_opaque_page_reaches_the_screen_as_it_is_full_white_included() {
+    let comp = desk();
+    let mut chrome = open_page(&comp, 255);
+    let mut cap = CaptureClient::connect(&comp.wayland_socket);
+    let origin = window_origin(&comp);
+    let mut wrong = Vec::new();
+    for page in [255, 250, 240, 200, 128, 0] {
+        repaint(&mut chrome, page);
+        chrome.pump(Duration::from_millis(30));
+        let frame = cap.capture_wlr(None).expect("capture");
+        let got = grey_in(&frame, origin, MENU);
+        if (got - f64::from(page)).abs() > 1.0 {
+            wrong.push(format!("page {page}: {got:.1}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "client greys must reach the screen unchanged: {wrong:?}"
     );
 }
 
