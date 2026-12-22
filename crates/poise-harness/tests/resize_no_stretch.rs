@@ -22,8 +22,9 @@ use tempfile::TempDir;
 
 use std::path::{Path, PathBuf};
 
-const W: u32 = 1280;
-const H: u32 = 720;
+/// Small on purpose: every frame is drawn in software and compared pixel by pixel.
+const W: u32 = 640;
+const H: u32 = 400;
 /// The client commits its new size this many frames after the configure.
 const LAG_FRAMES: usize = 3;
 const FRAMES: usize = 48;
@@ -380,7 +381,7 @@ fn a_key_resize_stays_one_to_one() {
     ok(&comp, "[app_id=a] focus");
     settle(&comp, &mut [&mut a, &mut b]);
     let before = outer(&comp, "a");
-    ok(&comp, "resize grow width 160 px");
+    ok(&comp, "resize grow width 80 px");
     let after = outer(&comp, "a");
     let p = probe(before, after);
     let run = animate(&comp, &dir, "key", &mut [&mut a, &mut b], p, bg);
@@ -414,10 +415,10 @@ fn a_floating_resize_stays_one_to_one() {
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
     settle(&comp, &mut [&mut a]);
-    ok(&comp, "[app_id=a] floating enable, resize set 500 360");
+    ok(&comp, "[app_id=a] floating enable, resize set 300 200");
     settle(&comp, &mut [&mut a]);
     let before = outer(&comp, "a");
-    ok(&comp, "[app_id=a] resize set 800 520");
+    ok(&comp, "[app_id=a] resize set 460 300");
     let after = outer(&comp, "a");
     let p = probe(before, after);
     let run = animate(&comp, &dir, "float", &mut [&mut a], p, bg);
