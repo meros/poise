@@ -264,6 +264,7 @@ impl PoiseState {
         let mut cmd = std::process::Command::new("sh");
         cmd.arg("-c").arg(systemd_session_stop(targets));
         crate::child_env::sanitize_child_env(&mut cmd);
+        crate::xcursor::apply_child_env(&mut cmd);
         let status = cmd.status();
         if let Err(err) = status {
             warn!("failed to stop the systemd session: {err}");

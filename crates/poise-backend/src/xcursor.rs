@@ -38,6 +38,33 @@ impl LoadedCursor {
     }
 }
 
+/// The theme of sway's `seat * xcursor_theme`: `(name, size)`.
+static CONFIGURED_THEME: std::sync::RwLock<Option<(String, u32)>> = std::sync::RwLock::new(None);
+
+/// Use this pointer theme in place of `XCURSOR_THEME` and `XCURSOR_SIZE`, for the cursor and for
+/// the programs Poise starts from now on, as sway's `seat_configure_xcursor` does with `setenv`.
+/// Outputs set up before keep the theme they loaded.
+pub fn configure_theme(theme: Option<(String, u32)>) {
+    *CONFIGURED_THEME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = theme;
+}
+
+fn configured_theme() -> Option<(String, u32)> {
+    CONFIGURED_THEME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Give a child the configured pointer theme, if there is one.
+pub(crate) fn apply_child_env(cmd: &mut std::process::Command) {
+    if let Some((name, size)) = configured_theme() {
+        cmd.env("XCURSOR_THEME", name)
+            .env("XCURSOR_SIZE", size.to_string());
+    }
+}
+
 /// Cached Xcursor theme loader keyed by `(CursorIcon, nominal_size_px)`.
 pub struct CursorThemeCache {
     theme_name: String,
@@ -53,9 +80,13 @@ impl Default for CursorThemeCache {
 }
 
 impl CursorThemeCache {
-    /// Build a cursor theme cache from `XCURSOR_THEME`, `XCURSOR_SIZE`, and standard icon paths.
+    /// Build a cursor theme cache from the configured theme ([`configure_theme`]), else
+    /// `XCURSOR_THEME` and `XCURSOR_SIZE`, and standard icon paths.
     #[must_use]
     pub fn from_env() -> Self {
+        if let Some((theme_name, base_size)) = configured_theme() {
+            return Self::with_paths(theme_name, base_size, default_icon_search_dirs());
+        }
         let theme_name = std::env::var("XCURSOR_THEME")
             .ok()
             .filter(|s| !s.trim().is_empty())
