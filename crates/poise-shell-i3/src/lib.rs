@@ -1,0 +1,367 @@
+//! The i3 shell: Poise's i3 WM and its look, on the engine's contract 1
+//! (see `docs/ENGINE_AND_SHELL.md`, Crates and Step 6).
+//!
+//! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
+//! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
+//! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
+//! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
+//! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
+//! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
+//! the routing of requests, the subscriptions and the queued events. Step 6a moved the config,
+//! the key and switch bindings ([`bindings`]) and what a reload changes ([`config`]). The WM
+//! itself is still in the backend, which passes it in; step 8 moves it here.
+
+#[cfg(feature = "ai")]
+pub mod ai;
+#[cfg(not(feature = "ai"))]
+#[path = "ai_stub.rs"]
+pub mod ai;
+pub mod bindings;
+pub mod config;
+pub mod input;
+pub mod ipc;
+pub mod mode;
+pub mod mode_actions;
+pub mod palette;
+pub mod pointer;
+pub mod system_menu;
+
+pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
+pub use config::wm_input_devices;
+pub use input::Routed;
+pub use mode::{
+    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CommandPaletteMode,
+    CompositionMode, CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode,
+    OverviewMode, PaletteSuggestion, PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
+    tab_child_node,
+};
+pub use pointer::{DragEdges, Notice, ShellAction};
+pub use poise_config::AgentPeekStyle;
+pub use system_menu::{MenuCommand, OpenMenu};
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
+
+use poise_config::{Keymap, LookKind, PoiseConfig};
+use poise_desktop::{Desktop, Look, Surroundings};
+use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+use poise_look_win31::Win31Look;
+use poise_scene::{OverlayState, SceneGraph};
+#[cfg(feature = "ai")]
+use poise_shell::WindowChanges;
+use poise_shell::{Event, World};
+use poise_types::LayerEffects;
+use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
+
+pub use poise_presence as presence;
+use poise_presence::{Presence, ProvenanceKind};
+
+#[cfg(feature = "ai")]
+pub use poise_ai::SemanticRuleEngine;
+
+/// The i3 shell, as much of it as has moved out of the backend.
+pub struct ShellI3 {
+    /// The look the config chose, made once at start.
+    pub look: Box<dyn Look>,
+    /// Pure-Rust semantic auto-routing and focus-isolation rules, run before the WM sees an
+    /// opened window or a new title or app id.
+    #[cfg(feature = "ai")]
+    pub semantic_rules: SemanticRuleEngine,
+    /// Agent pulses, and the styles that agents and the spotlight give windows. Also without
+    /// the `ai` feature: annotations come over sway IPC too.
+    pub presence: Presence,
+    /// The AI runtime state (zero-sized without the `ai` feature).
+    pub ai: ai::AiRuntimeBridge,
+    /// The agents' frame and control-plane telemetry (zero-sized without the `ai` feature).
+    pub telemetry: ai::TelemetryBridge,
+    /// Where the agents' socket is, for `POISE_AI_SOCK` in spawned clients.
+    pub ai_socket_path: PathBuf,
+    /// The composition modes: overview, agent HUD, peek, clone preview, command palette,
+    /// timeline scrub and layout preview.
+    pub mode_stack: CompositionModeStack,
+    /// Spotlight, callouts and the walkthrough when the look draws none: the state still
+    /// answers the AI tools, and nothing is drawn.
+    no_overlays: OverlayState,
+    pointer: pointer::PointerState,
+    /// The 3.1 system menu, while it is open.
+    pub system_menu: Option<OpenMenu>,
+    /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
+    pub ipc: ipc::ShellIpc,
+    /// The config as last read. The engine still reads its own settings here (outputs, input
+    /// devices, XWayland) until it has a config type of its own (step 8).
+    pub config: PoiseConfig,
+    /// The file the config came from; `None` for a built-in or test config.
+    pub config_path: Option<PathBuf>,
+    /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
+    pub config_raw: String,
+    /// The key and switch bindings, with every key under the name presses are read as.
+    pub keymap: Keymap,
+    keys: bindings::KeyRouter,
+}
+
+impl ShellI3 {
+    /// The shell for `config`, read from `config_path`. `animate_layout` is the FX look's,
+    /// which the backend decides.
+    #[must_use]
+    pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
+        Self {
+            look: make_look(&config, animate_layout),
+            #[cfg(feature = "ai")]
+            semantic_rules: SemanticRuleEngine::new(),
+            presence: Presence::default(),
+            ai: ai::AiRuntimeBridge::new(),
+            telemetry: ai::TelemetryBridge::new(),
+            ai_socket_path: PathBuf::new(),
+            mode_stack: CompositionModeStack::new(),
+            no_overlays: OverlayState::default(),
+            pointer: pointer::PointerState::default(),
+            system_menu: None,
+            ipc: ipc::ShellIpc::default(),
+            keymap: resolve_keymap(&config),
+            config_raw: config::config_text(&config, config_path.as_deref()),
+            config,
+            config_path,
+            keys: bindings::KeyRouter::default(),
+        }
+    }
+
+    /// Arrange pulses on every window an arrangement touched: those it moved or resized, the
+    /// one it focused, and those its commands name.
+    pub fn trigger_arrange_provenance(
+        &mut self,
+        diff: &LayoutDiff,
+        commands: &[WmCommand],
+        now_ms: u64,
+    ) {
+        let mut windows = HashSet::new();
+        for wc in &diff.window_changes {
+            windows.insert(wc.window);
+        }
+        if diff.focus_after != diff.focus_before
+            && let Some(fw) = diff.focus_after
+        {
+            windows.insert(fw);
+        }
+        for cmd in commands {
+            match cmd {
+                WmCommand::AnnotateWindow { window, .. }
+                | WmCommand::FocusWindow(window)
+                | WmCommand::AssignWindowToWorkspace { window, .. } => {
+                    windows.insert(*window);
+                }
+                WmCommand::ApplyLayoutTree {
+                    root: Some(tree), ..
+                } => {
+                    for win in tree.window_ids() {
+                        windows.insert(win);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for win in windows {
+            self.presence.trigger(win, ProvenanceKind::Arrange, now_ms);
+        }
+    }
+
+    /// A provenance pulse on `window`.
+    pub fn trigger_provenance_pulse(
+        &mut self,
+        window: WindowId,
+        kind: ProvenanceKind,
+        now_ms: u64,
+    ) {
+        self.presence.trigger(window, kind, now_ms);
+    }
+
+    /// Spotlight, callouts and the walkthrough.
+    #[must_use]
+    pub fn overlays(&self) -> &OverlayState {
+        self.look.overlays().unwrap_or(&self.no_overlays)
+    }
+
+    pub fn overlays_mut(&mut self) -> &mut OverlayState {
+        if self.look.overlays().is_some() {
+            self.look.overlays_mut().expect("the look has overlays")
+        } else {
+            &mut self.no_overlays
+        }
+    }
+
+    /// How many scene nodes the look draws for the overlays; none when it draws no overlays.
+    #[must_use]
+    pub fn overlay_node_count(&self) -> usize {
+        self.fx()
+            .map_or(0, SceneReconciler::projected_overlay_node_count)
+    }
+
+    /// Whether the space `workspace` shows is where it belongs on screen, not moving. A look that
+    /// never moves its spaces always has them at rest.
+    #[must_use]
+    pub fn space_at_rest(&self, workspace: poise_wm::WorkspaceId, scene: &SceneGraph) -> bool {
+        self.fx()
+            .is_none_or(|fx| fx.space_at_rest(workspace.into(), scene))
+    }
+
+    /// Whether the look animates layout changes.
+    #[must_use]
+    pub fn animates_layout(&self) -> bool {
+        self.fx().is_some_and(|fx| fx.config.animate_layout)
+    }
+
+    /// Turn the look's layout animation on or off, as for a restore after a live switch.
+    pub fn set_animate_layout(&mut self, animate: bool) {
+        if let Some(fx) = self.fx_mut() {
+            fx.config.animate_layout = animate;
+        }
+    }
+
+    /// The 3.1 look, when it is the one chosen: for the system menu.
+    fn win31(&self) -> Option<&Win31Look> {
+        self.look.as_any().downcast_ref()
+    }
+
+    /// Let the look draw `desktop`, with the shell's overlays that the look styles. `frozen` and
+    /// `layer_effects` are engine and config state that the look reads until steps 7 and 8.
+    pub fn draw(
+        &mut self,
+        desktop: &Desktop,
+        world: &World,
+        frozen: &BTreeSet<WindowId>,
+        layer_effects: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        // The menu belongs to an active window; it closes when the window goes or loses focus.
+        self.prepare_menu(desktop);
+        let around = Surroundings {
+            frozen,
+            layer_effects,
+        };
+        self.look.draw(desktop, world, &around, scene, now_ms);
+    }
+
+    /// Like [`Self::draw`], but the look runs only when the desktop (its build count `builds`),
+    /// the world, the surroundings, its own state or a window's buffer presence changed, or
+    /// something moves (step 7a). `true` when it drew. The 3.1 look, which has the system menu,
+    /// always draws.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_if_changed(
+        &mut self,
+        builds: u64,
+        desktop: &Desktop,
+        world: &World,
+        frozen: &BTreeSet<WindowId>,
+        layer_effects: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        self.prepare_menu(desktop);
+        let around = Surroundings {
+            frozen,
+            layer_effects,
+        };
+        self.look
+            .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
+    }
+
+    /// Close the menu of a window that went or lost focus, and hand the 3.1 look the menu to
+    /// draw.
+    fn prepare_menu(&mut self, desktop: &Desktop) {
+        if let Some(menu) = &self.system_menu
+            && !desktop
+                .placement(menu.window)
+                .is_some_and(|p| p.plan.states.activated)
+        {
+            self.system_menu = None;
+        }
+        let menu = self.system_menu.as_ref().map(OpenMenu::drawn);
+        if let Some(win31) = self.look.as_any_mut().downcast_mut::<Win31Look>() {
+            win31.menu = menu;
+        }
+    }
+
+    /// The FX look, when it is the one chosen: for its own settings and diagnostics.
+    #[must_use]
+    pub fn fx(&self) -> Option<&SceneReconciler> {
+        self.look.as_any().downcast_ref()
+    }
+
+    pub fn fx_mut(&mut self) -> Option<&mut SceneReconciler> {
+        self.look.as_any_mut().downcast_mut()
+    }
+
+    /// One event, after `World` shows it: the semantic rules, then the WM.
+    #[cfg(feature = "ai")]
+    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
+        match event {
+            Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
+            Event::WindowChanged { window, changes } if changes.title || changes.app_id => {
+                let info = world.window(*window);
+                let mut events = self.semantic_rules.update_window_metadata(
+                    wm,
+                    *window,
+                    info.filter(|_| changes.title).map(|w| w.title.clone()),
+                    info.filter(|_| changes.app_id).map(|w| w.app_id.clone()),
+                );
+                let rest = WindowChanges {
+                    title: false,
+                    app_id: false,
+                    ..*changes
+                };
+                events.extend(wm.event(
+                    world,
+                    &Event::WindowChanged {
+                        window: *window,
+                        changes: rest,
+                    },
+                ));
+                events
+            }
+            _ => wm.event(world, event),
+        }
+    }
+
+    /// One event, after `World` shows it. Without the `ai` feature there are no semantic rules.
+    #[cfg(not(feature = "ai"))]
+    #[inline]
+    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
+        wm.event(world, event)
+    }
+}
+
+/// The look the config asks for. The only place that names a look.
+fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
+    match config.appearance.look {
+        LookKind::Fx => Box::new(SceneReconciler::new(ReconcilerConfig {
+            spring: config.appearance.spring_config(),
+            border_width: config.appearance.border_width,
+            tab_bar_height: config.appearance.tab_bar_height,
+            corner_radius: config.appearance.corner_radius,
+            corner_exponent: config.appearance.corner_exponent,
+            focused_border: config.appearance.focused_border,
+            unfocused_border: config.appearance.unfocused_border,
+            blur: config.appearance.blur,
+            shadow: config.appearance.shadow,
+            animate_layout,
+            animation_duration_ms: config.appearance.animation_duration_ms,
+            open_scale: config.appearance.open_scale,
+            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+            titles: config.appearance.titles,
+            font: config.appearance.font.clone(),
+            // Title bars are as high as the renderer's font.
+            text_measure: Some(std::sync::Arc::new(
+                poise_render::font::RendererTextMeasure::new(),
+            )),
+            ..ReconcilerConfig::default()
+        })),
+        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
+        LookKind::Win31 => {
+            let mut look = Win31Look::default()
+                .with_measure(Box::new(poise_render::font::measure_text_width_in));
+            // The shell has a system menu for every window that closes.
+            look.shell_menu = true;
+            Box::new(look)
+        }
+    }
+}

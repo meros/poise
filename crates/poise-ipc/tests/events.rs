@@ -23,7 +23,7 @@ fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> T {
 
 /// Encode `events` as one batch and decode them as a client does.
 fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
-    IpcRouter::encode_wm_events(events, wm)
+    IpcRouter::encode_wm_events(events, wm, None)
         .iter()
         .map(|(event_type, msg)| {
             assert_eq!(msg.msg_type, *event_type as u32);
@@ -280,7 +280,7 @@ fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
     let reply: serde_json::Value = serde_json::from_slice(&outcome.reply.payload).unwrap();
     assert_eq!(reply["success"], true);
 
-    let encoded = IpcRouter::encode_wm_events(&outcome.wm_events, &wm);
+    let encoded = IpcRouter::encode_wm_events(&outcome.wm_events, &wm, None);
     assert_eq!(encoded.len(), 1);
     assert_eq!(encoded[0].0, EventType::Tick);
     let tick: TickEvent = parse(&encoded[0].1.payload);
@@ -289,7 +289,7 @@ fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
 
     // IPC `nop foo` must NOT fake `Mod4` + `space`.
     let ipc_nop = run(&mut wm, "nop foo");
-    let encoded_nop = IpcRouter::encode_wm_events(&ipc_nop, &wm);
+    let encoded_nop = IpcRouter::encode_wm_events(&ipc_nop, &wm, None);
     assert_eq!(encoded_nop[0].0, EventType::Binding);
     let b_ipc: BindingEvent = parse(&encoded_nop[0].1.payload);
     assert!(b_ipc.binding.event_state_mask.is_empty());
@@ -303,7 +303,7 @@ fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
     ));
     let bound_nop = run(&mut wm, "nop bar");
     wm.active_binding_trigger = None;
-    let encoded_bound = IpcRouter::encode_wm_events(&bound_nop, &wm);
+    let encoded_bound = IpcRouter::encode_wm_events(&bound_nop, &wm, None);
     let b_key: BindingEvent = parse(&encoded_bound[0].1.payload);
     assert_eq!(b_key.binding.event_state_mask, vec!["Mod1", "Shift"]);
     assert_eq!(b_key.binding.symbol.as_deref(), Some("Return"));

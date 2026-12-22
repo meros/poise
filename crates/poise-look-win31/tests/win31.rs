@@ -130,6 +130,7 @@ impl Engine {
             outputs,
             surface: &surface,
             menu,
+            shell_menu: false,
         };
         look.scene(&input, &mut self.scene)
     }

@@ -103,6 +103,7 @@ pub(crate) fn wants(
                 u: unit(scale),
                 item: key,
                 n: 0,
+                shell_menu: input.shell_menu,
             };
             match item {
                 Item::Window(pl) => {
@@ -213,6 +214,8 @@ struct Painter<'a> {
     u: f32,
     item: ItemKey,
     n: u16,
+    /// The caller shows a system menu for every window that can close.
+    shell_menu: bool,
 }
 
 impl Painter<'_> {
@@ -497,9 +500,12 @@ impl Painter<'_> {
         let side = c.h;
         let mut x0 = c.x;
         let mut x1 = c.right();
-        // Double click closes in 3.1. A WM with a menu gets `Menu`; one without, but that
-        // closes, gets `Close` for the same box.
-        let menu_part = if parts.contains(PartKind::Menu) {
+        // Double click closes in 3.1. A WM with a menu gets `Menu`, and so does a window that
+        // closes when the caller (the shell) has the menu; one without, but that closes, gets
+        // `Close` for the same box.
+        let menu_part = if parts.contains(PartKind::Menu)
+            || (self.shell_menu && parts.contains(PartKind::Close))
+        {
             Some(Part::Menu)
         } else if parts.contains(PartKind::Close) {
             Some(Part::Close)

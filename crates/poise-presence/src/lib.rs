@@ -2,13 +2,17 @@
 //! raise, as [`StyleOverrides`] for the desktop. The shell owns this; the look only sees borders,
 //! halos, badges, pulses and raises, never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
 
+mod status;
+
 use std::collections::BTreeMap;
 
 use poise_desktop::{Badge, Halo, Pulse, StyleOverrides};
 use poise_math::Oklch;
 use poise_scene::SpotlightConfig;
-use poise_wm::{AgentStatus, WindowId, WmState};
+use poise_wm::{WindowId, WmState};
 use serde::{Deserialize, Serialize};
+
+pub use status::AgentStatus;
 
 /// How long a provenance pulse takes to fade, unless the config says otherwise.
 pub const DEFAULT_PROVENANCE_PULSE_MS: u64 = 1_200;

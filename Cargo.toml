@@ -13,6 +13,8 @@ members = [
     "crates/poise-ipc",
     "crates/poise-config",
     "crates/poise-ai",
+    "crates/poise-presence",
+    "crates/poise-shell-i3",
     "crates/poise-render",
     "crates/poise-backend",
     "crates/poise-compositor",
@@ -57,6 +59,8 @@ poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }
 poise-ai = { path = "crates/poise-ai" }
+poise-presence = { path = "crates/poise-presence" }
+poise-shell-i3 = { path = "crates/poise-shell-i3", default-features = false }
 poise-render = { path = "crates/poise-render" }
 poise-backend = { path = "crates/poise-backend" }
 poise-testkit = { path = "crates/poise-testkit" }
@@ -73,6 +77,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode",
 
 # Heavy compositor/Wayland dependencies — quarantined in poise-render (optional gles),
 # poise-backend, poise-compositor, and poise-harness.
+xkbcommon = { version = "0.8", default-features = false }
 smithay = { version = "0.7", default-features = false, features = [
     "wayland_frontend",
     "backend_winit",

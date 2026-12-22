@@ -3050,7 +3050,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ops::{Deref, DerefMut};
 
-    use poise_ai::presence::{Presence, ProvenanceKind};
+    use poise_presence::{Presence, ProvenanceKind};
     use poise_scene::{CalloutAccent, CalloutKind, SpatialCallout};
     use poise_wm::desktop::DesktopCache;
     use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};

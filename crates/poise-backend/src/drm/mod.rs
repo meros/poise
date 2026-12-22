@@ -71,9 +71,8 @@ use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
-use crate::headless::poll_ipc_full;
 use crate::host::Pretend;
-use crate::ipc::IpcServer;
+use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -240,7 +239,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc_full(ipc_server, state, None, Some(&snapshot));
+        poll_ipc(ipc_server, state, None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software
@@ -377,7 +376,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         cfg.ipc_socket.clone(),
         cfg.config.appearance.animate_layout,
     );
-    poise.ai_socket_path = runtime.ai_socket_path.clone();
+    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1425,11 +1424,12 @@ impl DrmRuntime {
         let gbm = gpu.gbm.clone();
         let split = gpu.split;
         let renderer_formats = gpu.renderer_formats.clone();
-        let cfg = state
-            .output_mgmt
-            .heads
-            .get(&p.name)
-            .and_then(|h| state.config.output_config_for(&h.name, &h.identifier()));
+        let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
+            state
+                .shell
+                .config
+                .output_config_for(&h.name, &h.identifier())
+        });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
         let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
@@ -2052,7 +2052,7 @@ impl DrmRuntime {
             SmithayInputEvent::PointerAxis { event } => {
                 let source = event.source();
                 let factor = if source == AxisSource::Finger {
-                    state.config.input.touchpad.scroll_factor
+                    state.input_protocols.applied_input.touchpad.scroll_factor
                 } else {
                     1.0
                 };
@@ -2082,7 +2082,7 @@ impl DrmRuntime {
             }
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
-                configure_libinput_device(&mut device, &state.config.input);
+                configure_libinput_device(&mut device, &state.input_protocols.applied_input);
                 state.world_device_added(&device);
                 crate::keyboard_leds::update_device_leds(
                     std::slice::from_mut(&mut device),
@@ -2248,7 +2248,7 @@ impl DrmRuntime {
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
             for device in &mut self.input_devices {
-                configure_libinput_device(device, &state.config.input);
+                configure_libinput_device(device, &state.input_protocols.applied_input);
             }
             info!(
                 devices = self.input_devices.len(),
@@ -2435,10 +2435,10 @@ impl DrmRuntime {
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
-                state.telemetry.record_frame(frame_us, true);
+                state.record_frame(frame_us, true);
             }
             Ok(scanout::PresentOutcome::Composited { .. }) => {
-                state.telemetry.record_frame(frame_us, false);
+                state.record_frame(frame_us, false);
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
             Err(err) if health::is_busy_error(&err) => {

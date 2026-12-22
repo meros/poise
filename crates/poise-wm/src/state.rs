@@ -167,6 +167,9 @@ pub struct ContainerContext {
     pub visible: bool,
     /// Effective border width in logical pixels (`0` when border is `none` or suppressed).
     pub border_width: i32,
+    /// Width of the border when it is shown: the theme's, or the floating one for a floating
+    /// container. Sway keeps it as `current_border_width` under `border none`.
+    pub border_thickness: i32,
 }
 
 /// A window just before it left the tree.
@@ -505,6 +508,18 @@ impl WmState {
             .into_iter()
             .filter(|id| self.is_window(*id))
             .count()
+    }
+
+    /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
+    /// borders say: the floating border for a floating container, else the theme's.
+    #[must_use]
+    pub fn border_thickness(&self, id: NodeId) -> f32 {
+        let width = if self.is_floating(id) {
+            self.floating_border_width.unwrap_or(self.border_width)
+        } else {
+            self.border_width
+        };
+        width.max(0.0)
     }
 
     /// Effective border width in logical pixels for container `id`, honoring `border_none`,
@@ -2329,6 +2344,7 @@ impl WmState {
                 .as_leaf()
                 .is_some_and(|meta| self.is_window_visible(meta.window)),
             border_width: self.effective_border_width(id).round() as i32,
+            border_thickness: self.border_thickness(id).round() as i32,
         })
     }
 
