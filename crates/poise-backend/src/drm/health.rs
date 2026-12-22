@@ -25,8 +25,12 @@ pub struct OutputStats {
     pub missed_vblanks: u64,
     /// Flips that never completed within [`FLIP_TIMEOUT`] and were force-reset.
     pub flip_timeouts: u64,
-    /// `render_and_present` errors (failed commits, failed renders).
+    /// `render_and_present` errors (failed commits, failed renders). Busy commits are not
+    /// counted here.
     pub present_errors: u64,
+    /// Commits the kernel refused with `EBUSY` because a commit before it, on this CRTC or one
+    /// it pulls in, was not done yet. The frame is kept and tried again (see [`Self::held_busy`]).
+    pub busy_commits: u64,
     /// Surfaces composited as a dark placeholder because their texture was not uploaded yet.
     /// Must stay 0: each one is a window that flashed for a frame.
     pub missing_textures: u64,
@@ -42,6 +46,9 @@ pub struct OutputStats {
     /// The outstanding flip was already late at the last check.
     #[serde(skip)]
     flip_was_late: bool,
+    /// After a busy commit, the output waits until a flip on its device completes or this time.
+    #[serde(skip)]
+    busy_until: Option<Instant>,
 }
 
 impl OutputStats {
@@ -117,6 +124,39 @@ impl OutputStats {
         self.present_errors += 1;
         self.present_errors == 1 || self.present_errors % 120 == 0
     }
+
+    /// The kernel refused the commit with `EBUSY`. Drawing the frame again at the next
+    /// dispatch would only be refused again, and each try paid for a whole frame: wait for a
+    /// flip on the device to complete, or for one refresh period if none is coming. Returns
+    /// whether to log it (the first one, then one in 120).
+    pub fn held_busy(&mut self, now: Instant, period: Duration) -> bool {
+        self.busy_commits += 1;
+        self.busy_until = Some(now + period);
+        self.busy_commits == 1 || self.busy_commits % 120 == 0
+    }
+
+    /// A flip completed on this output's device: whatever was busy may be done.
+    pub const fn vblank_on_device(&mut self) {
+        self.busy_until = None;
+    }
+
+    /// Whether the output may try to present now (not waiting after a busy commit).
+    #[must_use]
+    pub fn ready(&self, now: Instant) -> bool {
+        self.busy_until.is_none_or(|t| now >= t)
+    }
+
+    /// When the event loop must wake up to try a busy commit again.
+    #[must_use]
+    pub fn busy_retry_in(&self, now: Instant) -> Option<Duration> {
+        self.busy_until.map(|t| t.saturating_duration_since(now))
+    }
+}
+
+/// Whether a failed commit was refused with `EBUSY` (a commit before it is not done).
+#[must_use]
+pub fn is_busy_error(err: &str) -> bool {
+    err.contains("(os error 16)")
 }
 
 /// Refresh period for a refresh rate in mHz (defaults to 60 Hz when unknown).
@@ -178,6 +218,42 @@ impl EmergencyChord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ebusy_is_a_busy_commit() {
+        assert!(is_busy_error(
+            "drm page_flip failed: DRM access error: Page flip commit failed on device \
+             `Some(\"/dev/dri/card0\")` (Device or resource busy (os error 16))"
+        ));
+        assert!(!is_busy_error(
+            "drm page_flip failed: Invalid argument (os error 22)"
+        ));
+        assert!(!is_busy_error("render failed: (os error 160)"));
+    }
+
+    #[test]
+    fn a_busy_output_waits_for_a_vblank_or_one_refresh() {
+        let now = Instant::now();
+        let period = refresh_period(60_000);
+        let mut stats = OutputStats::default();
+        assert!(stats.ready(now));
+        stats.held_busy(now, period);
+        assert_eq!(stats.busy_commits, 1);
+        assert_eq!(stats.present_errors, 0, "a busy commit is not an error");
+        assert!(!stats.ready(now), "no redraw on every dispatch");
+        assert_eq!(stats.busy_retry_in(now), Some(period));
+        assert!(
+            stats.ready(now + period),
+            "nothing came: try again after one refresh"
+        );
+        stats.held_busy(now, period);
+        stats.vblank_on_device();
+        assert!(
+            stats.ready(now),
+            "a flip completed on the device: try again now"
+        );
+        assert_eq!(stats.busy_retry_in(now), None);
+    }
 
     #[test]
     fn refresh_period_values() {
