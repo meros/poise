@@ -180,6 +180,14 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - WM and look never handle a velocity. `poise-scene` has this as `Transition` with `SceneGraph::move_rect` for rects and `SceneGraph::move_view` for offset, scale and opacity around a point.
 - `Motion` belongs to the last change of a place and stays until the place changes again. Released from a drag where it was held, a floating window gets `Jump`: it has nowhere to settle to.
 
+**Never stretch (a look rule, the owner's).** A client buffer is only ever drawn at the size it was drawn for. This holds for every size change: a tiling move or swap, the reflow when a window opens or closes, a split change, a key resize, a floating resize, fullscreen and maximise, and output scale changes.
+- The clip rect animates from the old rect to the new one. The border, the focus ring and the shadow follow the clip.
+- The content cross-fades from a snapshot of the old buffer to the new buffer. Each is drawn 1:1 at its own size from the clip's top-left corner, and neither is ever drawn at an intermediate size. The old content's edge colour fills what neither covers, and fades into whichever one does.
+- Until the client has committed at its new size, the old snapshot shows unfaded and clipped. The fade starts when the new buffer arrives, or when the settle timeout (200 ms) passes for a client that is slow to draw. The cross-fade ends once the fade is done and the clip has arrived. While it waits for a buffer it counts as settling (`SceneReconciler::is_settling`), and while it runs it counts as moving.
+- A crop of a buffer is snapped with its quad: the renderer keeps the texels-per-pixel exact after snapping the quad to whole pixels (`poise_render::graph::snapped_src`). Without that, a clip that moves would stretch the content by a fraction of a pixel.
+- Where: the look's `ResizeCrossfadeAnim` and `SceneNodeKind::CrossfadeSurface` in `poise-look-fx`, and the crossfade shaders in `poise-render`. The engine's only part is to keep the old buffer alive until the cross-fade ends (`SceneReconciler::retained_buffer_ids`).
+- Deliberate exceptions, where scaling the whole window is the point: M3a's `poise_window_scale`, the overview, the open and close transitions, and swaypplet's `workspace_transform`. The Windows 3.1 look jumps instead of animating, so the rule never comes up there.
+
 ## The loop
 
 - **Inline events.** A protocol handler applies its change to `World` and calls `shell.event` right there. `World` and shell are separate fields, so the borrow is legal. Effects are queued.

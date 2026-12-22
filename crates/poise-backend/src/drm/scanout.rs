@@ -578,8 +578,10 @@ impl KmsOutputPresenter {
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
+        let now = Instant::now();
         (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
-            && self.power.may_render(Instant::now())
+            && self.power.may_render(now)
+            && self.stats.ready(now)
     }
 
     /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a

@@ -27,7 +27,6 @@ pub struct CrossfadeParams {
     pub old_src_rect: Option<Rect>,
     pub old_logical_size: (f32, f32),
     pub blend: f32,
-    pub scale_both: bool,
     pub edge_fill_color: Option<LinearRgba>,
     pub edge_fill_alpha: f32,
 }
@@ -46,12 +45,10 @@ pub enum SceneNodeKind {
         use_frozen_snapshot: bool,
     },
     /// Single-pass overlap-only resize crossfade between a retained pre-resize snapshot and the
-    /// live surface (SwayFX PR #48 + PR #54):
-    /// - Pure shrink/grow (`scale_both == false`): both frames render at 1:1 logical pixels
-    ///   clipped to `local_rect`; the overlap blends linearly without double-darkening, while
-    ///   `edge_fill_color` covers any newly exposed unpainted grow strip.
-    /// - Mixed-sign resize (`scale_both == true`, e.g. `layout toggle split`): both frames scale
-    ///   to `local_rect` and crossfade linearly so no corner is left uncovered.
+    /// live surface (SwayFX PR #48 + PR #54). Both frames render at 1:1 logical pixels, each at
+    /// its own size, clipped to `local_rect` as it moves; neither is ever scaled (the look rule
+    /// "Never stretch" in docs/ENGINE_AND_SHELL.md). The overlap blends linearly without
+    /// double-darkening, and `edge_fill_color` covers what neither frame covers.
     CrossfadeSurface {
         surface: SurfaceId,
         window: Option<WindowId>,
@@ -1606,7 +1603,6 @@ fn hash_kind(h: &mut DefaultHasher, kind: &SceneNodeKind) {
             hash_f32(h, params.old_logical_size.0);
             hash_f32(h, params.old_logical_size.1);
             hash_f32(h, params.blend);
-            params.scale_both.hash(h);
             if let Some(c) = params.edge_fill_color {
                 1u8.hash(h);
                 hash_linear_rgba(h, c);

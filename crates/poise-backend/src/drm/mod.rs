@@ -1856,6 +1856,12 @@ impl DrmRuntime {
     ) {
         match event {
             DrmEvent::VBlank(crtc_handle) => {
+                // Whatever made another output's commit busy on this device may be done now.
+                if let Some(gpu) = self.gpus.get_mut(&dev_id) {
+                    for presenter in gpu.outputs.values_mut() {
+                        presenter.stats.vblank_on_device();
+                    }
+                }
                 let info = self
                     .gpus
                     .get_mut(&dev_id)
@@ -2348,6 +2354,7 @@ impl DrmRuntime {
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))
+                .chain(p.stats.busy_retry_in(now))
                 .chain(tick)
                 .min();
         }
@@ -2434,6 +2441,28 @@ impl DrmRuntime {
                 state.record_frame(frame_us, false);
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
+            Err(err) if health::is_busy_error(&err) => {
+                let period = health::refresh_period(mode_refresh_mhz(&presenter.mode));
+                let log = presenter.stats.held_busy(Instant::now(), period);
+                let (name, total) = (presenter.name.clone(), presenter.stats.busy_commits);
+                if log {
+                    // Which other CRTCs on the device still had a flip in flight: a commit
+                    // that the driver widens to them (shared bandwidth, watermarks) is refused
+                    // until they are done.
+                    let in_flight: Vec<&str> = gpu
+                        .outputs
+                        .iter()
+                        .filter(|(c, p)| **c != crtc && p.vblank_pending)
+                        .map(|(_, p)| p.name.as_str())
+                        .collect();
+                    info!(
+                        output = %name,
+                        total_busy = total,
+                        ?in_flight,
+                        "KMS commit busy, the frame waits for the next flip: {err}"
+                    );
+                }
+            }
             Err(err) => {
                 if presenter.stats.record_present_error() {
                     warn!(
@@ -2477,7 +2506,7 @@ impl DrmRuntime {
                 let s = &p.stats;
                 let line = format!(
                     "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
-                     avg_ms={:.2} max_ms={:.2}",
+                     busy={} avg_ms={:.2} max_ms={:.2}",
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
@@ -2485,10 +2514,11 @@ impl DrmRuntime {
                     s.missed_vblanks,
                     s.flip_timeouts,
                     s.present_errors,
+                    s.busy_commits,
                     s.avg_frame_ms,
                     s.max_frame_ms
                 );
-                if s.flip_timeouts > 0 || s.present_errors > 0 {
+                if s.flip_timeouts > 0 || s.present_errors > 0 || s.busy_commits > 0 {
                     info!(output = %p.name, "output health: {line}");
                 } else {
                     debug!(output = %p.name, "output health: {line}");

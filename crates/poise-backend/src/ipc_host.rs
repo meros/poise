@@ -64,7 +64,11 @@ impl IpcHost for EngineIpc<'_> {
         if let Some(rest) = command.strip_prefix("poise_tick ")
             && let Ok(ms) = rest.trim().parse::<f32>()
         {
-            self.state.sync_scene((ms / 1000.0).max(0.0));
+            let dt_secs = (ms / 1000.0).max(0.0);
+            if let Some(clock) = &mut self.state.manual_clock_ms {
+                *clock += (dt_secs * 1000.0).round() as u64;
+            }
+            self.state.sync_scene(dt_secs);
             self.state.rebase_pointer();
             return Some(json!({ "success": true, "tick_ms": ms }).to_string());
         }

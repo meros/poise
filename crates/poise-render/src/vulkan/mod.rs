@@ -1409,19 +1409,27 @@ impl VulkanRenderBackend {
                                 if let Some(tex) = self.textures.get(&buffer.id) {
                                     let tw = tex.image.width.max(1) as f32;
                                     let th = tex.image.height.max(1) as f32;
-                                    let src_uv = match src_rect {
-                                        Some(sr) if sr.w > 0.0 && sr.h > 0.0 => [
-                                            (sr.x / tw).clamp(0.0, 1.0),
-                                            (sr.y / th).clamp(0.0, 1.0),
-                                            (sr.w / tw).clamp(0.0, 1.0),
-                                            (sr.h / th).clamp(0.0, 1.0),
-                                        ],
-                                        _ => [0.0, 0.0, 1.0, 1.0],
+                                    let rect = to_phys_texture_rect(*world_bounds);
+                                    let src = crate::graph::snapped_src(
+                                        src_rect.unwrap_or(Rect::new(0.0, 0.0, tw, th)),
+                                        *world_bounds,
+                                        scale,
+                                        (rect[2], rect[3]),
+                                    );
+                                    let src_uv = if src.w > 0.0 && src.h > 0.0 {
+                                        [
+                                            (src.x / tw).clamp(0.0, 1.0),
+                                            (src.y / th).clamp(0.0, 1.0),
+                                            (src.w / tw).clamp(0.0, 1.0),
+                                            (src.h / th).clamp(0.0, 1.0),
+                                        ]
+                                    } else {
+                                        [0.0, 0.0, 1.0, 1.0]
                                     };
                                     let view = tex.image.view;
                                     let opaque = buffer.opaque || tex.opaque;
                                     self.record_surface_draw(
-                                        to_phys_texture_rect(*world_bounds),
+                                        rect,
                                         src_uv,
                                         cr,
                                         exp,
@@ -1448,7 +1456,6 @@ impl VulkanRenderBackend {
                                 new_logical_size,
                                 world_bounds,
                                 blend,
-                                scale_both,
                                 edge_fill_color,
                                 edge_fill_alpha,
                                 opacity,
@@ -1481,95 +1488,67 @@ impl VulkanRenderBackend {
                                 };
                                 let old_tex = self.textures.get(&old_buffer.id);
                                 let new_tex = self.textures.get(&new_buffer.id);
-                                match (old_tex, new_tex) {
-                                    (Some(ot), Some(nt)) => {
-                                        let old_uv = compute_src_uv(ot, *old_src_rect);
-                                        let new_uv = compute_src_uv(nt, *new_src_rect);
-                                        let old_view = ot.image.view;
-                                        let new_view = nt.image.view;
-                                        let old_opaque = old_buffer.opaque || ot.opaque;
-                                        let new_opaque = new_buffer.opaque || nt.opaque;
-                                        let edge_col = edge_fill_color.map_or([0.0; 4], |c| {
-                                            let m = srgb_to_working.mul_vec3([c.r, c.g, c.b]);
-                                            [m[0].max(0.0), m[1].max(0.0), m[2].max(0.0), c.a]
-                                        });
-                                        let edge_alpha = if edge_fill_color.is_some() {
-                                            *edge_fill_alpha
-                                        } else {
-                                            0.0
-                                        };
-                                        self.record_crossfade_draw(
-                                            to_phys_texture_rect(*world_bounds),
-                                            old_uv,
-                                            new_uv,
-                                            [
-                                                (old_logical_size.0 * scale).max(1.0),
-                                                (old_logical_size.1 * scale).max(1.0),
-                                                (new_logical_size.0 * scale).max(1.0),
-                                                (new_logical_size.1 * scale).max(1.0),
-                                            ],
-                                            cr,
-                                            exp,
-                                            *opacity,
-                                            *blend,
-                                            *scale_both,
-                                            edge_col,
-                                            edge_alpha,
-                                            false,
-                                            old_opaque,
-                                            false,
-                                            new_opaque,
-                                            *srgb_blend,
-                                            xform,
-                                            old_view,
-                                            new_view,
-                                            width,
-                                            height,
-                                        )?;
-                                    }
+                                let old_size = [
+                                    (old_logical_size.0 * scale).max(1.0),
+                                    (old_logical_size.1 * scale).max(1.0),
+                                ];
+                                let new_size = [
+                                    (new_logical_size.0 * scale).max(1.0),
+                                    (new_logical_size.1 * scale).max(1.0),
+                                ];
+                                // A frame whose texture is gone stands in for itself on both
+                                // sides: still 1:1, never stretched over the clip.
+                                let pair = match (old_tex, new_tex) {
+                                    (Some(ot), Some(nt)) => Some((
+                                        (ot, *old_src_rect, old_size, old_buffer.opaque),
+                                        (nt, *new_src_rect, new_size, new_buffer.opaque),
+                                        *blend,
+                                    )),
                                     (Some(ot), None) => {
-                                        let src_uv = compute_src_uv(ot, *old_src_rect);
-                                        let view = ot.image.view;
-                                        let opaque = old_buffer.opaque || ot.opaque;
-                                        self.record_surface_draw(
-                                            to_phys_texture_rect(*world_bounds),
-                                            src_uv,
-                                            cr,
-                                            exp,
-                                            *opacity,
-                                            None,
-                                            false,
-                                            opaque,
-                                            *srgb_blend,
-                                            xform,
-                                            view,
-                                            width,
-                                            height,
-                                        )?;
+                                        let side = (ot, *old_src_rect, old_size, old_buffer.opaque);
+                                        Some((side, side, 0.0))
                                     }
                                     (None, Some(nt)) => {
-                                        let src_uv = compute_src_uv(nt, *new_src_rect);
-                                        let view = nt.image.view;
-                                        let opaque = new_buffer.opaque || nt.opaque;
-                                        self.record_surface_draw(
-                                            to_phys_texture_rect(*world_bounds),
-                                            src_uv,
-                                            cr,
-                                            exp,
-                                            *opacity,
-                                            None,
-                                            false,
-                                            opaque,
-                                            *srgb_blend,
-                                            xform,
-                                            view,
-                                            width,
-                                            height,
-                                        )?;
+                                        let side = (nt, *new_src_rect, new_size, new_buffer.opaque);
+                                        Some((side, side, 1.0))
                                     }
-                                    (None, None) => {
-                                        stats.missing_textures += 1;
-                                    }
+                                    (None, None) => None,
+                                };
+                                if let Some((old, new, blend)) = pair {
+                                    let edge_col = edge_fill_color.map_or([0.0; 4], |c| {
+                                        let m = srgb_to_working.mul_vec3([c.r, c.g, c.b]);
+                                        [m[0].max(0.0), m[1].max(0.0), m[2].max(0.0), c.a]
+                                    });
+                                    let edge_alpha = if edge_fill_color.is_some() {
+                                        *edge_fill_alpha
+                                    } else {
+                                        0.0
+                                    };
+                                    let (old_view, new_view) = (old.0.image.view, new.0.image.view);
+                                    self.record_crossfade_draw(
+                                        to_phys_texture_rect(*world_bounds),
+                                        compute_src_uv(old.0, old.1),
+                                        compute_src_uv(new.0, new.1),
+                                        [old.2[0], old.2[1], new.2[0], new.2[1]],
+                                        cr,
+                                        exp,
+                                        *opacity,
+                                        blend,
+                                        edge_col,
+                                        edge_alpha,
+                                        false,
+                                        old.3 || old.0.opaque,
+                                        false,
+                                        new.3 || new.0.opaque,
+                                        *srgb_blend,
+                                        xform,
+                                        old_view,
+                                        new_view,
+                                        width,
+                                        height,
+                                    )?;
+                                } else {
+                                    stats.missing_textures += 1;
                                 }
                             }
                             DrawOp::XrayBlur { blur } => {
@@ -1971,7 +1950,6 @@ impl VulkanRenderBackend {
         squircle_exp: f32,
         opacity: f32,
         blend: f32,
-        scale_both: bool,
         edge_fill_color: [f32; 4],
         edge_fill_alpha: f32,
         old_y_inverted: bool,
@@ -2009,7 +1987,7 @@ impl VulkanRenderBackend {
                 u32::from(new_opaque),
             ],
             flags1: [
-                u32::from(scale_both),
+                0,
                 u32::from(srgb_blend),
                 xform.src_transfer.shader_code(),
                 0,

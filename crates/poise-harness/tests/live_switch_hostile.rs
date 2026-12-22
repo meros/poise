@@ -296,6 +296,44 @@ fn many_objects_are_moved_in_time() {
     assert!(alive, "{:?} after the kill\n{}", app.error, desk.log());
 }
 
+/// Poise's peer for every app is the host. When the host does not read for a while (a busy
+/// machine), what Poise sends meanwhile must wait in Poise, not get the app closed: the host
+/// decides when an app reads too little ([`poise_host::app::MAX_BACKLOG`]).
+#[test]
+fn a_slow_host_does_not_get_an_app_closed() {
+    use poise_harness::hosted::signal;
+    const SYNCS: usize = 30_000;
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let poise = desk.poise_pid();
+    // Poise stops reading: the host relays what fits into its socket and keeps the rest.
+    signal(poise, libc::SIGSTOP);
+    for _ in 0..SYNCS {
+        app.call(1, "sync", vec![]);
+    }
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        app.flush();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Now the host stops reading, and Poise answers some 200 KB of requests (a `done` and a
+    // `delete_id` each), far more than a socket holds.
+    let host = desk.host_pid();
+    signal(host, libc::SIGSTOP);
+    signal(poise, libc::SIGCONT);
+    std::thread::sleep(Duration::from_secs(1));
+    signal(host, libc::SIGCONT);
+    let all = app.wait(|a| a.events.iter().filter(|e| e.name == "done").count() >= SYNCS);
+    let done = app.events.iter().filter(|e| e.name == "done").count();
+    assert!(
+        all && app.try_roundtrip(),
+        "{done} of {SYNCS} answers, {:?}\n{}",
+        app.error,
+        desk.log()
+    );
+    assert!(!desk.log().contains("closed by Poise"), "{}", desk.log());
+}
+
 #[test]
 fn bad_admin_requests_are_harmless() {
     let desk = HostedDesk::start();
