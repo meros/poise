@@ -990,7 +990,8 @@ pub struct OutputColorTransform {
     pub dst_peak_ref: f32,
     /// Multiply tone-mapped reference-white linear light by this before applying `dst_transfer` OETF.
     pub encode_scale: f32,
-    /// True when the destination is SDR and uses gentle specular highlight roll-off.
+    /// True when the destination is SDR: SDR content shows as it is, and light above SDR white
+    /// clips per channel.
     pub is_sdr: bool,
 }
 
@@ -1023,14 +1024,9 @@ impl OutputColorTransform {
         }
         let mapped = if self.src_peak_ref > self.dst_peak_ref * 1.001 {
             tonemap_bt2408_rgb(rgb, self.src_peak_ref, self.dst_peak_ref)
-        } else if self.is_sdr {
-            // Preserve Poise's soft specular glass shoulder above 0.92 for SDR outputs.
-            [
-                sdr_soft_shoulder(rgb[0]),
-                sdr_soft_shoulder(rgb[1]),
-                sdr_soft_shoulder(rgb[2]),
-            ]
         } else {
+            // SDR content shows as it is, as SwayFX does (a client's full white is 255);
+            // light above SDR white clips per channel in the encode.
             rgb
         };
         let scaled = [
@@ -1180,12 +1176,6 @@ fn mirrored_pow(v: f32, exp: f32) -> f32 {
     } else {
         v.signum() * v.abs().powf(exp)
     }
-}
-
-#[inline]
-fn sdr_soft_shoulder(v: f32) -> f32 {
-    let v = v.max(0.0);
-    v / (1.0 + (v - 0.92).max(0.0) * 0.85)
 }
 
 // ---------------------------------------------------------------------------

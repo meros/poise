@@ -133,6 +133,57 @@ Against one run of main `2529332` with blur (same night, also under load), at 40
 
 What main moved on its own between 7a's first recording and this one (for step 0 to bisect): `workspace_switch/40` from 5.17M to 6.00M instructions with 6 rebuilds before 7a's merge; `pointer_1000hz/10` +11% instructions; idle wakeups of about one per window from the xdg ping timer, fixed by `fix/xdg-ping-timer`.
 
+## Software rendering: llvmpipe wakeups
+
+On a machine without a GPU that renders (vkms, simpledrm, a VM's display device), EGL and Vulkan
+fall back to llvmpipe and lavapipe. llvmpipe wakes every rasterizer thread for every scene it
+rasterizes, even when one 64×64 tile changed, and each thread sleeps twice per scene: waiting for
+work and at the end barrier. A Poise frame is two scenes, the linear `F16` scene and the output,
+so a blinking cursor on an 8-core machine woke llvmpipe about 43 times per frame.
+
+`crates/poise-render/tests/llvmpipe_wakeups.rs` measures it: an ignored test that renders
+small-damage frames through the GLES renderer on llvmpipe and counts the voluntary context
+switches of the `llvmpipe-*` threads.
+
+```
+cargo nextest run -p poise-render --features gles --test llvmpipe_wakeups --run-ignored all --no-capture
+LP_NUM_THREADS=2 cargo nextest run …   # the same with two rasterizer threads
+```
+
+What it found (8 cores, a 10×20 px damaged cursor, the test's readback included):
+
+- The cost is fixed per drawn frame: an empty scene with the same damage costs as much as a
+  window, a frame with no damage costs nothing, and a client upload adds about half a wakeup.
+- Per rasterizer thread a frame is about 2 sleeps in the `F16` scene pass, 2 in the present
+  pass and 2 in the readback (the DRM path's fence wait). Poise adds no extra flushes or fence
+  waits.
+- Wakeups scale with the thread count:
+
+| `LP_NUM_THREADS` | wakeups per frame |
+|---|---|
+| 1 | 6.8 |
+| 2 | 11.8 |
+| 4 | 25.3 |
+| 8 (default) | 54.0 |
+
+So when Poise drives a session (DRM or nested) on a software renderer, it starts llvmpipe with
+`SOFTWARE_RASTER_THREADS` rasterizer threads (`crates/poise-backend/src/software_render.rs`). It
+decides before any thread starts: software when `LIBGL_ALWAYS_SOFTWARE` or
+`GALLIUM_DRIVER=llvmpipe` is set, or when every DRM card it may drive has a scanout-only driver
+(vkms, simpledrm, bochs, qxl and the like; `virtio_gpu` and `vmwgfx` may accelerate and do not
+count). A user's own `LP_NUM_THREADS` always wins, the choice is logged at startup, and headless
+and offscreen runs (the test harness) are left alone.
+
+`SOFTWARE_RASTER_THREADS` is 2, chosen for the wakeups (a quarter of 8). Full-redraw times with 2
+and 4 threads were not compared on a quiet machine: the host was loaded and the test's numbers
+were noise. If full redraws on llvmpipe feel slow, measure them with the test and raise it to 4,
+which still halves the wakeups.
+
+The next lever, not taken: on a software renderer, draw straight into the output with the
+transfer function per draw and skip the `F16` intermediate. That is one scene per frame and
+half the wakeups again, but it loses linear-light blending and dithering on that path and needs
+its own goldens.
+
 ## Not covered
 
 GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.
