@@ -233,6 +233,40 @@ Sizes for one 2880x1800 output: F16 full target 41.5 MB, RGBA8 20.7 MB. At 4K: 6
     keyed by it (mipmaps, edge colour with a `ReadPixels` stall at `gles/mod.rs:2809`) miss every commit.
     Key by surface. Also cache scanout framebuffers instead of `add_framebuffer` each frame (guess). Risk: low.
 
+### What landing G did, and what moved to G2
+
+Landed in G:
+- **8, 9 (part):** blur and glass targets (sharp, frost, the Kawase pyramid) are made the first time a
+  frame on that output draws blur or glass. The wide frost is made only for liquid glass. Xray, snapshot
+  and band-save targets were already made only when needed.
+- **9, 11, 12 (part):** a target that no frame on its output needed for 10 s is freed, and so is the pool of
+  an output that has not drawn for 60 s. Offscreen group slots at the end of the list are freed after
+  10 s unused. Freeing happens inside frames that draw anyway, so it never wakes the loop. With blur on
+  any visible window or the lock screen, nothing is freed.
+- **10:** mipmap pyramids are freed after 10 s unused and kept under a 64 MiB byte budget. A pyramid that any
+  output drew in its last frame, or in the last second, is kept over the budget, so an overview on two
+  outputs does not rebuild its pyramids every frame (`tests/gpu_reuse.rs`).
+- **14 (part):** the loop gives freed heap back to the system (`malloc_trim`) once, 10 s after activity
+  stops; the bench counts that wakeup as `idle/N/wakeups_settling`.
+- **22:** the DRM path probes Vulkan only when Vulkan is asked for.
+
+Measured on the GPU, with a 2880x1800 panel and a 2560x1440 external screen, blur on both:
+- GPU memory: 218.3 MiB on main, 184.4 MiB with G (−15 %). Main held a wide frost copy on each output,
+  101.5 MiB of copies against 67.7 MiB now.
+- Making the blur targets again after an idle spell: a full redraw at 2880x1800 takes 6.4–6.6 ms instead of
+  6.3–6.5 ms. No frame where they were made again was slower than the ordinary frames.
+- Larger savings come when blur is not drawn: other outputs' pools, effects that are off.
+
+Not done:
+- 13: the audit was wrong; shm textures are already reused per surface (`can_reuse`).
+- 15, 21, 23, and the wallpaper's downscaled decode.
+
+**G2 (with R):**
+- Scene targets in RGBA8 (or RGB10_A2 / sRGB8_A8) for SDR outputs: −34 MiB here. Check banding and the
+  exact client colours first.
+- The frost copy at half resolution: about −25 MiB. Compare blur and glass side by side at scale 1.5 and 2.
+- The 6.4 ms full redraw with blur at 2880x1800, close to the 8.33 ms frame at 120 Hz, belongs to R.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against
@@ -259,10 +293,11 @@ of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMAN
 | **M: measure** | M1–M7, then record `baselines/v0.9.json` | Renderer CPU, heap, PSS, swap and GPU memory visible and gated; real-screen memory columns in `dev/compare` | none to behaviour; bench time grows (keep the default run ≤ 15 min) |
 | **L: loop and commit (step 7b)** | 1–8 (8 only if M7 says so) | resize/40 ≤ 10 M, commit/40 ≤ 400 k, pointer/40 ≤ 80 k, ws_switch/40 ≤ 1.5 M, allocations −60 % | ordering inside a dispatch; coordinate with step 7's owner and any thread in `state.rs` |
 | **G: memory** | 8–15, 21–23 | private GPU memory −60 to −80 %, heap −50 MB, binary −25 % | blur/glass quality, shm release timing |
+| **G2: target formats** | scene targets RGBA8 or 10-bit for SDR, frost at half resolution | GPU memory −60 MiB more on two outputs with blur | banding, exact colours, blur look (pictures for the owner) |
 | **R: renderer** | 16–20 | renderer CPU per frame −5x at 40 windows with blur, GPU bandwidth −2x, fewer flushes | goldens (item 19), blur edges (item 17) |
 
 Order (set by the goal lead, 2026-12-22): M, then G (about 1 GB on this laptop is the largest single
-win, and its items are mostly low risk), then L, then R. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
+win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
 named "Step 7b" in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) (after "Step 7a") when it lands. Its
 conditions: start from main after all of step 6 (6a's stack); the hit-test work (item 6) goes through step
 6's input seam in `poise-shell-i3` (`ShellI3::route_key`, `shell.route_input`), not the old backend paths;
