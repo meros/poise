@@ -191,6 +191,24 @@ transfer function per draw and skip the `F16` intermediate. That is one scene pe
 half the wakeups again, but it loses linear-light blending and dithering on that path and needs
 its own goldens.
 
+## v0.9: the starting point of landing M ([EFFICIENCY.md](EFFICIENCY.md))
+
+`baselines/v0.9.json` was recorded on 2026-12-22 with `--runs 3` on `perf/m-measure` (main `f01f744` plus the measurement, the compositor unchanged), load average 2 to 11, GLES run on the GPU (`Mesa Intel(R) Graphics (LNL)`). Main `f01f744` was recorded with the step-0 bench right before it: every allocation, rebuild, configure and idle count is the same; instructions are 0.6 to 1.6 % higher on the branch, which is the bench's allocator also counting bytes on the compositor thread. Spreads are 0 to 2 % on almost every gated count. `v0.8.json` stays for history; gate against `v0.9.json`.
+
+What the new metrics show at first:
+
+| | 1 window | 10 | 40 |
+| --- | ---: | ---: | ---: |
+| `window_open`: instructions / rebuilds / frames | 6.7 M / 47 / 40 | 26.8 M / 43 / 35 | 113 M / 45 / 36 |
+| `window_close`: instructions / rebuilds | 5.0 M / 46 | 23.0 M / 42 | 103 M / 44 |
+| `gles_client_commit_60hz` instructions per frame | 1.27 M | 2.02 M | 4.17 M |
+| `gles_workspace_switch` instructions per step | 2.75 M | 3.84 M | 7.53 M |
+| `gles_memory` GPU bytes (1920x1080, blur on) | 65.0 MB | 65.0 MB | 65.0 MB |
+| `gles_memory` shm client textures | 15.9 MB | 15.6 MB | 15.2 MB |
+| `memory` heap at rest / after the scenes | 0.39 / 0.60 MB | 0.79 / 2.96 MB | 2.57 / 6.73 MB |
+
+An open and a close each rebuild the scene on every frame of the 250 ms transition (about 45 rebuilds), and at 40 windows a rebuild costs about 2.5 M instructions: that is landing L's (step 7b) largest single target. The GLES numbers include the driver's CPU work on the compositor thread, so they are compared only with a baseline drawn by the same GL renderer.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.
