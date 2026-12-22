@@ -11,7 +11,7 @@ cargo bench -p poise-harness --bench baseline -- --quick                 # one s
 cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.8.json   # record new baselines
 ```
 
-Other option: `--windows 1|10|40` measures one scene size. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+Other options: `--windows 1|10|40` measures one scene size; `--renderer recording|gles|both` (default `both`) picks who draws the frames, see below; `--soak MINUTES` runs the soak instead of the scenes. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
 
 ## What it measures
 
@@ -35,9 +35,16 @@ Latencies are measured on a compositor at rest, from the moment the event is sen
 
 Every value is the median of the runs. Spread is (highest run − lowest run) / median.
 
+### Renderer, memory, windows that open and close (landing M, [EFFICIENCY.md](EFFICIENCY.md))
+
+- **Two renderers.** The recording run (`--renderer recording`, the metrics without a prefix) is the one described above: the render graph is built and recorded, nothing is drawn. The GLES run (`--renderer gles`, metrics prefixed `gles_`) draws every frame with the real GLES renderer on llvmpipe (surfaceless EGL, `HeadlessConfig::render_gles`), uploads client buffers the way DRM does (`flush_pending_shm_uploads_gles`, DMA-BUF import), and draws at most once per refresh, as DRM does. Its instructions are the compositor thread's: Poise's renderer plus the Mesa front end that runs on that thread; llvmpipe's rasterizer threads are not counted. It runs the scenes that draw: `tiled_resize_40hz`, `workspace_switch`, `client_commit_60hz` and `open_close`; pointer motion, latency and idle stay with the recording run.
+- **`open_close`.** Opens one window into the focused column (as the terminal of Mod+Enter would go) and closes it again, 6 times (3 with `--quick`). `window_open/N` and `window_close/N` are the cost of one open and one close: instructions, allocations, scene rebuilds, frames, configures (the new window's and its neighbours') and the mean CPU time, measured until the compositor has been quiet for 300 ms, so the open transition is included. `latency_open_to_frame/N` is the time from the client's first commit to the first frame drawn after it.
+- **Memory.** `memory/N/heap_bytes` is what the compositor holds on the Rust heap with its windows open and at rest (bytes live, counted by the bench's allocator; the clients run in the same process, and their share is small and constant). `heap_end_bytes` is the same after all scenes (growth), `heap_peak_bytes` the most at any time. With the GLES renderer, `gles_memory/N/gpu_bytes` is what the renderer holds on the GPU (scene targets, blur pyramids, glass, snapshots, group slots, mipmaps, glyph atlas, wallpaper; `GlesRenderBackend::gpu_memory`), and `client_textures_bytes` the textures Poise uploaded from `wl_shm` buffers. llvmpipe's own allocations are not on the Rust heap, so the two do not overlap. On a real session, `poisectl debug gpu-memory` prints the same breakdown by kind.
+- **Soak.** `--soak 60` runs one GLES compositor with 10 windows for an hour of mixed use (commits, resizes, workspace switches, a window opened and closed), prints heap and GPU memory each minute, and fails when either grows more than 5 % in the second half. It is not part of the default run.
+
 ## The gate
 
-Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, and idle wakeups. A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
+Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, idle wakeups, and memory (`heap_bytes` and `heap_end_bytes` with 256 KiB slack, `gpu_bytes` exactly). A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
 
 Checked: with a baseline whose `workspace_switch/10/instructions` was lowered by 20%, `--runs 3` fails on that metric and nothing else (+25%). The same 3 runs on step 2 (`poise-look-fx`, `7583983`) pass: no gated count got worse, the largest change is −10% (fewer scene rebuilds when a busy compositor takes two commits in one pass).
 
@@ -186,4 +193,4 @@ its own goldens.
 
 ## Not covered
 
-GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.
+GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.

@@ -9,11 +9,11 @@ use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
 use smithay::backend::renderer::{Bind, ImportMem, Offscreen};
-use smithay::utils::{Buffer as BufferCoord, Size};
+use smithay::utils::{Buffer as BufferCoord, Size, Transform};
 use tracing::info;
 
 use crate::backend::{FrameStats, RenderError};
-use crate::gles::{GlesRenderBackend, ImportedTexture};
+use crate::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use crate::graph::RenderGraph;
 use crate::png::RgbaFrame;
 
@@ -56,6 +56,16 @@ impl OffscreenGlesRenderer {
     /// Initialize an offscreen GLES3 renderer preferring hardware EGL with an initial target size.
     pub fn new_auto_sized(width: u32, height: u32) -> Result<Self, RenderError> {
         let display = create_auto_egl_display()?;
+        Self::from_display(display, Some((width, height)))
+    }
+
+    /// Initialize on an EGL display the caller made (for example on GBM of a render node, the
+    /// way the DRM backend does), with a target of `width` x `height`.
+    pub fn from_egl_display_sized(
+        display: EGLDisplay,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
         Self::from_display(display, Some((width, height)))
     }
 
@@ -223,6 +233,40 @@ impl OffscreenGlesRenderer {
         let frame = RgbaFrame::from_rgba(w, h, pixels)
             .map_err(|e| RenderError::Backend(format!("rgba readback size mismatch: {e}")))?;
         Ok((frame, stats))
+    }
+
+    /// Render `graph` the way the DRM backend does a frame: into the target, with no readback,
+    /// waiting for the GPU at the end as DRM does without an explicit fence.
+    pub fn render_frame(
+        &mut self,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+    ) -> Result<FrameStats, RenderError> {
+        let scale = graph.kms_plan.scale.clamp(0.25, 8.0);
+        let w = (graph.output_rect.w * scale).round().max(1.0) as u32;
+        let h = (graph.output_rect.h * scale).round().max(1.0) as u32;
+        self.ensure_target(w, h)?;
+        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
+        let mut target = self
+            .renderer
+            .bind(target_tex)
+            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let (stats, sync) = self.backend.render_output_frame_with_options(
+            &mut self.renderer,
+            &mut target,
+            graph,
+            textures,
+            Size::from((w as i32, h as i32)),
+            scale,
+            Transform::Normal,
+            DEFAULT_CLEAR_LINEAR,
+            None,
+            1,
+            false,
+        )?;
+        drop(target);
+        let _ = sync.wait();
+        Ok(stats)
     }
 
     /// Render `graph` with an external texture map and return `(FrameStats, RgbaFrame)`.

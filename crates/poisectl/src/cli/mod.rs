@@ -9,6 +9,7 @@ pub fn print_help() {
          USAGE:\n  \
            poisectl [-s SOCKET] [-t TYPE] [-r] [PAYLOAD...]\n  \
            poisectl [-s SOCKET] debug dump    Tree, outputs, DRM planes and frame stats\n  \
+           poisectl [-s SOCKET] debug gpu-memory  What the renderer holds on the GPU, by kind\n  \
            poisectl [-s SOCKET] ping          Exit 0 when the compositor answers IPC\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai snapshot\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai capture <window_id> <out.png> [--max-width <px>]\n  \

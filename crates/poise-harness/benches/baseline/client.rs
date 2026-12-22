@@ -39,7 +39,8 @@ struct Globals {
 
 struct Window {
     surface: wl_surface::WlSurface,
-    _toplevel: xdg_toplevel::XdgToplevel,
+    xdg: xdg_surface::XdgSurface,
+    toplevel: xdg_toplevel::XdgToplevel,
     size: (i32, i32),
     mapped: bool,
 }
@@ -134,8 +135,11 @@ impl App {
         // One opaque picture, as large as the output. Every buffer is a view of its start.
         let mut file = tempfile::tempfile().expect("shm file");
         let size = WIDTH * HEIGHT * 4;
-        file.write_all(&vec![0xFF; size as usize])
-            .expect("fill shm file");
+        // In pieces: the heap of this process is measured, and the clients' share must stay small.
+        let row = vec![0xFF; WIDTH as usize * 4];
+        for _ in 0..HEIGHT {
+            file.write_all(&row).expect("fill shm file");
+        }
         file.seek(SeekFrom::Start(0)).expect("rewind");
         let shm = state.globals.shm.as_ref().expect("wl_shm");
         state.pool = Some(shm.create_pool(file.as_fd(), size as i32, &qh, ()));
@@ -164,7 +168,8 @@ impl App {
         surface.commit();
         self.state.windows.push(Window {
             surface,
-            _toplevel: toplevel,
+            xdg,
+            toplevel,
             size: (640, 480),
             mapped: false,
         });
@@ -172,6 +177,15 @@ impl App {
         assert!(mapped, "window {index} got no configure");
         self.queue.roundtrip(&mut self.state).expect("map window");
         index
+    }
+
+    /// Close the window opened last, as an application does: role, then surface.
+    pub fn close_last(&mut self) {
+        let window = self.state.windows.pop().expect("a window to close");
+        window.toplevel.destroy();
+        window.xdg.destroy();
+        window.surface.destroy();
+        flush(&self.conn);
     }
 
     /// Draw new content in one window and ask for a frame callback, as a video or a game does.
@@ -362,9 +376,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // `close_last` may have removed the window while its events were on the way.
         if let xdg_toplevel::Event::Configure { width, height, .. } = event
             && width > 0
             && height > 0
+            && index < state.windows.len()
         {
             state.windows[index].size = (width.min(WIDTH as i32), height.min(HEIGHT as i32));
         }
@@ -380,7 +396,9 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let xdg_surface::Event::Configure { serial } = event {
+        if let xdg_surface::Event::Configure { serial } = event
+            && index < state.windows.len()
+        {
             state.configures += 1;
             xdg.ack_configure(serial);
             state.draw(index, 0, false, qh);
