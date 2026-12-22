@@ -190,23 +190,37 @@ fn blended(px: [u8; 4]) -> bool {
 
 /// Panic unless the checkerboard inside `p` is drawn 1:1: neighbouring cells of the content never
 /// share a colour, and most of the area is checkerboard (a scaled one turns grey).
+///
+/// A run of three or more pixels of one colour is the solid edge colour that fills what neither
+/// frame covers, not content. A stretched checkerboard instead shows runs of exactly two, or
+/// grey, which the coverage check catches.
 fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {
     let mut checker = 0usize;
     let mut total = 0usize;
     for y in (p.y0..p.y1).step_by(7) {
-        let mut prev = Cell::Other;
-        for x in p.x0..p.x1 {
-            let c = cell(frame.pixel(x, y));
-            total += 1;
-            if c != Cell::Other {
-                checker += 1;
-                assert!(
-                    c != prev,
-                    "{what}: ({x}, {y}) and the pixel left of it are both {c:?}: the content is \
-                     scaled"
-                );
+        let row: Vec<Cell> = (p.x0..p.x1).map(|x| cell(frame.pixel(x, y))).collect();
+        let mut i = 0;
+        while i < row.len() {
+            let mut end = i + 1;
+            while end < row.len() && row[end] == row[i] {
+                end += 1;
             }
-            prev = c;
+            let run = end - i;
+            total += run;
+            if row[i] != Cell::Other {
+                if run == 1 {
+                    checker += 1;
+                } else {
+                    assert!(
+                        run >= 3,
+                        "{what}: ({}, {y}) and the pixel left of it are both {:?}: the content \
+                         is scaled",
+                        p.x0 + i as u32 + 1,
+                        row[i]
+                    );
+                }
+            }
+            i = end;
         }
     }
     assert!(
