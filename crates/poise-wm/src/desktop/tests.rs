@@ -500,15 +500,15 @@ fn what_the_user_moved_is_lifted_above_the_other_tiles() {
     };
     assert_eq!(order(&mut cache, &wm), [(a, false), (b, false)]);
 
-    wm.run_commands("[title="a"] focus");
+    wm.run_commands("[title=\"a\"] focus");
     wm.run_commands("move right");
     assert_eq!(order(&mut cache, &wm), [(b, false), (a, true)]);
 
     // A whole container goes on top, its windows in their own order.
-    wm.run_commands("[title="b"] focus");
+    wm.run_commands("[title=\"b\"] focus");
     wm.run_commands("splitv");
     let (c, _) = wm.open_window("c", "foot");
-    wm.run_commands("[title="b"] focus");
+    wm.run_commands("[title=\"b\"] focus");
     wm.run_commands("focus parent");
     wm.run_commands("move right");
     assert_eq!(
