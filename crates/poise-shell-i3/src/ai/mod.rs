@@ -14,7 +14,6 @@ mod virtual_input;
 
 use std::collections::BTreeMap;
 
-use poise_math::Rect;
 use poise_presence::ProvenanceKind;
 use poise_render::RgbaFrame;
 use poise_shell::{Delivered, InjectRefused, Injection};
@@ -35,23 +34,8 @@ pub use poise_ai::EventTopic;
 
 use crate::{ShellAction, ShellI3};
 
-/// A layer surface as the engine sees it, for the semantic snapshot.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LayerSurfaceInfo {
-    pub id: u64,
-    pub namespace: String,
-    /// `background`, `bottom`, `top` or `overlay`.
-    pub layer: String,
-    pub output: Option<String>,
-    pub rect: Rect,
-    /// `top`, `bottom`, `left`, `right`, in that order.
-    pub anchor: Vec<String>,
-    /// The exclusive zone in pixels; 0 neutral, -1 don't care.
-    pub exclusive_zone: i32,
-    /// `none`, `exclusive` or `on_demand`.
-    pub interactivity: String,
-    pub mapped: bool,
-}
+/// A layer surface as the engine sees it, for the semantic snapshot (contract 1 since step 8).
+pub use poise_shell::LayerSurfaceInfo;
 
 /// What the AI tools need from the engine, and the parts of the shell the engine holds until the
 /// WM moves into the shell (step 8). The backend implements it for `PoiseState`.

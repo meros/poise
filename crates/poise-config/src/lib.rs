@@ -659,6 +659,19 @@ impl PoiseConfig {
         poise_shell::config::merged_output_config(&self.outputs, name, identifier)
     }
 
+    /// The engine's settings in this config (contract 1, step 8). The locked bindings are the
+    /// shell's to fill in, from the keymap it resolved against the keyboard layout.
+    #[must_use]
+    pub fn engine_config(&self) -> EngineConfig {
+        EngineConfig {
+            outputs: self.outputs.clone(),
+            wallpaper: self.wallpaper.clone(),
+            input: self.input.clone(),
+            xwayland: self.xwayland,
+            locked_bindings: Vec::new(),
+        }
+    }
+
     /// Entry for `name` in `outputs`, created on first use (used by the Sway parser).
     pub fn output_entry_mut(&mut self, name: &str) -> &mut OutputConfig {
         if let Some(idx) = self.outputs.iter().position(|o| o.name == name) {

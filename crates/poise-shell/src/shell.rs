@@ -31,7 +31,6 @@ pub enum Handled {
 }
 
 impl Handled {
-    #[must_use]
     pub const fn from_bool(handled: bool) -> Self {
         if handled { Self::Yes } else { Self::No }
     }

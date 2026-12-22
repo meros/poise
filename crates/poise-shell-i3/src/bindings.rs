@@ -15,6 +15,7 @@ use std::time::Duration;
 use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
 use poise_input::{InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor};
 use poise_scene::SceneGraph;
+use poise_shell::LockedBinding;
 use poise_wm::{BindingEventInfo, WmState};
 use serde_json::json;
 use tracing::warn;
@@ -24,39 +25,7 @@ use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome};
 use crate::pointer::{Notice, ShellAction};
 
-/// Where key presses come from: [`KeyId::SEAT`] is the seat keyboard, other sources are numbers
-/// the engine gives its virtual keyboards.
-pub type KeySource = u32;
-
-/// One key on one keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct KeyId {
-    pub source: KeySource,
-    /// The XKB keycode.
-    pub code: u32,
-}
-
-impl KeyId {
-    /// The source number of the seat keyboard.
-    pub const SEAT: KeySource = 0;
-
-    #[must_use]
-    pub const fn seat(code: u32) -> Self {
-        Self {
-            source: Self::SEAT,
-            code,
-        }
-    }
-}
-
-/// Every way to read one key press.
-#[derive(Debug, Clone, PartialEq)]
-pub struct KeyReadings {
-    /// Readings that can match a binding, in order of precedence.
-    pub binding: Vec<KeyReading>,
-    /// The reading for overlays, which take text and navigation keys.
-    pub text: KeyReading,
-}
+pub use poise_shell::{KeyId, KeyReadings, KeySource};
 
 /// What the engine knows when a key goes down or up.
 pub struct KeyContext<'a> {
@@ -111,6 +80,33 @@ pub(crate) struct KeyRouter {
 /// of two bindings for the same press only the last one, as in sway.
 #[must_use]
 pub fn resolve_keymap(config: &PoiseConfig) -> Keymap {
+    resolve_keymap_inner(config)
+}
+
+/// The bindings of `keymap` that work while the session is locked, as the engine matches them
+/// (`EngineConfig::locked_bindings`), each with its index in `keymap.bindings`. The engine knows
+/// no modes: it gets the locked bindings of every mode, and the shell runs one only in its mode.
+#[must_use]
+pub fn locked_bindings(keymap: &Keymap) -> Vec<(LockedBinding, usize)> {
+    keymap
+        .bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.locked)
+        .map(|(i, b)| {
+            (
+                LockedBinding {
+                    modifiers: b.modifiers,
+                    key: b.key.clone(),
+                    on_release: b.on_release,
+                },
+                i,
+            )
+        })
+        .collect()
+}
+
+fn resolve_keymap_inner(config: &PoiseConfig) -> Keymap {
     let mut keymap = config.build_keymap();
     let layout = keymap
         .bindings

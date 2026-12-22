@@ -28,6 +28,21 @@ impl ShellI3 {
         }
     }
 
+    /// Build [`ShellI3::engine_config`] again from the config and the resolved keymap.
+    pub(crate) fn refresh_engine_config(&mut self) {
+        let locked = crate::bindings::locked_bindings(&self.keymap);
+        let mut engine = self.config.engine_config();
+        engine.locked_bindings = locked.iter().map(|(b, _)| b.clone()).collect();
+        self.locked_binding_index = locked.into_iter().map(|(_, i)| i).collect();
+        self.engine = engine;
+    }
+
+    /// The engine's settings as this config has them (contract 1, step 8).
+    #[must_use]
+    pub const fn engine_config(&self) -> &poise_shell::EngineConfig {
+        &self.engine
+    }
+
     /// The config's `exec` and `exec_always` commands, for the first start of a session.
     #[must_use]
     pub fn startup_commands(&self) -> Vec<String> {
@@ -131,6 +146,7 @@ impl ShellI3 {
         self.config_raw = config_text(&next, Some(path.as_path()));
         let exec_always = next.startup_exec_always.clone();
         self.config = next;
+        self.refresh_engine_config();
 
         if diff.input_changed {
             wm.input_devices = wm_input_devices(&self.config);

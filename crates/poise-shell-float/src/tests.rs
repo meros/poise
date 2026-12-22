@@ -60,6 +60,7 @@ impl Rig {
             fx: Effects::new(),
         };
         rig.shell.start(&mut rig.eng, &mut rig.fx);
+        assert_eq!(rig.effects(), vec![Effect::Redraw], "start draws once");
         rig
     }
 
@@ -278,13 +279,13 @@ fn a_snapshot_restores_frames_stacking_and_focus() {
     let b = rig.open((400, 300));
     rig.draw();
     let grab = rig.title_of(a);
-    rig.click(grab, true);
+    let _ = rig.click(grab, true);
     let _ = rig.send(&Event::PointerMotion {
         at: Point::new(grab.x + 70.0, grab.y + 30.0),
         hit: None,
         time_ms: 1,
     });
-    rig.click(grab, false);
+    let _ = rig.click(grab, false);
     let bytes = rig.shell.snapshot();
     let windows = rig.shell.windows().to_vec();
 

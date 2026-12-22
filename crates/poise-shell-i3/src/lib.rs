@@ -97,6 +97,10 @@ pub struct ShellI3 {
     /// The key and switch bindings, with every key under the name presses are read as.
     pub keymap: Keymap,
     keys: bindings::KeyRouter,
+    /// The engine's settings from the config, with the locked bindings of the keymap.
+    engine: poise_shell::EngineConfig,
+    /// For each of `engine.locked_bindings`, its index in `keymap.bindings`.
+    locked_binding_index: Vec<usize>,
 }
 
 impl ShellI3 {
@@ -104,7 +108,7 @@ impl ShellI3 {
     /// which the backend decides.
     #[must_use]
     pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
-        Self {
+        let mut shell = Self {
             look: make_look(&config, animate_layout),
             #[cfg(feature = "ai")]
             semantic_rules: SemanticRuleEngine::new(),
@@ -122,7 +126,11 @@ impl ShellI3 {
             config,
             config_path,
             keys: bindings::KeyRouter::default(),
-        }
+            engine: poise_shell::EngineConfig::default(),
+            locked_binding_index: Vec::new(),
+        };
+        shell.refresh_engine_config();
+        shell
     }
 
     /// Arrange pulses on every window an arrangement touched: those it moved or resized, the
