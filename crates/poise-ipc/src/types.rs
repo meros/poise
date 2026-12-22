@@ -335,7 +335,7 @@ pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcWorkspace> {
                 name: ws.name.clone(),
                 visible,
                 focused: focused_ws == Some(ws.id),
-                urgent: false,
+                urgent: ws_urgent(wm, ws),
                 output: output_name,
                 rect: IpcRect::from(wm.workspace_area(ws.id)),
             }
@@ -559,7 +559,13 @@ fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     node.floating_nodes = describe(&ws.floating);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
+    node.urgent = ws_urgent(wm, ws);
     Some(node)
+}
+
+/// A workspace is urgent while a window on it is (sway's `workspace_detect_urgent`).
+fn ws_urgent(wm: &WmState, ws: &Workspace) -> bool {
+    wm.has_urgent(ws.root) || ws.floating.iter().any(|&f| wm.has_urgent(f))
 }
 
 /// What a container says without its children.
@@ -623,6 +629,8 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     let mut node = describe_container(c, &wm.container_context(id)?);
     // The root of a workspace has the id of the workspace.
     node.id = node_ipc_id(wm, id);
+    // A window that asks for attention, or a container with one inside (sway's ipc-json).
+    node.urgent = wm.has_urgent(id);
     if let ContainerKind::Branch { children, .. } = &c.kind {
         node.name = Some(representation(wm, id));
         node.focus = focus_ids(wm, children);

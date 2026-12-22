@@ -144,6 +144,16 @@ impl WmState {
             }
             WmCommand::ToggleSticky => self.sticky_target(target, None),
             WmCommand::SetSticky(on) => self.sticky_target(target, Some(on)),
+            // Sway's `cmd_urgent` acts on a window, never on a container of them.
+            WmCommand::SetUrgent(on) => {
+                let window = target
+                    .container
+                    .and_then(|id| Some(self.containers.get(&id)?.as_leaf()?.window));
+                if let Some(window) = window {
+                    self.mark_urgent(window, on);
+                }
+                Ok(())
+            }
             WmCommand::SetBorderNone(none) => {
                 self.edit_window(target, |meta| meta.border_none = none)
             }

@@ -431,3 +431,52 @@ mod window_scale {
         assert_eq!(scale(&wm), 1.0);
     }
 }
+
+#[test]
+fn urgency_and_the_last_focused_window_reach_the_desktop_as_in_sway() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    // H[a, V[b, c]] with the focus on a: in V, b was used last.
+    wm.run_commands("splitv");
+    let (c, _) = wm.open_window("c", "foot");
+    wm.run_commands("focus up; focus left");
+    let mut cache = DesktopCache::default();
+    let styles = BTreeMap::new();
+    let desktop = cache.desktop(&wm, &metrics(&wm), &styles);
+    let state = |w| {
+        let p = desktop.placement(w).expect("placed");
+        (p.in_focus, p.focused_inactive, p.urgent)
+    };
+    assert_eq!(state(a), (true, false, false));
+    assert_eq!(state(b), (false, true, false));
+    assert_eq!(state(c), (false, false, false));
+
+    // The focused window never becomes urgent; another one does until it is focused.
+    assert!(wm.set_urgent(a, true).is_empty());
+    let _ = wm.set_urgent(c, true);
+    let desktop = cache.desktop(&wm, &metrics(&wm), &styles);
+    assert!(!desktop.placement(a).expect("a").urgent);
+    assert!(desktop.placement(c).expect("c").urgent);
+    wm.run_commands("focus right; focus down");
+    assert_eq!(wm.focused_window(), Some(c));
+    let desktop = cache.desktop(&wm, &metrics(&wm), &styles);
+    assert!(!desktop.placement(c).expect("c").urgent);
+}
+
+#[test]
+fn a_tab_with_an_urgent_window_inside_is_urgent() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    wm.run_commands("layout tabbed");
+    let (b, _) = wm.open_window("b", "foot");
+    let (_, results) = wm.run_commands("[title=\"^a$\"] urgent enable");
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let mut cache = DesktopCache::default();
+    let desktop = cache.desktop(&wm, &metrics(&wm), &BTreeMap::new());
+    let urgent: Vec<_> = desktop
+        .groups()
+        .flat_map(|g| g.slots.iter().map(|s| (s.window, s.urgent)))
+        .collect();
+    assert_eq!(urgent, vec![(Some(a), true), (Some(b), false)]);
+}
