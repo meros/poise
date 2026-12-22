@@ -509,6 +509,66 @@ Line numbers below are from the 6.0 head and move with every merge; the function
 - **The draw call.** `ShellI3::draw(desktop, world, frozen, layer_effects, scene, now)` builds `Surroundings` and passes the system menu to the 3.1 look. The backend no longer names `poise-desktop`. It calls `Look` methods through `shell.look` (a `dyn Look` needs no import).
 - **The system menu (new).** `poise_shell_i3::system_menu`. A single click on a window's box opens it and focuses the window. A double click closes the window, also while the menu is open. An entry acts when the button comes up on the entry it went down on. A click anywhere else closes the menu and does nothing more. Up, Down, Return and Escape work the menu while it is open; other keys go on to the bindings. It closes when its window goes or stops being activated. Entries, as far as the i3 WM supports them: Restore (when fullscreen), Move and Size (floating only: the window follows the pointer until the next click; Size moves the bottom-right corner), Minimize (always greyed: i3 has no minimised windows), Maximize (fullscreen), Close. The 3.1 look gained `Input::shell_menu` / `Win31Look::shell_menu`. When the caller has a menu, the box of a window that closes is `Part::Menu`, not `Part::Close`. The look's own tests and goldens do not set it and are unchanged. The shell sets `Win31Look::menu` before each draw. The look keeps the style and the `Target::MenuEntry(i)` hits. Tests: `crates/poise-harness/tests/look_win31.rs` (opens from the box, a greyed entry does nothing, Close closes, a click outside closes the menu, Maximize makes the window fullscreen) and `system_menu::tests`.
 
+## Step 8: `trait Shell`
+
+Status: design approved by the v0.8 coordinator 2026-12-22. Phase A (contract types, hit tags, the fixture shell) is on `feat/v0.8-s8-trait-shell`; phase B (the backend through the trait, the WM into `ShellI3`, the configure tracker into the engine) waits for steps 7b and 7c. This section is the reference for other threads; the "what landed" part follows at the landing.
+
+**The trait** (`poise-shell`):
+
+```rust
+pub trait Shell {
+    fn engine_config(&self) -> &EngineConfig;
+    fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects);            // startup commands, first plan
+    fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled;
+    fn plan(&mut self, world: &World) -> &Plan;                              // cached while nothing changed
+    fn draw(&mut self, eng: &dyn Engine, scene: &mut SceneGraph, now_ms: u64) -> bool; // true: it drew
+    fn drawn(&self) -> Drawn<'_>;     // popup anchors, retained cross-fade buffers, settling, animating
+    fn poll(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {}            // the shell's own sockets
+    fn snapshot(&self) -> Vec<u8>;
+    fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects);
+}
+```
+
+- The engine holds a `Box<dyn Shell>` that `poise-compositor` (or the harness) makes. For each call the engine swaps in a zero-sized `NoShell` (no allocation) and passes itself as `&mut dyn Engine`. So the shell gets the engine's services and the borrow is legal, and the shell cannot call back into itself through the engine: "the shell cannot call back" from the Loop section, enforced by the types.
+- **`trait Engine`** is the optional services of contract 1. A minimal shell needs only `world()` and `scene()`; the rest are for automation and IPC: `now_ms`, `frozen(window)` (from the configure tracker), `refuse_while_locked`, `capture_window_rgba`, `window_buffer_sizes`, `layer_surfaces`, `inject(Injection)`, `engine_command(&str)` (the engine's half of IPC: `poise_tick`, captures, virtual outputs and the rest of `handle_engine_command`), `engine_debug`, and `watch_fd` (the engine wakes the loop and calls `poll` when a socket of the shell is readable). `AiEngine` and `IpcHost` go: what they gave is in `Engine` or in the shell's own state.
+- **Plan**, besides the sketch: `WindowPlan.serial` (the shell bumps it to send a configure at an unchanged size, as the i3 WM does today), `Plan.hidden_panels` (outputs whose `bottom` and `top` layers hide under a fullscreen window), `Plan.layer_materials` (materials by layer namespace, was `wm.layer_effects`). At settle the engine compares the plan with what it last sent and sends configures, fullscreen states and keyboard focus.
+- **Handled.** Keys, buttons, axis and a gesture's begin go to the shell first; `Handled::Yes` keeps them from the client. The engine pairs releases with presses and a gesture's updates and end with its begin.
+
+**Events added to `poise_shell::Event`:** `Key { key, readings, pressed, time_ms, inhibited }`, `PointerMotion { at, hit, time_ms }`, `PointerButton { button, pressed, hit, modifiers, time_ms }`, `PointerAxis { axis, hit }`, `Gesture(Gesture)` (M3b's types, `poise_shell::gesture`), `Switch { switch, on }`, `DeviceAdded` / `DeviceRemoved`, `Timer(token)`, `Frame { output }`, `LockChanged`, `LockedBinding { binding, pressed }`, and a `surface` change in `WindowChanged` (the looks bind a window's surface from it, so `bind_surface` leaves the backend). `hit` is a `HitTarget`: `Window(WindowId)`, `Layer` or `Shell(u64)`, from the one hit test per motion that step 7b caches (`PoiseState::pointer_hit`). The key reading types (`KeyId`, `KeyReadings`, `KeyReading`, `Modifiers`) move to `poise-shell`; `poise-input` and `poise-shell-i3` re-export them.
+
+**Effects** (`poise_shell::Effect`; they replace `ShellAction` for what crosses to the engine):
+
+| Effect | Engine does |
+| --- | --- |
+| `Redraw` | requests a frame; only this leads to `draw` |
+| `Close(window)` | `xdg_toplevel.close` and a ping |
+| `Spawn(cmd)` | starts it with the session's environment |
+| `SwitchVt(n)`, `Quit` | as named |
+| `Configure(EngineConfig)` | applies engine settings (a reload); replaces `ApplyInput` and `ReloadOutputs` |
+| `OutputDirectives { target, directives }` | a runtime `output` command |
+| `Wallpaper(..)`, `DamageAll` | as named |
+| `WarpPointer(Absolute or Relative)` | moves the pointer |
+| `OutputPower { output, on }` | DPMS |
+| `CapturePointer`, `ReleasePointer` | the shell gets every motion (at most one per frame) until it releases or the last button goes up; interactive move and resize become the shell's |
+| `Timer { token, after_ms }` | sends `Event::Timer(token)` |
+| `ToggleShortcutsInhibitor` | suspends or resumes the focused surface's inhibitor |
+| `CursorShape(..)` | the cursor over the shell's parts |
+
+Focus is not an effect: it is `Plan.focus`, applied at settle. WM commands and AI notices stay inside the shell, because the WM and the AI clients are the shell's.
+
+**Lock (hard rule).** While the session is locked (or a lock is being confirmed), no `Key` event reaches the shell, so a password cannot reach the shell or an agent. Pointer events on the lock surface do not reach it either, and a claimed gesture ends with `End { cancelled: true }` when the lock comes. The engine matches the locked bindings itself: `EngineConfig.locked_bindings` (key reading, release, repeat), which the shell builds from its config (`bindsym --locked`, `bindswitch --locked`), and it sends only `Event::LockedBinding { binding, pressed }`. Ctrl+Alt+F*n* switches the VT in the engine. While locked the engine acts only on timers, output power, VT switches and a spawn caused by a locked binding. On unlock it calls `draw` once.
+
+**Engine config** (`poise_shell::EngineConfig`): outputs (`OutputConfig`), input (`InputConfig`: pointer, touchpad, inhibitor policy, xcursor theme), XWayland mode, locked bindings. The data types move from `poise-config` to `poise-shell`, and `poise-config` re-exports them (step 1's trick). `PoiseConfig::engine_config()` builds it; the shell hands it over at start and through `Effect::Configure` on reload. `focus_follows_mouse` and `focus_on_window_activation` are shell policy: the shell decides on `PointerMotion` and `Request::Activate`.
+
+**Hit tags** (`poise-scene`): `SceneNode.hit: HitTag`, carried into `ResolvedNode`. `Auto` (the default) is today's rule by kind: surface, cross-fade, clone and layer nodes are client content, everything else is inert. `Client`, `Shell(u64)` and `Inert` override it: a window drawn in an overview is `Shell(n)`, so the client gets no click, and a ghost is `Inert`. `poise_input::hit_test_scene` is still the one walk over the paint order; `SceneHit::Tab` becomes `SceneHit::Shell { node_id, tag, local }`, and the FX look decodes its tab-slot tags itself.
+
+**Configure tracker into the engine (API; the move waits for 7b and 7c).** `poise_wm::ConfigureTracker` becomes engine state:
+`send(window, size, states) -> serial` where a configure really goes out (at settle, from the plan), `ack(window, serial)` on `ack_configure`, `commit(window)` when a buffer arrives (it settles every pending serial up to the acked one), `frozen(window, now)` (was `should_hold_snapshot`), `expire(now) -> Vec<WindowId>` (the 200 ms timeout), and `settled(windows)` for 7c's full settle. The WM stops issuing serials.
+
+**The fixture shell** (`poise-shell-float`, below the line, no `poise-wm`, `poise-desktop` or look): a floating WM with cascade placement, click to focus and raise, a title bar that drags, a close box, `Super+Return` spawn, `Super+Q` close, `Super+Shift+E` quit, and `Alt+Tab` to cycle. Its look draws a background, title bars, close boxes, a one-pixel border and the window. Snapshot and restore are JSON. `poise --shell float` runs it. It proves the v0.8 exit criterion: a second shell runs on the engine.
+
+**Edges.** `backend -> poise-wm`, `backend -> poise-config` and `backend -> poise-shell-i3` go; `dev/crate-deps-allowlist.txt` ends empty.
+
 ## Second opinion
 
 A clean-room thread (Gemini Neon) got the problem and not this design. It arrived at the same skeleton: one synchronous loop, `dyn Shell`,
