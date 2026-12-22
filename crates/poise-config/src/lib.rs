@@ -664,6 +664,9 @@ pub struct PoiseConfig {
     /// opens the overview and follows the fingers, unless a `bindgesture` takes it first. `0`:
     /// off. Four by default, so three-finger swipes stay the clients' and the bindings'.
     pub overview_swipe_fingers: u32,
+    /// `poise_strip_gesture <fingers>|off` (Poise): on a workspace whose engine scrolls a strip,
+    /// a horizontal swipe with this many fingers scrolls it and follows the fingers. `0`: off.
+    pub strip_swipe_fingers: u32,
     pub startup_exec: Vec<String>,
     pub startup_exec_always: Vec<String>,
     /// Sway `xwayland enable|disable|force`.
@@ -746,6 +749,7 @@ impl Default for PoiseConfig {
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
             overview_swipe_fingers: 4,
+            strip_swipe_fingers: 3,
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
             xwayland: XwaylandMode::default(),
@@ -970,7 +974,8 @@ impl PoiseConfig {
                 || self.custom_keybindings != next.custom_keybindings
                 || self.switch_bindings != next.switch_bindings
                 || self.gesture_bindings != next.gesture_bindings
-                || self.overview_swipe_fingers != next.overview_swipe_fingers,
+                || self.overview_swipe_fingers != next.overview_swipe_fingers
+                || self.strip_swipe_fingers != next.strip_swipe_fingers,
             input_changed: self.input != next.input,
             wallpaper_changed: self.wallpaper != next.wallpaper,
             outputs_changed: self.outputs != next.outputs,

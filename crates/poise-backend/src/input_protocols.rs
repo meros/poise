@@ -559,11 +559,14 @@ impl PoiseState {
             }
             return true;
         }
-        let route = self.shell.gesture(&Gesture {
-            kind: shell_kind,
-            phase,
-            time_ms: time,
-        });
+        let route = self.shell.gesture(
+            &self.wm,
+            &Gesture {
+                kind: shell_kind,
+                phase,
+                time_ms: time,
+            },
+        );
         match phase {
             GesturePhase::Begin { .. } => {
                 self.input_protocols.gesture = Some((kind, !route.forward));
@@ -589,11 +592,14 @@ impl PoiseState {
                 GestureKind::Pinch => poise_shell::GestureKind::Pinch,
                 GestureKind::Hold => poise_shell::GestureKind::Hold,
             };
-            let route = self.shell.gesture(&Gesture {
-                kind: shell_kind,
-                phase: GesturePhase::End { cancelled: true },
-                time_ms: time,
-            });
+            let route = self.shell.gesture(
+                &self.wm,
+                &Gesture {
+                    kind: shell_kind,
+                    phase: GesturePhase::End { cancelled: true },
+                    time_ms: time,
+                },
+            );
             self.run_shell_actions(route.actions);
         }
     }

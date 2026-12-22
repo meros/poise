@@ -51,17 +51,19 @@ fixed number of pixels.
   scrolled out of view. Bind them with `bindsym` and `bindsym --release`.
 - Sway IPC reports layout rects, not screen positions. That differs from niri on purpose.
 
-### Swipes that follow the fingers (not built yet)
+### Swipes that follow the fingers
 
-The WM half exists: `scroll <px>` per update and `scroll end` on release. What is missing:
+Built in M3b (ENGINE_AND_SHELL.md, "M3b"):
 
-1. Done in M3b: the backend hands touchpad gestures to the shell as begin, update (dx, dy) and end
-   (or cancel), `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`).
-2. The shell maps a horizontal swipe on a strip workspace to `ScrollCommand::By(dx * factor)` and its
-   end to `ScrollCommand::End`, and a vertical one to a workspace switch that follows.
-3. `ScrollCommand::End` takes the release velocity, so a flick goes to the column that
-   `viewport + velocity * τ` points at, instead of the nearest one.
-4. The scene already measures what moves with `Follow` and starts the next spring at that speed.
+1. The backend hands touchpad gestures to the shell as begin, update (dx, dy) and end (or cancel),
+   `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). A `bindgesture` binding
+   still takes a gesture first.
+2. On a strip workspace, a horizontal three-finger swipe (`poise_strip_gesture`) sends
+   `ScrollCommand::By(-dx)` per update; the strip follows 1:1, with a rubber band past its ends.
+3. Its release sends `ScrollCommand::Fling(speed)` (`poise_layout scroll end <px/s>`): a flick goes
+   to the column that `viewport + speed / 5.5` points at, instead of the nearest one.
+4. The scene measures what moves with `Follow` and starts the next spring at that speed.
+5. A horizontal four-finger swipe moves between workspaces the same way, following the fingers.
 
 ## Snap-to-edge
 

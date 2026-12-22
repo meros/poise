@@ -2012,6 +2012,15 @@ impl PoiseState {
             "tiles": overview.map(|o| o.tiles.iter().map(|w| w.raw()).collect::<Vec<_>>()),
             "windows": windows,
             "focused": self.wm.focused_window().map(WindowId::raw),
+            "workspace": self
+                .wm
+                .active_workspace_id()
+                .and_then(|id| self.wm.workspaces.get(&id))
+                .map(|ws| ws.name.clone()),
+            "swipe": self.shell.swipe_state().map(|(shift, held)| json!({
+                "shift": shift,
+                "held": held,
+            })),
         })
         .to_string()
     }
@@ -2213,7 +2222,9 @@ impl PoiseState {
             // The overview, HUD and peek requests are the shell's. An overview that opens takes
             // the screen from grabbing popups, as a click outside them would.
             let was_overview = self.shell.mode_stack.is_overview_active();
-            if self.shell.wm_event(ev) && !was_overview && self.shell.mode_stack.is_overview_active()
+            if self.shell.wm_event(ev)
+                && !was_overview
+                && self.shell.mode_stack.is_overview_active()
             {
                 self.dismiss_grabbed_popups();
             }
@@ -3790,7 +3801,8 @@ impl PoiseState {
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {
-        self.shell.look.has_running_effects(self.now_ms())
+        // A workspace swipe draws until the look has its spaces at rest.
+        self.shell.look.has_running_effects(self.now_ms()) || self.shell.swipe_active()
     }
 
     /// Give pointer focus to what is under a cursor that did not move, once the scene changed

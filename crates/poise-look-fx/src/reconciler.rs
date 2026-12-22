@@ -748,6 +748,14 @@ impl SceneReconciler {
         self.space_groups.get(&space).copied()
     }
 
+    /// Whether `space` has stopped moving, wherever it is drawn.
+    #[must_use]
+    pub fn space_settled(&self, space: SpaceId, scene: &SceneGraph) -> bool {
+        self.space_groups
+            .get(&space)
+            .is_none_or(|&group| scene.node_view_settled(group))
+    }
+
     /// Whether `space` is drawn where it is, neither moved nor on the way back. A space that is
     /// only clipped (a strip whose viewport is at its start) is at rest.
     #[must_use]

@@ -3631,7 +3631,10 @@ impl CompositionModeStack {
     }
 
     pub fn overview_mut(&mut self) -> Option<&mut OverviewMode> {
-        self.overlays.iter_mut().rev().find_map(|m| m.as_overview_mut())
+        self.overlays
+            .iter_mut()
+            .rev()
+            .find_map(|m| m.as_overview_mut())
     }
 
     /// Open the overview held by fingers, from closed. `false` when another mode is up.

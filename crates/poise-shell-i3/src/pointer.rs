@@ -267,12 +267,14 @@ impl ShellI3 {
             actions.push(ShellAction::Wm(WmCommand::FocusWindow(window)));
         }
         actions.push(ShellAction::Redraw);
-        actions.push(ShellAction::Notify(crate::pointer::Notice::mode(serde_json::json!({
-            "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
-            "composition_mode": self.mode_stack.active_mode_name(),
-            "overview_active": false,
-            "picked_window": picked.map(WindowId::raw),
-        }))));
+        actions.push(ShellAction::Notify(crate::pointer::Notice::mode(
+            serde_json::json!({
+                "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
+                "composition_mode": self.mode_stack.active_mode_name(),
+                "overview_active": false,
+                "picked_window": picked.map(WindowId::raw),
+            }),
+        )));
         actions
     }
 

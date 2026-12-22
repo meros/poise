@@ -236,6 +236,9 @@ pub enum ScrollCommand {
     By(f32),
     /// Let go: settle on the nearest column, which gets the focus when the focus scrolled away.
     End,
+    /// Let go moving at this many pixels a second (positive scrolls right): settle on the column
+    /// nearest to where that speed would carry the viewport, as a flick does.
+    Fling(f32),
     /// Put the focused column in the middle.
     Center,
 }

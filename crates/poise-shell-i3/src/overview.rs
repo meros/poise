@@ -83,6 +83,9 @@ impl Default for OverviewMode {
     }
 }
 
+/// What the drawn overview depends on: its number, its progress, its motion, the hovered window.
+pub type OverviewKey = (u64, u32, Motion, Option<WindowId>);
+
 /// What a release did with the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Released {
@@ -173,8 +176,13 @@ impl OverviewMode {
     /// What the drawn desktop depends on besides the WM's desktop: when it changes, the look
     /// draws again.
     #[must_use]
-    pub fn key(&self) -> (u64, u32, Motion, Option<WindowId>) {
-        (self.epoch, self.progress.to_bits(), self.motion, self.hovered)
+    pub fn key(&self) -> OverviewKey {
+        (
+            self.epoch,
+            self.progress.to_bits(),
+            self.motion,
+            self.hovered,
+        )
     }
 
     fn step(&mut self, forward: bool) {
@@ -294,13 +302,16 @@ pub struct Tile {
     pub cell: Rect,
 }
 
+/// A window of one output's grid: its layout rect and its space.
+type Member = (WindowId, Rect, SpaceId);
+
 /// The grid of the open overview: every window that is on screen, or would be if its strip were
 /// scrolled to it, of the spaces shown on an output, in a grid on that output. Reading order:
 /// rows by height, then left to right, as they were.
 #[must_use]
 pub fn tiles(desktop: &Desktop, output_rect: impl Fn(OutputId) -> Option<Rect>) -> Vec<Tile> {
     // Per output, the windows with their space.
-    let mut per_output: Vec<(OutputId, Rect, Vec<(WindowId, Rect, SpaceId)>)> = Vec::new();
+    let mut per_output: Vec<(OutputId, Rect, Vec<Member>)> = Vec::new();
     for item in &desktop.items {
         let Item::Window(p) = item else { continue };
         let Some(space_id) = p.space else { continue };
@@ -564,12 +575,7 @@ mod tests {
         let v = p.view.unwrap_or(View::REST);
         let c = p.outer.center();
         let (w, h) = (p.outer.w * v.scale, p.outer.h * v.scale);
-        Rect::new(
-            c.x + v.offset.x - w / 2.0,
-            c.y + v.offset.y - h / 2.0,
-            w,
-            h,
-        )
+        Rect::new(c.x + v.offset.x - w / 2.0, c.y + v.offset.y - h / 2.0, w, h)
     }
 
     #[test]
@@ -591,7 +597,10 @@ mod tests {
             );
             assert!(a.bottom() <= OUT.bottom() + 0.01, "{a:?}");
             for b in &rects[i + 1..] {
-                assert!(a.intersection(*b).is_none_or(|r| r.w * r.h < 0.01), "{a:?} {b:?}");
+                assert!(
+                    a.intersection(*b).is_none_or(|r| r.w * r.h < 0.01),
+                    "{a:?} {b:?}"
+                );
             }
         }
         // Never larger than the window is.

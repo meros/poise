@@ -16,6 +16,8 @@ fn config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
+    // No border, so a drawn rect is the layout rect.
+    config.appearance.border_width = 0.0;
     config.xwayland = poise_config::XwaylandMode::Disable;
     config
 }
@@ -40,7 +42,9 @@ fn open(comp: &HeadlessCompositor, name: &str, argb: u32) -> (WaylandTestClient,
     client.commit_solid_shm_buffer(argb);
     client.pump(Duration::from_millis(30));
     comp.tick_ms(400.0);
-    let id = inspect(comp)["focused"].as_u64().expect("the new window has the focus");
+    let id = inspect(comp)["focused"]
+        .as_u64()
+        .expect("the new window has the focus");
     (client, id)
 }
 
@@ -99,15 +103,15 @@ fn progress_follows_the_fingers_and_a_slow_short_swipe_closes() {
     settle(&comp, &mut [&mut a, &mut b]);
     let full = area(drawn(&inspect(&comp), ida));
 
+    // The direction is not known at the begin: nothing opens yet.
     run(&comp, "poise_gesture_begin swipe 4");
-    let s = inspect(&comp);
-    assert_eq!(s["active"], true, "{s}");
-    assert_eq!(s["held"], true);
-    assert_eq!(progress(&s), 0.0);
+    assert_eq!(inspect(&comp)["active"], false);
 
-    // 75 px up of the 300 that open it: a quarter.
+    // 75 px up of the 300 that open it: vertical, so the overview, a quarter open.
     run(&comp, "poise_gesture_update 0 -75");
     let quarter = inspect(&comp);
+    assert_eq!(quarter["active"], true, "{quarter}");
+    assert_eq!(quarter["held"], true);
     assert!((progress(&quarter) - 0.25).abs() < 1e-4, "{quarter}");
     run(&comp, "poise_gesture_update 0 -75");
     let half = inspect(&comp);
@@ -351,4 +355,141 @@ fn the_win31_look_jumps_into_the_grid() {
     let (ra, rb) = (drawn(&s, ida), drawn(&s, idb));
     assert!(area(ra) < area(drawn(&before, ida)), "{s}");
     assert!(overlap(ra, rb) < 1.0, "{s}");
+}
+
+fn workspace(state: &Value) -> String {
+    state["workspace"].as_str().unwrap_or_default().to_string()
+}
+
+/// Window `a` on workspace 1, `b` on workspace 2, and workspace 1 shown.
+fn two_workspaces() -> (
+    HeadlessCompositor,
+    WaylandTestClient,
+    u64,
+    WaylandTestClient,
+    u64,
+) {
+    let comp = start(config());
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 2");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace 1");
+    settle(&comp, &mut [&mut a, &mut b]);
+    assert_eq!(workspace(&inspect(&comp)), "1");
+    (comp, a, ida, b, idb)
+}
+
+#[test]
+fn a_horizontal_swipe_moves_the_workspaces_with_the_fingers() {
+    let (comp, mut a, ida, mut b, idb) = two_workspaces();
+    run(&comp, "poise_gesture_begin swipe 4");
+    // Under 12 px the direction is not known yet: nothing moves.
+    run(&comp, "poise_gesture_update -6 0");
+    assert!(inspect(&comp)["swipe"].is_null());
+    run(&comp, "poise_gesture_update -300 0");
+    let s = inspect(&comp);
+    assert_eq!(s["active"], false, "horizontal is no overview: {s}");
+    assert_eq!(s["swipe"]["held"], true, "{s}");
+    let shift = s["swipe"]["shift"].as_f64().unwrap();
+    assert!((shift + 306.0).abs() < 0.5, "{s}");
+    // Live, side by side: the shown one moved left, the next one came in from the right.
+    let (ra, rb) = (drawn(&s, ida), drawn(&s, idb));
+    assert!((ra[0] + 306.0).abs() < 1.0, "{s}");
+    assert!((rb[0] - (W - 306.0)).abs() < 1.0, "{s}");
+
+    // Held still, then let go short of half: it stays, and goes back.
+    comp.tick_ms(120.0);
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(workspace(&s), "1", "{s}");
+    assert!(s["swipe"].is_null(), "the swipe ends once at rest: {s}");
+    assert!(drawn(&s, ida)[0].abs() < 1.0, "{s}");
+
+    // A flick, a third of the way: switches.
+    run(&comp, "poise_gesture_begin swipe 4");
+    for _ in 0..3 {
+        run(&comp, "poise_gesture_update -140 0");
+        comp.tick_ms(10.0);
+    }
+    run(&comp, "poise_gesture_end");
+    assert_eq!(workspace(&inspect(&comp)), "2");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert!(s["swipe"].is_null(), "{s}");
+    assert!(drawn(&s, idb)[0].abs() < 1.0, "{s}");
+}
+
+#[test]
+fn past_the_last_workspace_the_fingers_pull_a_rubber_band() {
+    let (comp, mut a, _, mut b, idb) = two_workspaces();
+    run(&comp, "workspace 2");
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_gesture_begin swipe 4");
+    run(&comp, "poise_gesture_update -400 0");
+    let s = inspect(&comp);
+    let shift = s["swipe"]["shift"].as_f64().unwrap();
+    assert!(shift < 0.0 && shift > -400.0 * 0.55, "{s}");
+    assert!((drawn(&s, idb)[0] - shift).abs() < 1.0, "{s}");
+    // Flicked: there is nothing to go to; it springs back.
+    for _ in 0..3 {
+        run(&comp, "poise_gesture_update -100 0");
+        comp.tick_ms(10.0);
+    }
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(workspace(&s), "2");
+    assert!(drawn(&s, idb)[0].abs() < 1.0, "{s}");
+}
+
+#[test]
+fn a_three_finger_swipe_scrolls_a_strip_with_the_fingers() {
+    let comp = start(config());
+    run(&comp, "poise_engine scrolling");
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    let (mut c, _) = open(&comp, "c", 0xFF20_2080);
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let at_rest = inspect(&comp);
+    let a0 = drawn(&at_rest, ida)[0];
+    assert!(a0 < 0.0, "the strip is scrolled to its end: {at_rest}");
+
+    // Right by 100: the strip follows 1:1.
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update 100 0");
+    let s = inspect(&comp);
+    assert!((drawn(&s, ida)[0] - (a0 + 100.0)).abs() < 1.0, "{s}");
+    // Slow release: back to the nearest column.
+    comp.tick_ms(120.0);
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    assert!((drawn(&s, ida)[0] - a0).abs() < 1.0, "{s}");
+
+    // A flick to the right goes further than the fingers did: to the start of the strip.
+    run(&comp, "poise_gesture_begin swipe 3");
+    for _ in 0..3 {
+        run(&comp, "poise_gesture_update 60 0");
+        comp.tick_ms(10.0);
+    }
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    assert!(drawn(&s, ida)[0].abs() < 1.0, "{s}");
+
+    // Past the start, a rubber band.
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update 400 0");
+    let s = inspect(&comp);
+    let x = drawn(&s, ida)[0];
+    assert!(x > 0.0 && x < 400.0 * 0.55, "{s}");
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert!(drawn(&inspect(&comp), ida)[0].abs() < 1.0);
+
+    // Vertical three-finger swipes on a strip do nothing, and open no overview.
+    run(&comp, "poise_gesture swipe 3 0 -300");
+    assert_eq!(inspect(&comp)["active"], false);
+    let _ = idb;
 }

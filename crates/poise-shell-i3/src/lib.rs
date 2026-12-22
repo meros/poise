@@ -26,6 +26,7 @@ pub mod mode_actions;
 pub mod overview;
 pub mod palette;
 pub mod pointer;
+pub mod swipe;
 pub mod system_menu;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
@@ -104,15 +105,20 @@ pub struct ShellI3 {
     gestures: poise_input::GestureTracker,
     /// Who took the gesture in progress.
     gesture_claim: gesture::Claim,
-    /// The desktop the look last drew, when the shell changed it (the overview).
+    /// The desktop the look last drew, when the shell changed it (the overview, a swipe).
     shown: ShownDesktop,
+    /// A swipe between workspaces, held or settling.
+    swipe: Option<swipe::WorkspaceSwipe>,
 }
 
-/// The desktop the look draws: the WM's, or the overview's copy of it. `look_builds` changes
+/// What the drawn desktop is made of: the WM's build, the overview and the swipe.
+type ShownKey = (u64, Option<overview::OverviewKey>, Option<swipe::SwipeKey>);
+
+/// The desktop the look draws: the WM's, or the shell's copy of it. `look_builds` changes
 /// whenever what the look is given changes.
 #[derive(Debug, Default)]
 struct ShownDesktop {
-    key: Option<(u64, Option<(u64, u32, poise_desktop::Motion, Option<WindowId>)>)>,
+    key: Option<ShownKey>,
     look_builds: u64,
     desktop: Desktop,
 }
@@ -123,25 +129,39 @@ impl ShownDesktop {
     fn shown<'a>(
         &'a mut self,
         modes: &mut CompositionModeStack,
+        swipe: &mut Option<swipe::WorkspaceSwipe>,
         desktop: &'a Desktop,
         builds: Option<u64>,
         world: &World,
     ) -> (&'a Desktop, u64) {
-        let before = (builds.unwrap_or(u64::MAX), modes.overview().map(OverviewMode::key));
+        let before = (
+            builds.unwrap_or(u64::MAX),
+            modes.overview().map(OverviewMode::key),
+            swipe.as_ref().map(swipe::WorkspaceSwipe::key),
+        );
         let fresh = builds.is_none() || self.key != Some(before);
         if fresh {
             self.look_builds = self.look_builds.wrapping_add(1);
         }
-        let Some(overview) = modes.overview_mut() else {
+        if before.1.is_none() && before.2.is_none() {
             self.key = Some(before);
             return (desktop, self.look_builds);
-        };
+        }
         if fresh {
             self.desktop.clone_from(desktop);
-            overview::apply(&mut self.desktop, overview, |o| {
-                world.output(o).map(|info| info.rect)
-            });
-            self.key = Some((before.0, Some(overview.key())));
+            if let Some(s) = swipe.as_mut() {
+                s.apply(&mut self.desktop);
+            }
+            if let Some(overview) = modes.overview_mut() {
+                overview::apply(&mut self.desktop, overview, |o| {
+                    world.output(o).map(|info| info.rect)
+                });
+            }
+            self.key = Some((
+                before.0,
+                modes.overview().map(OverviewMode::key),
+                swipe.as_ref().map(swipe::WorkspaceSwipe::key),
+            ));
         }
         (&self.desktop, self.look_builds)
     }
@@ -173,6 +193,7 @@ impl ShellI3 {
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
             shown: ShownDesktop::default(),
+            swipe: None,
         }
     }
 
@@ -289,9 +310,10 @@ impl ShellI3 {
             frozen,
             layer_effects,
         };
-        let (desktop, _) = self
-            .shown
-            .shown(&mut self.mode_stack, desktop, None, world);
+        self.end_settled_swipe(desktop, scene);
+        let (desktop, _) =
+            self.shown
+                .shown(&mut self.mode_stack, &mut self.swipe, desktop, None, world);
         self.look.draw(desktop, world, &around, scene, now_ms);
     }
 
@@ -315,11 +337,31 @@ impl ShellI3 {
             frozen,
             layer_effects,
         };
-        let (desktop, builds) =
-            self.shown
-                .shown(&mut self.mode_stack, desktop, Some(builds), world);
+        self.end_settled_swipe(desktop, scene);
+        let (desktop, builds) = self.shown.shown(
+            &mut self.mode_stack,
+            &mut self.swipe,
+            desktop,
+            Some(builds),
+            world,
+        );
         self.look
             .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
+    }
+
+    /// A swipe whose release has been drawn ends once the look has its spaces at rest: from
+    /// then on the WM's desktop shows the same.
+    fn end_settled_swipe(&mut self, desktop: &Desktop, scene: &SceneGraph) {
+        let Some(s) = &self.swipe else { return };
+        if !s.settle_drawn() {
+            return;
+        }
+        let fx = self.fx();
+        if s.spaces(desktop)
+            .all(|id| fx.is_none_or(|fx| fx.space_settled(id, scene)))
+        {
+            self.swipe = None;
+        }
     }
 
     /// Close the menu of a window that went or lost focus, and hand the 3.1 look the menu to
