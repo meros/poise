@@ -102,6 +102,15 @@ Found by reading. Gains are estimates unless a count is quoted; "guess" marks th
 
 ### Loop and scene: a commit and an ack cost their own nodes, not the desktop (landing L, step 7b)
 
+0. **No full reconcile on every frame of an open or close transition.** Measured by M
+   (`baselines/v0.9.json`): one window open at 40 windows costs 113 M instructions and 45 scene
+   rebuilds, a close 103 M and 44, about 2.5 M per rebuild: the look reconciles the whole desktop
+   on each of the ~36 frames of the 250 ms transition (`reconcile_if_changed` treats "something
+   moves" as changed). An animation of one window should advance that window's nodes (springs in
+   the scene graph, or a per-item animation pass in the look) without rebuilding the rest. Gain:
+   `window_open/40` and `window_close/40` from about 110 M to under 15 M, and the same for any
+   transition (focus fade, workspace slide). First item of step 7b, ahead of item 8. Risk:
+   medium (the look's open/close/crossfade state lives in the reconcile pass).
 1. **Batch configure acks into one pass.** `state.rs:5121` sets `world_changed` on every ack and
    `state.rs:5154` calls `sync_scene` inside the commit handler, so a tiled resize with 40 windows runs 41
    full reconciles, paint-order rebuilds and damage diffs per step. Set a dirty flag in the handler; the
