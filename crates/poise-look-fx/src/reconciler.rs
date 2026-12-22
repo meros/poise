@@ -216,7 +216,7 @@ impl ResizeKind {
     }
 
     /// Asymmetric crossfade blend curve matching SwayFX PR #48 (`p^2` on shrink,
-    /// `1 - (1 - e)^2` on grow, linear on mixed-sign scaled crossfade).
+    /// `1 - (1 - e)^2` on grow, linear when one axis grows and the other shrinks).
     #[must_use]
     pub fn blend(self, progress: f32) -> f32 {
         let p = progress.clamp(0.0, 1.0);
@@ -258,7 +258,6 @@ impl OpenAnim {
 #[derive(Debug, Clone, Copy)]
 struct ResizeCrossfadeAnim {
     kind: ResizeKind,
-    from_rect: Rect,
     to_rect: Rect,
     started_ms: u64,
     duration_ms: f32,
@@ -266,44 +265,41 @@ struct ResizeCrossfadeAnim {
     /// `true` when driven by incremental keyboard `resize grow|shrink` (`Alt+Super+Arrows`),
     /// running all affected siblings in lockstep on a snappy ~0.35× spring.
     snappy_spring: bool,
+    /// When the content starts to cross-fade: the client's buffer at the new size arrived, or
+    /// the settle timeout passed. Until then the old snapshot shows, clipped.
+    fade_from_ms: Option<u64>,
 }
 
 impl ResizeCrossfadeAnim {
-    fn progress(&self, current_rect: Rect, now_ms: u64) -> f32 {
-        let total = ((self.to_rect.w - self.from_rect.w).abs())
-            .max((self.to_rect.h - self.from_rect.h).abs());
-        let time_p = ((now_ms.saturating_sub(self.started_ms) as f32) / self.duration_ms.max(1.0))
-            .clamp(0.0, 1.0);
-        if total > 1.0 {
-            let rem = ((self.to_rect.w - current_rect.w).abs())
-                .max((self.to_rect.h - current_rect.h).abs());
-            let geom_p = (1.0 - rem / total).clamp(0.0, 1.0);
-            // If `reconcile` runs before springs step on frame 0, avoid jumping ahead;
-            // otherwise follow geometric spring travel smoothly.
-            geom_p.max(time_p * 0.25).min(1.0)
-        } else {
-            time_p
+    /// Whether the client has drawn the window again since the snapshot, at a size other than
+    /// the snapshot's or at the size it is going to.
+    fn new_buffer_arrived(&self, surface: Option<&poise_scene::SurfaceSource>) -> bool {
+        let Some(s) = surface else {
+            return false;
+        };
+        let Some(buffer) = s.effective_buffer(false) else {
+            return false;
+        };
+        if s.commit_count <= self.snapshot.commit_count {
+            return false;
         }
+        let content = s.content_bounds(buffer);
+        let (ow, oh) = self.snapshot.logical_size;
+        let resized = (content.w - ow).abs() > 0.5 || (content.h - oh).abs() > 0.5;
+        let at_target =
+            (content.w - self.to_rect.w).abs() <= 1.0 && (content.h - self.to_rect.h).abs() <= 1.0;
+        resized || at_target
     }
 
-    /// Edge-color overhang fill opacity for grow animations (SwayFX PR #54):
-    /// - Only active on pure `Grow` (not `Shrink` or `Mixed`).
-    /// - Drops immediately once the client has committed 2 new frames since resize started.
-    /// - If the client doesn't redraw, fades out smoothly over the last 30% of the animation.
-    fn edge_fill_alpha(&self, progress: f32, current_commit_count: u64) -> f32 {
-        if self.kind != ResizeKind::Grow {
+    /// How far the content has cross-faded from the old snapshot to the new buffer, `0..=1`.
+    /// The fade takes what is left of the clip's animation, and never less than half of it.
+    fn fade(&self, now_ms: u64) -> f32 {
+        let Some(from) = self.fade_from_ms else {
             return 0.0;
-        }
-        let post_commits = current_commit_count.saturating_sub(self.snapshot.commit_count);
-        if post_commits >= 2 {
-            return 0.0;
-        }
-        let p = progress.clamp(0.0, 1.0);
-        if p < 0.7 {
-            1.0
-        } else {
-            ((1.0 - p) / 0.3).clamp(0.0, 1.0)
-        }
+        };
+        let end = self.started_ms as f32 + self.duration_ms;
+        let fade_ms = (end - from as f32).max(self.duration_ms * 0.5).max(1.0);
+        ((now_ms.saturating_sub(from) as f32) / fade_ms).clamp(0.0, 1.0)
     }
 }
 
@@ -635,11 +631,17 @@ impl SceneReconciler {
             || self.overlays.has_animated_or_expiring_callouts(now_ms)
     }
 
-    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`): the loop
-    /// must keep making frames, even when nothing moves, until it commits or its timeout passes.
+    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`), or a
+    /// resized one still shows its old snapshot while it waits for its buffer at the new size:
+    /// the loop must keep making frames, even when nothing moves, until the client commits or
+    /// the timeout passes.
     #[must_use]
     pub fn is_settling(&self) -> bool {
         self.settle.is_settling()
+            || self
+                .resize_crossfades
+                .values()
+                .any(|rc| rc.fade_from_ms.is_none())
     }
 
     /// Whether something the look started still runs: an open, close or resize animation, or an
@@ -1590,9 +1592,10 @@ impl SceneReconciler {
 
             if !animate_node || !visible || is_fullscreen {
                 self.open_anims.remove(&win);
-                if self.resize_crossfades.remove(&win).is_some() {
-                    scene.surfaces.clear_resize_snapshot(surface_id);
-                }
+            }
+            // A window going to or from fullscreen changes size like any other: it cross-fades.
+            if (!animate_node || !visible) && self.resize_crossfades.remove(&win).is_some() {
+                scene.surfaces.clear_resize_snapshot(surface_id);
             }
 
             // Evaluate active Open/Show animation (if any).
@@ -1611,15 +1614,18 @@ impl SceneReconciler {
             };
             let open_scaling = (open_scale - 1.0).abs() > 1e-4;
 
-            // 2. 1:1 Crisp Crossfade on Resize + Edge-Color Overhang Fill on Grow
-            //    (SwayFX PR #48 + PR #54).
+            // 2. A size change never stretches (docs/ENGINE_AND_SHELL.md, "Never stretch"): the
+            //    clip moves from the old rect to the new one, and the content cross-fades from a
+            //    snapshot of the old buffer to the new buffer, each drawn 1:1 at its own size. The
+            //    fade starts when the client's new buffer arrives, or when the settle timeout
+            //    passes for a client that is slow to draw.
             let current_anim_rect = scene
                 .get(entry.surface_node)
                 .map_or(content_rect, |n| n.local_rect);
             let resized_by_key = p.motion == Motion::SettleFast
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
 
-            if animate_node && visible && !is_fullscreen && rect_size_changed && has_buffer {
+            if animate_node && visible && rect_size_changed && has_buffer {
                 if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
                     // Adopt the pre-resize snapshot (reuse existing valid snapshot on rapid
                     // mid-flight interruptions if the client hasn't committed a fresh frame yet).
@@ -1639,12 +1645,12 @@ impl SceneReconciler {
                             win,
                             ResizeCrossfadeAnim {
                                 kind,
-                                from_rect: current_anim_rect,
                                 to_rect: content_rect,
                                 started_ms: now_ms,
                                 duration_ms,
                                 snapshot,
                                 snappy_spring: resized_by_key,
+                                fade_from_ms: None,
                             },
                         );
                     }
@@ -1677,7 +1683,7 @@ impl SceneReconciler {
                 window: Some(win),
                 use_frozen_snapshot: use_frozen,
             };
-            if let Some(rc) = self.resize_crossfades.get(&win).copied() {
+            if let Some(mut rc) = self.resize_crossfades.get(&win).copied() {
                 let anim_settled = scene
                     .get(entry.surface_node)
                     .and_then(|n| n.anim_rect.as_ref())
@@ -1685,17 +1691,23 @@ impl SceneReconciler {
                 let cur_rect = scene
                     .get(entry.surface_node)
                     .map_or(content_rect, |n| n.local_rect);
-                let progress = rc.progress(cur_rect, now_ms);
-                let timed_out =
-                    (now_ms.saturating_sub(rc.started_ms) as f32) >= rc.duration_ms * 2.5;
+                let waited_ms = now_ms.saturating_sub(rc.started_ms);
+                if rc.fade_from_ms.is_none()
+                    && (rc.new_buffer_arrived(scene.surfaces.get(surface_id))
+                        || waited_ms >= self.config.settle_timeout_ms)
+                {
+                    rc.fade_from_ms = Some(now_ms);
+                    self.resize_crossfades.insert(win, rc);
+                }
+                let fade = rc.fade(now_ms);
+                let timed_out = (waited_ms as f32)
+                    >= self.config.settle_timeout_ms as f32 + rc.duration_ms * 2.5;
                 let reached_target = cur_rect.approx_eq(rc.to_rect, 0.5) && anim_settled;
-                if (reached_target && !rect_size_changed) || timed_out {
+                if (reached_target && !rect_size_changed && fade >= 1.0) || timed_out {
                     self.resize_crossfades.remove(&win);
                     scene.surfaces.clear_resize_snapshot(surface_id);
                 } else {
-                    let cur_commits = scene.surfaces.get(surface_id).map_or(0, |s| s.commit_count);
-                    let blend = rc.kind.blend(progress);
-                    let edge_fill_alpha = rc.edge_fill_alpha(progress, cur_commits);
+                    let blend = rc.kind.blend(fade);
                     surface_kind = SceneNodeKind::CrossfadeSurface {
                         surface: surface_id,
                         window: Some(win),
@@ -1704,9 +1716,10 @@ impl SceneReconciler {
                             old_src_rect: rc.snapshot.src_rect,
                             old_logical_size: rc.snapshot.logical_size,
                             blend,
-                            scale_both: rc.kind == ResizeKind::Mixed,
+                            // What one buffer leaves uncovered takes the old content's edge
+                            // colour.
                             edge_fill_color: rc.snapshot.edge_color,
-                            edge_fill_alpha,
+                            edge_fill_alpha: 1.0,
                         }),
                     };
                 }
@@ -3875,8 +3888,7 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 400);
         assert!(!reconciler.has_active_open_anim(w1));
 
-        // 1. Pure Shrink (1 -> 2 split): adopts pre-resize snapshot, 1:1 crisp crossfade (`scale_both == false`),
-        //    and `edge_fill_alpha == 0.0` (shrink does not use grow fill).
+        // 1. Pure Shrink (1 -> 2 split): adopts the pre-resize snapshot and starts from it.
         let (w2, _) = wm.open_window("term", "alacritty");
         reconciler.reconcile(&wm, &mut scene, 416);
         assert!(reconciler.has_active_resize_crossfade(w1));
@@ -3885,14 +3897,7 @@ mod tests {
         match &scene.get(n1_id).unwrap().kind {
             SceneNodeKind::CrossfadeSurface { params, .. } => {
                 assert_eq!(params.old_buffer, buf_full);
-                assert!(
-                    !params.scale_both,
-                    "pure shrink must use 1:1 crisp crossfade"
-                );
-                assert_eq!(
-                    params.edge_fill_alpha, 0.0,
-                    "shrink must not paint grow fill"
-                );
+                assert!(params.blend < 1e-3, "the fade starts from the old snapshot");
             }
             other => panic!("expected CrossfadeSurface on shrink, got {other:?}"),
         }
@@ -3916,22 +3921,21 @@ mod tests {
             SceneNodeKind::SurfaceInstance { .. }
         ));
 
-        // 2. Pure Grow (close w2 -> w1 grows 640 -> 1280): activates grow crossfade WITH edge fill
-        //    (`edge_fill_alpha == 1.0`), then drops edge fill once 2 new frames commit!
+        // 2. Pure Grow (close w2 -> w1 grows 640 -> 1280): the old content's edge colour fills
+        //    what the old snapshot leaves uncovered, and the new frame fades in over it.
         wm.close_window(w2);
         reconciler.reconcile(&wm, &mut scene, 1500);
         assert!(reconciler.has_active_resize_crossfade(w1));
         match &scene.get(n1_id).unwrap().kind {
             SceneNodeKind::CrossfadeSurface { params, .. } => {
                 assert_eq!(params.old_buffer, buf_half);
-                assert!(!params.scale_both, "pure grow must use 1:1 crisp crossfade");
                 assert_eq!(params.edge_fill_color, Some(edge_dark));
                 assert!((params.edge_fill_alpha - 1.0).abs() < 1e-4);
             }
             other => panic!("expected CrossfadeSurface on grow, got {other:?}"),
         }
 
-        // Commit 1st post-resize frame: edge fill STILL covers unpainted strip.
+        // The new frame arrives and fades in.
         scene.tick(1.0 / 60.0);
         scene.surfaces.commit_buffer(
             sid1,
@@ -3944,34 +3948,15 @@ mod tests {
             }),
             vec![],
         );
+        let blend_at = |scene: &SceneGraph| match &scene.get(n1_id).unwrap().kind {
+            SceneNodeKind::CrossfadeSurface { params, .. } => params.blend,
+            _ => 1.0,
+        };
         reconciler.reconcile(&wm, &mut scene, 1516);
-        if let SceneNodeKind::CrossfadeSurface { params, .. } = &scene.get(n1_id).unwrap().kind {
-            assert!(
-                params.edge_fill_alpha > 0.5,
-                "edge fill must stay active after only 1 commit"
-            );
-        }
-
-        // Commit 2nd post-resize frame: edge fill drops immediately to 0.0!
+        let early = blend_at(&scene);
         scene.tick(1.0 / 60.0);
-        scene.surfaces.commit_buffer(
-            sid1,
-            Some(BufferHandle {
-                id: 204,
-                width: 1280,
-                height: 720,
-                opaque: true,
-                generation: 4,
-            }),
-            vec![],
-        );
-        reconciler.reconcile(&wm, &mut scene, 1532);
-        if let SceneNodeKind::CrossfadeSurface { params, .. } = &scene.get(n1_id).unwrap().kind {
-            assert_eq!(
-                params.edge_fill_alpha, 0.0,
-                "edge fill must drop after 2nd post-resize commit"
-            );
-        }
+        reconciler.reconcile(&wm, &mut scene, 1600);
+        assert!(blend_at(&scene) > early, "the new frame fades in");
 
         // Settle grow.
         for step in 1..=60 {
@@ -3979,7 +3964,8 @@ mod tests {
             reconciler.reconcile(&wm, &mut scene, 1532 + step * 16);
         }
 
-        // 3. Mixed-sign resize (`layout toggle split`: 640x720 -> 1280x360): must set `scale_both = true`!
+        // 3. Mixed-sign resize (`layout toggle split`: 640x720 -> 1280x360): cross-fades too, each
+        //    frame 1:1 (nothing scales), the edge colour filling what neither covers.
         let (_w3, _) = wm.open_window("side", "foot");
         for step in 0..=60 {
             scene.tick(1.0 / 60.0);
@@ -3990,11 +3976,7 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 3600);
         match &scene.get(n1_id).unwrap().kind {
             SceneNodeKind::CrossfadeSurface { params, .. } => {
-                assert!(
-                    params.scale_both,
-                    "mixed-sign resize must use scaled crossfade"
-                );
-                assert_eq!(params.edge_fill_alpha, 0.0);
+                assert!((params.edge_fill_alpha - 1.0).abs() < 1e-4);
             }
             other => panic!("expected CrossfadeSurface on mixed-sign resize, got {other:?}"),
         }
@@ -4016,6 +3998,115 @@ mod tests {
                 .is_some_and(|rc| rc.snappy_spring),
             "incremental keyboard resize must activate snappy spring"
         );
+    }
+
+    /// The look rule "Never stretch": until the client draws its new size, the old snapshot
+    /// shows unfaded, clipped; the fade starts when the new buffer arrives, or for a client that
+    /// never draws when the settle timeout passes; the cross-fade ends only once the fade is done
+    /// and the clip has arrived.
+    #[test]
+    fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = Fx::new(ReconcilerConfig {
+            border_width: 0.0,
+            animate_layout: true,
+            animation_duration_ms: 250.0,
+            settle_timeout_ms: 200,
+            ..ReconcilerConfig::default()
+        });
+        let buffer = |id, width, height| BufferHandle {
+            id,
+            width,
+            height,
+            opaque: true,
+            generation: id,
+        };
+        let (w1, _) = wm.open_window("a", "a");
+        reconciler.reconcile(&wm, &mut scene, 0);
+        let s1 = reconciler.surface_for_window(w1).unwrap();
+        scene
+            .surfaces
+            .commit_buffer(s1, Some(buffer(1, 1280, 720)), vec![]);
+        let (w2, _) = wm.open_window("b", "b");
+        reconciler.reconcile(&wm, &mut scene, 16);
+        let s2 = reconciler.surface_for_window(w2).unwrap();
+        scene
+            .surfaces
+            .commit_buffer(s2, Some(buffer(2, 640, 720)), vec![]);
+        scene
+            .surfaces
+            .commit_buffer(s1, Some(buffer(3, 640, 720)), vec![]);
+        let mut now = 16;
+        for _ in 0..80 {
+            now += 16;
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, now);
+        }
+        assert!(!reconciler.has_active_resize_crossfade(w1));
+
+        let (_, res) = wm.run_commands("resize grow width 100px");
+        assert!(res.iter().all(Result::is_ok));
+        let start = now + 16;
+        reconciler.reconcile(&wm, &mut scene, start);
+        assert!(reconciler.has_active_resize_crossfade(w1));
+        assert!(reconciler.has_active_resize_crossfade(w2));
+        assert!(reconciler.is_settling(), "waits for the new buffers");
+        let n1 = reconciler.node_for_window(w1).unwrap();
+        let n2 = reconciler.node_for_window(w2).unwrap();
+        let blend = |scene: &SceneGraph, node| match &scene.get(node).unwrap().kind {
+            SceneNodeKind::CrossfadeSurface { params, .. } => Some(params.blend),
+            _ => None,
+        };
+
+        // No new buffer yet: the clip moves, the old snapshot shows unfaded.
+        now = start;
+        for _ in 0..5 {
+            now += 16;
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, now);
+            assert_eq!(blend(&scene, n1), Some(0.0), "w1 holds its old snapshot");
+            assert_eq!(blend(&scene, n2), Some(0.0), "w2 holds its old snapshot");
+        }
+
+        // w1 draws its new size: it fades in; w2 still holds.
+        let to = reconciler.resize_crossfades[&w1].to_rect;
+        scene
+            .surfaces
+            .commit_buffer(s1, Some(buffer(4, to.w as u32, to.h as u32)), vec![]);
+        now += 16;
+        scene.tick(1.0 / 60.0);
+        reconciler.reconcile(&wm, &mut scene, now);
+        now += 16;
+        scene.tick(1.0 / 60.0);
+        reconciler.reconcile(&wm, &mut scene, now);
+        assert!(blend(&scene, n1).is_some_and(|b| b > 0.0), "w1 fades in");
+        assert_eq!(blend(&scene, n2), Some(0.0), "w2 still holds");
+
+        // The settle timeout passes for w2, which never draws: it fades too.
+        while now < start + 200 {
+            now += 16;
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, now);
+        }
+        now += 16;
+        scene.tick(1.0 / 60.0);
+        reconciler.reconcile(&wm, &mut scene, now);
+        assert!(
+            blend(&scene, n2).is_some_and(|b| b > 0.0),
+            "w2 fades after the timeout"
+        );
+        assert!(!reconciler.is_settling());
+
+        // Both settle and go back to plain surfaces.
+        for _ in 0..80 {
+            now += 16;
+            scene.tick(1.0 / 60.0);
+            reconciler.reconcile(&wm, &mut scene, now);
+        }
+        assert!(!reconciler.has_active_resize_crossfade(w1));
+        assert!(!reconciler.has_active_resize_crossfade(w2));
     }
 
     #[test]
