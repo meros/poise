@@ -254,7 +254,7 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 3b change no behaviour. Since landing B, related steps land together as one gated stack (A: 7a; B: 4, M3a, 5, live switch; C: step 6).
+Steps 1 to 3b change no behaviour. Since landing B, related steps land together as one gated stack (A: 7a; B: 4, M3a, 5, live switch; C: step 6; M3b on its own).
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
@@ -271,7 +271,7 @@ Steps 1 to 3b change no behaviour. Since landing B, related steps land together 
 | 5 | `World` (windows, outputs, devices, seat), window and output ids from the engine, contract-1 events delivered inline (`feat/v0.8-s5-world`, landing B `5225f39`) | 4, M3a | Shipped |
 | LS | Live switch phases 1 and 2: `poise-host` replays clients across a Poise restart, and owns the real screen so a crash never goes dark (landing B `5225f39`, [LIVE_SWITCH.md](LIVE_SWITCH.md)) | — | Shipped; real-screen check in [DOGFOODING.md](DOGFOODING.md) pending |
 | 6 | `poise-shell-i3`: bindings, keymap and config (6a), Sway IPC reporting what is drawn (6b), AI and presence (6c), modes, overlays and the Win 3.1 system menu (6d), on the 6.0 crate and seam; landing C, with main `78c0799` and the title bars `76510ef` (`feat/v0.8-s6a-bindings-config`; edges `input -> wm`, `input -> look-fx`, `backend -> look-fx`, `backend -> desktop`, `backend -> ipc` removed) | 5 | Shipped (landing C) |
-| M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
+| M3b | Live Exposé overview on 4-finger vertical swipes, workspace switching on 4-finger horizontal swipes, strip scrolling on 3-finger horizontal swipes. All three follow the fingers, settle by release speed and rubber-band at the ends. Hover and click/Return pick through the look's hits. Swipes the shell doesn't use reach clients whole; `bindgesture` still wins. FX animates, Win 3.1 jumps (`feat/m3b-overview` `262ce77`) | 6 | Shipped (`c3ee5e3`) |
 | 7 | The remaining loop rules: settle for every affected commit (first cut `f922dc8`), a dirty flag for `sync_scene`, batched tiled-resize acks, paint-order cache, engine hit tags | 6 | Queued |
 | 8 | `trait Shell` and a small fixture shell; removes the last three engine-to-shell edges | 7 | Queued |
 
