@@ -16,8 +16,10 @@ USAGE:
   poise-host ctl status | switch [-- <poise> [ARGS]] | back | vt <n> | session away|back
 
   ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
-  a new Poise (the same build without a command), `back` returns to the build before. `vt`
-  switches VT, `session` acts as if the session went away or came back (test seats only).
+  a new Poise (without a command: the one the host was started with, looked up again, so a
+  rebuilt binary or a `nix profile upgrade` is picked up), `back` returns to the build before. A
+  crashed Poise restarts as the same build. `vt` switches VT, `session` acts as if the session
+  went away or came back (test seats only).
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
