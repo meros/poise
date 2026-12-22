@@ -1279,7 +1279,11 @@ mod tests {
     fn embedded_is_the_default_and_has_no_emoji_or_cjk() {
         let mut atlas = GlyphAtlas::new();
         assert_eq!(atlas.text_style, TextStyle::EMBEDDED_DEFAULT);
-        assert_eq!(atlas.font_system.db().len(), 2, "only Inter Regular and Bold");
+        assert_eq!(
+            atlas.font_system.db().len(),
+            2,
+            "only Inter Regular and Bold"
+        );
         let glyphs = atlas.shaped_glyphs("a🎵日");
         assert!(glyphs[0].0 != 0);
         assert!(glyphs[1..].iter().all(|(g, _)| *g == 0), "{glyphs:?}");
