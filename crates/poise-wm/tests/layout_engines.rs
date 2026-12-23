@@ -168,6 +168,67 @@ fn the_strip_gives_windows_their_own_width() {
     assert_eq!(wm.window_rect(w[2]).unwrap().x, 1500.0);
 }
 
+fn widths(wm: &WmState, windows: &[WindowId]) -> Vec<f32> {
+    rects(wm, windows).iter().map(|r| r.w.round()).collect()
+}
+
+#[test]
+fn an_only_column_fills_the_output_until_a_second_one_opens() {
+    let (mut wm, w) = desk(1);
+    run(&mut wm, "poise_engine scrolling").unwrap();
+    let full = Rect::new(0.0, 0.0, 1000.0, 500.0);
+    assert_eq!(wm.window_rect(w[0]), Some(full));
+    // Growing it does nothing, so it is not a width set by hand either.
+    run(&mut wm, "poise_layout column_width +10").unwrap();
+    let (second, events) = wm.open_window("second", "app");
+    assert_eq!(widths(&wm, &[w[0], second]), [500.0, 500.0]);
+    assert!(configured(&events).contains(&w[0]), "told its new size");
+    // Closing, floating and moving away all leave it alone again.
+    wm.close_window(second);
+    assert_eq!(wm.window_rect(w[0]), Some(full));
+    let (third, _) = wm.open_window("third", "app");
+    run(&mut wm, "floating enable").unwrap();
+    assert_eq!(wm.window_rect(w[0]), Some(full));
+    run(&mut wm, "floating disable").unwrap();
+    assert_eq!(widths(&wm, &[w[0], third]), [500.0, 500.0]);
+    run(&mut wm, "move container to workspace 3").unwrap();
+    assert_eq!(wm.window_rect(w[0]), Some(full));
+    // Two windows in the only column share its height, over the whole width.
+    run(&mut wm, "[title=third] move container to workspace 1").unwrap();
+    run(&mut wm, "[title=third] focus; poise_layout consume left").unwrap();
+    assert_eq!(strip(&wm).columns.len(), 1);
+    assert_eq!(widths(&wm, &[w[0], third]), [1000.0, 1000.0]);
+    run(&mut wm, "poise_layout expel").unwrap();
+    assert_eq!(widths(&wm, &[w[0], third]), [500.0, 500.0]);
+}
+
+#[test]
+fn an_only_column_keeps_a_width_set_by_hand() {
+    // What sets it, and the width it gives, from a column that fills the output.
+    for (command, width) in [
+        ("poise_layout column_width 50ppt", 500.0),
+        ("poise_layout column_width 700px", 700.0),
+        ("poise_layout column_width 100ppt", 1000.0),
+        ("poise_layout column_width cycle", 333.0),
+        ("poise_layout column_width -10", 900.0),
+        ("resize shrink width 20 ppt", 800.0),
+        ("resize set width 60 ppt", 600.0),
+    ] {
+        let (mut wm, w) = desk(1);
+        run(&mut wm, "poise_engine scrolling").unwrap();
+        run(&mut wm, command).unwrap();
+        assert_eq!(widths(&wm, &w), [width], "{command}");
+        let (second, _) = wm.open_window("second", "app");
+        assert_eq!(widths(&wm, &[w[0], second]), [width, 500.0], "{command}");
+        wm.close_window(second);
+        assert_eq!(widths(&wm, &w), [width], "{command}, alone again");
+        // The live switch carries it.
+        let text = serde_json::to_string(strip(&wm)).expect("serializes");
+        let back: poise_wm::ScrollingLayout = serde_json::from_str(&text).expect("deserializes");
+        assert_eq!(&back, strip(&wm), "{command}");
+    }
+}
+
 #[test]
 fn scrolling_changes_no_rect_and_settles_on_a_column() {
     let (mut wm, w) = desk(4);

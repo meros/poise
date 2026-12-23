@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use wayland_protocols_wlr::gamma_control::v1::server::{
     zwlr_gamma_control_manager_v1::{self as manager_proto, ZwlrGammaControlManagerV1},
     zwlr_gamma_control_v1::{self as control_proto, ZwlrGammaControlV1},

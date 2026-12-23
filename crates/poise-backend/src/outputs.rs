@@ -19,8 +19,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use poise_config::{OutputConfig, PoiseConfig};
-use poise_wm::{
+use poise_shell::EngineConfig;
+use poise_shell::config::OutputConfig;
+use poise_types::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform,
 };
 use smithay::utils::Transform;
@@ -295,7 +296,7 @@ pub struct OutputManagement {
 /// Effective config for `head`: Sway config entries, then runtime overrides.
 #[must_use]
 pub fn effective_config(
-    config: &PoiseConfig,
+    config: &EngineConfig,
     overrides: &BTreeMap<String, OutputConfig>,
     head: &HeadInfo,
 ) -> Option<OutputConfig> {
@@ -323,7 +324,7 @@ fn find_mode(head: &HeadInfo, w: u32, h: u32, refresh: Option<u32>) -> Option<Ou
 /// `strict` turns per-head problems into an error for the whole request; otherwise the head
 /// keeps its current state and a warning is logged.
 pub fn resolve_plan(
-    config: &PoiseConfig,
+    config: &EngineConfig,
     candidate: &BTreeMap<String, OutputConfig>,
     heads: &BTreeMap<String, HeadInfo>,
     strict: bool,
@@ -512,16 +513,11 @@ impl PoiseState {
 
     /// Forget an unplugged head (disabling its output first).
     pub fn unregister_head(&mut self, name: &str) {
-        let off = self.output_mgmt.heads.get(name).is_some_and(|h| {
-            h.output_id
-                .and_then(|id| self.wm.outputs.get(&id))
-                .is_some_and(|o| !o.power)
-        });
+        // Unplugged, not turned off: a monitor that drops its link in standby must not wake up
+        // from its own replug (the shell remembers it was off).
+        self.unplugging_output = true;
         self.disable_head(name);
-        if off {
-            // A monitor that drops its link in standby must not wake up from its own replug.
-            self.wm.output_powered_off.insert(name.to_string());
-        }
+        self.unplugging_output = false;
         self.output_mgmt.heads.remove(name);
         self.output_heads_changed();
     }
@@ -608,7 +604,7 @@ impl PoiseState {
         }
         let strict = !matches!(request.origin, RequestOrigin::Reconcile);
         let plan = resolve_plan(
-            &self.shell.config,
+            &self.engine_config,
             &request.candidate,
             &self.output_mgmt.heads,
             strict,
@@ -819,9 +815,9 @@ impl PoiseState {
             control.failed();
         }
         self.output_mgmt.virtual_gamma.remove(&id);
+        self.disabling_output = true;
         self.remove_managed_output(id);
-        // Enabling it again lights it (a lid that opens must show the panel).
-        self.wm.output_powered_off.remove(name);
+        self.disabling_output = false;
         if let Some(h) = self.output_mgmt.heads.get_mut(name) {
             h.enabled = false;
             h.output_id = None;
@@ -838,11 +834,12 @@ impl PoiseState {
             .heads
             .values_mut()
             .find(|h| h.output_id == Some(output));
-        if let Some(head) = head {
+        if let Some(head) = head
+            && head.vrr_active != active
+        {
             head.vrr_active = active;
-        }
-        if let Some(out) = self.wm.outputs.get_mut(&output) {
-            out.adaptive_sync = active;
+            // `zwlr_output_manager_v1` clients see the setting, which is the same.
+            self.tell_heads();
         }
     }
 
@@ -850,32 +847,35 @@ impl PoiseState {
     /// while a workspace slides or a switcher shows the workspaces smaller.
     #[must_use]
     pub fn output_shows_fullscreen(&self, output: OutputId) -> bool {
-        !self.is_session_locked()
-            && self.wm.is_output_covered(output)
-            && self
-                .wm
-                .outputs
-                .get(&output)
-                .is_some_and(|o| self.shell.space_at_rest(o.active_workspace, &self.scene))
+        !self.is_session_locked() && self.plan.hidden_panels.contains(&output)
     }
 
-    /// Push head state to `WmState` (IPC `get_outputs`). The `zwlr_output_manager_v1` clients
-    /// hear of it from the next [`Self::flush_output_heads`]: at the end of the output job, or
-    /// from a caller outside one.
+    /// Tell `World` (and so the shell's IPC `get_outputs`) what the heads are now. The
+    /// `zwlr_output_manager_v1` clients hear of it from the next [`Self::flush_output_heads`]:
+    /// at the end of the output job, or from a caller outside one.
     pub fn output_heads_changed(&mut self) {
+        self.tell_heads();
+        self.output_mgmt.heads_dirty = true;
+    }
+
+    fn tell_heads(&mut self) {
+        let mut heads = BTreeMap::new();
         let mut disabled = Vec::new();
         for head in self.output_mgmt.heads.values() {
-            match head.output_id.and_then(|id| self.wm.outputs.get_mut(&id)) {
-                Some(out) if head.enabled => {
-                    out.make.clone_from(&head.make);
-                    out.model.clone_from(&head.model);
-                    out.serial.clone_from(&head.serial);
-                    out.modes.clone_from(&head.modes);
-                    out.transform = head.transform;
-                    out.adaptive_sync = head.vrr_active;
-                    if let Some(m) = head.current_mode {
-                        out.mode_size = (m.width, m.height);
-                    }
+            match head.output_id.filter(|id| self.world.output(*id).is_some()) {
+                Some(id) if head.enabled => {
+                    heads.insert(
+                        id,
+                        poise_shell::OutputHead {
+                            make: head.make.clone(),
+                            model: head.model.clone(),
+                            serial: head.serial.clone(),
+                            modes: head.modes.clone(),
+                            transform: head.transform,
+                            adaptive_sync: head.vrr_active,
+                            mode_size: head.current_mode.map(|m| (m.width, m.height)),
+                        },
+                    );
                 }
                 _ => disabled.push(DisabledOutput {
                     name: head.name.clone(),
@@ -886,8 +886,8 @@ impl PoiseState {
                 }),
             }
         }
-        self.wm.disabled_outputs = disabled;
-        self.output_mgmt.heads_dirty = true;
+        self.world.set_output_heads(heads, disabled);
+        self.deliver(&poise_shell::Event::OutputHeadsChanged);
     }
 
     /// Tell the `zwlr_output_manager_v1` clients what changed, in one `done` with a new serial.
@@ -910,7 +910,7 @@ impl PoiseState {
 
 #[cfg(test)]
 mod tests {
-    use poise_config::OutputModeConfig;
+    use poise_shell::config::OutputModeConfig;
 
     use super::*;
 
@@ -983,7 +983,8 @@ mod tests {
 
     #[test]
     fn defaults_enable_preferred_modes_and_tile_left_to_right() {
-        let plan = resolve_plan(&PoiseConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
+        let plan =
+            resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].name, "eDP-1");
         assert_eq!(plan[0].mode, mode(2880, 1800, 120_000, true));
@@ -994,7 +995,7 @@ mod tests {
 
     #[test]
     fn config_and_overrides_layer_and_explicit_positions_stick() {
-        let mut cfg = PoiseConfig::default();
+        let mut cfg = EngineConfig::default();
         let dp = cfg.output_entry_mut("DP-1");
         dp.mode = Some(OutputModeConfig {
             width: 2560,
@@ -1021,7 +1022,7 @@ mod tests {
     #[test]
     fn the_log_says_what_changes_on_a_lit_head() {
         let mut heads = heads();
-        let plan = resolve_plan(&PoiseConfig::default(), &BTreeMap::new(), &heads, true).unwrap();
+        let plan = resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads, true).unwrap();
         let mut plan = plan[0].clone();
         // Turning a head on has its own line.
         assert_eq!(plan.change_for(&heads["eDP-1"]), None);
@@ -1052,10 +1053,10 @@ mod tests {
             refresh_mhz: None,
         });
         overrides.insert("DP-1".to_string(), o);
-        let err = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), true).unwrap_err();
+        let err = resolve_plan(&EngineConfig::default(), &overrides, &heads(), true).unwrap_err();
         assert!(err.contains("not supported"), "{err}");
         // Lenient: DP-1 keeps its preferred mode.
-        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), false).unwrap();
+        let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads(), false).unwrap();
         assert_eq!(plan[1].mode.width, 2560);
 
         let mut off = BTreeMap::new();
@@ -1064,28 +1065,28 @@ mod tests {
             c.enabled = Some(false);
             off.insert(n.to_string(), c);
         }
-        assert!(resolve_plan(&PoiseConfig::default(), &off, &heads(), true).is_err());
-        let plan = resolve_plan(&PoiseConfig::default(), &off, &heads(), false).unwrap();
+        assert!(resolve_plan(&EngineConfig::default(), &off, &heads(), true).is_err());
+        let plan = resolve_plan(&EngineConfig::default(), &off, &heads(), false).unwrap();
         assert!(plan[0].enabled && !plan[1].enabled);
 
         let mut flip = BTreeMap::new();
         let mut c = OutputConfig::named("DP-1");
         c.transform = Some(OutputTransform::Flipped);
         flip.insert("DP-1".to_string(), c);
-        assert!(resolve_plan(&PoiseConfig::default(), &flip, &heads(), true).is_err());
+        assert!(resolve_plan(&EngineConfig::default(), &flip, &heads(), true).is_err());
     }
 
     #[test]
     fn adaptive_sync_defaults_to_fullscreen_only_where_supported() {
         let mut heads = heads();
         heads.get_mut("eDP-1").unwrap().caps.adaptive_sync = true;
-        let sync = |cfg: &PoiseConfig, ov: &BTreeMap<_, _>, heads: &BTreeMap<_, _>, strict| {
+        let sync = |cfg: &EngineConfig, ov: &BTreeMap<_, _>, heads: &BTreeMap<_, _>, strict| {
             let plan = resolve_plan(cfg, ov, heads, strict)?;
             let of = |n: &str| plan.iter().find(|p| p.name == n).unwrap().adaptive_sync;
             Ok::<_, String>((of("eDP-1"), of("DP-1")))
         };
         let none = BTreeMap::new();
-        let mut cfg = PoiseConfig::default();
+        let mut cfg = EngineConfig::default();
         for strict in [true, false] {
             assert_eq!(
                 sync(&cfg, &none, &heads, strict),
@@ -1151,7 +1152,7 @@ mod tests {
         let mut c = OutputConfig::named("eDP-1");
         c.apply_directive(&OutputDirective::Disable, true);
         overrides.insert("eDP-1".to_string(), c);
-        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads, true).unwrap();
+        let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads, true).unwrap();
         let edp = plan.iter().find(|p| p.name == "eDP-1").unwrap();
         let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
         assert!(!edp.enabled);

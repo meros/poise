@@ -16,6 +16,8 @@ pub(super) const EFFECT_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Program {
     Solid,
+    /// An outline that fades in sRGB over the pixel under it.
+    SolidFetch,
     Surface,
     /// Reads the pixel under it to blend in sRGB.
     SurfaceFetch,
@@ -43,6 +45,7 @@ impl Program {
     fn stages(self) -> (Vertex, &'static [u8]) {
         match self {
             Self::Solid => (Vertex::Quad, shaders::solid::SPV),
+            Self::SolidFetch => (Vertex::Quad, shaders::solid_fetch::SPV),
             Self::Surface => (Vertex::Quad, shaders::surface::SPV),
             Self::SurfaceFetch => (Vertex::Quad, shaders::surface_fetch::SPV),
             Self::Crossfade => (Vertex::Quad, shaders::crossfade::SPV),
@@ -75,7 +78,10 @@ impl Program {
 
     /// Whether the shader reads the colour attachment it writes.
     pub fn fetches(self) -> bool {
-        matches!(self, Self::SurfaceFetch | Self::CrossfadeFetch)
+        matches!(
+            self,
+            Self::SolidFetch | Self::SurfaceFetch | Self::CrossfadeFetch
+        )
     }
 
     /// What it draws into, for scenes in `scene`.
@@ -88,8 +94,9 @@ impl Program {
         }
     }
 
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Solid,
+        Self::SolidFetch,
         Self::Surface,
         Self::SurfaceFetch,
         Self::Crossfade,

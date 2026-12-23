@@ -72,6 +72,23 @@ pub trait Look: Any {
         true
     }
 
+    /// Draw a window that the pointer holds at its new place, when that is all that differs
+    /// between the desktop drawn last (revision `revs.0`) and `desktop` (`revs.1`), so that a
+    /// drag step writes the nodes of one window. Called before [`Look::draw_if_changed`], which
+    /// draws whatever this left out: a look may always answer `false`.
+    fn move_held_window(
+        &mut self,
+        window: WindowId,
+        revs: (u64, u64),
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let _ = (window, revs, desktop, around, scene, now_ms);
+        false
+    }
+
     /// Forget what was drawn last, so that the next [`Look::draw_if_changed`] draws.
     fn invalidate(&mut self) {}
 

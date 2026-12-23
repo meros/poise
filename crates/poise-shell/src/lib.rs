@@ -1,26 +1,46 @@
 //! Contract 1, between the engine and a shell. See `docs/ENGINE_AND_SHELL.md`.
 //!
-//! [`World`] is what the engine knows, [`Event`] what it tells the shell, and [`Plan`] what the
-//! shell wants clients and the keyboard to be told. `Effect` and `trait Shell` come in steps 6
-//! to 8. Nothing here knows a workspace, a group, a tab or a title bar.
+//! [`World`] is what the engine knows, [`Event`] what it tells the shell, [`Plan`] what the
+//! shell wants clients and the keyboard to be told, [`Effect`] what else it asks of the engine,
+//! and [`EngineConfig`] the engine's settings. [`Shell`] is the trait a shell implements, and
+//! [`Engine`] the services the engine offers it (step 8). Nothing here knows a workspace, a
+//! group, a tab or a title bar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+pub mod config;
 mod event;
-mod gesture;
+pub mod gesture;
 pub mod inject;
+pub mod input;
+mod shell;
 mod world;
 
+pub use config::{
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
+    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
+    XwaylandMode,
+};
 pub use event::{Event, Request};
 pub use gesture::{Gesture, GestureKind, GesturePhase};
 pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
+pub use input::{
+    Axis, AxisSource, HitTarget, Inhibitor, KeyId, KeyReading, KeyReadings, KeySource, Modifiers,
+    Switch,
+};
+pub use poise_scene::HitTag;
+pub use shell::{
+    CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher, Frame, Handled,
+    LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
+    WatchToken, default_ai_socket, ipc_relay_socket,
+};
 pub use world::{
-    DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,
-    X11Properties,
+    DeviceKind, InputDevice, OutputHead, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo,
+    World, X11Properties,
 };
 
-use poise_math::Size;
-use poise_types::{OutputId, WindowId};
+use poise_math::{Rect, Size};
+use poise_types::{LayerEffects, OutputId, WindowId};
 
 /// What the shell wants told to clients, and who has the keyboard.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -28,6 +48,52 @@ pub struct Plan {
     /// Every open window, also one that is not drawn.
     pub windows: BTreeMap<WindowId, WindowPlan>,
     pub focus: Focus,
+    /// Outputs that something fullscreen fills and that stand still (no workspace slides, no
+    /// switcher shows them smaller). Their `bottom` and `top` layers hide, but for what asks for
+    /// the keyboard, and `adaptive_sync fullscreen` varies the refresh rate.
+    pub hidden_panels: BTreeSet<OutputId>,
+    /// Materials for layer surfaces, by namespace.
+    pub layer_materials: BTreeMap<String, LayerEffects>,
+    /// The output that new things without one of their own go to (layer surfaces, a drag icon).
+    pub focused_output: Option<OutputId>,
+    /// Outputs whose display the shell turned off.
+    pub outputs_off: BTreeSet<OutputId>,
+    /// A pointer drags a window (moves or resizes it): the changes it makes are continuous, and
+    /// the engine applies them with the next frame instead of holding them for slow clients.
+    pub dragging: bool,
+}
+
+impl Plan {
+    /// Whether `other` has the same windows with the same plan at other places, and nothing else
+    /// is different: nobody has to be told anything.
+    #[must_use]
+    pub fn differs_in_frames_only(&self, other: &Self) -> bool {
+        // Named one by one, so that a new field is looked at here too.
+        let Self {
+            windows,
+            focus,
+            hidden_panels,
+            layer_materials,
+            focused_output,
+            outputs_off,
+            dragging,
+        } = self;
+        *focus == other.focus
+            && *hidden_panels == other.hidden_panels
+            && *layer_materials == other.layer_materials
+            && *focused_output == other.focused_output
+            && *outputs_off == other.outputs_off
+            && *dragging == other.dragging
+            && windows.len() == other.windows.len()
+            && windows.iter().zip(&other.windows).all(|((a, p), (b, q))| {
+                a == b
+                    && *p
+                        == WindowPlan {
+                            frame: p.frame,
+                            ..*q
+                        }
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,6 +106,11 @@ pub struct WindowPlan {
     /// `false`: takes no input, and the client may be told it is suspended. Frame callbacks do
     /// not depend on this: they go to every window that is drawn.
     pub live: bool,
+    /// The shell bumps it to have a configure sent although size and states stay the same.
+    pub serial: u64,
+    /// The window's frame in the global space, its decoration included: where it is when it is
+    /// drawn. The engine places popups, constraints and captures by it.
+    pub frame: Rect,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

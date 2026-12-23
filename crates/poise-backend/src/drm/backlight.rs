@@ -8,10 +8,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use smithay::reexports::drm::control::connector;
 
 /// Who dims SDR white when the backlight setting goes down while the output is HDR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HdrDimming {
     /// The panel scales the whole picture, as in SDR: Poise sends white at the backlight's top.
     #[default]

@@ -13,7 +13,6 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub mod bench_save;
 pub mod capture;
 pub mod wait;
 
@@ -88,7 +87,7 @@ use wlrfx_client::wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1
 
 /// Live isolated headless Poise compositor instance managed by a test.
 pub struct HeadlessCompositor {
-    _tmp: TempDir,
+    tmp: TempDir,
     pub wayland_socket: PathBuf,
     pub ipc_socket: PathBuf,
     pub ai_socket: PathBuf,
@@ -119,8 +118,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
-            config_path: Some(config_path),
+            shell: poise_shell_i3::ShellI3::factory(config, Some(config_path)),
             ..HeadlessConfig::default()
         })
     }
@@ -142,6 +140,16 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, false, true)
     }
 
+    /// Start with another shell than the i3 one (`poise --shell`).
+    pub fn start_with_shell(width: u32, height: u32, shell: poise_shell::ShellFactory) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
     /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
     pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
@@ -153,7 +161,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
             render_gles: true,
             gles_hardware: true,
             ..HeadlessConfig::default()
@@ -164,6 +172,7 @@ impl HeadlessCompositor {
     pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
         Self::start_cfg(HeadlessConfig {
             syncobj_device: Some(device),
+            shell: poise_shell_i3::ShellI3::factory(PoiseConfig::default(), None),
             ..HeadlessConfig::default()
         })
     }
@@ -178,7 +187,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
             enable_offscreen_gles,
             manual_clock,
             ..HeadlessConfig::default()
@@ -212,7 +221,7 @@ impl HeadlessCompositor {
         wait::recv(&ready_rx, "the headless poise compositor to become ready");
 
         Self {
-            _tmp: tmp,
+            tmp,
             wayland_socket,
             ipc_socket,
             ai_socket,
@@ -244,6 +253,18 @@ impl HeadlessCompositor {
         );
         let frame = RgbaFrame::load_png(path).expect("load captured png");
         (frame, meta)
+    }
+
+    /// The pixels [`Self::capture_png`] gives, without a PNG between: in a debug build that costs
+    /// over a second per frame, so tests that look at every frame use this.
+    pub fn capture(&self) -> RgbaFrame {
+        let path = self.tmp.path().join("capture.rgba");
+        let reply = self.run_command(&format!("poise_capture_png {}", path.display()));
+        let meta: serde_json::Value = serde_json::from_str(&reply).expect("valid capture json");
+        assert_eq!(meta["success"], true, "capture failed: {reply}");
+        let side = |name: &str| meta[name].as_u64().expect(name) as u32;
+        let data = std::fs::read(&path).expect("read the captured pixels");
+        RgbaFrame::from_rgba(side("width"), side("height"), data).expect("a whole frame")
     }
 
     pub fn ipc(&self) -> IpcClient {
@@ -649,6 +670,48 @@ impl WaylandTestClient {
         self.pump(Duration::from_millis(60));
     }
 
+    /// Hide the layer surface as GTK does: the role goes and the buffer goes, the `wl_surface`
+    /// and what is bound to it (shapes, alpha) stay.
+    pub fn hide_layer_surface(&mut self) {
+        if let Some(ls) = self.state.layer_surface.take() {
+            ls.destroy();
+        }
+        if let Some(surface) = &self.state.surface {
+            surface.attach(None, 0, 0);
+            surface.commit();
+        }
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    /// Give the `wl_surface` of [`Self::hide_layer_surface`] a new layer role and ack its first
+    /// configure. The first buffer is the caller's to commit.
+    pub fn show_layer_surface_again(&mut self, namespace: &str, size: (u32, u32)) {
+        let qh = self.queue.handle();
+        let shell = self
+            .state
+            .layer_shell
+            .as_ref()
+            .expect("zwlr_layer_shell_v1");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let layer_surf = shell.get_layer_surface(
+            surface,
+            None::<&wl_output::WlOutput>,
+            zwlr_layer_shell_v1::Layer::Overlay,
+            namespace.to_string(),
+            &qh,
+            (),
+        );
+        layer_surf.set_size(size.0, size.1);
+        surface.commit();
+        self.state.layer_surface = Some(layer_surf);
+        self.pump(Duration::from_millis(80));
+        let serial = self.state.pending_layer_serial.take();
+        let serial = serial.expect("a configure for the new role");
+        if let Some(ls) = &self.state.layer_surface {
+            ls.ack_configure(serial);
+        }
+    }
+
     pub fn set_feathered_effect_shapes(&mut self, shapes: &[poise_scene::EffectShape]) {
         let qh = self.queue.handle();
         let surface = self.state.surface.as_ref().expect("wl_surface");
@@ -897,6 +960,15 @@ impl WaylandTestClient {
             let _ = self.queue.roundtrip(&mut self.state);
             self.answer_configure();
             std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// What `pump(1 ms)` does, without its sleeps: for tests with a manual clock, where nothing
+    /// happens between two ticks that a wait could bring.
+    pub fn turn(&mut self) {
+        for _ in 0..wait::min_roundtrips(Duration::ZERO) {
+            let _ = self.queue.roundtrip(&mut self.state);
+            self.answer_configure();
         }
     }
 

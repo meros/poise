@@ -182,7 +182,8 @@ crates/
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)
 ├── poise-host/        # Optional process in front of Poise: owns app connections, ledger + replay, X11 sockets (`poise-host`) — no Smithay, no GPU
 ├── poise-testkit/     # For tests only: the glue between WM, agent presence and look that the backend has (Fx)
-└── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
+├── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
+└── poise-bench/       # The performance baseline bench (docs/PERFORMANCE.md)
 ```
 
 ### Fast-Recompilation Guardrails

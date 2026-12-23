@@ -513,3 +513,80 @@ fn what_the_user_moved_is_lifted_above_the_other_tiles() {
     wm.run_commands("move right");
     assert_eq!(order(&mut cache, &wm), [(a, false), (b, true), (c, true)]);
 }
+
+/// The usual step of a drag writes one place. In a debug build the cache also checks itself
+/// against a full build at each of these steps.
+#[test]
+fn a_drag_step_moves_one_window_and_nothing_else() {
+    let mut wm = wm();
+    wm.open_window("tiled", "foot");
+    wm.open_window("other", "foot");
+    wm.run_commands("floating enable");
+    let (f, _) = wm.open_window("float", "foot");
+    wm.run_commands("floating enable");
+    let metrics = metrics(&wm);
+    let styles = BTreeMap::new();
+    let mut cache = DesktopCache::default();
+    cache.desktop(&wm, &metrics, &styles);
+    let start = wm.begin_floating_drag(f).expect("floats");
+    let at = |x: f32| Rect::new(start.x + x, start.y + 7.0, start.w, start.h);
+    // The hold is new, so this one is a full build.
+    wm.update_floating_drag(f, at(1.0));
+    cache.desktop(&wm, &metrics, &styles);
+    assert_eq!(cache.moved(), None);
+
+    let drawn = cache.builds();
+    for x in [2.0, 3.5, 250.25] {
+        wm.update_floating_drag(f, at(x));
+        let p = cache
+            .desktop(&wm, &metrics, &styles)
+            .placement(f)
+            .expect("f");
+        assert_eq!(p.outer, at(x));
+        assert_eq!(p.content, at(x).inset(2.0));
+        let moved = cache.moved().expect("one window moved");
+        assert_eq!((moved.window, moved.since), (f, drawn));
+    }
+    assert_eq!(cache.builds(), drawn + 3);
+    // Asked again with nothing new, it says the same.
+    cache.desktop(&wm, &metrics, &styles);
+    assert_eq!(cache.builds(), drawn + 3);
+
+    // A title that changes in the same step is not lost.
+    wm.update_floating_drag(f, at(5.0));
+    wm.update_window_metadata(f, Some("new".into()), None);
+    let desktop = cache.desktop(&wm, &metrics, &styles);
+    assert_eq!(desktop.placement(f).expect("f").frame.label, "new");
+    assert_eq!(desktop.placement(f).expect("f").outer, at(5.0));
+    assert_eq!(cache.moved(), None);
+
+    // Nor is a new size.
+    wm.update_floating_drag(f, Rect::new(start.x, start.y, start.w + 9.0, start.h));
+    cache.desktop(&wm, &metrics, &styles);
+    assert_eq!(cache.moved(), None);
+
+    // Letting go is more than a move.
+    wm.update_floating_drag(f, at(6.0));
+    cache.desktop(&wm, &metrics, &styles);
+    wm.end_floating_drag(f);
+    cache.desktop(&wm, &metrics, &styles);
+    assert_eq!(cache.moved(), None);
+}
+
+/// A floating group of several windows still goes through the full build, titles and all.
+#[test]
+fn a_held_group_is_built_in_full() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    wm.open_window("b", "foot");
+    wm.run_commands("layout tabbed; focus parent; floating enable");
+    let metrics = metrics(&wm);
+    let styles = BTreeMap::new();
+    let mut cache = DesktopCache::default();
+    let start = wm.begin_floating_drag(a).expect("floats");
+    for x in [1.0, 2.0, 3.0] {
+        wm.update_floating_drag(a, Rect::new(start.x + x, start.y, start.w, start.h));
+        cache.desktop(&wm, &metrics, &styles);
+        assert_eq!(cache.moved(), None);
+    }
+}

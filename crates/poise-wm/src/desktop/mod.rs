@@ -65,6 +65,16 @@ pub struct DesktopCache {
     builds: u64,
     /// How far the strip of each scrolling workspace was scrolled in `desktop`.
     viewports: BTreeMap<WorkspaceId, f32>,
+    /// See [`Self::moved`].
+    moved: Option<Moved>,
+}
+
+/// A held window that went to another place, and nothing else ([`DesktopCache::moved`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub window: WindowId,
+    /// The first build that differs from the current one only in the place of `window`.
+    pub since: u64,
 }
 
 impl DesktopCache {
@@ -79,7 +89,35 @@ impl DesktopCache {
         let first = self.builds == 0;
         let resize_seq = self.inputs.resize_command_seq;
         let held = self.inputs.active_floating_drag;
-        if self.inputs.update(wm, metrics, styles) || first {
+        let moved = self.inputs.follow_drag(wm);
+        let changed = self.inputs.update(wm, metrics, styles);
+        // The usual step of a drag: one place is new, so only that is written.
+        if !changed
+            && let Some((window, outer)) = moved
+            && self.move_window(window, outer)
+        {
+            debug_assert_eq!(
+                self.desktop,
+                {
+                    let mut next = build::desktop(wm, metrics, styles);
+                    let context = MotionContext {
+                        wm,
+                        resized: None,
+                        released: None,
+                        viewports: &self.viewports,
+                    };
+                    context.set_motions(&mut next, &self.desktop);
+                    next
+                },
+                "a moved window gives the desktop that a full build gives"
+            );
+            let since = self.moved.filter(|m| m.window == window);
+            self.moved = Some(since.unwrap_or(Moved {
+                window,
+                since: self.builds,
+            }));
+            self.builds += 1;
+        } else if changed || moved.is_some() || first {
             let mut next = build::desktop(wm, metrics, styles);
             let context = MotionContext {
                 wm,
@@ -98,8 +136,43 @@ impl DesktopCache {
                 .collect();
             self.desktop = next;
             self.builds += 1;
+            self.moved = None;
         }
         &self.desktop
+    }
+
+    /// The held window whose place is all that is new since build [`Moved::since`], for a look
+    /// that has drawn that build or a later one. `None` after any other change.
+    #[must_use]
+    pub const fn moved(&self) -> Option<Moved> {
+        self.moved
+    }
+
+    /// Put `window` in the kept desktop at `outer`, its new place. `false`, with nothing
+    /// written, when a full build has more to say than that.
+    fn move_window(&mut self, window: WindowId, outer: Rect) -> bool {
+        // A view that says "back at scale 1" says so in one desktop only.
+        let mut at = None;
+        for (index, item) in self.desktop.items.iter().enumerate() {
+            let Item::Window(p) = item else { continue };
+            if p.view.is_some_and(|v| v.scale == 1.0) {
+                return false;
+            }
+            if p.window == window {
+                at = Some(index);
+            }
+        }
+        let Some(Item::Window(p)) = at.and_then(|index| self.desktop.items.get_mut(index)) else {
+            return false;
+        };
+        let metrics = p.plan.output.and_then(|o| self.inputs.metrics.get(&o));
+        let Some(metrics) = metrics else {
+            return false;
+        };
+        p.outer = outer;
+        p.plan.frame = outer;
+        p.content = metrics.content_rect(p.frame.kind, &p.frame.style, outer);
+        true
     }
 
     /// [`Self::desktop`] and how often it was made anew, so a look can tell that it has drawn
@@ -111,6 +184,12 @@ impl DesktopCache {
         styles: &BTreeMap<WindowId, StyleOverrides>,
     ) -> (&Desktop, u64) {
         self.desktop(wm, metrics, styles);
+        self.kept()
+    }
+
+    /// The desktop as [`Self::desktop`] last returned it, and how often it was made anew.
+    #[must_use]
+    pub const fn kept(&self) -> (&Desktop, u64) {
         (&self.desktop, self.builds)
     }
 
@@ -156,6 +235,24 @@ struct Settings {
 }
 
 impl Inputs {
+    /// Take over the place of the held window alone, when the hold goes on, it holds one window
+    /// and that kept its size. Returns that window and its place when the place is new.
+    fn follow_drag(&mut self, wm: &WmState) -> Option<(WindowId, Rect)> {
+        let top = wm
+            .active_floating_drag
+            .filter(|top| self.active_floating_drag == Some(*top))?;
+        let now = wm.containers.get(&top)?;
+        let window = now.as_leaf()?.window;
+        let kept = self.containers.get_mut(&top)?;
+        let same_size = kept.rect.w == now.rect.w && kept.rect.h == now.rect.h;
+        if kept.rect == now.rect || !same_size {
+            return None;
+        }
+        kept.rect = now.rect;
+        kept.floating_rect = now.floating_rect;
+        Some((window, now.rect))
+    }
+
     /// Take over what is new. Returns whether anything is.
     fn update(
         &mut self,

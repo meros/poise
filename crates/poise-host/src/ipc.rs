@@ -18,6 +18,8 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 use crate::sys::{self, log};
 use crate::wire::{Conn, FdCount, Link, WireError};
 
@@ -34,24 +36,30 @@ const MAX_SUBSCRIBES: usize = 64;
 const GRACE: Duration = Duration::from_millis(500);
 
 const SUBSCRIBE: u32 = 2;
+const GET_BINDING_STATE: u32 = 12;
 const EVENT: u32 = 1 << 31;
+const MODE: u32 = EVENT | 2;
 const SHUTDOWN: u32 = EVENT | 6;
 
 /// What a client may have missed during a switch, by event name: sway's own way to say "read the
-/// state again". The binding mode does not survive a switch.
-const CAUGHT_UP: [(&str, u32, &str); 3] = [
+/// state again". The binding mode has no such event, so the host asks Poise for it
+/// ([`Client::catch_up`]).
+const CAUGHT_UP: [(&str, u32, &str); 2] = [
     (
         "workspace",
         EVENT,
         r#"{"change":"reload","old":null,"current":null}"#,
     ),
     ("output", EVENT | 1, r#"{"change":"unspecified"}"#),
-    (
-        "mode",
-        EVENT | 2,
-        r#"{"change":"default","pango_markup":false}"#,
-    ),
 ];
+
+/// The `mode` event for Poise's answer to `GET_BINDING_STATE`.
+fn mode_event(state: &[u8]) -> Vec<u8> {
+    let state: Value = serde_json::from_slice(state).unwrap_or_default();
+    let mode = state["name"].as_str().unwrap_or("default");
+    let event = json!({ "change": mode, "pango_markup": false });
+    message(MODE, event.to_string().as_bytes())
+}
 
 /// A message as it is on the wire, header included.
 struct Message {
@@ -194,6 +202,8 @@ impl Client {
                 .is_some_and(|a| a.by_host);
             if !by_host {
                 self.down.send_raw(&bytes);
+            } else if ty == GET_BINDING_STATE {
+                self.down.send_raw(&mode_event(&bytes[HEADER..]));
             } else if !self.asked.iter().any(|a| a.by_host) {
                 self.catch_up();
             }
@@ -211,6 +221,15 @@ impl Client {
             if self.hears(name) {
                 self.down.send_raw(&message(ty, payload.as_bytes()));
             }
+        }
+        if self.hears("mode")
+            && let Some(up) = &mut self.up
+        {
+            up.send_raw(&message(GET_BINDING_STATE, b""));
+            self.asked.push_back(Asked {
+                ty: GET_BINDING_STATE,
+                by_host: true,
+            });
         }
     }
 
@@ -239,9 +258,9 @@ impl Client {
         }
         self.up = None;
         self.lost = None;
+        // Asked by the host and not answered: ask again, still for itself.
+        self.asked.retain(|a| !a.by_host);
         if self.asked.iter().all(|a| a.ty == SUBSCRIBE) {
-            // Asked by the host and not answered: ask again, still for itself.
-            self.asked.retain(|a| !a.by_host);
             self.finished()
         } else {
             Link::Closed

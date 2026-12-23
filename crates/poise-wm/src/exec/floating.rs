@@ -73,13 +73,20 @@ impl WmState {
         let node = *self.window_to_node.get(&window)?;
         let top = self.toplevel(node);
         let c = self.containers.get(&top)?;
-        if !c.floating || self.is_scratchpad_hidden(top) || self.is_window_fullscreen(window) {
+        if !c.floating || self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return None;
         }
         let rect = c.floating_rect;
         self.active_floating_drag = Some(top);
         self.snap_begin(rect);
         Some(rect)
+    }
+
+    /// Whether `top` or anything inside it is fullscreen.
+    fn has_fullscreen(&self, top: NodeId) -> bool {
+        self.subtree(top)
+            .into_iter()
+            .any(|n| self.fullscreen_mode(n).is_fullscreen())
     }
 
     /// How the pointer at `pointer` holds `point`, for [`Self::held_at`].
@@ -150,7 +157,8 @@ impl WmState {
         else {
             return events;
         };
-        if self.is_scratchpad_hidden(top) {
+        // Fullscreen can also start during the drag; its place is not the floating one.
+        if self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return events;
         }
         let rect = self.snap_update(top, rect);
@@ -161,25 +169,29 @@ impl WmState {
             rect.w.clamp(min_w, max_w),
             rect.h.clamp(min_h, max_h),
         );
-        let before: Vec<(crate::id::WindowId, Rect)> = self
-            .subtree(top)
-            .into_iter()
-            .filter_map(|nid| {
+        // A single window that only moves, the usual step: nothing inside it to lay out.
+        let moves = self.containers.get_mut(&top).is_some_and(|c| {
+            c.floating_rect = clamped;
+            let moves = c.is_leaf() && c.rect.w == clamped.w && c.rect.h == clamped.h;
+            if moves {
+                c.rect = clamped;
+            }
+            moves
+        });
+        let mut before: Vec<(crate::id::WindowId, Rect)> = Vec::new();
+        if !moves {
+            before.extend(self.subtree(top).into_iter().filter_map(|nid| {
                 let c = self.containers.get(&nid)?;
                 let meta = c.as_leaf()?;
                 Some((meta.window, c.rect))
-            })
-            .collect();
-
-        if let Some(c) = self.containers.get_mut(&top) {
-            c.floating_rect = clamped;
+            }));
+            let spacing = crate::layout::Spacing {
+                inner_gap: self.inner_gap.max(0.0),
+                tab_bar_height: self.tab_bar_height.max(0.0),
+                hide_lone_tab: self.hide_lone_tab,
+            };
+            crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
         }
-        let spacing = crate::layout::Spacing {
-            inner_gap: self.inner_gap.max(0.0),
-            tab_bar_height: self.tab_bar_height.max(0.0),
-            hide_lone_tab: self.hide_lone_tab,
-        };
-        crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
 
         // If the floating container crossed onto another output, follow it without triggering a
         // full tiled relayout on either workspace.

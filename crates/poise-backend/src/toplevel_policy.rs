@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use poise_shell::{Decoration, Event, Request};
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
@@ -80,7 +80,9 @@ impl PoiseState {
             }
             return;
         };
-        let before = self.wm.is_window_fullscreen(window);
+        let before = self
+            .window_plan(window)
+            .is_some_and(|p| p.states.fullscreen);
         let request = if on {
             Request::Fullscreen {
                 output,
@@ -89,11 +91,14 @@ impl PoiseState {
         } else {
             Request::Unfullscreen
         };
-        let events = self.deliver(&Event::Request { window, request });
         debug!(%window, on, ?output, "client asked for fullscreen");
-        self.process_wm_events(events);
+        self.deliver(&Event::Request { window, request });
         // A change was sent by `sync_toplevel_fullscreen`.
-        if self.wm.is_window_fullscreen(window) == before {
+        if self
+            .window_plan(window)
+            .is_some_and(|p| p.states.fullscreen)
+            == before
+        {
             Self::answer_with_configure(toplevel);
         }
     }
@@ -102,10 +107,7 @@ impl PoiseState {
     /// has then.
     pub(crate) fn toplevel_requested(&mut self, toplevel: &ToplevelSurface, request: Request) {
         if let Some(&window) = self.surface_to_window.get(&toplevel.wl_surface().id()) {
-            let events = self.deliver(&Event::Request { window, request });
-            if !events.is_empty() {
-                self.process_wm_events(events);
-            }
+            self.deliver(&Event::Request { window, request });
         }
         Self::answer_with_configure(toplevel);
     }

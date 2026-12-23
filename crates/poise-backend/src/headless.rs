@@ -4,18 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_config::PoiseConfig;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::nested::{
     collect_graph_buffers, ensure_graph_dmabufs_imported, flush_pending_shm_uploads_gles,
 };
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
+use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
@@ -44,8 +43,8 @@ pub struct HeadlessConfig {
     pub ipc_socket: PathBuf,
     /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Optional external stop flag for clean in-process harness shutdown.
     pub stop_flag: Option<Arc<AtomicBool>>,
@@ -81,8 +80,7 @@ impl Default for HeadlessConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             stop_flag: None,
             enable_offscreen_gles: false,
@@ -104,6 +102,8 @@ struct HeadlessHooks {
     offscreen_gles: Option<OffscreenGlesRenderer>,
     renderer: RecordingBackend,
     last_tick: Instant,
+    /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
+    springs_ran: bool,
     manual_clock: bool,
     stop_flag: Option<Arc<AtomicBool>>,
     force_tick: bool,
@@ -115,6 +115,7 @@ impl HeadlessHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_tick
             || state.scene.damage.is_dirty()
+            || state.held_motion_waits()
             || (!self.manual_clock
                 && (state.scene.has_active_animations()
                     || state.look_animating()
@@ -126,8 +127,8 @@ impl HeadlessHooks {
 }
 
 impl BackendLoopHooks for HeadlessHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, self.offscreen_gles.as_mut(), None);
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(self.offscreen_gles.as_mut(), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -153,23 +154,29 @@ impl BackendLoopHooks for HeadlessHooks {
         }
         let only_callbacks = !self.force_tick
             && !state.scene.damage.is_dirty()
+            && !state.held_motion_waits()
             && !state.scene.has_active_animations()
             && !state.look_animating()
             && !state.look_settling()
             && state.screencopy.pending_count() == 0
             && !state.is_session_locked();
         self.force_tick = false;
-        let dt = elapsed.as_secs_f32();
         self.last_tick = Instant::now();
         if only_callbacks {
             // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
             // the scene (step 7a).
+            self.springs_ran = false;
             state.send_frame_callbacks();
             state.send_presentation_feedback();
             return;
         }
-        let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
+        let tick_dt = if self.manual_clock {
+            0.0
+        } else {
+            spring_step(elapsed, self.springs_ran, HEADLESS_FRAME_INTERVAL)
+        };
         state.sync_scene(tick_dt);
+        self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         match self.offscreen_gles.as_mut() {
             Some(gles) if self.render_gles => {
@@ -297,23 +304,27 @@ where
         }
     };
 
-    let wayland_spec =
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        shell.engine_config(),
+        &cfg.pretend,
+        wayland_spec,
+    )?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(
         runtime.display.handle(),
         runtime.loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
         &cfg.output_name,
         cfg.width,
         cfg.height,
-        cfg.config.appearance.animate_layout,
     );
-    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,
@@ -323,7 +334,7 @@ where
     }
     let mut x = cfg.width as i32;
     for (name, w, h) in &cfg.more_outputs {
-        state.add_managed_output(
+        let id = state.add_managed_output(
             name,
             *w,
             *h,
@@ -334,7 +345,11 @@ where
             (x, 0),
             1.0,
         );
+        state.register_virtual_head(id, PoiseState::virtual_head_caps());
         x += *w as i32;
+    }
+    if runtime.restore_outputs(&mut state) {
+        state.process_virtual_output_requests();
     }
     runtime.start_session(&mut state);
 
@@ -362,6 +377,7 @@ where
         // Nothing reads the recorded frames here: keep none, so a long session stays flat.
         renderer: RecordingBackend::with_history_limit(0),
         last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
+        springs_ran: false,
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,
         force_tick: true,

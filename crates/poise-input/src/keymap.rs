@@ -1,60 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Keyboard modifier bitflags.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Modifiers {
-    pub super_key: bool,
-    pub alt: bool,
-    pub ctrl: bool,
-    pub shift: bool,
-    /// AltGr (`Mod5`).
-    #[serde(default)]
-    pub mod5: bool,
-}
-
-impl Modifiers {
-    /// Add the modifier that a Sway config calls `name`; `false` if it is not a modifier.
-    pub fn add_named(&mut self, name: &str) -> bool {
-        match name.to_ascii_lowercase().as_str() {
-            "mod4" | "super" | "logo" => self.super_key = true,
-            "mod1" | "alt" => self.alt = true,
-            "ctrl" | "control" => self.ctrl = true,
-            "shift" => self.shift = true,
-            "mod5" => self.mod5 = true,
-            _ => return false,
-        }
-        true
-    }
-
-    pub const NONE: Self = Self {
-        super_key: false,
-        alt: false,
-        ctrl: false,
-        shift: false,
-        mod5: false,
-    };
-    pub const SUPER: Self = Self {
-        super_key: true,
-        alt: false,
-        ctrl: false,
-        shift: false,
-        mod5: false,
-    };
-    pub const SUPER_SHIFT: Self = Self {
-        super_key: true,
-        alt: false,
-        ctrl: false,
-        shift: true,
-        mod5: false,
-    };
-    pub const CTRL_ALT: Self = Self {
-        super_key: false,
-        alt: true,
-        ctrl: true,
-        shift: false,
-        mod5: false,
-    };
-}
+pub use poise_shell::{KeyReading, Modifiers};
 
 /// What a binding does, as far as matching needs to know: the shell's own action type implements it.
 pub trait BindingAction {
@@ -110,13 +56,6 @@ impl<A> Keybinding<A> {
 #[must_use]
 pub fn keycode_key(keycode: u32) -> String {
     format!("code:{keycode}")
-}
-
-/// One way to read a key press: a key name and the modifiers that count for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyReading {
-    pub modifiers: Modifiers,
-    pub key: String,
 }
 
 /// Hardware switch binding (e.g. `bindswitch --locked lid:on ...`).

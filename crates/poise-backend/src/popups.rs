@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -105,7 +105,7 @@ impl PoiseState {
     ) -> Option<(Point, bool, Mat4, f32, Option<Rect>)> {
         let key = parent.id();
         let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
-            self.shell.look.anchor_node(win)?
+            self.window_anchor(win)?
         } else if let Some(p) = self.popups.popups.get(&key) {
             p.scene_node
         } else {
@@ -151,7 +151,6 @@ impl PoiseState {
                 // Positioner coordinates are relative to the parent's window geometry.
                 let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
                 let output = self
-                    .wm
                     .output_at(anchor_origin)
                     .and_then(|id| self.output_rect_for(id))
                     .unwrap_or_else(|| self.output_rect());

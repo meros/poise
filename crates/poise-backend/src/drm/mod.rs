@@ -17,6 +17,7 @@ pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
 pub mod host_session;
+mod late_draw;
 pub mod output;
 pub mod power;
 pub mod scanout;
@@ -31,10 +32,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use poise_config::{AccelProfile, PoiseConfig};
 use poise_math::{Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use poise_shell::config::AccelProfile;
 use serde_json::json;
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
@@ -76,7 +77,6 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -84,8 +84,9 @@ use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captu
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
+use crate::spring_clock::spring_step;
 use crate::state::PoiseState;
-use poise_wm::{AdaptiveSync, OutputModeInfo, OutputTransform};
+use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -107,8 +108,8 @@ pub struct DrmConfig {
     pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Run the config's `exec`/`exec_always` lines. Off for a test run on a spare VT next to
     /// another session: a sway config's startup lines typically re-point the systemd user
@@ -138,8 +139,7 @@ impl Default for DrmConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             run_startup: true,
             seat: None,
@@ -185,6 +185,8 @@ struct DrmRuntime {
     loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
     last_tick: Instant,
+    /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
+    springs_ran: bool,
     /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
     emergency: EmergencyChord,
     /// When the session was paused (VT switched away / suspend), for resume diagnostics.
@@ -203,7 +205,7 @@ struct DrmRuntime {
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
-    gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    gamma_tables: HashMap<poise_types::OutputId, Vec<u16>>,
     /// `POISE_TEST_HDR`, only on a seat of its own.
     pretend_hdr: Option<PretendHdr>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
@@ -233,7 +235,10 @@ struct DrmHooks {
 }
 
 impl BackendLoopHooks for DrmHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        if state.engine_commands.is_empty() {
+            return;
+        }
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
         let state_dmabuf_imports = state.dmabuf_imports;
@@ -257,7 +262,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc(ipc_server, state, None, Some(&snapshot));
+        state.answer_engine_commands(None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software
@@ -306,9 +311,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             range: 1..32,
         },
     };
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let wayland_spec = WaylandSocketSpec::host_or(
         cfg.host.as_ref(),
-        &cfg.config,
+        shell.engine_config(),
         &Pretend::default(),
         own_socket,
     )?;
@@ -390,15 +399,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut poise = PoiseState::new_bare_metal(
         runtime.display.handle(),
         loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
-        cfg.config.appearance.animate_layout,
     );
-    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
+    // Before the screens light up below, so that a takeover needs no modeset.
+    runtime.restore_outputs(&mut poise);
 
     let initial_devices: Vec<(libc::dev_t, PathBuf)> = udev_backend
         .device_list()
@@ -415,6 +422,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: loop_handle.clone(),
         session_active: true,
         last_tick: Instant::now(),
+        springs_ran: false,
         emergency: EmergencyChord::default(),
         paused_at: None,
         session_pauses: 0,
@@ -1484,8 +1492,7 @@ impl DrmRuntime {
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
-                .shell
-                .config
+                .engine_config
                 .output_config_for(&h.name, &h.identifier())
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
@@ -1496,7 +1503,7 @@ impl DrmRuntime {
             crtc_handle,
             conn,
             mode,
-            poise_wm::OutputId(0),
+            poise_types::OutputId(0),
             p.name.clone(),
             p.scale as f32,
             direct_scanout,
@@ -1592,7 +1599,7 @@ impl DrmRuntime {
     }
 
     /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
-    fn defer_gamma_while_dark(&mut self, output: poise_wm::OutputId) -> bool {
+    fn defer_gamma_while_dark(&mut self, output: poise_types::OutputId) -> bool {
         self.presenters_mut()
             .find(|p| p.output_id == output && !p.power.lit())
             .is_some_and(|p| {
@@ -1697,7 +1704,7 @@ impl DrmRuntime {
     }
 
     /// Set the output's ramp: on the CRTC, or in Poise's own last pass while the output is HDR.
-    fn write_gamma(&mut self, output: poise_wm::OutputId) -> Result<(), String> {
+    fn write_gamma(&mut self, output: poise_types::OutputId) -> Result<(), String> {
         let table = self.gamma_tables.get(&output);
         let mut hdr = false;
         if let Some(p) = self
@@ -1836,7 +1843,7 @@ impl DrmRuntime {
         let t = Instant::now();
         self.apply_output_power(state);
         let power = t.elapsed();
-        let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
+        let with_gamma: Vec<poise_types::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
                 warn!(
@@ -1968,9 +1975,15 @@ impl DrmRuntime {
                     .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
                     .map(|presenter| {
                         let was_direct = presenter.on_vblank(kernel_flip);
-                        (presenter.output_id, was_direct, presenter.needs_work())
+                        let frame = health::refresh_period(mode_refresh_mhz(&presenter.mode));
+                        (
+                            presenter.output_id,
+                            was_direct,
+                            presenter.needs_work(),
+                            frame,
+                        )
                     });
-                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
+                let Some((output_id, was_direct_scanout, mut should_render, frame)) = info else {
                     return;
                 };
 
@@ -1998,14 +2011,23 @@ impl DrmRuntime {
                 // While the pointer holds a window too: motion handled since the last pass moved the
                 // cursor, and the frame below must show the window at that same position.
                 let animating = state.scene.has_active_animations();
-                if self.session_active && (animating || state.floating_drag.is_some()) {
+                let held = state.plan.dragging
+                    && self.session_active
+                    && self.pointer_presenter(state) == Some((dev_id, crtc_handle));
+                if held && self.draw_later(dev_id, crtc_handle, kernel_flip) {
+                    // Drawn by `post_dispatch` when it is due, with where the pointer is then.
+                    return;
+                }
+                let started = held.then(crate::desktop_compat::monotonic_now);
+                if self.session_active && (animating || state.plan.dragging) {
                     let dt = if animating {
-                        self.last_tick.elapsed().as_secs_f32().min(0.05)
+                        spring_step(self.last_tick.elapsed(), self.springs_ran, frame)
                     } else {
                         0.0
                     };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
+                    self.springs_ran = state.scene.has_active_animations();
                     state.rebase_pointer();
                     self.distribute_scene_damage(state);
                     should_render = self
@@ -2017,6 +2039,9 @@ impl DrmRuntime {
 
                 if should_render && self.session_active {
                     self.render_single_output(state, dev_id, crtc_handle);
+                    if let Some(read) = started {
+                        self.drew_held(dev_id, crtc_handle, read);
+                    }
                 }
             }
             DrmEvent::Error(err) => {
@@ -2034,6 +2059,102 @@ impl DrmRuntime {
                 }
             }
         }
+    }
+
+    /// The lit output that the pointer is on.
+    fn pointer_presenter(&self, state: &PoiseState) -> Option<(libc::dev_t, crtc::Handle)> {
+        let output = state.output_at(state.pointer_pos)?;
+        self.gpus.iter().find_map(|(&dev, gpu)| {
+            let (&crtc, _) = gpu
+                .outputs
+                .iter()
+                .find(|(_, p)| p.output_id == output && p.power.lit())?;
+            Some((dev, crtc))
+        })
+    }
+
+    /// After a refresh at `flip`, while the pointer holds something: put the next frame of this
+    /// output off, so that it shows the newest place of the pointer that the next refresh can
+    /// show. `false` when it has to be drawn at once.
+    fn draw_later(
+        &mut self,
+        dev_id: libc::dev_t,
+        crtc: crtc::Handle,
+        flip: Option<Duration>,
+    ) -> bool {
+        let presenter = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|gpu| gpu.outputs.get_mut(&crtc));
+        let (Some(p), Some(flip)) = (presenter, flip) else {
+            return false;
+        };
+        // With variable refresh the screen waits for the frame, not the frame for the screen.
+        if p.vrr.active() || p.vblank_pending {
+            return false;
+        }
+        p.last_refresh = Some(flip);
+        let wait = p
+            .late_draw
+            .wait(health::refresh_period(mode_refresh_mhz(&p.mode)));
+        let since = crate::desktop_compat::monotonic_now().saturating_sub(flip);
+        let left = wait.saturating_sub(since);
+        if left.is_zero() {
+            return false;
+        }
+        p.draw_at = Some(Instant::now() + left);
+        true
+    }
+
+    /// The outputs whose put-off frame is due now. They may draw from here on.
+    fn take_due_frames(&mut self) -> Vec<(libc::dev_t, crtc::Handle)> {
+        let mut due = Vec::new();
+        if self.presenters().all(|p| p.draw_at.is_none()) {
+            return due;
+        }
+        let now = Instant::now();
+        for (&dev, gpu) in &mut self.gpus {
+            for (&crtc, p) in &mut gpu.outputs {
+                if p.draw_at.is_some_and(|at| at <= now) {
+                    p.draw_at = None;
+                    due.push((dev, crtc));
+                }
+            }
+        }
+        due
+    }
+
+    /// A frame of a drag was drawn, with the pointer as it was at `read`: when it went out, note
+    /// what it cost and which refresh it is for.
+    fn drew_held(&mut self, dev_id: libc::dev_t, crtc: crtc::Handle, read: Duration) {
+        let Some(p) = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|gpu| gpu.outputs.get_mut(&crtc))
+            .filter(|p| p.vblank_pending)
+        else {
+            return;
+        };
+        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
+        let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
+        p.late_draw.drew(took);
+        // Only right after a refresh is it known when the next one is.
+        if let Some(refresh) = p.last_refresh.take() {
+            let waited = read.saturating_sub(refresh);
+            if waited < period {
+                p.late_draw.aimed(refresh + period, read, waited);
+            }
+        }
+    }
+
+    /// Whether a frame for the output under the pointer comes by itself (its refresh or its
+    /// timer), so that motion of what the pointer holds waits for it.
+    fn held_frame_comes(&self, state: &PoiseState) -> bool {
+        state.held_motion_waits()
+            && self
+                .pointer_presenter(state)
+                .and_then(|(dev, crtc)| self.gpus.get(&dev)?.outputs.get(&crtc))
+                .is_some_and(|p| p.vblank_pending || p.draw_at.is_some())
     }
 
     fn handle_libinput_event(
@@ -2128,7 +2249,6 @@ impl DrmRuntime {
             SmithayInputEvent::PointerMotionAbsolute { event } => {
                 let before = state.pointer_pos;
                 let bounds = state
-                    .wm
                     .total_output_bounds()
                     .unwrap_or_else(|| state.output_rect());
                 let x = bounds.x + event.x_transformed(bounds.w.round().max(1.0) as i32) as f32;
@@ -2383,13 +2503,23 @@ impl DrmRuntime {
         }
 
         let dt = if state.scene.has_active_animations() {
-            self.last_tick.elapsed().as_secs_f32().min(0.05)
+            spring_step(
+                self.last_tick.elapsed(),
+                self.springs_ran,
+                self.shortest_frame(),
+            )
         } else {
             0.0
         };
-        self.last_tick = Instant::now();
-        state.sync_scene(dt);
-        state.rebase_pointer();
+        let due = self.take_due_frames();
+        let read = (!due.is_empty()).then(crate::desktop_compat::monotonic_now);
+        // However often the mouse reports, what it holds moves once a frame.
+        if !self.held_frame_comes(state) {
+            self.last_tick = Instant::now();
+            state.sync_scene(dt);
+            self.springs_ran = state.scene.has_active_animations();
+            state.rebase_pointer();
+        }
 
         if self.gpu_restoring() {
             // No GL on this thread until the helper is done: it would block behind it.
@@ -2410,12 +2540,22 @@ impl DrmRuntime {
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
         }
+        if let Some(read) = read {
+            for (dev_id, crtc) in due {
+                self.drew_held(dev_id, crtc, read);
+            }
+        }
         self.send_idle_frame_callbacks(state);
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
         if !self.session_active {
             return None;
+        }
+        // A cursor moved by a command answered last in the turn (`poise_motion_*`) is drawn in
+        // the next one, also on an idle screen, and so is what it holds.
+        if state.cursor_dirty || (state.held_motion_waits() && !self.held_frame_comes(state)) {
+            return Some(Duration::ZERO);
         }
         let any_vblank_pending = self.any_output_vblank_pending();
         let mut wakeup: Option<Duration> = None;
@@ -2455,10 +2595,21 @@ impl DrmRuntime {
                 .chain(p.power.next_retry(now))
                 .chain(p.stats.busy_retry_in(now))
                 .chain(p.cursor_due_in(now))
+                .chain(p.draw_at.map(|at| at.saturating_duration_since(now)))
                 .chain(tick)
                 .min();
         }
         wakeup
+    }
+
+    /// One frame of the fastest output, for a tick that no one output's vblank drove.
+    fn shortest_frame(&self) -> Duration {
+        self.gpus
+            .values()
+            .flat_map(|gpu| gpu.outputs.values())
+            .map(|p| health::refresh_period(mode_refresh_mhz(&p.mode)))
+            .min()
+            .unwrap_or_else(|| health::refresh_period(0))
     }
 
     fn any_output_vblank_pending(&self) -> bool {
@@ -2497,6 +2648,12 @@ impl DrmRuntime {
     ) {
         if self.gpu_restoring() {
             return;
+        }
+        // The cursor is drawn where the pointer is now; what the pointer holds must be there too.
+        // The loop has seen to it, but for an output beside the one the pointer is on.
+        if state.held_motion_waits() {
+            state.sync_scene(0.0);
+            self.distribute_scene_damage(state);
         }
         // Upload any freshly committed SHM buffers (DMA-BUFs are imported lazily inside
         // `render_and_present` only when GLES compositing is actually needed).
@@ -2559,6 +2716,19 @@ impl DrmRuntime {
                 gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
+        }
+        if self.test_session_switches && !state.plan.dragging {
+            presenter.held_check.let_go();
+        } else if self.test_session_switches
+            && matches!(
+                result,
+                Ok(scanout::PresentOutcome::DirectScanout { .. }
+                    | scanout::PresentOutcome::Composited { .. }
+                    | scanout::PresentOutcome::CursorOnly)
+            )
+            && state.output_at(state.pointer_pos) == Some(presenter.output_id)
+        {
+            presenter.held_check.committed(state, presenter.scale);
         }
         let stale_gamma = (presenter.gamma_stale && presenter.power.lit())
             .then(|| std::mem::take(&mut presenter.gamma_stale))
@@ -2716,7 +2886,10 @@ fn cursor_hit_box(pos: Point) -> Rect {
     )
 }
 
-fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {
+fn configure_libinput_device(
+    device: &mut libinput_rs::Device,
+    cfg: &poise_shell::config::InputConfig,
+) {
     let is_touchpad = device.config_tap_finger_count() > 0;
     if is_touchpad {
         let _ = device.config_tap_set_enabled(cfg.touchpad.tap);

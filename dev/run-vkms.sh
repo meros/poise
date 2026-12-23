@@ -240,6 +240,49 @@ else
     say "skip client load: foot or alacritty not on PATH"
 fi
 
+# A window held by the pointer: each committed frame shows the cursor and the window from one pointer
+# position, however many motions came since the last frame, and also when a refresh finds motion that
+# no pass over the scene has seen yet.
+if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
+    env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$TERM_BIN" \
+        >>"$OUT/clients.log" 2>&1 &
+    HELD=$!
+    sleep 2
+    ipc 'floating_snap off'
+    ipc 'floating enable, resize set 400 300, move absolute position 100 100'
+    sleep 1
+    ipc 'poise_motion_abs 250 200'
+    ipc 'poise_key 125 1'
+    ipc 'poise_button 272 1'
+    ipc 'poise_key 125 0'
+    # Two seconds of motion, several reports to a refresh.
+    drag_from=${EPOCHREALTIME/[.,]/}
+    i=0
+    while ((${EPOCHREALTIME/[.,]/} - drag_from < 2000000)); do
+        i=$((i + 1))
+        d=$((i % 40 < 20 ? 3 : -3))
+        ipc "seat - cursor move $d 1; seat - cursor move $d 0; seat - cursor move $d 0"
+        ipc "seat - cursor move $d -1; seat - cursor move $d 0"
+    done
+    drag_ms=$(((${EPOCHREALTIME/[.,]/} - drag_from) / 1000))
+    ipc 'poise_button 272 0'
+    sleep 0.5
+    dump >"$OUT/dump.json"
+    cp "$OUT/dump.json" "$OUT/dump-drag.json"
+    refreshes=$((drag_ms * 60 / 1000)) # vkms runs at 60 Hz
+    # How many refreshes a frame makes is up to the load on this machine (software rendering), so
+    # that is only reported: compare `missed` and `frames` with `refreshes` on a calm one.
+    check "a dragged window is drawn in frames of its own ($((i * 5)) motions, $refreshes refreshes)" \
+        "[$outputs[].held_check.frames] | add > 20"
+    check "the cursor plane and the held window are from the same pointer position in all of them" \
+        "[$outputs[].held_check.apart] | add == 0"
+    say "     drag frames: $(jq -c "[$outputs[] | {name, held_check, drag}]" "$OUT/dump.json")"
+    kill "$HELD" 2>/dev/null || true
+    wait "$HELD" 2>/dev/null || true
+else
+    say "skip the drag check: foot or alacritty not on PATH"
+fi
+
 # Output power: `power off` must disable the CRTC in the kernel (bare-metal bug: the screen stayed
 # lit with its last frame while IPC said it was off), keep the layout, and come back on request.
 NAMES=($(jq -r "$outputs[].name" "$OUT/dump.json"))
