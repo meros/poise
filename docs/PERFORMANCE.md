@@ -221,7 +221,9 @@ An open and a close each rebuild the scene on every frame of the 250 ms transiti
 On the laptop's own set-up, measured with the GPU tests in `crates/poise-render/tests/gpu_reuse.rs`:
 - Set-up: a 2880x1800 panel and a 2560x1440 screen, blur on both.
 - GPU memory: 218.3 MiB on main, 184.4 MiB with G (−15 %).
-- A frame that makes the blur targets again: about 0.1 ms longer than a normal 6.4 ms full redraw.
+- A frame that makes the blur targets again: about 0.1 ms longer than a normal full redraw. That was
+  6.4 ms at load about 12; on the quiet machine (2026-12-23, load 2.8) it is 2.49 ms median, 4.70 ms
+  worst, and made again 2.52 ms median.
 
 ### Step 7b (landing L, first part): re-recorded on purpose
 

@@ -272,7 +272,10 @@ Not done:
 - Scene targets in RGBA8 (or RGB10_A2 / sRGB8_A8) for SDR outputs: −34 MiB here. Check banding and the
   exact client colours first.
 - The frost copy at half resolution: about −25 MiB. Compare blur and glass side by side at scale 1.5 and 2.
-- The 6.4 ms full redraw with blur at 2880x1800, close to the 8.33 ms frame at 120 Hz, belongs to R.
+- The full redraw with blur at 2880x1800 (R): 6.4 ms under load, 2.49 ms median on the quiet
+  machine, about 30 % of the 8.33 ms frame at 120 Hz. The scene target format moves it by at most
+  3 % (`full_redraw_with_blur_by_scene_target_format`), so G2's format is chosen for memory and
+  banding.
 
 ### What step 7b (landing L, first part) did, and what moved to its second part
 
