@@ -175,8 +175,11 @@ impl BackendLoopHooks for HeadlessHooks {
             Some(gles) if self.render_gles => {
                 flush_pending_shm_uploads_gles(&mut gles.renderer, state);
                 let wallpaper = state.wallpaper.clone();
-                gles.backend
-                    .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
+                gles.backend.ensure_wallpaper(
+                    &mut gles.renderer,
+                    wallpaper.as_ref(),
+                    state.wallpaper_output_sizes(),
+                );
                 service_captures(
                     state,
                     &mut gles.renderer,
@@ -187,8 +190,11 @@ impl BackendLoopHooks for HeadlessHooks {
             Some(gles) => {
                 flush_pending_shm_uploads(gles, state);
                 let wallpaper = state.wallpaper.clone();
-                gles.backend
-                    .ensure_wallpaper(&mut gles.renderer, wallpaper.as_ref());
+                gles.backend.ensure_wallpaper(
+                    &mut gles.renderer,
+                    wallpaper.as_ref(),
+                    state.wallpaper_output_sizes(),
+                );
                 service_captures(
                     state,
                     &mut gles.renderer,

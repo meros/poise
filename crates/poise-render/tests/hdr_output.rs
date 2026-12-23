@@ -37,6 +37,15 @@ fn oled(white: f32) -> ColorDescription {
 }
 
 fn graph(scene: &SceneGraph, color: &ColorDescription, damage: Vec<Rect>) -> RenderGraph {
+    graph_with_ramp(scene, color, damage, None)
+}
+
+fn graph_with_ramp(
+    scene: &SceneGraph,
+    color: &ColorDescription,
+    damage: Vec<Rect>,
+    sdr_ramp: Option<Arc<[u16]>>,
+) -> RenderGraph {
     RenderGraph::compile_for_output(
         scene,
         screen(),
@@ -44,6 +53,7 @@ fn graph(scene: &SceneGraph, color: &ColorDescription, damage: Vec<Rect>) -> Ren
         KmsCapabilities {
             direct_scanout_enabled: false,
             output_color: color.clone(),
+            sdr_ramp,
             ..KmsCapabilities::default()
         },
         None,
@@ -283,7 +293,7 @@ fn a_change_of_scene_format_is_not_seen() {
 }
 
 #[test]
-fn gamma_control_works_on_sdr_light_and_not_in_captures() {
+fn gamma_control_works_on_sdr_light_and_only_on_hdr_outputs() {
     let mut gpu = gpu();
     let scene = desktop(&mut gpu);
     let sdr = ColorDescription::srgb();
@@ -294,8 +304,9 @@ fn gamma_control_works_on_sdr_light_and_not_in_captures() {
         .iter()
         .flat_map(|top| (0..1024).map(move |i| (top * i as f32 / 1023.0 * 65_535.0) as u16))
         .collect();
-    gpu.backend_mut().set_sdr_ramp(Some(Arc::from(ramp)));
-    let f = draw(&mut gpu, &graph(&scene, &oled(WHITE), vec![screen()]));
+    let ramp: Arc<[u16]> = Arc::from(ramp);
+    let warm = graph_with_ramp(&scene, &oled(WHITE), vec![screen()], Some(ramp.clone()));
+    let f = draw(&mut gpu, &warm);
     // White is column 7. The light is the ramp's code to the power 2.2, moved to BT.2020.
     let m =
         poise_math::gamut_conversion_matrix(&ColorPrimaries::SRGB, &ColorPrimaries::BT2020, true);
@@ -305,13 +316,14 @@ fn gamma_control_works_on_sdr_light_and_not_in_captures() {
         assert!((got - want).abs() < 1.5, "channel {c}: {got} for {want}");
     }
 
-    let again = draw(&mut gpu, &graph(&scene, &sdr, vec![screen()]));
+    // An SDR output has it in its CRTC.
+    let again = graph_with_ramp(&scene, &sdr, vec![screen()], Some(ramp));
+    let again = draw(&mut gpu, &again);
     assert_eq!(
         worst(&capture, &again, None),
         0,
-        "the ramp got into a capture"
+        "the ramp was applied twice"
     );
-    gpu.backend_mut().set_sdr_ramp(None);
     let plain = draw(&mut gpu, &graph(&scene, &oled(WHITE), vec![screen()]));
     assert!((grey(&plain, 7, 2) - nits_to_pq(WHITE) * 255.0).abs() < 1.2);
 }

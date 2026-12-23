@@ -235,6 +235,7 @@ impl BackendLoopHooks for DrmHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
+        let state_dmabuf_imports = state.dmabuf_imports;
         let snapshot = || {
             // The primary GPU draws every output. Client textures are added by the IPC host,
             // which has the state. Computed only when a dump is asked for.
@@ -244,6 +245,7 @@ impl BackendLoopHooks for DrmHooks {
                 .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
                 "gpu_memory": gpu_memory,
+                "dmabuf_imports": state_dmabuf_imports,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
@@ -1761,6 +1763,8 @@ impl DrmRuntime {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
+        // The first frame on return is the lock.
+        state.cut_lock_fade("the session is paused");
         // Keys and buttons down now are released for clients, and new input waits for drawing.
         state.hold_input();
         self.paused_at = Some(Instant::now());
@@ -2432,6 +2436,8 @@ impl DrmRuntime {
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
         let now = Instant::now();
+        // A lock client that stops in the middle of its fade does not leave the desktop shown.
+        wakeup = wakeup.into_iter().chain(state.lock_fade_wakeup(now)).min();
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }
@@ -2530,6 +2536,13 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                bind_ms = steps.draw.saturating_sub(gl_total(&steps.gl)).as_millis() as u64,
+                gl_start_ms = steps.gl.start.as_millis() as u64,
+                gl_setup_ms = steps.gl.setup.as_millis() as u64,
+                gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
+                gl_passes_ms = steps.gl.passes.as_millis() as u64,
+                gl_present_ms = steps.gl.present.as_millis() as u64,
+                gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
         }
@@ -2870,4 +2883,9 @@ fn describe_connector(
         },
         order: 0,
     }
+}
+
+/// The CPU time of a GL frame's steps together.
+fn gl_total(gl: &poise_render::FrameCpuTimes) -> Duration {
+    gl.start + gl.setup + gl.prepasses + gl.passes + gl.present + gl.finish
 }

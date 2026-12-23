@@ -39,7 +39,7 @@ Compiles visible `poise-scene` subtrees per output into an explicit DAG of passe
      - *Check*: `dev/run-vkms-hdr.sh`. vkms has no HDR, so `POISE_TEST_HDR` pretends it and refuses it at one step.
 5. **Two-stage `Plane4Renderer` (`--renderer auto|gles|vulkan`):**
    - **Stage 1 (GLES3):** Extended GLES3 (`GlesRenderer` + custom FBOs, `F16` targets, Dual-Kawase blur, explicit sync), which draws the real screen (DRM/KMS) always, whatever `--renderer` says, and is the fallback elsewhere when Vulkan 1.3 or an ICD is unavailable.
-   - **Stage 2 (Vulkan 1.3):** Native Vulkan 1.3 compute pipeline (`crates/poise-render/src/vulkan/`, dynamically loading `libvulkan.so.1` with GLSL 450 → SPIR-V 1.3 compute shaders) executing `RGBA16F` composition, Liquid Glass, Oklch wide-gamut halos, and HDR10/scRGB output; verified hermetically on Mesa Lavapipe inside `nix flake check`. Offscreen only so far: the DRM/KMS backend probes Vulkan but does not draw with it.
+   - **Stage 2 (Vulkan 1.3):** Native Vulkan 1.3 renderer (`crates/poise-render/src/vulkan/`, dynamically loading `libvulkan.so.1`) that draws with the GLES shader sources, compiled to SPIR-V by `build.rs`. Its picture is compared with the GLES one, pixel by pixel, on llvmpipe and Lavapipe inside `nix flake check`. See `docs/VULKAN.md`. Offscreen only so far: the DRM/KMS backend probes Vulkan but does not draw with it.
 6. **Dedicated KMS/cursor thread (Phase 3):** Offloads atomic page-flips and hardware cursor plane updates off the main loop.
 
 ---

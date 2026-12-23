@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::{
-    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, OutputColorTransform, Rect,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect,
     RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction,
     gamut_conversion_matrix,
 };
@@ -48,7 +48,9 @@ use self::pool::{
     RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
-pub use self::pool::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
+pub use self::pool::{
+    FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for, target_allocations,
+};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -61,6 +63,7 @@ use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::font::GlyphAtlas;
 use crate::graph::{
     CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
+    SceneSpace, ramp_texels,
 };
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
@@ -315,8 +318,8 @@ struct GlesPipeline {
     scene_format: TargetFormat,
     /// When an output (origin and size) last showed content that needs half floats.
     float_used: HashMap<(i32, i32, i32, i32), Instant>,
-    /// The last pass of this frame applies the display curve: HDR surfaces undo it.
-    display_curve: bool,
+    /// The colours of the scene being drawn.
+    space: SceneSpace,
     /// The gamma-control ramp as a texture, and the ramp it was made from.
     ramp_tex: Option<(Arc<[u16]>, GLuint)>,
     /// The time of the frame being drawn.
@@ -339,6 +342,8 @@ pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
     wallpaper: Option<Wallpaper>,
     wallpaper_texture: Option<ImportedTexture>,
+    /// The wallpaper picture's own size and the size it was uploaded at.
+    wallpaper_size: Option<WallpaperSize>,
     /// Registered custom GLSL ES 3.00 fragment shaders keyed by `effect_id`.
     custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
@@ -346,7 +351,6 @@ pub struct GlesRenderBackend {
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
     scene_format: TargetFormat,
-    sdr_ramp: Option<Arc<[u16]>>,
     /// Blurred copies at half resolution (`set_half_frost`).
     half_frost: bool,
     /// The time frames and trims see (`set_fixed_time`); `None` is the wall clock.
@@ -363,12 +367,6 @@ impl GlesRenderBackend {
     /// compare a cached frame with an uncached one. It is on by default.
     pub fn set_gl_state_cache(&mut self, on: bool) {
         self.gl_cache.set_enabled(on);
-    }
-
-    /// The gamma-control ramp for the next output frames on an HDR output: applied to SDR light in
-    /// the last pass. Captures and SDR outputs do not use it.
-    pub fn set_sdr_ramp(&mut self, ramp: Option<Arc<[u16]>>) {
-        self.sdr_ramp = ramp;
     }
 
     /// The storage of the linear scene targets made from now on while an output shows only SDR
@@ -499,26 +497,57 @@ impl GlesRenderBackend {
     }
 
     /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
-    /// single texel.
-    pub fn ensure_wallpaper(&mut self, renderer: &mut GlesRenderer, wanted: Option<&Wallpaper>) {
+    /// single texel. `outputs` are the drawn sizes in pixels of the outputs it fills: a picture
+    /// is uploaded only as large as the largest of them samples it (`wallpaper_upload_size`),
+    /// and loaded again when a larger output appears. With no outputs it keeps its own size.
+    pub fn ensure_wallpaper(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+    ) {
         if self.wallpaper.as_ref() == wanted {
-            return;
+            // The same picture: only an output larger than it was sized for loads it again.
+            let Some(size) = self.wallpaper_size else {
+                return;
+            };
+            let need = wallpaper_upload_size(size.native, outputs.clone());
+            if size.uploaded == size.native
+                || (need.0 <= size.uploaded.0 && need.1 <= size.uploaded.1)
+            {
+                return;
+            }
         }
         self.wallpaper = wanted.cloned();
         self.wallpaper_texture = None;
+        self.wallpaper_size = None;
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();
             }
         }
-        let (pixels, size) = match wanted {
+        let (pixels, native, size) = match wanted {
             None => return,
-            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1)),
+            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1), (1, 1)),
             Some(Wallpaper::Image(path)) => match image::open(path) {
                 Ok(img) => {
+                    let native = (img.width(), img.height());
+                    let size = wallpaper_upload_size(native, outputs);
                     let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    (rgba.into_raw(), (w as i32, h as i32))
+                    let rgba = if size == native {
+                        rgba
+                    } else {
+                        // A tent whose reach grows with the reduction: every source pixel
+                        // counts, like an area filter. In the encoded values, as GL's linear
+                        // filter samples them today.
+                        image::imageops::resize(
+                            &rgba,
+                            size.0,
+                            size.1,
+                            image::imageops::FilterType::Triangle,
+                        )
+                    };
+                    (rgba.into_raw(), native, size)
                 }
                 Err(err) => {
                     warn!("failed to load wallpaper {}: {err}", path.display());
@@ -526,8 +555,15 @@ impl GlesRenderBackend {
                 }
             },
         };
-        match renderer.import_memory(&pixels, Fourcc::Abgr8888, Size::from(size), false) {
-            Ok(tex) => self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true)),
+        let dims = Size::from((size.0 as i32, size.1 as i32));
+        match renderer.import_memory(&pixels, Fourcc::Abgr8888, dims, false) {
+            Ok(tex) => {
+                self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true));
+                self.wallpaper_size = Some(WallpaperSize {
+                    native,
+                    uploaded: size,
+                });
+            }
             Err(err) => warn!("failed to upload wallpaper texture: {err}"),
         }
     }
@@ -729,9 +765,11 @@ impl GlesRenderBackend {
         // GL NDC +1 as top.
         let flip_y_on_present = matches!(output_transform, Transform::Normal);
 
+        let mut lap = Instant::now();
         let mut frame = renderer
             .render(target, out_size, Transform::Normal)
             .map_err(|e| RenderError::Backend(format!("gles render start failed: {e}")))?;
+        let start = lap_time(&mut lap);
 
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
@@ -744,6 +782,7 @@ impl GlesRenderBackend {
             renderer_kind: ActiveRendererKind::Gles,
             ..FrameStats::default()
         };
+        stats.cpu.start = start;
 
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
@@ -767,9 +806,11 @@ impl GlesRenderBackend {
             })
             .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
 
+        lap = Instant::now();
         let sync = frame
             .finish()
             .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
+        stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
         Ok((stats, sync))
@@ -799,6 +840,7 @@ impl GlesRenderBackend {
         let wallpaper_gl_id = wallpaper_tex.as_ref().map(|t| t.texture.tex_id());
         let custom_shaders = &self.custom_shaders;
         let pending_evict = self.pending_evict_idle_frames.take();
+        let mut lap = Instant::now();
 
         let result = (|| -> Result<(), RenderError> {
             if self.pipeline.is_none() {
@@ -830,7 +872,7 @@ impl GlesRenderBackend {
             if !needs_float && scene_format == self.scene_format {
                 pipe.float_used.remove(&place);
             }
-            pipe.display_curve = graph.shows_display_curve();
+            pipe.space = graph.scene_space();
             pipe.scene_format = scene_format;
             let half_frost = self.half_frost;
             let pool_key =
@@ -841,8 +883,8 @@ impl GlesRenderBackend {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
             }
 
-            let working_prim = graph.working_primaries();
-            let space = (working_prim, pipe.display_curve && needs_float);
+            let working_prim = pipe.space.primaries;
+            let space = (working_prim, pipe.space.display_curve && needs_float);
             let srgb_to_working =
                 gamut_conversion_matrix(&ColorPrimaries::SRGB, &working_prim, true);
             let scene_peak_ref = compute_scene_peak_ref(graph);
@@ -885,6 +927,7 @@ impl GlesRenderBackend {
             // After this frame has marked what it needs, so nothing it uses is freed and made
             // again.
             pipe.release_idle(gl, Some(pool_key), now, RELEASE_AFTER);
+            stats.cpu.setup = lap_time(&mut lap);
 
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
@@ -950,7 +993,7 @@ impl GlesRenderBackend {
                                     group_origin_x,
                                     group_origin_y,
                                     scale,
-                                    false,
+                                    None,
                                     *bounds,
                                     gw,
                                     gh,
@@ -971,6 +1014,8 @@ impl GlesRenderBackend {
                     | PassKind::MainComposite { .. } => {}
                 }
             }
+
+            stats.cpu.prepasses = lap_time(&mut lap);
 
             // ── Compute partial-damage scissor rects & check scene validity ──
             let full_phys = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
@@ -1125,39 +1170,7 @@ impl GlesRenderBackend {
 
                 // Optional aspect-fill desktop wallpaper rendered in linear F16 space.
                 if let Some(wp) = wallpaper_tex.as_ref() {
-                    let wp_w = wp.texture.width().max(1) as f32;
-                    let wp_h = wp.texture.height().max(1) as f32;
-                    let dst_w = out_w as f32;
-                    let dst_h = out_h as f32;
-                    let src_aspect = wp_w / wp_h;
-                    let dst_aspect = dst_w / dst_h;
-                    let src_crop = if src_aspect > dst_aspect {
-                        let crop_w = wp_h * dst_aspect;
-                        Rect::new((wp_w - crop_w) * 0.5, 0.0, crop_w, wp_h)
-                    } else {
-                        let crop_h = wp_w / dst_aspect;
-                        Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
-                    };
-                    let wp_xform = SurfaceColorTransform::new(
-                        &ColorDescription::srgb(),
-                        &working_prim,
-                        RenderingIntent::Perceptual,
-                    );
-                    pipe.draw_surface(
-                        gl,
-                        Mat4::IDENTITY,
-                        (dst_w, dst_h),
-                        wp,
-                        true,
-                        Some(src_crop),
-                        1.0,
-                        None,
-                        None,
-                        false,
-                        &wp_xform,
-                        out_w,
-                        out_h,
-                    );
+                    pipe.draw_wallpaper(gl, wp, 1.0, &working_prim, out_w, out_h);
                 }
 
                 for pass in &graph.passes {
@@ -1165,12 +1178,10 @@ impl GlesRenderBackend {
                         PassKind::DirectScanout { buffer, .. } => {
                             stats.direct_scanout = true;
                             if let Some(tex) = textures.get(&buffer.id) {
-                                let xform = SurfaceColorTransform::new(
+                                let xform = pipe.space.surface_transform(
                                     &graph.output_color,
-                                    &working_prim,
                                     RenderingIntent::Perceptual,
-                                )
-                                .undoing_display_curve(pipe.display_curve);
+                                );
                                 pipe.draw_surface(
                                     gl,
                                     Mat4::IDENTITY,
@@ -1312,7 +1323,7 @@ impl GlesRenderBackend {
                                     origin_x,
                                     origin_y,
                                     scale,
-                                    wallpaper_tex.is_some(),
+                                    wallpaper_tex.as_ref(),
                                     graph.output_rect,
                                     out_w,
                                     out_h,
@@ -1381,6 +1392,8 @@ impl GlesRenderBackend {
                 }
             }
 
+            stats.cpu.passes = lap_time(&mut lap);
+
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
             let present_damage = {
                 let pool = pipe.output_pools.get(&pool_key).expect("pool");
@@ -1391,14 +1404,8 @@ impl GlesRenderBackend {
                 Some(rects) => damage_covers_full_output(rects, out_w, out_h),
             };
             let scene_tex = pipe.output_pools[&pool_key].scene_fbo.tex;
-            let output_xform =
-                OutputColorTransform::new(&working_prim, &graph.output_color, scene_peak_ref)
-                    .with_display_curve(pipe.display_curve);
-            let ramp = self
-                .sdr_ramp
-                .as_ref()
-                .filter(|_| output_xform.display_curve);
-            let ramp_size = pipe.bind_ramp(gl, ramp);
+            let output_xform = graph.output_transform(scene_peak_ref);
+            let ramp_size = pipe.bind_ramp(gl, graph.ramp());
             let quant_steps =
                 if matches!(output_xform.dst_transfer, TransferFunction::ExtendedLinear) {
                     0.0
@@ -1505,6 +1512,7 @@ impl GlesRenderBackend {
                         .copy_from_slice(&bottom_up[src_row..src_row + row_bytes]);
                 }
             }
+            stats.cpu.present = lap_time(&mut lap);
 
             Ok(())
         })();
@@ -1741,7 +1749,10 @@ impl GlesPipeline {
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
             float_used: HashMap::new(),
-            display_curve: false,
+            space: SceneSpace {
+                primaries: ColorPrimaries::SRGB,
+                display_curve: false,
+            },
             ramp_tex: None,
             now: Instant::now(),
             frame_seq: 0,
@@ -1754,7 +1765,7 @@ impl GlesPipeline {
     /// Bind `ramp` (a gamma-control table: red, green, blue, `size` entries each) on texture unit
     /// 1 for the last pass. Returns its size, 0 without one.
     fn bind_ramp(&mut self, gl: &CachedGl<'_>, ramp: Option<&Arc<[u16]>>) -> i32 {
-        let Some(ramp) = ramp.filter(|r| r.len() >= 6) else {
+        let Some(ramp) = ramp else {
             if let Some((_, tex)) = self.ramp_tex.take() {
                 unsafe { gl.DeleteTextures(1, &tex) };
             }
@@ -1768,12 +1779,7 @@ impl GlesPipeline {
                 if let Some((_, old)) = self.ramp_tex.take() {
                     gl.DeleteTextures(1, &old);
                 }
-                let texels: Vec<f32> = (0..size)
-                    .flat_map(|i| {
-                        let at = |c: usize| f32::from(ramp[c * size + i]) / 65_535.0;
-                        [at(0), at(1), at(2), 1.0]
-                    })
-                    .collect();
+                let texels = ramp_texels(ramp);
                 let mut tex = 0;
                 gl.GenTextures(1, &mut tex);
                 gl.BindTexture(ffi::TEXTURE_2D, tex);
@@ -2285,6 +2291,51 @@ impl GlesPipeline {
         Ok(())
     }
 
+    /// Draw the wallpaper aspect-filled over the whole output, in linear F16 space.
+    fn draw_wallpaper(
+        &mut self,
+        gl: &CachedGl<'_>,
+        wp: &ImportedTexture,
+        opacity: f32,
+        working_prim: &ColorPrimaries,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let wp_w = wp.texture.width().max(1) as f32;
+        let wp_h = wp.texture.height().max(1) as f32;
+        let dst_w = out_w as f32;
+        let dst_h = out_h as f32;
+        let src_aspect = wp_w / wp_h;
+        let dst_aspect = dst_w / dst_h;
+        let src_crop = if src_aspect > dst_aspect {
+            let crop_w = wp_h * dst_aspect;
+            Rect::new((wp_w - crop_w) * 0.5, 0.0, crop_w, wp_h)
+        } else {
+            let crop_h = wp_w / dst_aspect;
+            Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
+        };
+        let xform = SurfaceColorTransform::new(
+            &ColorDescription::srgb(),
+            working_prim,
+            RenderingIntent::Perceptual,
+        );
+        self.draw_surface(
+            gl,
+            Mat4::IDENTITY,
+            (dst_w, dst_h),
+            wp,
+            true,
+            Some(src_crop),
+            opacity,
+            None,
+            None,
+            false,
+            &xform,
+            out_w,
+            out_h,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_op(
         &mut self,
@@ -2296,7 +2347,7 @@ impl GlesPipeline {
         origin_x: f32,
         origin_y: f32,
         scale: f32,
-        has_wallpaper: bool,
+        wallpaper: Option<&ImportedTexture>,
         output_rect: Rect,
         out_w: i32,
         out_h: i32,
@@ -2330,6 +2381,28 @@ impl GlesPipeline {
         };
 
         match op {
+            DrawOp::Wallpaper { rect, opacity } => {
+                if *opacity <= 0.001 {
+                    return;
+                }
+                if let Some(wp) = wallpaper {
+                    self.draw_wallpaper(gl, wp, *opacity, working_prim, out_w, out_h);
+                } else {
+                    let r = to_phys(*rect);
+                    self.draw_solid_squircle(
+                        gl,
+                        Mat4::translation(r.x, r.y, 0.0),
+                        (r.w, r.h),
+                        LinearRgba::BLACK,
+                        *opacity,
+                        None,
+                        0.0,
+                        0.0,
+                        out_w,
+                        out_h,
+                    );
+                }
+            }
             DrawOp::SolidRect {
                 rect,
                 local_rect,
@@ -2341,7 +2414,7 @@ impl GlesPipeline {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 {
                     return;
                 }
-                if has_wallpaper
+                if wallpaper.is_some()
                     && clip.is_none()
                     && world_transform.is_pure_2d_translation()
                     && *opacity >= 0.99
@@ -2531,9 +2604,9 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 let tex_old = textures.get(&old_buffer.id);
                 let tex_new = textures.get(&new_buffer.id);
-                let color_xform =
-                    SurfaceColorTransform::new(color_description, working_prim, *rendering_intent)
-                        .undoing_display_curve(self.display_curve && color_description.is_hdr());
+                let color_xform = self
+                    .space
+                    .surface_transform(color_description, *rendering_intent);
                 let resolved_edge_color = map_ui_color(
                     edge_fill_color
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
@@ -2629,10 +2702,9 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
-                    // The pyramid is decoded as sRGB, which other content is not.
                     if *mipmapped
                         && fill_key.is_none()
-                        && !color_description.is_hdr()
+                        && SceneSpace::is_sdr_light(color_description)
                         && let Some(pyramid) = self.mipmap_cache.get(&buffer.id)
                         && pyramid.tex_id == tex.texture.tex_id()
                         && (qsize.0 < tex.texture.width() as f32 * 0.85
@@ -2645,12 +2717,9 @@ impl GlesPipeline {
                         );
                         return;
                     }
-                    let color_xform = SurfaceColorTransform::new(
-                        color_description,
-                        working_prim,
-                        *rendering_intent,
-                    )
-                    .undoing_display_curve(self.display_curve && color_description.is_hdr());
+                    let color_xform = self
+                        .space
+                        .surface_transform(color_description, *rendering_intent);
                     let src = if world_transform.is_pure_2d_translation() {
                         let full = Rect::new(
                             0.0,
@@ -4231,7 +4300,8 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
     };
     match op {
         DrawOp::Clip { .. } => None,
-        DrawOp::SolidRect { rect, .. }
+        DrawOp::Wallpaper { rect, .. }
+        | DrawOp::SolidRect { rect, .. }
         | DrawOp::HaloOutline { rect, .. }
         | DrawOp::Text { rect, .. }
         | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),
@@ -4268,9 +4338,48 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
     }
 }
 
+/// The time since `lap`, which then starts again now.
+fn lap_time(lap: &mut Instant) -> Duration {
+    let now = Instant::now();
+    let took = now - *lap;
+    *lap = now;
+    took
+}
+
+/// A wallpaper picture's own size and the size it was uploaded at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WallpaperSize {
+    native: (u32, u32),
+    uploaded: (u32, u32),
+}
+
+/// The size to upload a wallpaper picture of `native` pixels at, so that it fills each of
+/// `outputs` (their drawn sizes in pixels) by aspect-fill, as the wallpaper is drawn, with no
+/// output sampling it finer than 1:1. The largest need wins; a picture is never enlarged, and
+/// with no outputs it keeps its size.
+#[must_use]
+pub fn wallpaper_upload_size(
+    native: (u32, u32),
+    outputs: impl Iterator<Item = (u32, u32)>,
+) -> (u32, u32) {
+    let (w, h) = (native.0.max(1) as f64, native.1.max(1) as f64);
+    let scale = outputs
+        .map(|(ow, oh)| (f64::from(ow) / w).max(f64::from(oh) / h))
+        .fold(None, |most: Option<f64>, s| {
+            Some(most.map_or(s, |m| m.max(s)))
+        });
+    match scale {
+        Some(s) if s < 1.0 => (
+            ((w * s).ceil() as u32).clamp(1, native.0.max(1)),
+            ((h * s).ceil() as u32).clamp(1, native.1.max(1)),
+        ),
+        _ => native,
+    }
+}
+
 #[cfg(test)]
 mod band_tests {
-    use super::{Rect, band_strips, blur_band};
+    use super::{Rect, band_strips, blur_band, wallpaper_upload_size};
 
     #[test]
     fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
@@ -4303,6 +4412,37 @@ mod band_tests {
         ];
         let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
         assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
+    }
+
+    #[test]
+    fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
+        let outputs = [(2880, 1800), (3840, 2160)];
+        // 6240x4160 covering 3840x2160 is scaled by 3840 / 6240: wide enough, and taller.
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), outputs.into_iter()),
+            (3840, 2560)
+        );
+        // Cover takes the larger of the two ratios: a tall picture is limited by the width.
+        assert_eq!(
+            wallpaper_upload_size((4000, 8000), [(2000, 1000)].into_iter()),
+            (2000, 4000)
+        );
+    }
+
+    #[test]
+    fn a_wallpaper_is_never_enlarged_and_keeps_its_size_without_outputs() {
+        assert_eq!(
+            wallpaper_upload_size((3840, 2160), [(3840, 2160)].into_iter()),
+            (3840, 2160)
+        );
+        assert_eq!(
+            wallpaper_upload_size((1920, 1080), [(3840, 2160)].into_iter()),
+            (1920, 1080)
+        );
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), std::iter::empty()),
+            (6240, 4160)
+        );
     }
 
     #[test]

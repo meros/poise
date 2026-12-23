@@ -167,6 +167,52 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     gpu.textures = textures;
 }
 
+#[test]
+fn steady_frames_allocate_no_render_targets() {
+    use poise_render::gles::target_allocations;
+
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend.set_fixed_time(Some(Instant::now()));
+    // Blurred windows on both outputs (scene, frost and band targets), then the overview's
+    // mipmapped thumbnails (pyramids): each settles in its first frames and then holds.
+    for (name, scene) in [
+        ("blur", blurred(&mut gpu)),
+        ("overview", overview(&mut gpu)),
+    ] {
+        let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+        let graphs = [graph(&scene, LAPTOP), graph(&scene, EXTERNAL)];
+        for _ in 0..2 {
+            for g in &graphs {
+                gpu.render_frame(g, &textures).expect("render");
+            }
+        }
+        let targets = target_allocations();
+        let pools = gpu.backend().output_pool_allocations();
+        let memory = gpu.backend().gpu_memory();
+        for frame in 0..3 {
+            for g in &graphs {
+                let stats = gpu.render_frame(g, &textures).expect("render");
+                assert_eq!(
+                    stats.mipmap_builds, 0,
+                    "{name} frame {frame} built a pyramid"
+                );
+            }
+            assert_eq!(
+                target_allocations(),
+                targets,
+                "{name} frame {frame} allocated render targets"
+            );
+            assert_eq!(gpu.backend().output_pool_allocations(), pools);
+        }
+        assert_eq!(
+            gpu.backend().gpu_memory(),
+            memory,
+            "{name}: what the GPU holds moved"
+        );
+        gpu.textures = textures;
+    }
+}
+
 /// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
 fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
     use smithay::backend::allocator::gbm::GbmDevice;

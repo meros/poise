@@ -1,4 +1,3 @@
-#![cfg(feature = "gles")]
 //! The lock screen's glass bends the wallpaper and never the desktop.
 //!
 //! swaypplet's locker draws a transparent `ext-session-lock-v1` surface with its cards and asks
@@ -12,15 +11,18 @@
 //!
 //! `POISE_LOCK_GLASS_DUMP=<dir>` saves each scale's locked frame there.
 
+#[path = "support/mirror.rs"]
+mod mirror;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use mirror::Mirror;
 use poise_math::Rect;
-use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
-    SurfaceEffectShapeState, SurfaceId, session_lock_overrides,
+    SurfaceEffectShapeState, SurfaceId, session_lock_fade_overrides, session_lock_overrides,
 };
 use poise_wm::{LayerEffects, Wallpaper};
 
@@ -305,6 +307,15 @@ impl Desk {
         ));
     }
 
+    /// A frame of the cross-fade: the client's multiplier is `alpha`.
+    fn fade(&mut self, alpha: f32) {
+        self.scene.surfaces.set_alpha_multiplier(self.lock, alpha);
+        self.scene.set_overrides(session_lock_fade_overrides(
+            &[(self.lock, OUTPUT, alpha)],
+            &[(self.bg, BG_LAYER)],
+        ));
+    }
+
     /// The clock moves: the locker commits its next buffer, damaging the digits.
     fn tick(&mut self, scale: f32) {
         self.scene.surfaces.commit_buffer(
@@ -325,14 +336,13 @@ impl Desk {
         );
     }
 
-    fn renderer(&self) -> OffscreenGlesRenderer {
-        let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    fn renderer(&self) -> Mirror {
+        let mut gpu = Mirror::new_software().expect("llvmpipe EGL init");
         for (id, w, h, rgba) in &self.buffers {
             gpu.import_rgba(*id, *w, *h, rgba).expect("upload");
         }
         let wallpaper = Wallpaper::Image(self.wallpaper.clone());
-        gpu.backend
-            .ensure_wallpaper(&mut gpu.renderer, Some(&wallpaper));
+        gpu.set_wallpaper(&wallpaper);
         gpu
     }
 }
@@ -357,7 +367,7 @@ fn graph(scene: &SceneGraph, scale: f32, damage: Vec<Rect>) -> RenderGraph {
     )
 }
 
-fn render(gpu: &mut OffscreenGlesRenderer, g: &RenderGraph, age: u8) -> RgbaFrame {
+fn render(gpu: &mut Mirror, g: &RenderGraph, age: u8) -> RgbaFrame {
     let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
     let result = gpu.render_rgba_with_age(g, &textures, age);
     gpu.textures = textures;
@@ -514,5 +524,38 @@ fn lock_card_takes_the_session_lock_glass() {
                 "scale {scale}: ({x}, {y}) is far from the card"
             );
         }
+    }
+}
+
+/// The cross-fade starts as the desktop and ends as the locked picture, so neither end jumps, and
+/// in between a window goes evenly from one to the other.
+#[test]
+fn the_lock_fades_over_the_desktop() {
+    for scale in [1.0, 2.0] {
+        let mut d = build(scale, true, true);
+        let desktop = full(&d, scale);
+        d.fade(0.0);
+        assert_same(&full(&d, scale), &desktop, 0, "alpha 0 is the desktop");
+
+        let at = |f: &RgbaFrame| {
+            f.pixel(
+                ((WINDOW.x + 30.0) * scale) as u32,
+                ((WINDOW.y + 30.0) * scale) as u32,
+            )
+        };
+        let mut green = vec![at(&desktop)[1]];
+        for alpha in [0.25, 0.5, 0.75, 1.0] {
+            d.fade(alpha);
+            green.push(at(&full(&d, scale))[1]);
+        }
+        assert!(
+            green.is_sorted_by(|a, b| a > b),
+            "scale {scale}: the window fades evenly, got {green:?}"
+        );
+
+        let last = full(&d, scale);
+        assert_no_canary(&last, "alpha 1");
+        d.lock();
+        assert_same(&last, &full(&d, scale), 1, "alpha 1 is the locked picture");
     }
 }

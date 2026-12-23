@@ -19,13 +19,13 @@ pub mod shaders;
 pub mod vulkan;
 
 pub use backend::{
-    ActiveRendererKind, FrameStats, HdrFrame, RecordingBackend, RenderBackend, RenderError,
-    RendererPreference,
+    ActiveRendererKind, FrameCpuTimes, FrameStats, HdrFrame, RecordingBackend, RenderBackend,
+    RenderError, RendererPreference,
 };
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, KmsCapabilities,
     KmsScanoutPlan, OverlayPlanePlan, PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass,
-    ScanoutDemotionReason,
+    SceneSpace, ScanoutDemotionReason, ramp_texels,
 };
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use pipeline::{Plane4Renderer, RendererSelectionReport};

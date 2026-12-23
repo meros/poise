@@ -11,7 +11,7 @@ workspace = true
 [features]
 default = []
 gles = ["dep:smithay", "dep:image"]
-vulkan = ["dep:libc"]
+vulkan = ["dep:ash"]
 
 [dependencies]
 poise-math = { workspace = true }
@@ -24,7 +24,7 @@ cosmic-text = { workspace = true }
 unicode-script = { workspace = true }
 smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-libc = { workspace = true, optional = true }
+ash = { workspace = true, optional = true }
 
 [dev-dependencies]
 poise-ai = { workspace = true }
@@ -33,3 +33,20 @@ poise-shell-i3 = { workspace = true }
 poise-look-fx = { workspace = true }
 poise-testkit = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
+
+# These draw with both renderers and compare (tests/support/mirror.rs).
+[[test]]
+name = "blur_partial_damage"
+required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "golden_frames"
+required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "lock_glass"
+required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "vulkan_parity"
+required-features = ["gles", "vulkan"]

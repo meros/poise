@@ -510,6 +510,16 @@ impl EdgeSampleFbos {
     }
 }
 
+/// Render targets made since the process started, by every backend in it.
+static TARGET_ALLOCATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many render targets (scene, frost, pyramid, group, band targets) every GLES backend in
+/// this process has allocated so far. A steady frame allocates none.
+#[must_use]
+pub fn target_allocations() -> u64 {
+    TARGET_ALLOCATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Allocate a complete color-only FBO in `format`, falling back to `RGBA8`.
 pub(super) fn create_fbo(
     gl: &ffi::Gles2,
@@ -578,6 +588,7 @@ pub(super) fn create_fbo(
             status
         };
         if status == ffi::FRAMEBUFFER_COMPLETE {
+            TARGET_ALLOCATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(FboTarget {
                 fbo,
                 tex,

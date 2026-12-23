@@ -236,6 +236,10 @@ fn build(gpu: &mut OffscreenGlesRenderer, out: &Output) -> Scene {
     scene
         .surfaces
         .commit_buffer(surface, Some(buffer(2, pw, ph, true)), vec![]);
+    // One buffer pixel per output pixel, as a fractional-scale client draws (wp_viewport).
+    scene
+        .surfaces
+        .set_viewport(surface, None, Some((pw as f32 / s, ph as f32 / s)));
     let origin = (40.0, 40.0); // logical
     let win = Rect::new(origin.0, origin.1, pw as f32 / s, ph as f32 / s);
     let node = scene.add_node(
@@ -459,7 +463,15 @@ fn scene_formats_and_half_frost_on_the_owners_outputs() {
                 .iter()
                 .filter_map(|(r, c)| {
                     let got = f.pixel(r.x as u32 + 4, r.y as u32 + 4);
-                    (got[..3] != c[..]).then(|| format!("{c:?}->{:?}", &got[..3]))
+                    // The present pass dithers 8-bit output by up to one level (IGN,
+                    // triangular), so "right" means within one level of the exact value.
+                    let off = got[..3]
+                        .iter()
+                        .zip(c)
+                        .map(|(g, w)| (i16::from(*g) - i16::from(*w)).abs())
+                        .max()
+                        .unwrap_or(0);
+                    (off > 1).then(|| format!("{c:?}->{:?}", &got[..3]))
                 })
                 .collect();
             let (levels, band) = banding(f, built.gradient_row);

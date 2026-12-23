@@ -64,6 +64,8 @@ pub struct FrameSteps {
     pub import: Duration,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
+    /// The GL frame's own steps, the part of `draw` after binding and the wallpaper.
+    pub gl: poise_render::FrameCpuTimes,
 }
 
 /// Result of presenting one frame on a KMS CRTC.
@@ -1162,6 +1164,7 @@ impl KmsOutputPresenter {
             scale: self.scale,
             session_locked: state.is_session_locked(),
             output_color: state.output_color_description_for(self.output_id),
+            sdr_ramp: self.hdr_ramp.clone(),
             overlay_planes_available: if untransformed && self.hdr_ramp.is_none() {
                 self.overlay_planes.len()
             } else {
@@ -1665,17 +1668,16 @@ impl KmsOutputPresenter {
             .bind(dmabuf)
             .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
 
-        let clear_color = if state.is_session_locked() {
+        let clear_color = if state.is_session_locked() && state.lock_hides_desktop() {
             LinearRgba::BLACK
         } else {
             DEFAULT_CLEAR_LINEAR
         };
 
         let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
+        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref(), state.wallpaper_output_sizes());
 
         let is_10bit_target = is_10bit(self.swapchain_format.0);
-        gles_backend.set_sdr_ramp(self.hdr_ramp.clone());
 
         let (frame_stats, sync_point) = gles_backend
             .render_output_frame_with_options(
@@ -1693,6 +1695,7 @@ impl KmsOutputPresenter {
             )
             .map_err(|e| e.to_string())?;
         self.frame_steps.draw += imported.elapsed();
+        self.frame_steps.gl = frame_stats.cpu;
         self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 
