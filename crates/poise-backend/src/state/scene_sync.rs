@@ -118,7 +118,11 @@ impl PoiseState {
         if self.plan.hidden_panels != *hidden {
             self.plan.hidden_panels.clone_from(hidden);
         }
-        self.sync_layer_visibility();
+        let under = &shell.plan(&self.world, now).panels_under;
+        if self.plan.panels_under != *under {
+            self.plan.panels_under.clone_from(under);
+        }
+        self.sync_panels();
         self.sync_subsurface_rects();
         // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
         // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.

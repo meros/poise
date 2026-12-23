@@ -171,7 +171,7 @@ fn drawn(item: &Item) -> bool {
         Item::Window(p) => p.view.is_none_or(|v| v.is_visible()),
         Item::Group(_) => true,
     };
-    item.shown() != Shown::Hidden && own_view_visible
+    !matches!(item.shown(), Shown::Hidden | Shown::Covered) && own_view_visible
 }
 
 /// Scale around `pivot`, then move by the offset. The motion is ignored: everything jumps.
@@ -298,7 +298,7 @@ impl Painter<'_> {
     ) {
         let client = Tag::Client(pl.window);
         match pl.shown {
-            Shown::Hidden => return,
+            Shown::Hidden | Shown::Covered => return,
             Shown::Minimised => {
                 self.icon(pl);
                 return;

@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, GroupId, ItemKey, Look, LookMetrics, Surroundings};
+use poise_desktop::{Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Surroundings};
 use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
@@ -76,6 +76,10 @@ impl Look for SceneReconciler {
 
     fn has_running_effects(&self, now_ms: u64) -> bool {
         Self::has_running_effects(self, now_ms)
+    }
+
+    fn panels(&self, output: OutputId) -> Option<Panels> {
+        self.covers.panels(output)
     }
 
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {

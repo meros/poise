@@ -529,6 +529,7 @@ mod tests {
             outer,
             content: outer,
             shown: Shown::Normal,
+            in_fullscreen: false,
             view: None,
             motion: Motion::Jump,
             in_focus: false,

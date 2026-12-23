@@ -32,6 +32,18 @@ pub struct PartAt {
     pub rect: Rect,
 }
 
+/// How a look wants the panels (`bottom` and `top` layers) of an output drawn while something
+/// fullscreen comes or goes there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Panels {
+    /// As without anything fullscreen.
+    Above,
+    /// Below what comes or goes: at height `z`, faded to `opacity`.
+    Under { z: i32, opacity: f32 },
+    /// Not drawn.
+    Hidden,
+}
+
 /// A look: metrics for layout, a scene from a desktop, and what its parts mean.
 pub trait Look: Any {
     /// The metrics for each output, by its scale. Kept until the outputs change, so that asking
@@ -113,6 +125,13 @@ pub trait Look: Any {
     fn has_running_effects(&self, now_ms: u64) -> bool {
         let _ = now_ms;
         false
+    }
+
+    /// How the panels of `output` are drawn while something fullscreen comes or goes there.
+    /// `None` when nothing does: then they hide where something fullscreen is.
+    fn panels(&self, output: OutputId) -> Option<Panels> {
+        let _ = output;
+        None
     }
 
     /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
