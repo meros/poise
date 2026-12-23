@@ -6,6 +6,8 @@
 pub mod backend;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod damage;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+mod edge_fill;
 pub mod font;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod geometry;
