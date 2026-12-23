@@ -1,0 +1,318 @@
+//! The full pass: ask the shell for a plan, apply it, and draw it into the scene.
+
+use std::sync::atomic::Ordering;
+
+use poise_shell::{Edges, Focus, Shell, WindowPlan};
+use poise_types::{OutputId, Wallpaper, WindowId};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::Resource;
+use smithay::utils::Size as SmithaySize;
+
+use super::PoiseState;
+use super::toplevels::{plan_size, tiled_states};
+
+impl PoiseState {
+    /// Returns whether clients may have something to be told: more than places changed.
+    pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) -> bool {
+        let now = self.now_ms();
+        let plan = shell.plan(&self.world, now);
+        self.store_plan(plan)
+    }
+
+    /// Keep a copy of the shell's plan; `plan_rev` changes with it, unless windows are only at
+    /// other places (a drag step), which is copied without an allocation. Returns whether
+    /// `plan_rev` changed.
+    fn store_plan(&mut self, plan: &poise_shell::Plan) -> bool {
+        if self.plan == *plan {
+            return false;
+        }
+        if self.plan.differs_in_frames_only(plan) {
+            for (kept, new) in self.plan.windows.values_mut().zip(plan.windows.values()) {
+                kept.frame = new.frame;
+            }
+            return false;
+        }
+        self.plan.clone_from(plan);
+        self.plan_rev += 1;
+        true
+    }
+
+    /// The window that the shell's plan gives the keyboard.
+    #[must_use]
+    pub fn focused_window(&self) -> Option<WindowId> {
+        match self.plan.focus {
+            Focus::Window(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// The plan of `window`, as last applied.
+    #[must_use]
+    pub fn window_plan(&self, window: WindowId) -> Option<&WindowPlan> {
+        self.plan.windows.get(&window)
+    }
+
+    /// Whether the shell turned the display of `output` off.
+    #[must_use]
+    pub fn output_off(&self, output: OutputId) -> bool {
+        self.plan.outputs_off.contains(&output)
+    }
+
+    /// What the shell drew, as the engine needs it now.
+    pub(crate) fn shell_drawn(&self) -> poise_shell::Drawn {
+        self.shell.get().drawn(&self.scene, self.now_ms())
+    }
+
+    /// Whether a layout change waits for its clients (a transaction in flight, step 7c) or the
+    /// look waits to show a new window: the loop wakes for frames meanwhile, though nothing
+    /// moves, so that the transaction applies on its timeout.
+    #[must_use]
+    pub fn look_settling(&self) -> bool {
+        self.transactions.is_settling() || self.shell_drawn().settling
+    }
+
+    /// Reconcile `poise-wm` -> `poise-scene`, sync subsurfaces, apply Composition Mode Stack (or
+    /// Session Lock) overrides, and tick springs.
+    /// Runs the full pass that commits of the last dispatch asked for, if any.
+    pub fn flush_scene_sync(&mut self) {
+        if self.scene_sync_pending {
+            self.sync_scene(0.0);
+        }
+    }
+
+    pub fn sync_scene(&mut self, dt_secs: f32) {
+        if self.held_motion.is_some() {
+            // The newest place of the pointer, for the cursor and for what it holds alike.
+            self.about_to_draw = true;
+            self.deliver_held_motion();
+            self.about_to_draw = false;
+        }
+        self.with_shell(|shell, me| me.sync_scene_with(shell, dt_secs));
+    }
+
+    /// [`Self::sync_scene`] while the shell is out of `self` for a call.
+    pub(crate) fn sync_scene_with(&mut self, shell: &mut dyn Shell, dt_secs: f32) {
+        self.scene_sync_pending = false;
+        let now = self.now_ms();
+        // The settle phase: a transaction whose clients all answered, or whose timeout passed,
+        // applies now, and the look draws its windows at their new rects in this frame.
+        let applied = self.transactions.tick(now);
+        let retained_before = shell.retained_buffers().len();
+        self.draw_desktop(shell, now);
+        // After that frame, which cross-fades from the frame each window kept: a window the next
+        // transaction holds again keeps the frame it has now; the others show their live buffer.
+        for win in applied {
+            if let Some(sid) = self.window_surface_id(win) {
+                if self.transactions.waits_for(win) {
+                    self.scene.surfaces.freeze_current_frame(sid);
+                } else {
+                    self.scene.surfaces.sync_snapshot_to_live(sid);
+                }
+            }
+        }
+        if shell.retained_buffers().len() < retained_before {
+            self.prune_unused_textures_with(shell);
+        }
+        // Which bars hide follows what was drawn (a workspace switcher shows them).
+        let hidden = &shell.plan(&self.world, now).hidden_panels;
+        if self.plan.hidden_panels != *hidden {
+            self.plan.hidden_panels.clone_from(hidden);
+        }
+        let under = &shell.plan(&self.world, now).panels_under;
+        if self.plan.panels_under != *under {
+            self.plan.panels_under.clone_from(under);
+        }
+        self.sync_panels();
+        self.sync_subsurface_rects();
+        // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
+        // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
+        let foreign_key = (
+            self.world.names_rev(),
+            self.plan_rev,
+            shell.drawn(&self.scene, now).surface_facts,
+            self.window_toplevels.len(),
+        );
+        if self.foreign_toplevels_key != Some(foreign_key) {
+            self.foreign_toplevels_key = Some(foreign_key);
+            self.sync_wlr_foreign_toplevels();
+        }
+        self.sync_popup_rects();
+        self.sync_ime_popup_rects();
+
+        self.step_lock_fade();
+        let mut overrides = Vec::new();
+        if !self.lock_hides_desktop() {
+            let surfaces = |w| self.window_surface_id(w);
+            let frame = poise_shell::Frame {
+                world: &self.world,
+                held: self.transactions.held(),
+                surfaces: &surfaces,
+                now_ms: self.now_ms(),
+            };
+            overrides = shell.overrides(&frame);
+        }
+        if self.is_session_locked() {
+            overrides.extend(self.session_lock_overrides());
+        }
+        self.scene.set_overrides(overrides);
+
+        if dt_secs > 0.0 {
+            let _ = self.scene.tick(dt_secs);
+            self.sync_subsurface_rects();
+            self.sync_popup_rects();
+            self.sync_ime_popup_rects();
+        }
+        let _ = self.scene.commit_damage_diff();
+        self.refresh_idle_inhibit();
+    }
+
+    /// Make the desktop anew where something changed, with the styles of this moment, and let
+    /// the look draw it. Styles change every frame while an agent status breathes or a pulse
+    /// fades, and only then.
+    fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
+        self.sync_world_seat();
+        let toplevels = &self.window_toplevels;
+        let surface_ids = &self.surface_to_id;
+        let surfaces = |w| {
+            let toplevel = toplevels.get(&w)?;
+            surface_ids.get(&toplevel.wl_surface().id()).copied()
+        };
+        let frame = poise_shell::Frame {
+            world: &self.world,
+            held: self.transactions.held(),
+            surfaces: &surfaces,
+            now_ms: now,
+        };
+        // The look runs only when what it reads changed, or something moves (step 7a).
+        if shell.draw(&frame, &mut self.scene) {
+            crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
+            // Kept for what places itself on a window while the shell is out of its box for a
+            // call (popups, subsurfaces): the scene pass runs inside the call.
+            self.window_anchors.clear();
+            for &window in self.window_toplevels.keys() {
+                if let Some(node) = shell.anchor(window) {
+                    self.window_anchors.insert(window, node);
+                }
+            }
+        }
+    }
+
+    /// The scene node a window's surface is drawn at (`Shell::anchor`), also inside a shell
+    /// call, where the anchors of the shell's last draw stand in.
+    pub(crate) fn window_anchor(&self, window: WindowId) -> Option<poise_scene::SceneNodeId> {
+        if self.shell.is_out() {
+            self.window_anchors.get(&window).copied()
+        } else {
+            self.shell.get().anchor(window)
+        }
+    }
+
+    pub(crate) fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
+        if self.wallpaper != wallpaper {
+            // Decoded off the drawing thread; the screen keeps the old picture meanwhile.
+            if let Some(Wallpaper::Image(path)) = &wallpaper {
+                poise_render::gles::prefetch_wallpaper(path);
+            }
+            self.wallpaper = wallpaper;
+            // Nothing in the scene moved, so an idle output would keep the old one.
+            self.scene.damage.mark_full();
+        }
+    }
+
+    /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
+    /// that the caller formed (step 7c):
+    /// - a window whose plan has a new serial (the WM asked to configure it) gets a configure,
+    ///   also when it repeats the last one; its frame freezes until it answers;
+    /// - every window whose size, fullscreen or tiled state changed without that gets one;
+    /// - keyboard focus follows the plan's focus, and the activated state with it.
+    pub(crate) fn apply_plan_with(&mut self, shell: &mut dyn Shell) {
+        let now = self.now_ms();
+        let plan = shell.plan(&self.world, now);
+        self.store_plan(plan);
+        for (&window, wp) in &plan.windows {
+            let Some(toplevel) = self.window_toplevels.get(&window) else {
+                continue;
+            };
+            let last = self
+                .configure_serials
+                .insert(window, wp.serial)
+                .unwrap_or(0);
+            if wp.serial == last {
+                continue;
+            }
+            if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
+                self.scene.surfaces.freeze_current_frame(sid);
+            }
+            if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
+                self.transactions.send(window, serial);
+            }
+        }
+        // Whatever made the change (a key, IPC, a config reload, undo, another window becoming
+        // fullscreen), a window whose state or content size changed is told.
+        let mut sent = Vec::new();
+        for (&window, toplevel) in &self.window_toplevels {
+            // The first configure has the state and content size in it.
+            if !toplevel.is_initial_configure_sent() {
+                continue;
+            }
+            let wp = plan.windows.get(&window);
+            // A drag that resizes the window says so; that alone is no layout change, so it
+            // goes out of the transaction.
+            let resizing = wp.is_some_and(|p| p.states.resizing);
+            let resizing_changed = toplevel.with_pending_state(|state| {
+                if resizing {
+                    state.states.set(xdg_toplevel::State::Resizing)
+                } else {
+                    state.states.unset(xdg_toplevel::State::Resizing)
+                }
+            });
+            let fullscreen = wp.is_some_and(|p| p.states.fullscreen);
+            let tiled = wp.map_or(Edges::ALL, |p| p.states.tiled);
+            let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
+            let changed = toplevel.with_pending_state(|state| {
+                let mut changed = if fullscreen {
+                    state.states.set(xdg_toplevel::State::Fullscreen)
+                } else {
+                    state.states.unset(xdg_toplevel::State::Fullscreen)
+                };
+                for (edge, on) in tiled_states(tiled) {
+                    changed |= if on {
+                        state.states.set(edge)
+                    } else {
+                        state.states.unset(edge)
+                    };
+                }
+                if let Some(sz) = content_size
+                    && state.size != Some(sz)
+                {
+                    state.size = Some(sz);
+                    changed = true;
+                }
+                changed
+            });
+            if changed {
+                sent.push((window, toplevel.send_configure()));
+            } else if resizing_changed {
+                toplevel.send_pending_configure();
+            }
+        }
+        let focus = plan.focus;
+        for (window, serial) in sent {
+            if let Some(sid) = self.window_surface_id(window) {
+                self.scene.surfaces.freeze_current_frame(sid);
+            }
+            self.transactions.send(window, serial);
+        }
+        if focus != self.applied_focus && !self.is_session_locked() {
+            self.refresh_keyboard_focus();
+        }
+    }
+
+    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
+    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// the scene's springs.
+    #[must_use]
+    pub fn look_animating(&self) -> bool {
+        self.shell_drawn().animating
+    }
+}
