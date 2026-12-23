@@ -838,12 +838,14 @@ impl WmState {
         output_id: OutputId,
         new_rect: Rect,
         new_scale: f32,
+        refresh_mhz: i32,
     ) -> Vec<WmEvent> {
         let mut events = Vec::new();
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.rect = new_rect;
             out.usable_area = new_rect;
             out.scale = new_scale.clamp(0.25, 8.0);
+            out.refresh_mhz = refresh_mhz;
         }
         let ws_ids: Vec<WorkspaceId> = self
             .workspaces

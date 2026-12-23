@@ -14,7 +14,7 @@ use poise_ipc::IpcOutput;
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1,
@@ -63,6 +63,8 @@ struct St {
     gamma_mgr: Option<ZwlrGammaControlManagerV1>,
     outputs: Vec<wl_output::WlOutput>,
     output_names: HashMap<ObjectId, String>,
+    /// Refresh of the current `wl_output.mode`, in mHz.
+    output_refresh: HashMap<ObjectId, i32>,
     heads: HashMap<ObjectId, Head>,
     modes: HashMap<ObjectId, (Mode, ZwlrOutputModeV1)>,
     serial: Option<u32>,
@@ -116,8 +118,18 @@ impl Dispatch<wl_output::WlOutput, ()> for St {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event {
-            st.output_names.insert(o.id(), name);
+        match event {
+            wl_output::Event::Name { name } => {
+                st.output_names.insert(o.id(), name);
+            }
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                refresh,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
+                st.output_refresh.insert(o.id(), refresh);
+            }
+            _ => {}
         }
     }
 }
@@ -496,6 +508,43 @@ fn wlr_output_management_reports_heads_and_applies_test_and_apply() {
     let r = c.configure(serial, false, |cfg, _, _| cfg.disable_head(&proxy));
     assert_eq!(r, "failed");
     assert!(output(&comp.get_outputs(), "HEADLESS-1").active);
+}
+
+/// A mode of the same size at another refresh rate: the layout does not change, the reports do.
+#[test]
+fn a_refresh_only_mode_change_reaches_every_report() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    let proxy = c.head("HEADLESS-1").proxy.expect("head proxy");
+    let wl_out = c.st.outputs[0].id();
+
+    let agree = |c: &mut Client, mhz: i32| {
+        c.pump_until("the refresh rate in wl_output and the head", |st| {
+            st.output_refresh.get(&wl_out) == Some(&mhz)
+                && st.heads.values().any(|h| {
+                    h.name == "HEADLESS-1"
+                        && h.current_mode
+                            .as_ref()
+                            .is_some_and(|m| st.modes[m].0.refresh == mhz)
+                })
+        });
+        let outs = comp.get_outputs();
+        let mode = &output(&outs, "HEADLESS-1").current_mode;
+        assert_eq!((mode.width, mode.height, mode.refresh), (1280, 720, mhz));
+    };
+    agree(&mut c, 60_000);
+
+    // By a client, and back again by a sway command.
+    let serial = c.st.serial.expect("serial");
+    let r = c.configure(serial, false, |cfg, qh, _| {
+        let h = cfg.enable_head(&proxy, qh, ());
+        h.set_custom_mode(1280, 720, 120_000);
+    });
+    assert_eq!(r, "succeeded");
+    agree(&mut c, 120_000);
+
+    comp.run_command("output HEADLESS-1 mode 1280x720@60Hz");
+    agree(&mut c, 60_000);
 }
 
 #[test]

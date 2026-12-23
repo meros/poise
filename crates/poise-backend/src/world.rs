@@ -407,10 +407,12 @@ impl PoiseState {
         output: OutputId,
         rect: Rect,
         scale: f32,
+        refresh_mhz: i32,
     ) -> Vec<WmEvent> {
         self.world.update_output(output, |o| {
             o.rect = rect;
             o.scale = scale;
+            o.refresh_mhz = refresh_mhz;
         });
         // The WM lays the output out again also when nothing changed, as it always did.
         self.deliver(&Event::OutputChanged { output })

@@ -1543,7 +1543,7 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.world_output_changed(output_id, new_rect, scale);
+        let events = self.world_output_changed(output_id, new_rect, scale, mode.refresh);
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -5557,8 +5557,12 @@ impl PoiseState {
 
     /// The process behind a surface, also when `poise-host` is in between.
     pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
-        let client = surface.client()?;
-        if let Some(info) = crate::host::host_info(&client) {
+        self.pid_of(&surface.client()?)
+    }
+
+    /// The process behind a client, also when `poise-host` is in between.
+    pub(crate) fn pid_of(&self, client: &Client) -> Option<i32> {
+        if let Some(info) = crate::host::host_info(client) {
             return Some(info.pid);
         }
         let credentials = client.get_credentials(&self.display_handle);
