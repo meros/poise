@@ -1187,7 +1187,7 @@ impl KmsOutputPresenter {
     /// Compile Plane 4's `RenderGraph` + `KmsScanoutPlan` and submit to KMS (cursor-only fast
     /// path, atomic Direct Scanout, or GLES3 swapchain with explicit sync release retention and
     /// guaranteed software-cursor fallback).
-    pub fn render_and_present(
+    pub(crate) fn render_and_present(
         &mut self,
         state: &mut PoiseState,
         renderer: &mut ScreenRenderer<'_>,

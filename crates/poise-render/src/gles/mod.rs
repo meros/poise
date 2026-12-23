@@ -38,7 +38,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ff
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::target_allocations;

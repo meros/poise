@@ -144,8 +144,7 @@ impl LoadedWallpaper {
 
 /// Sizing one picture for the outputs, on its own thread.
 struct WallpaperJob {
-    pub path: PathBuf,
-    pub started: Instant,
+    path: PathBuf,
     result: Receiver<Result<LoadedWallpaper, String>>,
     /// Set by `wait`: the drawing thread takes the result itself and needs no wake-up.
     collected: Arc<AtomicBool>,
@@ -203,7 +202,6 @@ impl WallpaperJob {
         };
         let job = Self {
             path: path.to_path_buf(),
-            started,
             result,
             collected,
         };
