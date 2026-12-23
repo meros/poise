@@ -19,7 +19,7 @@ barrier after each, and its own copies of the shaders. Those copies are why it f
 replaced, not extended:
 
 - **One shader source.** `build.rs` takes the GLSL ES sources in `src/shaders.rs`, changes the header,
-  and compiles them with `glslangValidator -V -R`. Probed: 15 of the 17 main sources compile with only the
+  and compiles them with `glslangValidator -V -R`. Probed: 16 of the 18 main sources compile with only the
   header changed; the two that read the framebuffer compile once the fetch is written as
   `subpassLoad`. A change to a GLES shader then reaches Vulkan too. The `.spv` files stay checked in for
   builds without glslang, and a test fails when they are stale.
