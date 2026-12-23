@@ -826,8 +826,17 @@ impl PoiseConfig {
 
     /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` -> `~/.config/sway/config` -> defaults.
     pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
+        match Self::find_auto(explicit) {
+            Some(path) => Ok((Self::load_file(&path)?, Some(path))),
+            None => Ok((Self::default(), None)),
+        }
+    }
+
+    /// The file that [`Self::load_auto`] reads.
+    #[must_use]
+    pub fn find_auto(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(p) = explicit {
-            return Ok((Self::load_file(p)?, Some(p.to_path_buf())));
+            return Some(p.to_path_buf());
         }
         let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -836,14 +845,14 @@ impl PoiseConfig {
         if let Some(base) = cfg_home {
             let poise_toml = base.join("poise").join("config.toml");
             if poise_toml.exists() {
-                return Ok((Self::load_file(&poise_toml)?, Some(poise_toml)));
+                return Some(poise_toml);
             }
             let sway_cfg = base.join("sway").join("config");
             if sway_cfg.exists() {
-                return Ok((Self::load_file(&sway_cfg)?, Some(sway_cfg)));
+                return Some(sway_cfg);
             }
         }
-        Ok((Self::default(), None))
+        None
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {

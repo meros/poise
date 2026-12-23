@@ -80,6 +80,12 @@ pub enum FromPoise {
     SwitchVt {
         vt: i32,
     },
+    /// When the welcome said `relays_ipc`: `path` is the session's `SWAYSOCK`, which the host has,
+    /// and Poise listens on `listens` for the connections that the host makes for its clients.
+    IpcSocket {
+        path: String,
+        listens: String,
+    },
     /// Poise has stopped using the devices after `Pause`.
     Paused,
     /// With a test seat (libseat's noop backend): act as if the session went away or came back.
@@ -144,6 +150,9 @@ pub struct Welcome {
     /// The host owns the seat: open devices with `OpenDevice`, not with libseat.
     #[serde(default)]
     pub seat: Option<SeatInfo>,
+    /// The host can have `SWAYSOCK` and keep its clients over a switch: answer with `IpcSocket`.
+    #[serde(default)]
+    pub relays_ipc: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,9 +1,10 @@
 # Live switch: replace a running Poise while the apps stay open
 
-Status: phase 1 is built (2026-12-21): `poise-host` with ledger and replay, for nested and
-offscreen runs, opt-in. Phase 2 (the host owns libseat and the devices) is next, in its own thread.
-The login session does not use the host. Results, numbers and what phase 2 must know are in
-[Phase 1: what was built and measured](#phase-1-what-was-built-and-measured).
+Status: phases 1, 2 and 4 are built. The login session (`poise-session`) runs Poise under
+`poise-host --seat`: after `nix profile upgrade poise`, `poise-host ctl switch` changes the build
+with every app and session service still running, and a crash keeps them too. See
+[Phase 4](#phase-4-the-login-session). Checked in VMs and on vkms; the check on the owner's screens
+is in [DOGFOODING.md](DOGFOODING.md). Phase 3 (`poise-switch`, from a working tree) is not built.
 
 ## Recommendation
 
@@ -154,10 +155,11 @@ Each phase is useful alone and has a point to stop at.
    swaypplet, popups, clipboard and lock. *Stop if* swaypplet, Chrome or X11 cannot be made reliable, or the
    extra hop shows in input latency.
 2. **Real screen.** The host owns libseat and the devices; frozen frame instead of black. Checked on vkms, then by
-   the owner in `poise-try`. The login session does not change. *Being built*; see
+   the owner in `poise-try`. *Built*; see
    [Phase 2](#phase-2-the-host-owns-the-seat-design-being-built).
 3. **`poise-switch`.** One command, health check, automatic fallback. Used in `poise-try` first.
-4. **Login session.** `poise-session` uses the host; crashes keep the apps. Then a shorter freeze.
+4. **Login session.** `poise-session` uses the host; crashes keep the apps. *Built*; see
+   [Phase 4](#phase-4-the-login-session). Then a shorter freeze.
 
 ## Phase 1: what was built and measured
 
@@ -274,7 +276,7 @@ microseconds.
 
 On the real DRM backend `poise-host --seat` opens the libseat session and the devices, and Poise
 gets them over the control socket (`PROTOCOL = 2`). A killed or replaced Poise leaves its last
-frame on the screen; the apps stay as in phase 1. The login session does not use it yet.
+frame on the screen; the apps stay as in phase 1. The login session uses it since phase 4.
 
 ### Two files per card, so a kill leaks nothing
 
@@ -303,7 +305,7 @@ the shared file, every kill would leak all of its GPU memory until logout. So:
   removes them instead: the apps survive, but the screen loses the frozen frame until the first
   flip, and Poise logs a warning.
 - **Left behind per kill**: property blobs (mode, gamma, HDR metadata), a few KB.
-- Poise without the host (today's login session) keeps one file and does not change.
+- Poise without the host keeps one file and does not change.
 
 Rejected: DRM leases (the lessee's framebuffers are removed when it dies, so the screen goes dark,
 and a lease is a fixed set of objects); `DRM_IOCTL_MODE_CLOSEFB` after every flip of a running
@@ -386,6 +388,53 @@ kill and the next Poise drew the lock colour.
   fail, the desktop of the frozen frame stays until the next Poise draws; the host logs it. If
   the host itself dies, the session ends, as a crash does today, and logind gives the VT back to
   the greeter.
+
+## Phase 4: the login session
+
+`poise-session` starts `poise-host --seat -- ~/.nix-profile/bin/poise --drm`. Proved by the
+`login-session` and `login-fallback` VM checks (`nix/login-session-test.nix`): greetd, Home Manager's startup line,
+session services, an app; upgrade, switch, back, kill, builds that crash or hang, log-out, sway
+login, and every way in which the host can fail at a login.
+
+### What a login session needs besides windows
+
+- **The profile path.** The host looks up the command it was given again at a switch, so it must not
+  be a store path. `poise-session` takes the first directory (its own, `PATH`, `~/.nix-profile/bin`)
+  whose `poise` is the very build it belongs to, and the store path when there is none.
+- **`SWAYSOCK` connections.** Home Manager's startup line for sway runs
+  `swaymsg -mt subscribe '[]'` and stops `sway-session.target`, with the bar, idle manager, lock and
+  polkit agent, when that returns; `exec` lines do not run again after a switch. So the host has
+  the socket and relays (`crates/poise-host/src/ipc.rs`): Poise listens on `<SWAYSOCK>.poise`, each
+  client gets a connection there, and at the next Poise the host subscribes again for it and
+  sends `workspace`/`reload`, `output` and `mode` events, so that a bar reads the state anew.
+  Requests that come while Poise is away wait. One that Poise took and did not answer is not
+  repeated, as it may have ended Poise: that client is disconnected. `shutdown` is only sent when
+  the session ends. The control protocol stays at version 2: a Poise or a host without the
+  relay works with the other as before, without this.
+- **The systemd session.** Poise stops its targets and clears the systemd environment at a log-out,
+  and leaves both alone when the host stops it for the next one. After a crash, a dead host or a
+  SIGTERM from the greeter `poise-session` does it.
+- **Startup commands** run once per login. "Ready" now means that the first frame is out and they
+  have been started, so a Poise that dies on its first frame is not taken for one that ran them.
+- **`POISE_AI_SOCK`** is not relayed: its clients connect again.
+
+### Never without a desktop
+
+| What fails | What happens |
+| --- | --- |
+| The host cannot start (exit 2), or dies within 60 s of the login | `poise-session` starts plain `poise --drm` |
+| No Poise runs well under the host: four crashes, or not ready in 30 s (exit 3) | the same |
+| Poise crashes later | the host restarts it; after four crashes in a row, the build before; then the greeter |
+| The new build of a switch crashes, hangs or is not ready in 20 s | the host goes back to the old one by itself |
+| The new build does not run or rejects the config (`--check-config`) | `ctl switch` refuses; nothing stops |
+| The config breaks during the session, then Poise crashes | the next Poise starts with the defaults; `reload` reads the file again |
+| The host dies later | the greeter; Poise dies with the host, so the devices are free |
+
+Opt-out: `touch ~/.config/poise/no-host` (or `POISE_HOST=0` in the environment) starts plain Poise
+from the next login.
+
+A new `poise-host` or `poise-session` needs a new login. The first upgrade to a package with this
+phase does too, as the session before it has no host.
 
 ## Sources
 
