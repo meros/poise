@@ -155,7 +155,9 @@ Vulkan loader.
   return the restore thread also submits to the Vulkan queue, so the drawing thread does not wait for the
   kernel to bring that memory back.
 - **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure at start, `=lost` one in every
-  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `POISE_TEST_RENDERER=vulkan` runs the
+  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `dev/try-vulkan.sh` opens a
+  Vulkan session in a window, and the ignored harness test `vulkan_window_gpu` does so on a real GPU without a
+  screen. `POISE_TEST_RENDERER=vulkan` runs the
   harness tests that draw on Vulkan.
 
 ## Landings
