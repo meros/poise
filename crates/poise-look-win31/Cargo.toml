@@ -19,3 +19,5 @@ poise-types = { workspace = true }
 # The i3 WM's desktop in the tests, and golden frames from both renderers.
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 poise-wm = { workspace = true, features = ["test-support"] }
+# For poise-render's tests/support/mirror.rs.
+smithay = { workspace = true }
