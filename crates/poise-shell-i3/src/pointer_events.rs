@@ -135,6 +135,9 @@ impl ShellI3 {
         };
         let events = self.wm.update_floating_drag(drag.window, next);
         self.handle_wm_events(eng, events, fx);
+        // A step that only moves the window has no WM event: the engine still draws it and
+        // takes the new frame into its plan.
+        fx.push(Effect::Redraw);
     }
 
     /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it

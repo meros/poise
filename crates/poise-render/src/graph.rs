@@ -248,6 +248,8 @@ pub enum DrawOp {
         world_transform: Mat4,
         color: LinearRgba,
         thickness: f32,
+        /// What it inherits from its window or space, which fades in sRGB as their content does.
+        /// The outline's own opacity is in the alpha of `color`, which blends in linear light.
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
@@ -418,6 +420,15 @@ pub struct RenderGraph {
     pub output_color: ColorDescription,
 }
 
+/// The `(own, inherited)` parts of a node's resolved opacity. A node that is not in the scene (one
+/// a mode injects) has nothing to inherit from.
+fn split_opacity(resolved: f32, own: Option<f32>) -> (f32, f32) {
+    match own {
+        Some(own) if own > 0.001 => (own.min(1.0), (resolved / own.min(1.0)).clamp(0.0, 1.0)),
+        _ => (resolved, 1.0),
+    }
+}
+
 impl RenderGraph {
     /// Attach an extensible custom fragment shader pass to execute after the current final pass
     /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
@@ -569,9 +580,13 @@ impl RenderGraph {
             .iter()
             .enumerate()
             .find_map(|(i, n)| match n.kind {
-                SceneNodeKind::BackdropBlur {
-                    blur, xray: true, ..
-                } if !culled[i] && node_visible_on_output(n, output_rect) => Some(blur),
+                SceneNodeKind::BackdropBlur { blur, .. }
+                    if backdrop_opacities(n).1 > 0.0
+                        && !culled[i]
+                        && node_visible_on_output(n, output_rect) =>
+                {
+                    Some(blur)
+                }
                 _ => None,
             });
 
@@ -711,13 +726,18 @@ impl RenderGraph {
                     thickness,
                     rim_highlight,
                 } => {
+                    let (own, inherited) =
+                        split_opacity(node.opacity, scene.get(node.id).map(|n| n.opacity));
                     ops.push(DrawOp::HaloOutline {
                         rect: node.world_bounds,
                         local_rect: node.local_rect,
                         world_transform: node.world_transform,
-                        color: *color,
+                        color: LinearRgba {
+                            a: color.a * own,
+                            ..*color
+                        },
                         thickness: *thickness,
-                        opacity: node.opacity,
+                        opacity: inherited,
                         clip: node.clip,
                         rim_highlight: *rim_highlight,
                     });
@@ -725,8 +745,9 @@ impl RenderGraph {
                 SceneNodeKind::LiquidGlassRect { .. } => {
                     // Backdrop Liquid Glass pass already emitted via `node.glass`.
                 }
-                SceneNodeKind::BackdropBlur { blur, xray, .. } => {
-                    if !xray {
+                SceneNodeKind::BackdropBlur { blur, .. } => {
+                    let (real, xray) = backdrop_opacities(node);
+                    if real > 0.0 {
                         let pass_id = PassId(passes.len());
                         passes.push(RenderPass {
                             id: pass_id,
@@ -746,16 +767,21 @@ impl RenderGraph {
                         reach,
                         output_rect,
                     );
-                    ops.push(DrawOp::BackdropBlurOverlay {
-                        node_id: node.id,
-                        rect: node.world_bounds,
-                        local_rect: node.local_rect,
-                        world_transform: node.world_transform,
-                        blur: *blur,
-                        xray: *xray,
-                        opacity: node.opacity,
-                        clip: node.clip,
-                    });
+                    // The real one first: it reads the scene, which must not hold the other yet.
+                    for (xray, opacity) in [(false, real), (true, xray)] {
+                        if opacity > 0.0 {
+                            ops.push(DrawOp::BackdropBlurOverlay {
+                                node_id: node.id,
+                                rect: node.world_bounds,
+                                local_rect: node.local_rect,
+                                world_transform: node.world_transform,
+                                blur: *blur,
+                                xray,
+                                opacity,
+                                clip: node.clip,
+                            });
+                        }
+                    }
                 }
                 SceneNodeKind::WindowShadow {
                     color,
@@ -1164,6 +1190,24 @@ fn rect_covers(outer: Rect, inner: Rect) -> bool {
         && outer.bottom() >= inner.bottom()
 }
 
+/// The opacities at which a `BackdropBlur` draws what really lies under it and, over that, the
+/// x-ray blur, so that together they cover as `node.opacity` does and `content_below` of what
+/// shows is real. One of them is 0 except while a tile goes from one to the other.
+fn backdrop_opacities(node: &ResolvedNode) -> (f32, f32) {
+    let real = match node.kind {
+        SceneNodeKind::BackdropBlur { xray: true, .. } => node.content_below,
+        _ => 1.0,
+    };
+    if real <= 0.0 {
+        return (0.0, node.opacity);
+    }
+    if real >= 1.0 {
+        return (node.opacity, 0.0);
+    }
+    let over = (1.0 - real) * node.opacity;
+    (1.0 - (1.0 - node.opacity) / (1.0 - over), over)
+}
+
 /// Grow the damage that meets `region` by `radius`, because a backdrop read there changes as far
 /// as it samples. A grown piece that an existing rectangle already covers is dropped, and a list
 /// longer than [`MAX_EXPANDED_DAMAGE_RECTS`] collapses to its bounding box, so many overlapping
@@ -1351,10 +1395,10 @@ fn compute_occlusion_culling(
                 }
             }
         }
-        if let SceneNodeKind::BackdropBlur { blur, xray, .. } = node.kind {
-            if xray {
-                xray_active = true;
-            } else {
+        if let SceneNodeKind::BackdropBlur { blur, .. } = node.kind {
+            let (real, xray) = backdrop_opacities(node);
+            xray_active |= xray > 0.0;
+            if real > 0.0 {
                 let reach = blur.reach() * inv_scale;
                 if let Some(r) = node.world_bounds.expand(reach).intersection(output_rect) {
                     backdrop_reads.push(r);
@@ -1561,6 +1605,50 @@ mod tests {
     use poise_look_fx::ReconcilerConfig;
     use poise_testkit::Fx;
     use poise_wm::WmState;
+
+    /// An outline's own opacity is part of its colour, as it is drawn at rest; only what it
+    /// inherits from a fading window is the op's opacity.
+    #[test]
+    fn an_outline_tells_its_own_opacity_from_the_windows() {
+        let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+        let mut scene = SceneGraph::new();
+        let group = scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            output,
+        );
+        let outline = scene.add_node(
+            group,
+            SceneNodeKind::HaloOutline {
+                color: LinearRgba::new(0.2, 0.4, 0.6, 1.0),
+                thickness: 2.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(10.0, 10.0, 100.0, 100.0),
+        );
+        for (own, window) in [(1.0, 1.0), (0.9, 1.0), (1.0, 0.3), (0.9, 0.3)] {
+            scene.get_mut(outline).unwrap().opacity = own;
+            scene.get_mut(group).unwrap().opacity = window;
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            let drawn = graph
+                .passes
+                .iter()
+                .find_map(|p| match &p.kind {
+                    PassKind::MainComposite { ops } => ops.iter().find_map(|op| match op {
+                        DrawOp::HaloOutline { color, opacity, .. } => Some((color.a, *opacity)),
+                        _ => None,
+                    }),
+                    _ => None,
+                })
+                .expect("the outline is drawn");
+            assert!(
+                (drawn.0 - own).abs() < 1e-5 && (drawn.1 - window).abs() < 1e-5,
+                "own {own}, window {window}: {drawn:?}"
+            );
+        }
+    }
 
     /// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
     /// out when its space's clip covers the output, and does not when the clip cuts it.

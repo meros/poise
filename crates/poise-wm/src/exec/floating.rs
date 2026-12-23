@@ -73,13 +73,20 @@ impl WmState {
         let node = *self.window_to_node.get(&window)?;
         let top = self.toplevel(node);
         let c = self.containers.get(&top)?;
-        if !c.floating || self.is_scratchpad_hidden(top) || self.is_window_fullscreen(window) {
+        if !c.floating || self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return None;
         }
         let rect = c.floating_rect;
         self.active_floating_drag = Some(top);
         self.snap_begin(rect);
         Some(rect)
+    }
+
+    /// Whether `top` or anything inside it is fullscreen.
+    fn has_fullscreen(&self, top: NodeId) -> bool {
+        self.subtree(top)
+            .into_iter()
+            .any(|n| self.fullscreen_mode(n).is_fullscreen())
     }
 
     /// How the pointer at `pointer` holds `point`, for [`Self::held_at`].
@@ -150,7 +157,8 @@ impl WmState {
         else {
             return events;
         };
-        if self.is_scratchpad_hidden(top) {
+        // Fullscreen can also start during the drag; its place is not the floating one.
+        if self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return events;
         }
         let rect = self.snap_update(top, rect);

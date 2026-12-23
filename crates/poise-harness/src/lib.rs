@@ -659,6 +659,48 @@ impl WaylandTestClient {
         self.pump(Duration::from_millis(60));
     }
 
+    /// Hide the layer surface as GTK does: the role goes and the buffer goes, the `wl_surface`
+    /// and what is bound to it (shapes, alpha) stay.
+    pub fn hide_layer_surface(&mut self) {
+        if let Some(ls) = self.state.layer_surface.take() {
+            ls.destroy();
+        }
+        if let Some(surface) = &self.state.surface {
+            surface.attach(None, 0, 0);
+            surface.commit();
+        }
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    /// Give the `wl_surface` of [`Self::hide_layer_surface`] a new layer role and ack its first
+    /// configure. The first buffer is the caller's to commit.
+    pub fn show_layer_surface_again(&mut self, namespace: &str, size: (u32, u32)) {
+        let qh = self.queue.handle();
+        let shell = self
+            .state
+            .layer_shell
+            .as_ref()
+            .expect("zwlr_layer_shell_v1");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let layer_surf = shell.get_layer_surface(
+            surface,
+            None::<&wl_output::WlOutput>,
+            zwlr_layer_shell_v1::Layer::Overlay,
+            namespace.to_string(),
+            &qh,
+            (),
+        );
+        layer_surf.set_size(size.0, size.1);
+        surface.commit();
+        self.state.layer_surface = Some(layer_surf);
+        self.pump(Duration::from_millis(80));
+        let serial = self.state.pending_layer_serial.take();
+        let serial = serial.expect("a configure for the new role");
+        if let Some(ls) = &self.state.layer_surface {
+            ls.ack_configure(serial);
+        }
+    }
+
     pub fn set_feathered_effect_shapes(&mut self, shapes: &[poise_scene::EffectShape]) {
         let qh = self.queue.handle();
         let surface = self.state.surface.as_ref().expect("wl_surface");

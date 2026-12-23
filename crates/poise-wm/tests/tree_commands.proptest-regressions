@@ -7,3 +7,5 @@
 cc 3008e76dce4221fdaf65feb5d1ff332d46a39c3583deeebfc6996cd2529a6239 # shrinks to steps = [(5, 0), (0, 0), (0, 0), (11, 0), (7, 0), (5, 2), (16, 0)]
 cc 753c161fb5981602b9eae5502d66e3120b9d59534ae647f6e67b6bdec3682df0 # shrinks to steps = [(75, 0), (26, 0)]
 cc 2cbed7cd0e7734c8b73a4d17dbc200dccaf3846629e42bdc04fc01acc82f29d8 # shrinks to steps = [(5, 0), (53, 0), (7, 0), (72, 0), (0, 0), (75, 0), (72, 0)]
+cc d5b70149b96a92db1d79b48a4c343564dfa274b4000f30263a7f5e898f95f8de # shrinks to steps = [(0, 0), (37, 0), (75, 0)]
+cc e6b9f3ac3b7ef3eda6a21d8e1a9efde3ca3c1966020806e52e93cf2026ff7827 # shrinks to steps = [(0, 0), (0, 0), (35, 0), (0, 0), (33, 0), (0, 0), (0, 0), (7, 0), (83, 0)]

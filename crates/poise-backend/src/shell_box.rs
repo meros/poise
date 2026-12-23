@@ -36,6 +36,13 @@ impl ShellBox {
         self.0.as_any_mut().downcast_mut()
     }
 
+    /// The shell is out for a call ([`PoiseState::with_shell`]): what it says now is
+    /// [`NoShell`]'s, so read what it said last (`PoiseState::plan`).
+    #[must_use]
+    pub fn is_out(&self) -> bool {
+        self.0.as_any().is::<NoShell>()
+    }
+
     fn take(&mut self) -> Box<dyn Shell> {
         std::mem::replace(&mut self.0, NoShell::boxed())
     }

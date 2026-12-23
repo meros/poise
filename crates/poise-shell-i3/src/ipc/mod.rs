@@ -147,8 +147,8 @@ fn route(
 }
 
 /// The reply to `poise_debug_dump`: the tree, outputs and workspaces as `GET_TREE`,
-/// `GET_OUTPUTS` and `GET_WORKSPACES` give them, and the engine's state (`engine`, the reply to
-/// `poise_shell::ENGINE_DEBUG`).
+/// `GET_OUTPUTS` and `GET_WORKSPACES` give them, with the layout engine of each workspace, and
+/// the engine's state (`engine`, the reply to `poise_shell::ENGINE_DEBUG`).
 pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
     let mut query = |ty: MessageType| -> Value {
         route(host, &IpcMessage::new(ty, Vec::new()))
@@ -158,7 +158,16 @@ pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
     };
     let tree = query(MessageType::GetTree);
     let outputs = query(MessageType::GetOutputs);
-    let workspaces = query(MessageType::GetWorkspaces);
+    let mut workspaces = query(MessageType::GetWorkspaces);
+    for workspace in workspaces.as_array_mut().into_iter().flatten() {
+        let wm: &WmState = host.wm();
+        let layout = workspace["name"]
+            .as_str()
+            .and_then(|name| wm.find_workspace_by_name(name))
+            .and_then(|id| wm.workspaces.get(&id))
+            .map(|ws| ws.layout_engine);
+        workspace["layout_engine"] = json!(layout);
+    }
     let mut dump = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
