@@ -149,7 +149,7 @@ fn windows_open_cascaded_with_their_size_and_focus() {
     let mut rig = Rig::new();
     let a = rig.open((300, 200));
     let b = rig.open((0, 0));
-    let plan = rig.shell.plan(&rig.eng.world).clone();
+    let plan = rig.shell.plan(&rig.eng.world, 0).clone();
     assert_eq!(plan.focus, Focus::Window(b));
     let size = |w| match plan.windows[&w].size {
         SizeRule::Exact(s) => (s.w, s.h),
@@ -240,7 +240,7 @@ fn the_title_bar_drags_and_the_close_box_closes() {
     let last = Box::new(rig.eng.world.close_window(a).unwrap());
     let _ = rig.send(&Event::WindowClosed { window: a, last });
     assert!(rig.shell.windows().is_empty());
-    assert_eq!(rig.shell.plan(&rig.eng.world).focus, Focus::None);
+    assert_eq!(rig.shell.plan(&rig.eng.world, 0).focus, Focus::None);
     rig.draw();
     assert_eq!(rig.hit(close), None, "its nodes are gone");
 }

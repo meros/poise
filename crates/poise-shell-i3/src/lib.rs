@@ -120,8 +120,14 @@ pub struct ShellI3 {
     pub desktop_cache: poise_wm::desktop::DesktopCache,
     /// The scale of each output in `World`, for the look's metrics.
     look_scales: BTreeMap<OutputId, f32>,
-    /// What clients and the keyboard are told (contract 1).
+    /// What clients and the keyboard are told (contract 1), and the desktop build and serial
+    /// revision it was made from.
     plan: poise_shell::Plan,
+    plan_key: Option<(u64, u64)>,
+    /// For each window, how many times the WM asked to configure it: a configure is sent when
+    /// this changes, also when nothing in it does (`WindowPlan::serial`).
+    configure_serials: BTreeMap<WindowId, u64>,
+    serial_rev: u64,
 }
 
 /// What the drawn desktop is made of: the WM's build, the overview and the swipe.
@@ -213,6 +219,9 @@ impl ShellI3 {
             desktop_cache: poise_wm::desktop::DesktopCache::default(),
             look_scales: BTreeMap::new(),
             plan: poise_shell::Plan::default(),
+            plan_key: None,
+            configure_serials: BTreeMap::new(),
+            serial_rev: 0,
         };
         shell.refresh_engine_config();
         let mut wm = WmState::new();
@@ -405,6 +414,42 @@ impl ShellI3 {
                 (window, (w.max(1), h.max(1)))
             })
             .collect()
+    }
+
+    /// The WM asked to configure `window`: its plan gets a new serial, so the engine sends a
+    /// configure even when nothing in it changed.
+    pub fn request_configure(&mut self, window: WindowId) {
+        *self.configure_serials.entry(window).or_default() += 1;
+        self.serial_rev += 1;
+    }
+
+    /// `window` closed.
+    pub fn forget_window(&mut self, window: WindowId) {
+        if self.configure_serials.remove(&window).is_some() {
+            self.serial_rev += 1;
+        }
+    }
+
+    /// The plan of the WM's desktop (not the one shown in a mode), with the configure serials.
+    pub fn current_plan(&mut self, world: &World, now_ms: u64) -> &poise_shell::Plan {
+        self.refresh_look_scales(world);
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let metrics = self.look.output_metrics(&self.look_scales);
+        let (desktop, builds) = self
+            .desktop_cache
+            .desktop_with_builds(&self.wm, metrics, &styles);
+        let key = (builds, self.serial_rev);
+        if self.plan_key != Some(key) {
+            self.plan_key = Some(key);
+            let mut plan = desktop.plan();
+            for (window, wp) in &mut plan.windows {
+                wp.serial = self.configure_serials.get(window).copied().unwrap_or(0);
+            }
+            self.plan = plan;
+        }
+        &self.plan
     }
 
     /// Tell the agents' timeline and event stream about a WM event.

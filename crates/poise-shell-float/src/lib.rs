@@ -409,7 +409,7 @@ impl Shell for FloatShell {
         Handled::No
     }
 
-    fn plan(&mut self, world: &World) -> &Plan {
+    fn plan(&mut self, world: &World, _now_ms: u64) -> &Plan {
         if self.plan_stale {
             self.plan_stale = false;
             self.plan.windows.clear();

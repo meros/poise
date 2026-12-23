@@ -297,8 +297,8 @@ pub trait Shell {
     fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects);
     /// One event. [`World`] already shows the change.
     fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled;
-    /// What clients and the keyboard should be told. Cached while nothing changed.
-    fn plan(&mut self, world: &World) -> &Plan;
+    /// What clients and the keyboard should be told at `now_ms`. Cached while nothing changed.
+    fn plan(&mut self, world: &World, now_ms: u64) -> &Plan;
     /// Draw into the scene. `false`: nothing needed drawing.
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool;
     /// How the scene is shown besides what was drawn (a mode's clone or peek), unless the session
@@ -368,7 +368,7 @@ impl Shell for NoShell {
         Handled::No
     }
 
-    fn plan(&mut self, _world: &World) -> &Plan {
+    fn plan(&mut self, _world: &World, _now_ms: u64) -> &Plan {
         empty_plan()
     }
 

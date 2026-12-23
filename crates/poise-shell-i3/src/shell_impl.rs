@@ -23,8 +23,8 @@ impl Shell for ShellI3 {
         Handled::No
     }
 
-    fn plan(&mut self, _world: &World) -> &Plan {
-        &self.plan
+    fn plan(&mut self, world: &World, now_ms: u64) -> &Plan {
+        self.current_plan(world, now_ms)
     }
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {

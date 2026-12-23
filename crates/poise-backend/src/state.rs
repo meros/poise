@@ -18,6 +18,7 @@ use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
+use poise_shell::{Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_shell_i3::ShellI3;
 use poise_shell_i3::{InputEvent, LayoutPreviewMode, ModeOutcome, PointerButton, ShellAction};
 use poise_types::{
@@ -148,7 +149,6 @@ use crate::protocols::layer_shell::{
     commit_layer_surface_state,
 };
 use crate::protocols::screencopy::ScreencopyState;
-use crate::world::ShownAs;
 use crate::{
     delegate_alpha_modifier, delegate_color_management, delegate_effect_shape,
     delegate_poise_layer_shell,
@@ -452,6 +452,10 @@ pub struct PoiseState {
     pub pending_pointer_warps: Vec<Point>,
     pub defer_pointer_warps: bool,
     pub wallpaper: Option<Wallpaper>,
+    /// The serial of each window's plan that its client was last configured for.
+    pub(crate) configure_serials: HashMap<WindowId, u64>,
+    /// The focus of the plan that keyboard focus last followed.
+    pub(crate) applied_focus: Focus,
 
     // Poise 4-plane state
     pub scene: SceneGraph,
@@ -719,6 +723,8 @@ impl PoiseState {
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
             wallpaper,
+            configure_serials: HashMap::new(),
+            applied_focus: Focus::None,
             scene,
             shell: crate::shell_box::ShellBox::new(Box::new(shell)),
             world,
@@ -2230,16 +2236,8 @@ impl PoiseState {
                 self.dismiss_grabbed_popups();
             }
             match ev {
-                WmEvent::ConfigureRequested { window, rect, .. } => {
-                    if let Some(sid) = self.window_surface_id(*window) {
-                        self.scene.surfaces.freeze_current_frame(sid);
-                    }
-                    self.send_toplevel_configure(*window, *rect);
-                }
-                WmEvent::FocusChanged { .. } => {
-                    if !self.is_session_locked() {
-                        self.refresh_keyboard_focus();
-                    }
+                WmEvent::ConfigureRequested { window, .. } => {
+                    self.shell.request_configure(*window);
                 }
                 WmEvent::WindowCloseRequested { window } => {
                     if let Some(toplevel) = self.window_toplevels.get(window) {
@@ -2264,6 +2262,8 @@ impl PoiseState {
                 }
                 WmEvent::WindowClosed { window, .. } => {
                     self.transactions.forget(*window);
+                    self.shell.forget_window(*window);
+                    self.configure_serials.remove(window);
                     self.shell.ai.on_window_closed(*window);
                 }
                 WmEvent::ReloadRequested => {
@@ -2308,7 +2308,7 @@ impl PoiseState {
                 _ => {}
             }
         }
-        self.sync_toplevel_fullscreen();
+        self.apply_plan();
         let timeline_now = self.now_ms();
         self.shell.ai_record_timeline(&events, timeline_now);
         self.shell.ipc.events.extend(events);
@@ -2338,112 +2338,53 @@ impl PoiseState {
         self.run_shell_actions(actions);
     }
 
-    pub(crate) fn send_toplevel_configure(&mut self, window: WindowId, rect: Rect) {
-        if !self.window_toplevels.contains_key(&window) {
-            return;
+    /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
+    /// that the caller formed (step 7c):
+    /// - a window whose plan has a new serial (the WM asked to configure it) gets a configure,
+    ///   also when it repeats the last one; its frame freezes until it answers;
+    /// - every window whose size, fullscreen or tiled state changed without that gets one;
+    /// - keyboard focus follows the plan's focus, and the activated state with it.
+    pub(crate) fn apply_plan(&mut self) {
+        let now = self.now_ms();
+        let plan = self.shell.get_mut().plan(&self.world, now);
+        for (&window, wp) in &plan.windows {
+            let Some(toplevel) = self.window_toplevels.get(&window) else {
+                continue;
+            };
+            let last = self
+                .configure_serials
+                .insert(window, wp.serial)
+                .unwrap_or(0);
+            if wp.serial == last {
+                continue;
+            }
+            if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
+                self.scene.surfaces.freeze_current_frame(sid);
+            }
+            if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
+                self.transactions.send(window, serial);
+            }
         }
-        let size = self.configure_size(window, rect);
-        let Some(toplevel) = self.window_toplevels.get(&window) else {
-            return;
-        };
-        let shown = ShownAs {
-            focused: self.shell.wm.focused_window() == Some(window),
-            fullscreen: self.shell.wm.is_window_fullscreen(window),
-            floating: self
-                .shell
-                .wm
-                .window_to_node
-                .get(&window)
-                .is_some_and(|&nid| self.shell.wm.is_floating(nid)),
-        };
-        if let Some(serial) = Self::configure_toplevel(toplevel, size, shown) {
-            self.transactions.send(window, serial);
-        }
-    }
-
-    /// Send `toplevel` a configure with content size `(w, h)` and the states of `shown`. Returns
-    /// its serial when it changes something the client was last told, for
-    /// [`crate::transaction::Transactions::send`]: as sway's `should_configure`, a configure
-    /// that repeats the last one is nothing to wait for.
-    pub(crate) fn configure_toplevel(
-        toplevel: &ToplevelSurface,
-        (w, h): (i32, i32),
-        shown: ShownAs,
-    ) -> Option<smithay::utils::Serial> {
-        let is_tiled = !shown.fullscreen && !shown.floating;
-        toplevel.with_pending_state(|state| {
-            state.size = Some(SmithaySize::from((w, h)));
-            for edge in [
-                xdg_toplevel::State::TiledLeft,
-                xdg_toplevel::State::TiledRight,
-                xdg_toplevel::State::TiledTop,
-                xdg_toplevel::State::TiledBottom,
-            ] {
-                if is_tiled {
-                    state.states.set(edge);
-                } else {
-                    state.states.unset(edge);
-                }
-            }
-            if shown.focused {
-                state.states.set(xdg_toplevel::State::Activated);
-            } else {
-                state.states.unset(xdg_toplevel::State::Activated);
-            }
-            if shown.fullscreen {
-                state.states.set(xdg_toplevel::State::Fullscreen);
-            } else {
-                state.states.unset(xdg_toplevel::State::Fullscreen);
-            }
-        });
-        let changed = toplevel.has_pending_changes();
-        let serial = toplevel.send_configure();
-        changed.then_some(serial)
-    }
-
-    /// Tell every window whose fullscreen state, tiled state, or content size (e.g. border width)
-    /// changed without a container-rect configure. Looks at the tree, so it does not matter what
-    /// made the change: a key, IPC, config reload, undo, or another window becoming fullscreen.
-    fn sync_toplevel_fullscreen(&mut self) {
-        let frames: Vec<(WindowId, Rect)> = self
-            .window_toplevels
-            .iter()
-            .filter(|(_, t)| t.is_initial_configure_sent())
-            .filter_map(|(&w, _)| Some((w, self.shell.wm.window_rect(w)?)))
-            .collect();
-        let sizes: HashMap<WindowId, (i32, i32)> = if frames.is_empty() {
-            HashMap::new()
-        } else {
-            self.configure_sizes(frames).into_iter().collect()
-        };
+        // Whatever made the change (a key, IPC, a config reload, undo, another window becoming
+        // fullscreen), a window whose state or content size changed is told.
         let mut sent = Vec::new();
         for (&window, toplevel) in &self.window_toplevels {
             // The first configure has the state and content size in it.
             if !toplevel.is_initial_configure_sent() {
                 continue;
             }
-            let is_fullscreen = self.shell.wm.is_window_fullscreen(window);
-            let is_floating = self
-                .shell
-                .wm
-                .window_to_node
-                .get(&window)
-                .is_some_and(|&nid| self.shell.wm.is_floating(nid));
-            let is_tiled = !is_fullscreen && !is_floating;
-            let content_size = sizes.get(&window).map(|&size| SmithaySize::from(size));
+            let wp = plan.windows.get(&window);
+            let fullscreen = wp.is_some_and(|p| p.states.fullscreen);
+            let tiled = wp.map_or(Edges::ALL, |p| p.states.tiled);
+            let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
             let changed = toplevel.with_pending_state(|state| {
-                let mut changed = if is_fullscreen {
+                let mut changed = if fullscreen {
                     state.states.set(xdg_toplevel::State::Fullscreen)
                 } else {
                     state.states.unset(xdg_toplevel::State::Fullscreen)
                 };
-                for edge in [
-                    xdg_toplevel::State::TiledLeft,
-                    xdg_toplevel::State::TiledRight,
-                    xdg_toplevel::State::TiledTop,
-                    xdg_toplevel::State::TiledBottom,
-                ] {
-                    changed |= if is_tiled {
+                for (edge, on) in tiled_states(tiled) {
+                    changed |= if on {
                         state.states.set(edge)
                     } else {
                         state.states.unset(edge)
@@ -2461,12 +2402,66 @@ impl PoiseState {
                 sent.push((window, toplevel.send_configure()));
             }
         }
+        let focus = plan.focus;
         for (window, serial) in sent {
             if let Some(sid) = self.window_surface_id(window) {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
             self.transactions.send(window, serial);
         }
+        if focus != self.applied_focus && !self.is_session_locked() {
+            self.refresh_keyboard_focus();
+        }
+    }
+
+    /// The initial configure of a window that mapped before it was sent one: what the plan says.
+    pub(crate) fn configure_from_plan(&mut self, window: WindowId) {
+        let now = self.now_ms();
+        let plan = self.shell.get_mut().plan(&self.world, now);
+        let (Some(wp), Some(toplevel)) = (
+            plan.windows.get(&window),
+            self.window_toplevels.get(&window),
+        ) else {
+            return;
+        };
+        self.configure_serials.insert(window, wp.serial);
+        if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
+            self.transactions.send(window, serial);
+        }
+    }
+
+    /// Send `toplevel` a configure with content size `(w, h)` and `states`. Returns its serial
+    /// when it changes something the client was last told, for
+    /// [`crate::transaction::Transactions::send`]: as sway's `should_configure`, a configure
+    /// that repeats the last one is nothing to wait for.
+    pub(crate) fn configure_toplevel(
+        toplevel: &ToplevelSurface,
+        (w, h): (i32, i32),
+        states: &WindowStates,
+    ) -> Option<smithay::utils::Serial> {
+        toplevel.with_pending_state(|state| {
+            state.size = Some(SmithaySize::from((w, h)));
+            for (edge, on) in tiled_states(states.tiled) {
+                if on {
+                    state.states.set(edge);
+                } else {
+                    state.states.unset(edge);
+                }
+            }
+            if states.activated {
+                state.states.set(xdg_toplevel::State::Activated);
+            } else {
+                state.states.unset(xdg_toplevel::State::Activated);
+            }
+            if states.fullscreen {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+            } else {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+            }
+        });
+        let changed = toplevel.has_pending_changes();
+        let serial = toplevel.send_configure();
+        changed.then_some(serial)
     }
 
     /// Resolve keyboard focus priority:
@@ -2510,10 +2505,12 @@ impl PoiseState {
         }
 
         let layer_target = exclusive_layer.or(on_demand_layer);
-        let focused_window = if layer_target.is_some() {
-            None
-        } else {
-            self.shell.wm.focused_window()
+        let now = self.now_ms();
+        let focus = self.shell.get_mut().plan(&self.world, now).focus;
+        self.applied_focus = focus;
+        let focused_window = match focus {
+            Focus::Window(window) if layer_target.is_none() => Some(window),
+            _ => None,
         };
 
         for (&win, toplevel) in &self.window_toplevels {
@@ -5756,4 +5753,22 @@ struct PointerRebase {
     target: Option<(SurfaceId, Point)>,
     /// A client made a `wl_pointer` while it had pointer focus, which was dropped for it.
     reenter: bool,
+}
+
+/// The content size a window plan gives a client: exact, or 0 x 0 (the client picks).
+fn plan_size(wp: &WindowPlan) -> (i32, i32) {
+    match wp.size {
+        SizeRule::Exact(size) => (size.w as i32, size.h as i32),
+        SizeRule::ClientChooses { .. } => (0, 0),
+    }
+}
+
+/// The four tiled states of xdg-shell, and whether `edges` sets each.
+const fn tiled_states(edges: Edges) -> [(xdg_toplevel::State, bool); 4] {
+    [
+        (xdg_toplevel::State::TiledLeft, edges.left),
+        (xdg_toplevel::State::TiledRight, edges.right),
+        (xdg_toplevel::State::TiledTop, edges.top),
+        (xdg_toplevel::State::TiledBottom, edges.bottom),
+    ]
 }

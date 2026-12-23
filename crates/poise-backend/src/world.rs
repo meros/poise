@@ -7,8 +7,8 @@
 use poise_math::Rect;
 use poise_scene::SurfaceId;
 use poise_shell::{
-    Decoration, DeviceKind, Event, InputDevice, OutputInfo, Request, WindowCommit, WindowInfo,
-    X11Properties,
+    Decoration, DeviceKind, Edges, Event, InputDevice, OutputInfo, Request, WindowCommit,
+    WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, WindowId};
 use poise_wm::WmEvent;
@@ -19,14 +19,6 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
 use crate::state::PoiseState;
-
-/// How a toplevel is shown, for the states of its configure.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ShownAs {
-    pub focused: bool,
-    pub fullscreen: bool,
-    pub floating: bool,
-}
 
 /// What a toplevel's client has said about it so far.
 struct ClientSays {
@@ -173,16 +165,23 @@ impl PoiseState {
         self.shell
             .preview_open(&mut wm, &world, window, early_fullscreen);
         let Some(rect) = wm.window_rect(window) else {
-            Self::configure_toplevel(toplevel, (0, 0), ShownAs::default());
+            Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default());
             return;
         };
-        let shown = ShownAs {
-            focused: wm.focused_window() == Some(window),
-            fullscreen: wm.is_window_fullscreen(window),
-            floating: wm
-                .window_to_node
-                .get(&window)
-                .is_some_and(|&nid| wm.is_floating(nid)),
+        let fullscreen = wm.is_window_fullscreen(window);
+        let floating = wm
+            .window_to_node
+            .get(&window)
+            .is_some_and(|&nid| wm.is_floating(nid));
+        let states = WindowStates {
+            tiled: if fullscreen || floating {
+                Edges::NONE
+            } else {
+                Edges::ALL
+            },
+            fullscreen,
+            activated: wm.focused_window() == Some(window),
+            ..WindowStates::default()
         };
         // The content size comes from the look's frame of the window in that layout: measure it
         // on the copy, with a cache of its own, and put the real ones back.
@@ -191,7 +190,7 @@ impl PoiseState {
         let size = self.configure_size(window, rect);
         self.shell.wm = real_wm;
         self.shell.desktop_cache = real_cache;
-        Self::configure_toplevel(toplevel, size, shown);
+        Self::configure_toplevel(toplevel, size, &states);
     }
 
     /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
@@ -257,9 +256,8 @@ impl PoiseState {
             .window_toplevels
             .get(&window_id)
             .is_some_and(|t| !t.is_initial_configure_sent())
-            && let Some(rect) = self.shell.wm.window_rect(window_id)
         {
-            self.send_toplevel_configure(window_id, rect);
+            self.configure_from_plan(window_id);
         }
         self.transactions.finish(self.now_ms());
         self.scene_sync_pending = true;
@@ -322,10 +320,8 @@ impl PoiseState {
                 self.process_wm_events(events);
             }
         }
-        if !says.initial_configure_sent
-            && let Some(rect) = self.shell.wm.window_rect(window_id)
-        {
-            self.send_toplevel_configure(window_id, rect);
+        if !says.initial_configure_sent && self.shell.wm.window_rect(window_id).is_some() {
+            self.configure_from_plan(window_id);
             world_changed = true;
         }
         world_changed
