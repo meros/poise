@@ -318,14 +318,16 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 
 ### Landing order (set by the goal lead for the owner, 2026-12-23, regrouped the same afternoon)
 
-The owner's direction: finish, land and enable what is built; start no new features (new work is listed here as queued). Vulkan is the owner's exception. The defaults stay the i3 shell, manual tiling and the fx look; the owner put snap-to-edge, HDR and VRR (fullscreen only) on by default. Work lands in groups: each group has one gate, one card and at most one baseline. A branch runs only the tests of the crates it touches until its group's turn.
+The owner's direction: finish, land and enable what is built; start no new features (new work is listed here as queued). Vulkan is the owner's exception. The defaults stay the i3 shell and manual tiling. The owner made "Edge, lift, glass" the default look (23 Dec, group D; the fx look stays selectable) and put snap-to-edge and VRR (fullscreen only) on by default; HDR stays off by default until the owner's trial. Work lands in groups: each group has one gate, one card and at most one baseline. A branch runs only the tests of the crates it touches until its group's turn.
 
 1. **Step 7c**, alone: landed, `main` `1c040785`.
 2. **Group A** (`train/a`): `fix/output-refresh-report`, `fix/output-one-done`, live switch phase 4, `feat/enable-built`, `feat/lock-crossfade` and `fix/lock-idle-redraw`. Landed, `main` `04916baa`: the live switch is the login default (first switch in the owner's session 23 Dec 16:22, 573 ms), snap-to-edge, the lock fade, the output fixes.
 3. **Group B** (`train/b`): renderer efficiency (R and G2), Vulkan V1, cleanup (`dirty_floating`), the log off the main thread, 1:1 dragging, transparency kept in the resize fade. Landed, `main` `44cc5e0e`; `baselines/v0.9.json` re-recorded on it (`2f04eaab`).
 4. **Train c1** (`feat/v0.8-s8-trait-shell`): step 8 phase B, `fix/stale-tiled-rect` (also: a lone scrolling column fills the screen), `feat/open-below`, `fix/tile-backdrop`, `fix/glass-needs-buffer`, `fix/switch-keeps-runtime-settings`, `fix/lock-first-frame-limit`. Landed, `main` `0b04c3ca`.
-5. **Group C**: Mesa 26.3 and Rust 1.99.1 (no measuring session of its own), HDR and VRR on by default (one owner trial), the first tick after idle, `perf/drag-step` (drag parts 2 and 3), `perf/build-cache` (gate worktree, faster tests, `poise-bench`), efficiency F, cleanup part 3. The `state.rs` split comes after step 8.
-6. **Then**: Vulkan V2 (partial damage, targets per output, shared damage rules; `vulkan/v2-damage-outputs`, done, waits for HDR and F), V3 (written, not compiled yet), V4 to V6; the look "Edge, lift, glass" (owner approved, after group C).
+5. **Group C**: Mesa 26.3 and Rust 1.99.1, the first tick after idle, `perf/drag-step` (drag parts 2 and 3), `perf/build-cache` (gate worktree, faster tests, `poise-bench`), efficiency F, cleanup part 3. Landed with train c1, `main` `0b04c3ca`; HDR and VRR moved to group D.
+6. **Group D** (tonight): HDR (off by default until the owner's trial), VRR (fullscreen only), Vulkan V2 (partial damage, targets per output, shared damage rules) and V3 (dmabufs and fences), the wallpaper decoded off the drawing thread, the host keeping apps that a slow exit would lose, lints, and "Edge, lift, glass" as the default look. After it, one full baseline on main when the queue is calm; 7a's timings come from it and close the v0.8 table.
+7. **Group E**: fullscreen motion, GPU memory released while locked, the `state.rs` split, Vulkan V4, test and gate repairs, and this ROADMAP update.
+8. **Then**: Vulkan V5 (DRM with fallback) and V6 (numbers for the owner).
 
 Queued: dragging tiled windows with the mouse, after `perf/drag-step`.
 
@@ -405,6 +407,6 @@ The order between two groups that are ready at once can change; the goal lead de
 | A locked screen redraws only what changes on it; hidden windows cause no redraw | `main` (`04916baa`, group A) | Shipped |
 | v0.8 step 8: the engine holds `Box<dyn Shell>`; the i3 shell (WM, IPC, AI sockets, snapshot) is behind contract 1; `poise-backend` depends on no shell crate; `poise-shell-float` is opt-in: `poise --shell float` | `main` (`0b04c3ca`, train c1) | Shipped |
 | Group B: renderer efficiency (R and G2), Vulkan V1, cleanup (`dirty_floating`), log off the main thread, 1:1 dragging, transparency kept in the resize fade | `main` (`44cc5e0e`, baseline `2f04eaab`) | Shipped |
-| HDR10 on by default on capable screens | `feat/hdr-default` | Group C; one owner trial on eDP-1 before landing |
-| VRR on by default where the screen supports it | `feat/vrr-default` | Group C; fullscreen only (the owner decided); one owner trial before landing |
-| Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity`, `vulkan/v2-damage-outputs` | V1 shipped in group B (`44cc5e0e`); V2 done, waits for HDR and F; V3 written; GLES stays the default |
+| HDR10 on by default on capable screens | `feat/hdr-default` | Group D; off by default until the owner's trial on eDP-1 |
+| VRR on by default where the screen supports it | `feat/vrr-default` | Group D; fullscreen only (the owner decided) |
+| Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity`, `vulkan/v2-damage-outputs` | V1 shipped in group B (`44cc5e0e`); V2 and V3 in group D; V4 in group E; GLES stays the default |
