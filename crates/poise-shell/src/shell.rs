@@ -504,7 +504,10 @@ pub fn default_ai_socket(ipc_socket: &std::path::Path) -> PathBuf {
 /// Makes the shell a Poise process runs: the compositor picks it (`--shell`), the harness hands
 /// one in. A live switch makes a new one in each process.
 #[derive(Clone)]
-pub struct ShellFactory(Arc<dyn Fn(&ShellArgs) -> Box<dyn Shell> + Send + Sync>);
+pub struct ShellFactory(Arc<MakeShell>);
+
+/// What makes a shell from its arguments ([`ShellFactory`]).
+type MakeShell = dyn Fn(&ShellArgs) -> Box<dyn Shell> + Send + Sync;
 
 impl ShellFactory {
     pub fn new(make: impl Fn(&ShellArgs) -> Box<dyn Shell> + Send + Sync + 'static) -> Self {

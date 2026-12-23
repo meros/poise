@@ -1449,6 +1449,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "poise-backend",
+ "poise-config",
+ "poise-ipc",
+ "poise-shell-i3",
+ "serde_json",
+ "smithay",
+ "tempfile",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "poise-compare"
 version = "0.1.0"
 dependencies = [

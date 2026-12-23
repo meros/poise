@@ -35,7 +35,7 @@ check-deps:
 
 # Compare performance with the recorded baseline, about 20 minutes with 3 runs (docs/PERFORMANCE.md)
 baseline *ARGS:
-    cargo bench -p poise-harness --bench baseline -- --against "$PWD/docs/baselines/v0.9.json" {{ARGS}}
+    cargo bench -p poise-bench --bench baseline -- --against "$PWD/docs/baselines/v0.9.json" {{ARGS}}
 
 # Format all crates
 fmt:
@@ -52,3 +52,7 @@ nested *ARGS:
 # Full Nix flake check (fmt + clippy + tests + package build)
 nix-check:
     nix flake check
+
+# Local part of a gate on COMMIT, in one worktree that keeps its build output (dev/gate.sh)
+gate *ARGS:
+    ./dev/gate.sh {{ARGS}}
