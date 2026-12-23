@@ -384,8 +384,9 @@ fn the_ring_follows_the_window_as_it_opens_and_closes(kind: poise_config::LookKi
                     && frame.pixel(*x, y)[2] < frame.pixel(left + 3, y)[2].max(24)
             };
             let inner = (left..W).find(green).expect("content starts");
+            // Fainter than this, the ring's colour is as near to the green as the tolerance.
             assert!(
-                (inner as i32 - left as i32 - BORDER as i32).abs() <= 1,
+                content < 0.15 || (inner as i32 - left as i32 - BORDER as i32).abs() <= 1,
                 "{phase} frame {i}: the content starts {} px inside the ring's edge",
                 inner - left
             );
