@@ -684,6 +684,19 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Ask for a `wp_viewport` destination that takes effect with the next commit, as a client at
+    /// a fractional scale does: its new size and its new buffer come in one commit.
+    pub fn stage_viewport_destination(&mut self, dst: (i32, i32)) {
+        let qh = self.queue.handle();
+        let vp_mgr = self.state.viewporter.as_ref().expect("wp_viewporter");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let vp = self
+            .state
+            .viewport
+            .get_or_insert_with(|| vp_mgr.get_viewport(surface, &qh, ()));
+        vp.set_destination(dst.0, dst.1);
+    }
+
     pub fn attach_child_subsurface(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let qh = self.queue.handle();
         let comp = self.state.compositor.as_ref().expect("wl_compositor");
@@ -1024,6 +1037,12 @@ impl WaylandTestClient {
             let _ = self.queue.roundtrip(&mut self.state);
             self.answer_configure();
         }
+    }
+
+    /// Read what the compositor sent and answer nothing: a client that still draws, or hangs. The
+    /// next `commit_rgba_shm_buffer` acks the configure with the buffer it is for.
+    pub fn listen(&mut self) {
+        let _ = self.queue.roundtrip(&mut self.state);
     }
 
     /// Roundtrip, acking configures and committing, until `pred` holds; false once the hang

@@ -132,17 +132,26 @@ fn test_surface_node(
     is_clone: bool,
     is_layer: bool,
 ) -> Option<HitResult> {
-    if !node_clips_contain(node, world_point) {
-        return None;
-    }
-    let local = node.world_transform.unproject_to_z0(world_point)?;
-    if !node.local_rect.contains(local) {
-        return None;
-    }
-    if let Some(clip) = node.local_clip
-        && !clip.contains(local, node.local_rect)
-    {
-        return None;
+    let mut local = node.world_transform.unproject_to_z0(world_point)?;
+    if let Some((at, place)) = scene.hit_place(node.id) {
+        // On its way to `place`: it takes the hits there, not where it is drawn now.
+        if !place.contains(local) || node.clip_rect.is_some_and(|c| !c.contains(world_point)) {
+            return None;
+        }
+        let drawn = scene.get(at)?.local_rect;
+        local = Point::new(local.x + drawn.x - place.x, local.y + drawn.y - place.y);
+        if at != node.id && !node.local_rect.contains(local) {
+            return None;
+        }
+    } else {
+        if !node_clips_contain(node, world_point) || !node.local_rect.contains(local) {
+            return None;
+        }
+        if let Some(clip) = node.local_clip
+            && !clip.contains(local, node.local_rect)
+        {
+            return None;
+        }
     }
 
     let src = scene.surfaces.get(surface_id);
@@ -251,6 +260,44 @@ mod tests {
     }
 
     /// What a `clip_rect` hides is not hit: the window under the next one shows through there.
+    /// A window on its way to another place takes hits there at once, with what is below its
+    /// node, and lets through those where it is only drawn still.
+    #[test]
+    fn a_window_on_its_way_is_hit_where_it_goes() {
+        let mut scene = SceneGraph::new();
+        let root = scene.root;
+        let mut add = |parent, rect, id| {
+            let surface = scene.surfaces.create_surface();
+            let kind = SceneNodeKind::SurfaceInstance {
+                surface,
+                window: Some(WindowId(id)),
+                use_frozen_snapshot: false,
+            };
+            scene.add_node(parent, kind, rect)
+        };
+        let under = add(root, Rect::new(0.0, 0.0, 800.0, 600.0), 1);
+        let window = add(root, Rect::new(400.0, 0.0, 400.0, 600.0), 2);
+        let child = add(window, Rect::new(410.0, 10.0, 20.0, 20.0), 3);
+        let at = |scene: &SceneGraph, x, y| hit_test(scene, Point::new(x, y)).map(|h| h.node_id);
+        assert_eq!(at(&scene, 100.0, 300.0), Some(under));
+
+        scene.set_hit_place(window, Some(Rect::new(0.0, 0.0, 800.0, 600.0)));
+        let hit = hit_test(&scene, Point::new(100.0, 300.0)).expect("hit");
+        assert_eq!(
+            (hit.node_id, hit.local_pos),
+            (window, Point::new(100.0, 300.0))
+        );
+        assert_eq!(at(&scene, 15.0, 15.0), Some(child));
+
+        scene.set_hit_place(window, Some(Rect::new(600.0, 0.0, 200.0, 600.0)));
+        assert_eq!(at(&scene, 450.0, 300.0), Some(under));
+        assert_eq!(at(&scene, 700.0, 300.0), Some(window));
+        scene.set_hit_place(window, Some(Rect::ZERO));
+        assert_eq!(at(&scene, 700.0, 300.0), Some(under));
+        scene.set_hit_place(window, None);
+        assert_eq!(at(&scene, 450.0, 300.0), Some(window));
+    }
+
     #[test]
     fn hit_test_honors_clip_rect() {
         let mut scene = SceneGraph::new();

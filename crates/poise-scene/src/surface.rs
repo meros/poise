@@ -264,87 +264,21 @@ pub fn sample_dominant_edge_color(rgba: &[u8], width: u32, height: u32) -> Optio
     })
 }
 
-/// Central entry representing a Wayland surface's live buffer plus frozen last-good-frame,
-/// `wp_alpha_modifier_v1` multiplier, `wlrfx_background_effect_shape_v1` shapes,
-/// `wp_viewporter` crop/destination, and `wl_surface.set_input_region`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SurfaceSource {
-    pub id: SurfaceId,
-    pub live_buffer: Option<BufferHandle>,
-    /// Retained last valid frame so resizing, minimized, or off-workspace clones never render blank.
-    pub frozen_snapshot: Option<BufferHandle>,
-    /// `frozen_snapshot` is held on purpose (a window waiting for a configure, a closing ghost)
-    /// instead of following each commit. Unpinned, it follows: a snapshot left on an old frame
-    /// keeps that client buffer from ever being released.
-    pub snapshot_pinned: bool,
-    /// Pre-resize snapshot retained across an active resize crossfade animation.
-    pub resize_snapshot: Option<ResizeSnapshot>,
-    /// Dominant edge color of the latest committed frame (when sampled from CPU pixels).
-    pub edge_color: Option<LinearRgba>,
-    /// Monotonic counter incremented on every non-empty buffer commit.
-    pub commit_count: u64,
-    pub subsurfaces: Vec<SurfaceId>,
-    pub pending_damage: Vec<Rect>,
-    /// Surface-wide alpha multiplier from `wp_alpha_modifier_v1` in `[0.0, 1.0]`.
-    pub alpha_multiplier: f32,
-    /// Exact rounded/feathered background-effect shapes from `wlrfx_background_effect_shape_v1`.
-    pub effect_shape: SurfaceEffectShapeState,
-    /// Optional `wlr-layer-shell` namespace (used to look up `layer_effects` glass materials).
-    pub layer_namespace: Option<String>,
-    /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
-    pub input_region: InputRegion,
-    /// Where the client promises opaque pixels (`wl_surface.set_opaque_region`), surface-local.
-    pub opaque_region: Vec<InputRegionOp>,
+/// How a commit places its buffer on its surface: without it a buffer says nothing about the size
+/// its client drew it for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BufferPlacement {
     /// Optional `wp_viewporter` source crop rectangle in surface/buffer coordinates.
     pub viewport_src: Option<Rect>,
     /// Optional `wp_viewporter` destination logical size `(width, height)`.
     pub viewport_dst: Option<(f32, f32)>,
     /// Integer `wl_surface.set_buffer_scale` (default `1`).
     pub buffer_scale: i32,
-    /// `xdg_surface.set_window_geometry` of a toplevel in surface-local logical coordinates: the
-    /// window without the shadow margins a client draws around itself. Only this part is shown.
+    /// `xdg_surface.set_window_geometry`, in surface-local logical coordinates.
     pub window_geometry: Option<Rect>,
-    /// Committed `wp-color-management-v1` image description (`None` = default sRGB).
-    pub color_description: Option<ColorDescription>,
-    /// Committed `wp-color-management-v1` rendering intent (default `Perceptual`).
-    pub rendering_intent: RenderingIntent,
 }
 
-impl SurfaceSource {
-    #[must_use]
-    pub fn new(id: SurfaceId) -> Self {
-        Self {
-            id,
-            live_buffer: None,
-            frozen_snapshot: None,
-            snapshot_pinned: false,
-            resize_snapshot: None,
-            edge_color: None,
-            commit_count: 0,
-            subsurfaces: Vec::new(),
-            pending_damage: Vec::new(),
-            alpha_multiplier: 1.0,
-            effect_shape: SurfaceEffectShapeState::Unset,
-            layer_namespace: None,
-            input_region: InputRegion::Infinite,
-            opaque_region: Vec::new(),
-            viewport_src: None,
-            viewport_dst: None,
-            buffer_scale: 1,
-            window_geometry: None,
-            color_description: None,
-            rendering_intent: RenderingIntent::Perceptual,
-        }
-    }
-
-    /// Effective `ColorDescription` for rendering (defaults to standard SDR sRGB when unset).
-    #[must_use]
-    pub fn effective_color_description(&self) -> ColorDescription {
-        self.color_description
-            .clone()
-            .unwrap_or_else(ColorDescription::srgb)
-    }
-
+impl BufferPlacement {
     /// Surface-local position shown at the top-left corner of the surface's scene node.
     #[must_use]
     pub fn content_offset(&self) -> Point {
@@ -458,6 +392,132 @@ impl SurfaceSource {
             draw_h * sy,
         );
         (Some(crop), (draw_w, draw_h))
+    }
+}
+
+/// Central entry representing a Wayland surface's live buffer plus frozen last-good-frame,
+/// `wp_alpha_modifier_v1` multiplier, `wlrfx_background_effect_shape_v1` shapes,
+/// `wp_viewporter` crop/destination, and `wl_surface.set_input_region`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceSource {
+    pub id: SurfaceId,
+    pub live_buffer: Option<BufferHandle>,
+    /// Retained last valid frame so resizing, minimized, or off-workspace clones never render blank.
+    pub frozen_snapshot: Option<BufferHandle>,
+    /// `frozen_snapshot` is held on purpose (a window waiting for a configure, a closing ghost)
+    /// instead of following each commit. Unpinned, it follows: a snapshot left on an old frame
+    /// keeps that client buffer from ever being released.
+    pub snapshot_pinned: bool,
+    /// The placement `frozen_snapshot` was committed with, while it is an older frame than the
+    /// latest commit may be. `None` while the snapshot follows each commit.
+    pub frozen_placement: Option<BufferPlacement>,
+    /// Pre-resize snapshot retained across an active resize crossfade animation.
+    pub resize_snapshot: Option<ResizeSnapshot>,
+    /// Dominant edge color of the latest committed frame (when sampled from CPU pixels).
+    pub edge_color: Option<LinearRgba>,
+    /// Monotonic counter incremented on every non-empty buffer commit.
+    pub commit_count: u64,
+    pub subsurfaces: Vec<SurfaceId>,
+    pub pending_damage: Vec<Rect>,
+    /// Surface-wide alpha multiplier from `wp_alpha_modifier_v1` in `[0.0, 1.0]`.
+    pub alpha_multiplier: f32,
+    /// Exact rounded/feathered background-effect shapes from `wlrfx_background_effect_shape_v1`.
+    pub effect_shape: SurfaceEffectShapeState,
+    /// Optional `wlr-layer-shell` namespace (used to look up `layer_effects` glass materials).
+    pub layer_namespace: Option<String>,
+    /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
+    pub input_region: InputRegion,
+    /// Where the client promises opaque pixels (`wl_surface.set_opaque_region`), surface-local.
+    pub opaque_region: Vec<InputRegionOp>,
+    /// Optional `wp_viewporter` source crop rectangle in surface/buffer coordinates.
+    pub viewport_src: Option<Rect>,
+    /// Optional `wp_viewporter` destination logical size `(width, height)`.
+    pub viewport_dst: Option<(f32, f32)>,
+    /// Integer `wl_surface.set_buffer_scale` (default `1`).
+    pub buffer_scale: i32,
+    /// `xdg_surface.set_window_geometry` of a toplevel in surface-local logical coordinates: the
+    /// window without the shadow margins a client draws around itself. Only this part is shown.
+    pub window_geometry: Option<Rect>,
+    /// Committed `wp-color-management-v1` image description (`None` = default sRGB).
+    pub color_description: Option<ColorDescription>,
+    /// Committed `wp-color-management-v1` rendering intent (default `Perceptual`).
+    pub rendering_intent: RenderingIntent,
+}
+
+impl SurfaceSource {
+    #[must_use]
+    pub fn new(id: SurfaceId) -> Self {
+        Self {
+            id,
+            live_buffer: None,
+            frozen_snapshot: None,
+            snapshot_pinned: false,
+            frozen_placement: None,
+            resize_snapshot: None,
+            edge_color: None,
+            commit_count: 0,
+            subsurfaces: Vec::new(),
+            pending_damage: Vec::new(),
+            alpha_multiplier: 1.0,
+            effect_shape: SurfaceEffectShapeState::Unset,
+            layer_namespace: None,
+            input_region: InputRegion::Infinite,
+            opaque_region: Vec::new(),
+            viewport_src: None,
+            viewport_dst: None,
+            buffer_scale: 1,
+            window_geometry: None,
+            color_description: None,
+            rendering_intent: RenderingIntent::Perceptual,
+        }
+    }
+
+    /// Effective `ColorDescription` for rendering (defaults to standard SDR sRGB when unset).
+    #[must_use]
+    pub fn effective_color_description(&self) -> ColorDescription {
+        self.color_description
+            .clone()
+            .unwrap_or_else(ColorDescription::srgb)
+    }
+
+    /// How the latest commit places its buffer.
+    #[must_use]
+    pub const fn placement(&self) -> BufferPlacement {
+        BufferPlacement {
+            viewport_src: self.viewport_src,
+            viewport_dst: self.viewport_dst,
+            buffer_scale: self.buffer_scale,
+            window_geometry: self.window_geometry,
+        }
+    }
+
+    /// The buffer to sample ([`Self::effective_buffer`]) with the placement it was committed
+    /// with. What is drawn takes its size from here: a held frame drawn with the placement of a
+    /// newer commit would be stretched.
+    #[must_use]
+    pub fn shown(&self, use_frozen_snapshot: bool) -> Option<(BufferHandle, BufferPlacement)> {
+        let frozen = || {
+            self.frozen_snapshot
+                .map(|b| (b, self.frozen_placement.unwrap_or_else(|| self.placement())))
+        };
+        let live = || self.live_buffer.map(|b| (b, self.placement()));
+        if use_frozen_snapshot {
+            frozen().or_else(live)
+        } else {
+            live().or_else(frozen)
+        }
+    }
+
+    /// [`BufferPlacement::content_offset`] of the latest commit.
+    #[must_use]
+    pub fn content_offset(&self) -> Point {
+        self.placement().content_offset()
+    }
+
+    /// [`BufferPlacement::content_bounds`] of the latest commit.
+    #[must_use]
+    pub fn content_bounds(&self, buffer: BufferHandle) -> Rect {
+        self.placement().content_bounds(buffer)
     }
 
     /// Whether something behind the window can show through it: it has content, and neither the
@@ -629,12 +689,14 @@ impl SurfaceStore {
         if let Some(buf) = buffer {
             if !entry.snapshot_pinned || entry.frozen_snapshot.is_none() {
                 entry.frozen_snapshot = Some(buf);
+                entry.frozen_placement = None;
             }
             entry.live_buffer = Some(buf);
             entry.commit_count = entry.commit_count.saturating_add(1);
         } else if entry.live_buffer.is_some() {
             // Surface temporarily unmapped: keep last-good-frame in frozen_snapshot.
             entry.frozen_snapshot = entry.live_buffer;
+            entry.frozen_placement = Some(entry.placement());
             entry.live_buffer = None;
         }
         entry.pending_damage.extend(damage);
@@ -647,8 +709,10 @@ impl SurfaceStore {
             && entry.live_buffer.is_some()
         {
             entry.snapshot_pinned = true;
-            if entry.frozen_snapshot != entry.live_buffer {
+            let placement = Some(entry.placement());
+            if entry.frozen_snapshot != entry.live_buffer || entry.frozen_placement != placement {
                 entry.frozen_snapshot = entry.live_buffer;
+                entry.frozen_placement = placement;
                 self.bump(id);
             }
         }
@@ -660,7 +724,10 @@ impl SurfaceStore {
             && entry.live_buffer.is_some()
         {
             entry.snapshot_pinned = false;
-            if entry.frozen_snapshot != entry.live_buffer {
+            let held = entry.frozen_placement.take();
+            if entry.frozen_snapshot != entry.live_buffer
+                || held.is_some_and(|p| p != entry.placement())
+            {
                 entry.frozen_snapshot = entry.live_buffer;
                 self.bump(id);
             }
@@ -684,17 +751,16 @@ impl SurfaceStore {
         let entry = self.sources.get_mut(&id)?;
         // A frame pinned for a configure (step 7c: until its transaction applies) is what was
         // shown: the cross-fade starts from it, and the newer buffer has already arrived.
-        let (buf, commit_count) = match (entry.snapshot_pinned, entry.frozen_snapshot) {
-            (true, Some(frozen)) if entry.live_buffer != Some(frozen) => {
-                (frozen, entry.commit_count.saturating_sub(1))
-            }
-            _ => (
-                entry.live_buffer.or(entry.frozen_snapshot)?,
-                entry.commit_count,
-            ),
+        let (live, held) = (entry.shown(false)?, entry.shown(true)?);
+        let ((buf, placement), commit_count) = if entry.snapshot_pinned && held.0 != live.0 {
+            (held, entry.commit_count.saturating_sub(1))
+        } else if entry.snapshot_pinned {
+            (held, entry.commit_count)
+        } else {
+            (live, entry.commit_count)
         };
-        let content = entry.content_bounds(buf);
-        let src_rect = entry.sample_rect(buf);
+        let content = placement.content_bounds(buf);
+        let src_rect = placement.sample_rect(buf);
         let snap = ResizeSnapshot {
             buffer: buf,
             src_rect,
@@ -867,6 +933,7 @@ impl SurfaceStore {
         {
             entry.live_buffer = None;
             entry.frozen_snapshot = None;
+            entry.frozen_placement = None;
             entry.snapshot_pinned = false;
             entry.resize_snapshot = None;
             self.bump(id);
@@ -896,17 +963,17 @@ mod tests {
             generation: 1,
         };
         let mut s = SurfaceSource::new(SurfaceId(1));
-        assert_eq!(s.sample_rect(buffer(1050, 980)), None);
+        assert_eq!(s.placement().sample_rect(buffer(1050, 980)), None);
 
         let geo = Rect::new(16.0, 10.0, 1018.0, 938.0);
         s.window_geometry = Some(geo);
-        assert_eq!(s.sample_rect(buffer(1050, 980)), Some(geo));
+        assert_eq!(s.placement().sample_rect(buffer(1050, 980)), Some(geo));
         assert_eq!(s.content_offset(), Point::new(16.0, 10.0));
 
         // Integer buffer scale.
         s.buffer_scale = 2;
         assert_eq!(
-            s.sample_rect(buffer(2100, 1960)),
+            s.placement().sample_rect(buffer(2100, 1960)),
             Some(Rect::new(32.0, 20.0, 2036.0, 1876.0))
         );
 
@@ -914,7 +981,7 @@ mod tests {
         s.buffer_scale = 1;
         s.viewport_dst = Some((1050.0, 980.0));
         assert_eq!(
-            s.sample_rect(buffer(1575, 1470)),
+            s.placement().sample_rect(buffer(1575, 1470)),
             Some(Rect::new(24.0, 15.0, 1527.0, 1407.0))
         );
 
@@ -922,7 +989,7 @@ mod tests {
         s.viewport_dst = None;
         s.window_geometry = Some(Rect::new(-5.0, 0.0, 500.0, 100.0));
         assert_eq!(
-            s.sample_rect(buffer(200, 100)),
+            s.placement().sample_rect(buffer(200, 100)),
             Some(Rect::new(0.0, 0.0, 200.0, 100.0))
         );
     }
@@ -941,20 +1008,23 @@ mod tests {
         // crop width to 716 and keep height at 600 (never squash X or stretch Y).
         let mut s = SurfaceSource::new(SurfaceId(1));
         assert_eq!(
-            s.clipped_sample(buffer(800, 600), (716.0, 850.0)),
+            s.placement()
+                .clipped_sample(buffer(800, 600), (716.0, 850.0)),
             (Some(Rect::new(0.0, 0.0, 716.0, 600.0)), (716.0, 600.0))
         );
 
         // Oversized in both axes (800x600 in 475x440).
         assert_eq!(
-            s.clipped_sample(buffer(800, 600), (475.0, 440.0)),
+            s.placement()
+                .clipped_sample(buffer(800, 600), (475.0, 440.0)),
             (Some(Rect::new(0.0, 0.0, 475.0, 440.0)), (475.0, 440.0))
         );
 
         // Integer HiDPI buffer_scale = 2: 1600x1200 buffer -> 800x600 logical, cropped to 716x600.
         s.buffer_scale = 2;
         assert_eq!(
-            s.clipped_sample(buffer(1600, 1200), (716.0, 600.0)),
+            s.placement()
+                .clipped_sample(buffer(1600, 1200), (716.0, 600.0)),
             (Some(Rect::new(0.0, 0.0, 1432.0, 1200.0)), (716.0, 600.0))
         );
 
@@ -962,7 +1032,8 @@ mod tests {
         s.buffer_scale = 1;
         s.viewport_dst = Some((800.0, 600.0));
         assert_eq!(
-            s.clipped_sample(buffer(1200, 900), (716.0, 600.0)),
+            s.placement()
+                .clipped_sample(buffer(1200, 900), (716.0, 600.0)),
             (Some(Rect::new(0.0, 0.0, 1074.0, 900.0)), (716.0, 600.0))
         );
 
@@ -970,14 +1041,16 @@ mod tests {
         s.viewport_dst = None;
         s.window_geometry = Some(Rect::new(16.0, 10.0, 800.0, 600.0));
         assert_eq!(
-            s.clipped_sample(buffer(832, 642), (716.0, 600.0)),
+            s.placement()
+                .clipped_sample(buffer(832, 642), (716.0, 600.0)),
             (Some(Rect::new(16.0, 10.0, 716.0, 600.0)), (716.0, 600.0))
         );
 
         // Undersized surface (400x300 in 716x600 tile) stays 400x300 instead of stretching.
         s.window_geometry = None;
         assert_eq!(
-            s.clipped_sample(buffer(400, 300), (716.0, 600.0)),
+            s.placement()
+                .clipped_sample(buffer(400, 300), (716.0, 600.0)),
             (None, (400.0, 300.0))
         );
     }
@@ -1031,6 +1104,45 @@ mod tests {
             store.get(surf).unwrap().effective_buffer(true),
             Some(frame2)
         );
+    }
+
+    #[test]
+    fn a_held_frame_keeps_the_size_it_was_drawn_for() {
+        // A client at 1.5 answers a configure (800x600 to 400x600) while its layout change still
+        // waits for another window: the old frame stays on screen, and stays 1:1.
+        let mut store = SurfaceStore::new();
+        let surf = store.create_surface();
+        let frame = |id, width| BufferHandle {
+            id,
+            width,
+            height: 900,
+            opaque: true,
+            generation: id,
+        };
+        store.set_viewport(surf, None, Some((800.0, 600.0)));
+        store.commit_buffer(surf, Some(frame(1, 1200)), vec![]);
+        store.freeze_current_frame(surf);
+        store.set_viewport(surf, None, Some((400.0, 600.0)));
+        store.commit_buffer(surf, Some(frame(2, 600)), vec![]);
+
+        let (held, placement) = store.get(surf).unwrap().shown(true).unwrap();
+        assert_eq!(held, frame(1, 1200));
+        assert_eq!(
+            placement.clipped_sample(held, (800.0, 600.0)),
+            (None, (800.0, 600.0))
+        );
+        let (live, placement) = store.get(surf).unwrap().shown(false).unwrap();
+        assert_eq!(placement.logical_size(live), (400.0, 600.0));
+
+        // The cross-fade starts from the held frame at its own size.
+        let snap = store.capture_resize_snapshot(surf).unwrap();
+        assert_eq!(snap.buffer, frame(1, 1200));
+        assert_eq!(snap.logical_size, (800.0, 600.0));
+
+        // Let go, the snapshot is the live frame at the live size again.
+        store.sync_snapshot_to_live(surf);
+        let (shown, placement) = store.get(surf).unwrap().shown(true).unwrap();
+        assert_eq!(placement.logical_size(shown), (400.0, 600.0));
     }
 
     #[test]

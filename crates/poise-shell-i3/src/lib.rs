@@ -53,13 +53,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use poise_config::{Keymap, LookKind, PoiseConfig};
-use poise_desktop::{Desktop, Look, Surroundings};
+use poise_desktop::{Desktop, Look, Panels, Surroundings};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
 use poise_scene::{OverlayState, SceneGraph};
 #[cfg(feature = "ai")]
 use poise_shell::WindowChanges;
-use poise_shell::{Event, World};
+use poise_shell::{Event, PanelsUnder, World};
 use poise_types::{LayerEffects, OutputId};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 
@@ -482,16 +482,39 @@ impl ShellI3 {
         drew
     }
 
-    /// Outputs whose bars hide because something fullscreen takes their place. They show again
-    /// while a workspace switcher draws the workspace smaller, so this follows the scene.
+    /// Outputs whose bars hide because something fullscreen takes their place, and those where it
+    /// is still on its way there or back, with their bars below it. They show again while a
+    /// workspace switcher draws the workspace smaller, so this follows the scene.
     fn refresh_hidden_panels(&mut self, scene: &SceneGraph) {
-        let hidden = |o: &&poise_wm::Output| {
-            self.wm.is_output_covered(o.id) && self.space_at_rest(o.active_workspace, scene)
+        let look = &self.look;
+        let hidden = |o: &&poise_wm::Output| match look.panels(o.id) {
+            Some(panels) => panels == Panels::Hidden,
+            None => {
+                self.wm.is_output_covered(o.id) && self.space_at_rest(o.active_workspace, scene)
+            }
         };
         let now = self.wm.outputs.values().filter(hidden).map(|o| o.id);
         if !self.plan.hidden_panels.iter().copied().eq(now.clone()) {
             let now = now.collect();
             self.plan.hidden_panels = now;
+        }
+        let under = |o: &poise_wm::Output| match look.panels(o.id)? {
+            Panels::Under { z, opacity } => {
+                let live = !self.wm.is_output_covered(o.id);
+                Some((o.id, PanelsUnder { z, opacity, live }))
+            }
+            Panels::Above | Panels::Hidden => None,
+        };
+        let now = self.wm.outputs.values().filter_map(under);
+        if !self
+            .plan
+            .panels_under
+            .iter()
+            .map(|(&o, &p)| (o, p))
+            .eq(now.clone())
+        {
+            let now = now.collect();
+            self.plan.panels_under = now;
         }
     }
 
@@ -582,6 +605,7 @@ impl ShellI3 {
             plan.focused_output = self.plan.focused_output;
             plan.outputs_off = std::mem::take(&mut self.plan.outputs_off);
             plan.hidden_panels = std::mem::take(&mut self.plan.hidden_panels);
+            plan.panels_under = std::mem::take(&mut self.plan.panels_under);
             self.plan = plan;
         }
         // None of these is in the desktop: kept up to date on every call, allocating nothing

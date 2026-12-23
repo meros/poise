@@ -258,8 +258,17 @@ impl PoiseState {
                 let parent_node = self.scene.get(sub.scene_node)?.parent?;
                 let p = self.scene.get(parent_node)?;
                 let content_offset = match p.kind {
-                    SceneNodeKind::SurfaceInstance { surface, .. }
-                    | SceneNodeKind::CrossfadeSurface { surface, .. } => self
+                    SceneNodeKind::SurfaceInstance {
+                        surface,
+                        use_frozen_snapshot,
+                        ..
+                    } => self
+                        .scene
+                        .surfaces
+                        .get(surface)
+                        .and_then(|s| s.shown(use_frozen_snapshot))
+                        .map_or(Point::ZERO, |(_, placement)| placement.content_offset()),
+                    SceneNodeKind::CrossfadeSurface { surface, .. } => self
                         .scene
                         .surfaces
                         .get(surface)

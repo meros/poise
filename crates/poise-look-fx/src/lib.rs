@@ -3,6 +3,7 @@
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
+mod cover;
 mod edge;
 mod look;
 mod overlays;

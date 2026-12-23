@@ -316,6 +316,7 @@ impl Builder<'_> {
             outer,
             content,
             shown,
+            in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             // Around the center of `outer`. The look draws it so; nothing else changes.
             view: (meta.view_scale != 1.0).then_some(View {
                 scale: meta.view_scale,
@@ -516,6 +517,7 @@ impl Builder<'_> {
             } else {
                 self.shown(id)
             },
+            in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             motion: Motion::Jump,
             frame: Frame {
                 kind: if container.fullscreen.is_fullscreen() {
@@ -658,14 +660,18 @@ impl Builder<'_> {
     /// The same for windows and groups: in front in every group around it, and not covered.
     fn shown(&self, id: NodeId) -> Shown {
         let wm = self.wm;
-        if wm.is_scratchpad_hidden(id) || wm.obstructing_fullscreen(id).is_some() {
+        if wm.is_scratchpad_hidden(id) {
             return Shown::Hidden;
         }
         // The workspace itself stays focusable below what is fullscreen on it, and is covered.
-        let covered = |ws| wm.fullscreen_on(ws).is_some_and(|f| f != id);
-        if wm.is_workspace_root(id) && wm.workspace_of(id).is_some_and(covered) {
-            return Shown::Hidden;
-        }
+        let root_covered = || {
+            wm.is_workspace_root(id)
+                && wm
+                    .workspace_of(id)
+                    .and_then(|ws| wm.fullscreen_on(ws))
+                    .is_some_and(|f| f != id)
+        };
+        let covered = wm.obstructing_fullscreen(id).is_some() || root_covered();
         // Nothing outside of a fullscreen container matters to what is in it.
         let top = wm.fullscreen_ancestor(id);
         let in_front = std::iter::successors(Some(id), |n| wm.parent(*n))
@@ -675,10 +681,10 @@ impl Builder<'_> {
                     group_kind(wm.layout_of(p)).is_none() || wm.active_child(p) == Some(n)
                 })
             });
-        if in_front {
-            Shown::Normal
-        } else {
-            Shown::Hidden
+        match (in_front, covered) {
+            (false, _) => Shown::Hidden,
+            (true, true) => Shown::Covered,
+            (true, false) => Shown::Normal,
         }
     }
 

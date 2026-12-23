@@ -257,6 +257,7 @@ impl TestWm {
                 outer,
                 content,
                 shown,
+                in_fullscreen: false,
                 view: None,
                 motion: Motion::Jump,
                 in_focus: self.focus == Some(w.id),

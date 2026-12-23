@@ -408,6 +408,8 @@ pub struct SceneGraph {
     last_damage_snapshot: Option<Vec<NodeDamageState>>,
     last_damage_key: Option<PaintCacheKey>,
     pub(crate) motion: crate::motion::Motions,
+    /// Where nodes take hits that are drawn elsewhere ([`Self::set_hit_place`]).
+    hit_places: BTreeMap<SceneNodeId, Rect>,
     /// Calls of `tick_f64`: a spring that settles without moving a node changes no generation.
     ticks: u64,
     /// `(generation, ticks, any node spring running)` from the last full look
@@ -446,6 +448,7 @@ impl Clone for SceneGraph {
             last_damage_snapshot: self.last_damage_snapshot.clone(),
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
+            hit_places: self.hit_places.clone(),
             ticks: self.ticks,
             springs_running: Mutex::new(None),
         }
@@ -691,6 +694,7 @@ impl SceneGraph {
             last_damage_snapshot: None,
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
+            hit_places: BTreeMap::new(),
             ticks: 0,
             springs_running: Mutex::new(None),
         }
@@ -800,6 +804,7 @@ impl SceneGraph {
         }
         let removed_world_aabb = self.world_bounds(id);
         self.motion.forget(id);
+        self.hit_places.remove(&id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
             self.node_revs.remove(&id);
@@ -816,6 +821,42 @@ impl SceneGraph {
                 self.remove_node(child);
             }
         }
+    }
+
+    /// Let node `id` and what is below it take hits as if the node were at `place` (in the
+    /// coordinates of its rect), wherever it is drawn: a window on its way to its place has its
+    /// input there at once. An empty `place` takes no hits, `None` those where it is drawn.
+    pub fn set_hit_place(&mut self, id: SceneNodeId, place: Option<Rect>) {
+        if self.hit_places.get(&id).copied() == place {
+            return;
+        }
+        match place {
+            Some(place) if self.nodes.contains_key(&id) => {
+                self.hit_places.insert(id, place);
+            }
+            _ => {
+                self.hit_places.remove(&id);
+            }
+        }
+        self.bump_generation();
+    }
+
+    /// Whether any node takes hits elsewhere than where it is drawn.
+    #[must_use]
+    pub fn has_hit_places(&self) -> bool {
+        !self.hit_places.is_empty()
+    }
+
+    /// The place set for `id` or the nearest node above it that has one, with that node.
+    #[must_use]
+    pub fn hit_place(&self, id: SceneNodeId) -> Option<(SceneNodeId, Rect)> {
+        if self.hit_places.is_empty() {
+            return None;
+        }
+        let up = |id: &SceneNodeId| self.nodes.get(id).and_then(|n| n.parent);
+        std::iter::successors(Some(id), up)
+            .take(64)
+            .find_map(|id| Some((id, *self.hit_places.get(&id)?)))
     }
 
     #[must_use]
@@ -1452,9 +1493,10 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(*use_frozen_snapshot)) {
+                    Some((b, placement)) => {
+                        let (crop, (w, h)) =
+                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
                         (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
@@ -1491,11 +1533,11 @@ impl SceneGraph {
                     .or(Some(params.old_buffer));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let content = s.content_bounds(b);
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
+                    Some((b, placement)) => {
+                        let content = placement.content_bounds(b);
                         (
-                            s.sample_rect(b),
+                            placement.sample_rect(b),
                             Rect::new(
                                 local_rect.x,
                                 local_rect.y,
@@ -1533,9 +1575,10 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
+                    Some((b, placement)) => {
+                        let (crop, (w, h)) =
+                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
                         (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
@@ -1572,7 +1615,9 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
+                let src_rect = src
+                    .and_then(|s| s.shown(false))
+                    .and_then(|(b, placement)| placement.sample_rect(b));
                 let color_description = src.map_or_else(
                     ColorDescription::srgb,
                     crate::surface::SurfaceSource::effective_color_description,
