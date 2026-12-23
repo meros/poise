@@ -193,10 +193,6 @@ impl DamageHistory {
         }
         self.0.push_front(rects);
     }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
 }
 
 #[cfg(test)]

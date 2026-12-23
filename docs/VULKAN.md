@@ -87,9 +87,19 @@ variable refresh, rotation, the commit with its in-fence, and the HDR metadata.
 Rules from the specs that shape the code. The valid-usage text of each call is read when it is written:
 
 - An imported image uses `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` with explicit plane layouts whose
-  `size` is 0. The driver may ask for a dedicated allocation.
-- Client and screen buffers pass through `VK_QUEUE_FAMILY_FOREIGN_EXT` on the way in and out.
-- A sync_file is imported into a semaphore as a temporary payload.
+  `size` is 0. It always gets a dedicated allocation, which Intel's compressed modifiers require.
+- Planes that share one buffer (compare the inode, not the fd) are one import with offsets. Planes in
+  different buffers need a disjoint image, which Mesa's Intel driver refuses for multi-plane formats with a
+  modifier: such a buffer is refused, as an import that fails.
+- An fd belongs to Vulkan only after a successful import. Import a duplicate, and close it on failure.
+- Client and screen buffers pass through `VK_QUEUE_FAMILY_FOREIGN_EXT` on the way in and out, in layout
+  GENERAL outside. That layout is the convention of Mesa and wlroots, not a rule of the spec. A target that
+  keeps its old pixels must never be acquired from UNDEFINED.
+- A sync_file is imported into a semaphore as a temporary payload; the wait covers all stages, since it
+  orders the ownership transfer. An export comes after the submission that signals, resets the semaphore,
+  and may return -1, which means done.
+- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots. Its sampler is fixed in the set
+  layout, so each format, matrix and range has its own pipelines, made when such a buffer first arrives.
 - Vulkan does no implicit sync. For a client without syncobj, export a sync_file from its dmabuf
   (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ), wait on it, and import our finish fence back (READ). A failure
   must fall back to waiting on the CPU, never to tearing.

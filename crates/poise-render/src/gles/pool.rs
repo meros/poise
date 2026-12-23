@@ -295,7 +295,7 @@ impl OutputFboPool {
 
     pub(super) fn invalidate_scene(&mut self) {
         self.scene_valid = false;
-        self.damage_history.clear();
+        self.damage_history = DamageHistory::default();
         if let Some(xray) = &mut self.xray {
             xray.key = None;
         }
