@@ -1765,9 +1765,8 @@ impl GlesPipeline {
     /// 1 for the last pass. Returns its size, 0 without one.
     fn bind_ramp(&mut self, gl: &CachedGl<'_>, ramp: Option<&Arc<[u16]>>) -> i32 {
         let Some(ramp) = ramp else {
-            if let Some((_, tex)) = self.ramp_tex.take() {
-                unsafe { gl.DeleteTextures(1, &tex) };
-            }
+            // The texture is kept: an SDR output or a capture may be drawn between two frames of
+            // the HDR output that has the ramp.
             return 0;
         };
         let size = ramp.len() / 3;
