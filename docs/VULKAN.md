@@ -142,7 +142,8 @@ holds. Tests force each of these failures through an environment variable.
 
 ## Open
 
-- The flake's Mesa (26.2.6) and the system's (26.3.2) differ, which breaks GPU tests in the dev shell. V1 can
-  use the software drivers; V3 needs the GPU, so the bump is its own landing before it.
+- The flake's Mesa and the system's must be close: a different Mesa next to the system's GBM backend crashes, so
+  GPU tests in the dev shell need the same version. Both are 26.3.2 since `chore/mesa-26.3`. The recorded
+  baselines do not depend on it: the benchmark and the packaged Poise draw with the system's Mesa.
 - YUV: Vulkan needs a sampler made for each YUV format where GLES has `samplerExternalOES`. Its colour matrix
   and range must be compared with GLES.
