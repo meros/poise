@@ -3340,7 +3340,9 @@ mod tests {
                 .styles(wm, &self.look.overlays().spotlight, now_ms);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             self.cache.desktop(wm, metrics, &styles);
-            let Some(moved) = self.cache.moved().filter(|m| m.since <= from) else {
+            let now = self.cache.builds();
+            let new_step = |m: &poise_wm::desktop::Moved| (m.since..now).contains(&from);
+            let Some(moved) = self.cache.moved().filter(new_step) else {
                 return false;
             };
             let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
@@ -5554,7 +5556,7 @@ mod tests {
         let from = cheap.cache.builds();
         assert!(!cheap.move_held(&wm, &mut scene, from, 0), "nothing moved");
         wm.update_floating_drag(held, at(200.0, 60.0));
-        assert!(!cheap.move_held(&wm, &mut scene, from + 1, 0), "not drawn");
+        assert!(!cheap.move_held(&wm, &mut scene, from - 1, 0), "not drawn");
         let grown = Rect::new(start.x, start.y, start.w + 40.0, start.h);
         wm.update_floating_drag(held, grown);
         assert!(!cheap.move_held(&wm, &mut scene, from, 0), "a resize");
