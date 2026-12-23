@@ -1,13 +1,16 @@
 //! The Vulkan instance, device and queue, and what is allocated from them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::{CStr, c_void};
+use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ash::{khr, vk};
 use tracing::warn;
 
+use super::dmabuf::{self, DmabufFormat, YuvSampler, YuvSupport};
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
 
@@ -18,6 +21,27 @@ const REQUIRED_EXTENSIONS: [&CStr; 2] = [
     khr::push_descriptor::NAME,
     khr::dynamic_rendering_local_read::NAME,
 ];
+
+/// What client and screen buffers need. Without all of them the renderer draws only into memory.
+const DMABUF_EXTENSIONS: [&CStr; 5] = [
+    khr::external_memory_fd::NAME,
+    ash::ext::external_memory_dma_buf::NAME,
+    ash::ext::image_drm_format_modifier::NAME,
+    ash::ext::queue_family_foreign::NAME,
+    khr::external_semaphore_fd::NAME,
+];
+
+/// The functions of [`DMABUF_EXTENSIONS`].
+pub(super) struct External {
+    pub memory_fd: khr::external_memory_fd::Device,
+    pub semaphore_fd: khr::external_semaphore_fd::Device,
+}
+
+/// Something the GPU may still use.
+enum Garbage {
+    Image(Image),
+    Buffer(Buffer),
+}
 
 /// Messages the validation layer reported, for tests.
 #[derive(Default)]
@@ -33,6 +57,20 @@ pub(super) struct Device {
     pub queue_family: u32,
     pub capabilities: VulkanCapabilities,
     memory: vk::PhysicalDeviceMemoryProperties,
+    pub external: Option<External>,
+    /// The dmabufs it can import.
+    pub dmabuf_formats: Vec<DmabufFormat>,
+    yuv: Vec<YuvSampler>,
+    /// Counts the submissions the GPU has finished.
+    pub timeline: vk::Semaphore,
+    /// The last submission's number.
+    pub submitted: Cell<u64>,
+    /// Commands are recorded that have not been submitted.
+    pub recording: Cell<bool>,
+    /// A submission failed, so what the GPU holds is not what the renderer thinks.
+    pub broken: Cell<bool>,
+    /// What to destroy, with the submission that must be done first, in that order.
+    trash: RefCell<VecDeque<(u64, Garbage)>>,
     /// Render targets made so far.
     targets_made: Cell<u64>,
     /// Alignment of a uniform block's offset.
@@ -49,6 +87,8 @@ struct Candidate {
     queue_family: u32,
     capabilities: VulkanCapabilities,
     uniform_align: u64,
+    dmabufs: bool,
+    yuv: bool,
     score: u32,
 }
 
@@ -76,20 +116,137 @@ impl Device {
         let queue = unsafe { raw.get_device_queue(chosen.queue_family, 0) };
         // SAFETY: `physical` belongs to this instance.
         let memory = unsafe { instance.get_physical_device_memory_properties(chosen.physical) };
-        Ok(Self {
+        let external = chosen.dmabufs.then(|| External {
+            memory_fd: khr::external_memory_fd::Device::new(&instance, &raw),
+            semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &raw),
+        });
+        let (mut dmabuf_formats, yuv_formats) = if chosen.dmabufs {
+            // SAFETY: the device has the extensions.
+            unsafe { dmabuf::probe(&instance, chosen.physical) }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !chosen.yuv {
+            dmabuf_formats.retain(|f| !dmabuf::is_yuv(f.fourcc));
+        }
+        let mut this = Self {
             push: khr::push_descriptor::Device::new(&instance, &raw),
             raw,
             queue,
             queue_family: chosen.queue_family,
             capabilities: chosen.capabilities,
             memory,
+            external,
+            dmabuf_formats,
+            yuv: Vec::new(),
+            timeline: vk::Semaphore::null(),
+            submitted: Cell::new(0),
+            recording: Cell::new(false),
+            broken: Cell::new(false),
+            trash: RefCell::new(VecDeque::new()),
             targets_made: Cell::new(0),
             uniform_align: chosen.uniform_align,
             messenger,
             validation: log,
             instance,
             _entry: entry,
-        })
+        };
+        // An error from here on drops `this`, which destroys what there is.
+        this.make_objects(if chosen.yuv { &yuv_formats } else { &[] })?;
+        Ok(this)
+    }
+
+    fn make_objects(&mut self, yuv: &[(vk::Format, YuvSupport)]) -> Result<(), RenderError> {
+        let mut kind = vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let info = vk::SemaphoreCreateInfo::default().push_next(&mut kind);
+        // SAFETY: a valid create info on a live device with timeline semaphores.
+        self.timeline = unsafe { self.raw.create_semaphore(&info, None) }
+            .map_err(|e| vk_err("vkCreateSemaphore", e))?;
+        for (format, support) in yuv {
+            self.yuv
+                .push(YuvSampler::new(&self.raw, *format, *support)?);
+        }
+        Ok(())
+    }
+
+    /// The conversion a YUV `format` is sampled through; `None` for RGB.
+    pub fn yuv_sampler(&self, format: vk::Format) -> Option<&YuvSampler> {
+        self.yuv.iter().find(|y| y.format == format)
+    }
+
+    /// An error once a submission has failed.
+    pub fn check(&self) -> Result<(), RenderError> {
+        if self.broken.get() {
+            return Err(RenderError::Backend(
+                "a Vulkan submission failed; the renderer must be made again".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The number of the last submission the GPU has finished.
+    pub fn completed(&self) -> Result<u64, RenderError> {
+        // SAFETY: the semaphore lives as long as the device.
+        unsafe { self.raw.get_semaphore_counter_value(self.timeline) }
+            .map_err(|e| vk_err("vkGetSemaphoreCounterValue", e))
+    }
+
+    /// Waits until the GPU has finished submission `serial`.
+    pub fn wait(&self, serial: u64) -> Result<(), RenderError> {
+        let (semaphores, values) = ([self.timeline], [serial]);
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        // SAFETY: as in `completed`; the submission was made.
+        unsafe { self.raw.wait_semaphores(&info, u64::MAX) }
+            .map_err(|e| vk_err("vkWaitSemaphores", e))
+    }
+
+    fn throw(&self, garbage: Garbage) {
+        let serial = self.submitted.get() + u64::from(self.recording.get());
+        self.trash.borrow_mut().push_back((serial, garbage));
+    }
+
+    /// Destroys `image` once the GPU is done with all that was recorded so far.
+    pub fn retire_image(&self, image: Image) {
+        self.throw(Garbage::Image(image));
+    }
+
+    /// As [`Self::retire_image`].
+    pub fn retire_buffer(&self, buffer: Buffer) {
+        self.throw(Garbage::Buffer(buffer));
+    }
+
+    /// Destroys what was retired and is no longer in use.
+    pub fn collect(&self) -> Result<(), RenderError> {
+        if self.trash.borrow().is_empty() {
+            return Ok(());
+        }
+        let done = self.completed()?;
+        // SAFETY: the GPU has finished every submission that could use these.
+        unsafe { self.empty_trash(done) };
+        Ok(())
+    }
+
+    /// # Safety
+    ///
+    /// The GPU has finished submission `done`.
+    unsafe fn empty_trash(&self, done: u64) {
+        let mut trash = self.trash.borrow_mut();
+        while trash.front().is_some_and(|(serial, _)| *serial <= done) {
+            let Some((_, garbage)) = trash.pop_front() else {
+                break;
+            };
+            // SAFETY: the caller's promise.
+            unsafe {
+                match garbage {
+                    Garbage::Image(i) => self.destroy_image(i),
+                    Garbage::Buffer(b) => self.destroy_buffer(b),
+                }
+            }
+        }
     }
 
     /// Picks a physical device and opens it.
@@ -115,7 +272,20 @@ impl Device {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(chosen.queue_family)
             .queue_priorities(&priorities)];
-        let extensions = REQUIRED_EXTENSIONS.map(CStr::as_ptr);
+        let extensions: Vec<_> = REQUIRED_EXTENSIONS
+            .iter()
+            .chain(
+                chosen
+                    .dmabufs
+                    .then_some(&DMABUF_EXTENSIONS)
+                    .into_iter()
+                    .flatten(),
+            )
+            .map(|e| e.as_ptr())
+            .collect();
+        let mut core11 =
+            vk::PhysicalDeviceVulkan11Features::default().sampler_ycbcr_conversion(chosen.yuv);
+        let mut core12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
             .synchronization2(true)
@@ -126,6 +296,8 @@ impl Device {
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
+            .push_next(&mut core11)
+            .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
         // SAFETY: `candidate` checked that the device has these extensions and features.
@@ -146,7 +318,7 @@ impl Device {
             .map(|l| l.messages.load(Ordering::Relaxed))
     }
 
-    fn memory_type(&self, bits: u32, want: vk::MemoryPropertyFlags) -> Option<u32> {
+    pub fn memory_type(&self, bits: u32, want: vk::MemoryPropertyFlags) -> Option<u32> {
         (0..self.memory.memory_type_count).find(|&i| {
             bits & (1 << i) != 0
                 && self.memory.memory_types[i as usize]
@@ -249,6 +421,7 @@ impl Device {
                     format,
                     kind,
                     state: Cell::new(ImageState::Undefined),
+                    dmabuf: None,
                 }),
                 Err(e) => {
                     self.raw.destroy_image(raw, None);
@@ -337,8 +510,15 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: the renderer destroyed everything it made from the device before this.
+        // SAFETY: the renderer destroyed everything else it made from the device before this, and
+        // nothing runs on an idle device.
         unsafe {
+            let _ = self.raw.device_wait_idle();
+            self.empty_trash(u64::MAX);
+            for yuv in &self.yuv {
+                yuv.destroy(&self.raw);
+            }
+            self.raw.destroy_semaphore(self.timeline, None);
             self.raw.destroy_device(None);
             if let Some((ext, m)) = &self.messenger {
                 ext.destroy_debug_utils_messenger(*m, None);
@@ -381,28 +561,35 @@ pub(super) enum ImageState {
     Sampled,
     CopySrc,
     CopyDst,
+    /// A dmabuf in the hands of its client or the screen.
+    Foreign,
 }
 
 pub(super) struct Image {
     pub raw: vk::Image,
     pub view: vk::ImageView,
-    memory: vk::DeviceMemory,
+    pub memory: vk::DeviceMemory,
     pub width: u32,
     pub height: u32,
     pub format: vk::Format,
     pub kind: ImageKind,
     pub state: Cell<ImageState>,
+    /// The buffer of an imported image.
+    pub dmabuf: Option<OwnedFd>,
 }
 
 impl Image {
     /// Bytes of its pixels.
     pub fn bytes(&self) -> u64 {
-        let pixel = match self.format {
+        u64::from(self.width) * u64::from(self.height) * self.pixel_bytes()
+    }
+
+    pub fn pixel_bytes(&self) -> u64 {
+        match self.format {
             vk::Format::R32G32B32A32_SFLOAT => 16,
             vk::Format::R16G16B16A16_SFLOAT => 8,
             _ => 4,
-        };
-        u64::from(self.width) * u64::from(self.height) * pixel
+        }
     }
 
     pub fn extent(&self) -> vk::Extent2D {
@@ -429,6 +616,8 @@ impl Image {
             ImageState::Sampled => (S::FRAGMENT_SHADER, A::SHADER_SAMPLED_READ),
             ImageState::CopySrc => (S::COPY, A::TRANSFER_READ),
             ImageState::CopyDst => (S::COPY | S::CLEAR, A::TRANSFER_WRITE),
+            // The semaphores that order the other user are waited for and signalled at all stages.
+            ImageState::Foreign => (S::ALL_COMMANDS, A::NONE),
         }
     }
 
@@ -442,6 +631,7 @@ impl Image {
             ImageState::Sampled => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             ImageState::CopySrc => vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             ImageState::CopyDst => vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            ImageState::Foreign => vk::ImageLayout::GENERAL,
         }
     }
 }
@@ -601,14 +791,19 @@ fn candidate(
         if !REQUIRED_EXTENSIONS.iter().all(|e| has(e)) {
             return None;
         }
+        let mut core11 = vk::PhysicalDeviceVulkan11Features::default();
+        let mut core12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default();
         let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
         let mut features = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut core11)
+            .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
         instance.get_physical_device_features2(physical, &mut features);
         if core13.dynamic_rendering == vk::FALSE
             || core13.synchronization2 == vk::FALSE
+            || core12.timeline_semaphore == vk::FALSE
             || core13.shader_demote_to_helper_invocation == vk::FALSE
             || local_read.dynamic_rendering_local_read == vk::FALSE
         {
@@ -625,7 +820,10 @@ fn candidate(
         if !supports(vk::Format::R16G16B16A16_SFLOAT, drawn) {
             return None;
         }
+        let dmabufs = DMABUF_EXTENSIONS.iter().all(|e| has(e));
         Some(Candidate {
+            dmabufs,
+            yuv: core11.sampler_ycbcr_conversion == vk::TRUE,
             physical,
             queue_family,
             uniform_align: props.limits.min_uniform_buffer_offset_alignment.max(16),
@@ -645,9 +843,7 @@ fn candidate(
                     vk::Format::A2B10G10R10_UNORM_PACK32,
                     vk::FormatFeatureFlags::COLOR_ATTACHMENT,
                 ),
-                supports_dmabuf_import: has(ash::ext::external_memory_dma_buf::NAME)
-                    && has(ash::ext::image_drm_format_modifier::NAME)
-                    && has(ash::ext::queue_family_foreign::NAME),
+                supports_dmabuf_import: dmabufs,
                 supports_sync_file: has(khr::external_semaphore_fd::NAME),
             },
             score,

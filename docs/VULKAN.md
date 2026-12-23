@@ -41,7 +41,9 @@ reported as unsupported instead of being drawn wrong.
 ## Parity before V1
 
 V1 closed every row of the first table except the custom pass. V2 closed the rows for partial damage,
-several outputs and GPU memory in the second.
+several outputs and GPU memory in the second. V3 gives the renderer what the rows for client shm, client
+dmabufs, screen buffers and fences need; the backend uses it from V4 on. A dmabuf with an implicit
+modifier stays refused, since Vulkan cannot import one.
 
 "Missing" means the op is skipped or drawn wrong, not refused.
 
@@ -98,11 +100,30 @@ Rules from the specs that shape the code. The valid-usage text of each call is r
 - A sync_file is imported into a semaphore as a temporary payload; the wait covers all stages, since it
   orders the ownership transfer. An export comes after the submission that signals, resets the semaphore,
   and may return -1, which means done.
-- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots. Its sampler is fixed in the set
-  layout, so each format, matrix and range has its own pipelines, made when such a buffer first arrives.
-- Vulkan does no implicit sync. For a client without syncobj, export a sync_file from its dmabuf
-  (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ), wait on it, and import our finish fence back (READ). A failure
-  must fall back to waiting on the CPU, never to tearing.
+- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots, in BT.601 narrow range with the
+  chroma in the middle: what Mesa's GLES does when nothing else is said. Its sampler is fixed in the set
+  layout, so each format has its own pipelines, made when such a buffer first arrives. A shader that
+  cannot sample YUV (resize crossfade, glass over a client) gets an RGB copy, made once a commit.
+- Vulkan does no implicit sync. The first submission that samples a commit's dmabuf waits for the sync_file
+  the kernel exports for it (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ). When that fails, the CPU waits for
+  the buffer, for a second at most. No read fence is put back: the backend keeps the `wl_buffer` until the
+  frame's own fence, so the client cannot write earlier. A screen buffer waits for all its users and gets
+  our fence as its write fence, for readers that are not handed it.
+
+## Frames in flight
+
+The CPU does not wait for the GPU between frames (`vulkan/recorder.rs`).
+
+- One timeline semaphore counts submissions. Command buffers, uniforms and staging memory belong to a
+  submission and are used again when the count has passed it. The CPU waits for the oldest only when eight
+  are in flight.
+- What a frame no longer needs is retired with the number of the last submission that may use it, and
+  destroyed when that one is done.
+- Client uploads are recorded apart and go ahead of the next submission, together with it. A frame that
+  fails half way does not lose them.
+- A commit gives one of a client's few dmabufs a new id. The image is found again by the kernel's inode, the
+  offsets and the format, and an unused one is dropped after ten seconds.
+- After a failed submission the renderer says so and draws nothing more. V5 makes a new one.
 
 ## Landings
 
