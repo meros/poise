@@ -23,18 +23,25 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
 use poise_math::{Rect, TransferFunction, pq_to_nits};
-use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer, TargetFormat};
+use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
-    DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph,
-    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
+    CaptureLook, DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError,
+    RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
-use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::renderer::ImportDma;
+use smithay::backend::allocator::gbm::GbmDevice;
+use smithay::backend::allocator::{Buffer as _, Fourcc};
+use smithay::backend::drm::DrmDeviceFd;
+use smithay::backend::egl::EGLDisplay;
+use smithay::backend::renderer::gles::GlesTexture;
+use smithay::backend::renderer::{Bind, ImportDma, Offscreen};
+use smithay::utils::{DeviceFd, Transform};
 
 const TOLERANCE: u8 = 2;
 const EFFECT_TOLERANCE: u8 = 4;
@@ -69,12 +76,43 @@ impl Mirror {
         Self::around(OffscreenGlesRenderer::new_software_sized(width, height)?)
     }
 
+    /// Both on the first GPU with a render node, and that node. For tests that are asked for.
+    pub fn new_on_the_gpu() -> Result<(Self, DrmDeviceFd), RenderError> {
+        let err = |e: &dyn std::fmt::Display| RenderError::Backend(e.to_string());
+        let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+            .map_err(|e| err(&e))?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+            .map(|e| e.path())
+            .collect();
+        nodes.sort();
+        let node = nodes.first().ok_or_else(|| err(&"no render node"))?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .map_err(|e| err(&e))?;
+        let number = file.metadata().map_err(|e| err(&e))?.rdev();
+        let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+        let gbm = GbmDevice::new(fd.clone()).map_err(|e| err(&e))?;
+        // SAFETY: a valid GBM device, of which the display keeps a clone.
+        let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| err(&e))?;
+        let gles = OffscreenGlesRenderer::from_egl_display_sized(display, 64, 64)?;
+        let device = VulkanDevicePreference::RenderNode(number);
+        Ok((Self::with_vulkan(gles, device)?, fd))
+    }
+
     fn around(gles: OffscreenGlesRenderer) -> Result<Self, RenderError> {
+        Self::with_vulkan(gles, VulkanDevicePreference::Software)
+    }
+
+    fn with_vulkan(
+        gles: OffscreenGlesRenderer,
+        device: VulkanDevicePreference,
+    ) -> Result<Self, RenderError> {
         Ok(Self {
             gles,
-            vulkan: Some(VulkanRenderBackend::new_validated(
-                VulkanDevicePreference::Software,
-            )?),
+            vulkan: Some(VulkanRenderBackend::new_validated(device)?),
             max_outliers: MAX_OUTLIERS,
             ceiling: CEILING,
             frames: 0,
@@ -222,6 +260,42 @@ impl Mirror {
         let result = self.render_rgba_with_age(graph, &textures, 0);
         self.gles.textures = textures;
         Ok(result?.1)
+    }
+
+    /// `graph` as a screen capture of `look.size` pixels, drawn by both and compared.
+    pub fn capture(&mut self, graph: &RenderGraph, look: CaptureLook) -> RgbaFrame {
+        let (w, h) = look.size;
+        let size = (w as i32, h as i32);
+        let params = CaptureParams {
+            physical_size: size.into(),
+            scale: graph.kms_plan.scale,
+            transform: Transform::Flipped180,
+            clear_color: look.clear_color,
+            draw_wallpaper: look.wallpaper,
+        };
+        let gles = &mut self.gles;
+        let mut texture: GlesTexture = gles
+            .renderer
+            .create_buffer(Fourcc::Abgr8888, size.into())
+            .expect("a target");
+        let mut target = gles.renderer.bind(&mut texture).expect("bind");
+        let mut rgba = Vec::new();
+        let _done = gles
+            .backend
+            .render_capture(
+                &mut gles.renderer,
+                &mut target,
+                graph,
+                &gles.textures,
+                params,
+                Some(&mut rgba),
+            )
+            .expect("GLES capture");
+        let gles = RgbaFrame::from_rgba(w, h, rgba).expect("GLES pixels");
+        let (_, vulkan) = self.vulkan().capture_rgba(graph, look).expect("capture");
+        let (diff, _) = vulkan.diff(&gles, TOLERANCE).expect("one size");
+        assert_eq!(diff.differing_pixels, 0, "the captures differ: {diff:?}");
+        vulkan
     }
 
     fn compare(

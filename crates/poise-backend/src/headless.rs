@@ -5,14 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use poise_render::gles::OffscreenGlesRenderer;
-use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
+use poise_render::{
+    RecordingBackend, RenderBackend, RenderGraph, RendererPreference, VulkanDevicePreference,
+};
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::nested::{
-    collect_graph_buffers, ensure_graph_dmabufs_imported, flush_pending_shm_uploads_gles,
-};
+use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
+use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
@@ -63,6 +64,9 @@ pub struct HeadlessConfig {
     /// With `render_gles`: draw on the GPU's render node when there is one (the driver path DRM
     /// uses), not on llvmpipe, which does the GPU's work on the CPU.
     pub gles_hardware: bool,
+    /// With `enable_offscreen_gles` or `render_gles`: `Vulkan` draws with that renderer, on Lavapipe
+    /// without `gles_hardware`. If it cannot start, GLES draws.
+    pub renderer: RendererPreference,
 }
 
 impl Default for HeadlessConfig {
@@ -88,6 +92,7 @@ impl Default for HeadlessConfig {
             syncobj_device: None,
             render_gles: false,
             gles_hardware: false,
+            renderer: RendererPreference::Auto,
         }
     }
 }
@@ -99,7 +104,7 @@ pub fn run_headless(cfg: HeadlessConfig) -> Result<(), Box<dyn std::error::Error
 }
 
 struct HeadlessHooks {
-    offscreen_gles: Option<OffscreenGlesRenderer>,
+    offscreen: Option<Offscreen>,
     renderer: RecordingBackend,
     last_tick: Instant,
     /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
@@ -107,7 +112,7 @@ struct HeadlessHooks {
     manual_clock: bool,
     stop_flag: Option<Arc<AtomicBool>>,
     force_tick: bool,
-    /// [`HeadlessConfig::render_gles`]: `offscreen_gles` draws every frame.
+    /// [`HeadlessConfig::render_gles`]: `offscreen` draws every frame.
     render_gles: bool,
 }
 
@@ -128,7 +133,7 @@ impl HeadlessHooks {
 
 impl BackendLoopHooks for HeadlessHooks {
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
-        state.answer_engine_commands(self.offscreen_gles.as_mut(), None);
+        state.answer_engine_commands(self.offscreen.as_mut(), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -178,36 +183,26 @@ impl BackendLoopHooks for HeadlessHooks {
         state.sync_scene(tick_dt);
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
-        match self.offscreen_gles.as_mut() {
-            Some(gles) if self.render_gles => {
-                flush_pending_shm_uploads_gles(&mut gles.renderer, state);
-                let wallpaper = state.wallpaper.clone();
-                gles.backend.ensure_wallpaper(
-                    &mut gles.renderer,
-                    wallpaper.as_ref(),
-                    state.wallpaper_output_sizes(),
-                );
-                service_captures(
-                    state,
-                    &mut gles.renderer,
-                    &mut gles.backend,
-                    CaptureTextures::State,
-                );
-            }
-            Some(gles) => {
+        match self.offscreen.as_mut() {
+            // Its own textures, which only a capture shows.
+            Some(Offscreen::Gles(gles)) if !self.render_gles => {
                 flush_pending_shm_uploads(gles, state);
-                let wallpaper = state.wallpaper.clone();
                 gles.backend.ensure_wallpaper(
                     &mut gles.renderer,
-                    wallpaper.as_ref(),
+                    state.wallpaper.as_ref(),
                     state.wallpaper_output_sizes(),
                 );
-                service_captures(
-                    state,
-                    &mut gles.renderer,
-                    &mut gles.backend,
-                    CaptureTextures::External(&gles.textures),
-                );
+                let mut scene = GlesScene {
+                    renderer: &mut gles.renderer,
+                    backend: &mut gles.backend,
+                    textures: CaptureTextures::External(&gles.textures),
+                };
+                service_captures(state, &mut scene);
+            }
+            Some(offscreen) => {
+                offscreen.flush_uploads(state);
+                offscreen.ensure_wallpaper(state);
+                offscreen.service_captures(state);
             }
             None => {
                 state.pending_shm_uploads.clear();
@@ -219,8 +214,8 @@ impl BackendLoopHooks for HeadlessHooks {
         if !dmg.is_empty() || state.is_session_locked() {
             let frame_start = Instant::now();
             let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
-            let result = match self.offscreen_gles.as_mut().filter(|_| self.render_gles) {
-                Some(gles) => {
+            let result = match self.offscreen.as_mut().filter(|_| self.render_gles) {
+                Some(Offscreen::Gles(gles)) => {
                     ensure_graph_dmabufs_imported(&mut gles.renderer, state, &graph);
                     let sampled = collect_graph_buffers(&graph, state);
                     let result = gles.render_frame(&graph, &state.gles_textures);
@@ -228,6 +223,13 @@ impl BackendLoopHooks for HeadlessHooks {
                         warn!("headless GLES frame failed: {err}");
                     }
                     drop(sampled);
+                    result
+                }
+                Some(vulkan @ Offscreen::Vulkan(_)) => {
+                    let result = vulkan.draw(state, &graph).map(|(stats, _)| stats);
+                    if let Err(err) = &result {
+                        warn!("headless Vulkan frame failed: {err}");
+                    }
                     result
                 }
                 None => self.renderer.execute(&graph),
@@ -271,24 +273,29 @@ pub fn run_headless_with_ready<F>(
 where
     F: FnOnce(&str, &std::path::Path),
 {
-    let offscreen_gles = if cfg.render_gles && cfg.gles_hardware {
-        match render_node_gles(cfg.width, cfg.height) {
-            Ok(gles) => Some(gles),
-            Err(err) => {
-                warn!("no GLES on a GPU render node ({err}); drawing on llvmpipe");
-                Some(OffscreenGlesRenderer::new_software_sized(
-                    cfg.width, cfg.height,
-                )?)
+    let gles = || {
+        if cfg.render_gles && cfg.gles_hardware {
+            match render_node_gles(cfg.width, cfg.height) {
+                Ok(gles) => return Ok(gles),
+                Err(err) => warn!("no GLES on a GPU render node ({err}); drawing on llvmpipe"),
             }
         }
-    } else if cfg.render_gles {
-        Some(OffscreenGlesRenderer::new_software_sized(
-            cfg.width, cfg.height,
-        )?)
-    } else if cfg.enable_offscreen_gles {
-        Some(OffscreenGlesRenderer::new_software()?)
+        if cfg.render_gles {
+            OffscreenGlesRenderer::new_software_sized(cfg.width, cfg.height)
+        } else {
+            OffscreenGlesRenderer::new_software()
+        }
+    };
+    let device = if cfg.gles_hardware {
+        VulkanDevicePreference::Auto
     } else {
-        None
+        VulkanDevicePreference::Software
+    };
+    let (offscreen, report) = if cfg.render_gles || cfg.enable_offscreen_gles {
+        let (offscreen, report) = Offscreen::start(cfg.renderer, device, gles)?;
+        (Some(offscreen), Some(report))
+    } else {
+        (None, None)
     };
 
     let wayland_spec = || {
@@ -325,6 +332,10 @@ where
         cfg.width,
         cfg.height,
     );
+    state.renderer = report;
+    if let Some(Offscreen::Vulkan(scene)) = offscreen.as_ref().filter(|_| cfg.render_gles) {
+        state.init_dmabuf_from_vulkan(scene, None);
+    }
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,
@@ -359,7 +370,7 @@ where
         poise_ai_sock = %runtime.ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
-        offscreen_gles = offscreen_gles.is_some(),
+        offscreen = offscreen.as_ref().map_or("none", Offscreen::device_name),
         "poise headless compositor ready"
     );
     on_ready(&runtime.wayland_label, &cfg.ipc_socket);
@@ -373,7 +384,7 @@ where
     }
 
     let mut hooks = HeadlessHooks {
-        offscreen_gles,
+        offscreen,
         // Nothing reads the recorded frames here: keep none, so a long session stays flat.
         renderer: RecordingBackend::with_history_limit(0),
         last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,

@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::Point;
 use poise_render::gles::{GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer};
 use poise_render::{
-    CursorPlanePlan, DrawOp, PassKind, Plane4Renderer, RenderGraph, RendererPreference,
-    VulkanDevicePreference, VulkanRenderBackend,
+    CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
+    VulkanDevicePreference,
 };
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::input::{
@@ -26,9 +26,11 @@ use tracing::{info, warn};
 
 use crate::host::Pretend;
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
+use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
+use crate::vulkan_window::VulkanWindow;
 
 const FRAME_INTERVAL_60HZ: Duration = Duration::from_micros(16_667);
 
@@ -288,7 +290,7 @@ pub(crate) fn collect_graph_buffers(
     out
 }
 
-fn collect_graph_buffer_ids(graph: &RenderGraph, out: &mut Vec<u64>) {
+pub(crate) fn collect_graph_buffer_ids(graph: &RenderGraph, out: &mut Vec<u64>) {
     for pass in &graph.passes {
         match &pass.kind {
             PassKind::MipmapDownscale { buffer, .. } | PassKind::DirectScanout { buffer, .. } => {
@@ -335,9 +337,18 @@ fn wayland_spec_from_opt(opt: &Option<String>) -> WaylandSocketSpec {
     }
 }
 
+fn save_screenshot(picture: &RgbaFrame, path: &Path) {
+    match picture.save_png(path) {
+        Ok(()) => info!(path = %path.display(), "saved a screenshot"),
+        Err(err) => warn!("failed to write screenshot {}: {err}", path.display()),
+    }
+}
+
 struct NestedHooks {
     backend: WinitGraphicsBackend<GlesRenderer>,
     gles_backend: GlesRenderBackend,
+    /// Draws the frames when Vulkan was asked for and works; `gles_backend` then has nothing to do.
+    vulkan: Option<VulkanWindow>,
     last_frame: Instant,
     /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
     springs_ran: bool,
@@ -367,7 +378,10 @@ impl BackendLoopHooks for NestedHooks {
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
         state.process_virtual_output_requests();
-        flush_pending_shm_uploads_gles(self.backend.renderer(), state);
+        match &mut self.vulkan {
+            Some(vulkan) => vulkan.scene.flush_uploads(state),
+            None => flush_pending_shm_uploads_gles(self.backend.renderer(), state),
+        }
 
         if !self.has_pending_work(state) {
             return;
@@ -383,23 +397,48 @@ impl BackendLoopHooks for NestedHooks {
         state.sync_scene(dt);
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
-        let wallpaper = state.wallpaper.clone();
-        self.gles_backend.ensure_wallpaper(
-            self.backend.renderer(),
-            wallpaper.as_ref(),
-            state.wallpaper_output_sizes(),
-        );
-        service_captures(
-            state,
-            self.backend.renderer(),
-            &mut self.gles_backend,
-            CaptureTextures::State,
-        );
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.scene.ensure_wallpaper(state);
+            service_captures(state, &mut vulkan.scene);
+        } else {
+            self.gles_backend.ensure_wallpaper(
+                self.backend.renderer(),
+                state.wallpaper.as_ref(),
+                state.wallpaper_output_sizes(),
+            );
+            let mut scene = GlesScene {
+                renderer: self.backend.renderer(),
+                backend: &mut self.gles_backend,
+                textures: CaptureTextures::State,
+            };
+            service_captures(state, &mut scene);
+        }
 
         let frame_start = Instant::now();
         let out_rect = state.output_rect();
         let damage = state.scene.damage.take_clipped(out_rect);
         let graph = RenderGraph::compile(&state.scene, out_rect, damage);
+        if let Some(vulkan) = &mut self.vulkan {
+            let drawn = vulkan.draw(&mut self.backend, state, &graph);
+            if let Err(err) = &drawn {
+                warn!("frame render failed: {err}");
+            }
+            if let Some(path) = state.pending_screenshot_path.take() {
+                match vulkan.scene.picture(&graph) {
+                    Ok((_, picture)) => save_screenshot(&picture, &path),
+                    Err(err) => warn!("screenshot failed: {err}"),
+                }
+            }
+            let full = Rectangle::from_size(self.backend.window_size());
+            // A failed frame is not shown: the window keeps the last one.
+            let shown = drawn.is_ok() && self.backend.submit(Some(&[full])).is_ok();
+            let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            state.record_frame(frame_us, false);
+            state.confirm_session_lock(shown);
+            state.send_frame_callbacks();
+            state.send_presentation_feedback();
+            return;
+        }
         ensure_graph_dmabufs_imported(self.backend.renderer(), state, &graph);
         let sampled_buffers = collect_graph_buffers(&graph, state);
         let screenshot_path = state.pending_screenshot_path.take();
@@ -482,21 +521,8 @@ impl BackendLoopHooks for NestedHooks {
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    if cfg.renderer != RendererPreference::Gles {
-        match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
-            Some(caps) => info!(
-                requested = cfg.renderer.as_str(),
-                vk_device = %caps.device_name,
-                vk_api = %caps.api_version_string(),
-                "Vulkan 1.3 available; nested winit host presenting via GLES3 window surface"
-            ),
-            None => warn!(
-                requested = cfg.renderer.as_str(),
-                "Vulkan 1.3 unavailable; using GLES3 renderer"
-            ),
-        }
-    }
     let (mut backend, winit_evt_loop) = winit::init::<GlesRenderer>()?;
+    let (vulkan, report) = VulkanWindow::start(cfg.renderer, backend.renderer());
     let initial_size = backend.window_size();
     let width = initial_size.w.max(1) as u32;
     let height = initial_size.h.max(1) as u32;
@@ -525,7 +551,11 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         width,
         height,
     );
-    state.init_dmabuf_from_renderer(backend.renderer());
+    match &vulkan {
+        Some(vulkan) => state.init_dmabuf_from_vulkan(&vulkan.scene, Some(backend.renderer())),
+        None => state.init_dmabuf_from_renderer(backend.renderer()),
+    }
+    state.renderer = Some(report);
     if let Some(id) = state.primary_output_id {
         let caps = crate::outputs::HeadCaps {
             custom_modes: false,
@@ -632,6 +662,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut hooks = NestedHooks {
         backend,
         gles_backend: GlesRenderBackend::new(),
+        vulkan,
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
         springs_ran: false,
         force_render: true,
@@ -639,15 +670,15 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     runtime.run(&mut state, &mut hooks)
 }
 
-struct OffscreenGlesHooks {
-    offscreen: OffscreenGlesRenderer,
+struct OffscreenHooks {
+    offscreen: Offscreen,
     last_frame: Instant,
     /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
     springs_ran: bool,
     force_render: bool,
 }
 
-impl OffscreenGlesHooks {
+impl OffscreenHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_render
             || state.scene.damage.is_dirty()
@@ -662,7 +693,7 @@ impl OffscreenGlesHooks {
     }
 }
 
-impl BackendLoopHooks for OffscreenGlesHooks {
+impl BackendLoopHooks for OffscreenHooks {
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
         state.answer_engine_commands(Some(&mut self.offscreen), None);
     }
@@ -674,7 +705,7 @@ impl BackendLoopHooks for OffscreenGlesHooks {
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
         state.process_virtual_output_requests();
-        flush_pending_shm_uploads_gles(&mut self.offscreen.renderer, state);
+        self.offscreen.flush_uploads(state);
 
         if !self.has_pending_work(state) {
             return;
@@ -690,53 +721,30 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         state.sync_scene(dt);
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
-        let wallpaper = state.wallpaper.clone();
-        self.offscreen.backend.ensure_wallpaper(
-            &mut self.offscreen.renderer,
-            wallpaper.as_ref(),
-            state.wallpaper_output_sizes(),
-        );
-        service_captures(
-            state,
-            &mut self.offscreen.renderer,
-            &mut self.offscreen.backend,
-            CaptureTextures::State,
-        );
+        self.offscreen.ensure_wallpaper(state);
+        self.offscreen.service_captures(state);
 
         let out_rect = state.output_rect();
         let damage = state.scene.damage.take_clipped(out_rect);
         let screenshot_path = state.pending_screenshot_path.take();
         if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
             let frame_start = Instant::now();
-            let wallpaper = state.wallpaper.clone();
-            self.offscreen.backend.ensure_wallpaper(
-                &mut self.offscreen.renderer,
-                wallpaper.as_ref(),
-                state.wallpaper_output_sizes(),
-            );
             let graph = RenderGraph::compile(&state.scene, out_rect, damage);
-            ensure_graph_dmabufs_imported(&mut self.offscreen.renderer, state, &graph);
-            let sampled_buffers = collect_graph_buffers(&graph, state);
-            match self.offscreen.render_rgba(&graph, &state.gles_textures) {
+            match self.offscreen.draw(state, &graph) {
                 Ok((stats, img)) => {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                     state.record_frame(frame_us, stats.direct_scanout);
                     state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
-                        if let Err(err) = img.save_png(&path) {
-                            warn!("failed to save screenshot to {}: {err}", path.display());
-                        } else {
-                            info!(path = %path.display(), "saved offscreen GLES3 screenshot");
-                        }
+                        save_screenshot(&img, &path);
                     }
                 }
                 Err(err) => {
-                    warn!("offscreen GLES3 render failed: {err}");
+                    warn!("offscreen render failed: {err}");
                     state.confirm_session_lock(false);
                 }
             }
-            drop(sampled_buffers);
         }
         state.send_frame_callbacks();
         state.send_presentation_feedback();
@@ -755,18 +763,9 @@ impl BackendLoopHooks for OffscreenGlesHooks {
 /// Wayland apps (`swaypplet`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
 /// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
 pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    if cfg.renderer == RendererPreference::Vulkan {
-        let (_probe, report) = Plane4Renderer::new(RendererPreference::Vulkan, false)?;
-        info!(
-            requested = report.requested.as_str(),
-            active = ?report.active,
-            device = %report.device_name,
-            hdr10 = report.supports_hdr10,
-            fallback = ?report.fallback_reason,
-            "probed Plane 4 offscreen renderer"
-        );
-    }
-    let offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
+    let (offscreen, report) = Offscreen::start(cfg.renderer, VulkanDevicePreference::Auto, || {
+        OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)
+    })?;
     let shell = cfg.shell.make(&crate::runtime::shell_args(
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
@@ -791,7 +790,11 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.width,
         cfg.height,
     );
-    state.init_dmabuf_from_renderer(&offscreen.renderer);
+    match &offscreen {
+        Offscreen::Gles(gles) => state.init_dmabuf_from_renderer(&gles.renderer),
+        Offscreen::Vulkan(scene) => state.init_dmabuf_from_vulkan(scene, None),
+    }
+    state.renderer = Some(report);
     if runtime.restore_outputs(&mut state) {
         state.process_virtual_output_requests();
     }
@@ -823,7 +826,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         state.spawn_command(cmd);
     }
 
-    let mut hooks = OffscreenGlesHooks {
+    let mut hooks = OffscreenHooks {
         offscreen,
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
         springs_ran: false,

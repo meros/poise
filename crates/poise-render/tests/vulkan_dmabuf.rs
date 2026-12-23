@@ -17,8 +17,9 @@ use poise_render::{
     RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
-use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
-use smithay::backend::allocator::{Fourcc, Modifier};
+use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf, DmabufFlags};
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 const LINEAR: u64 = 0;
@@ -165,7 +166,9 @@ impl Buffer {
     /// is two steps of blue, so Cb is flat; one of Cr is 1.6 steps of red, so Cr changes slowly, both
     /// ways, and shows that the plane is read in the right place. Both are far from grey and from
     /// each other, so a wrong matrix, range or order shows too.
-    fn write_yuv(&mut self) {
+    ///
+    /// With `steep`, for a GPU that has it, the colours change by several codes a pixel both ways.
+    fn write_yuv(&mut self, steep: bool) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let (_, stride) = self.planes[0];
         let (uv, stride) = (self.planes[1].0 as usize, stride as usize);
@@ -191,12 +194,13 @@ impl Buffer {
         }
         for y in 0..h / 2 {
             for x in 0..w / 2 {
-                put(uv + y * stride, x * 2, 60);
-                put(
-                    uv + y * stride,
-                    x * 2 + 1,
-                    200 - x * 2 * 24 / w - y * 2 * 24 / h,
-                );
+                let (cb, cr) = if steep {
+                    (60 + y * 2 * 130 / h, 200 - x * 2 * 140 / w)
+                } else {
+                    (60, 200 - x * 2 * 24 / w - y * 2 * 24 / h)
+                };
+                put(uv + y * stride, x * 2, cb);
+                put(uv + y * stride, x * 2 + 1, cr);
             }
         }
     }
@@ -416,15 +420,14 @@ fn client_dmabufs_look_as_with_gles() {
     }
 }
 
-#[test]
-fn yuv_clients_look_as_with_gles() {
+fn compare_yuv(steep: bool, gpu: impl Fn() -> Mirror) {
     let size = (128, 96);
     for fourcc in [Fourcc::Nv12, Fourcc::P010] {
         let Some(mut buffer) = Buffer::new(size, fourcc) else {
             return;
         };
-        buffer.write_yuv();
-        let mut gpu = mirror();
+        buffer.write_yuv(steep);
+        let mut gpu = gpu();
         gpu.import_dmabuf(1, &buffer.smithay(), true, true)
             .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
         gpu.import_rgba(2, 128, 96, &pixels(size, false)).unwrap();
@@ -442,6 +445,88 @@ fn yuv_clients_look_as_with_gles() {
         ];
         gpu.render_uploaded(&graph(ops, vec![OUTPUT])).unwrap();
     }
+}
+
+#[test]
+fn yuv_clients_look_as_with_gles() {
+    compare_yuv(false, mirror);
+}
+
+/// Where the colours lie between the pixels, which Lavapipe cannot show.
+#[test]
+#[ignore = "draws on the GPU"]
+fn yuv_clients_look_as_with_gles_on_the_gpu() {
+    compare_yuv(true, || Mirror::new_on_the_gpu().expect("a GPU").0);
+}
+
+/// Every layout the GPU has for a screen: Vulkan draws a picture into it, and both renderers show
+/// that buffer as a client's. The same picture from memory says what it must look like.
+#[test]
+#[ignore = "draws on the GPU"]
+fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
+    let (w, h) = (320, 240);
+    let picture = pixels((w, h), false);
+    let mut seen = 0;
+    let formats = {
+        let (mut gpu, _) = Mirror::new_on_the_gpu().expect("a GPU");
+        gpu.vulkan().dmabuf_formats().to_vec()
+    };
+    for f in formats.iter().filter(|f| f.target && f.sampled) {
+        let fourcc = Fourcc::try_from(f.fourcc).unwrap();
+        if !matches!(fourcc, Fourcc::Xrgb8888 | Fourcc::Xrgb2101010) {
+            continue;
+        }
+        let modifier = Modifier::from(f.modifier);
+        let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
+        let gbm = GbmDevice::new(node).expect("GBM");
+        let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
+        let buffer = match allocator.create_buffer(w, h, fourcc, &[modifier]) {
+            Ok(b) => b.export().expect("a dmabuf"),
+            // Such as layouts only the media engine makes.
+            Err(e) => {
+                eprintln!("{fourcc:?} {modifier:?}: GBM has none ({e})");
+                continue;
+            }
+        };
+        gpu.import_rgba(1, w, h, &picture).unwrap();
+        let ops = vec![surface(handle(1, (w, h), true), OUTPUT)];
+        let drawn = graph(ops, vec![OUTPUT]);
+        let format = buffer.format();
+        let desc = DmabufDesc {
+            width: w,
+            height: h,
+            fourcc: format.code as u32,
+            modifier: format.modifier.into(),
+            planes: buffer
+                .handles()
+                .zip(buffer.offsets().zip(buffer.strides()))
+                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .collect(),
+            y_inverted: false,
+        };
+        // Twice, the second time over the first picture and only in a part of it.
+        let first = graph(vec![solid(OUTPUT, LinearRgba::BLACK)], vec![OUTPUT]);
+        for g in [&first, &drawn] {
+            let (_, fence) = gpu
+                .vulkan()
+                .render_to_dmabuf(g, &desc, 0, Vec::new())
+                .unwrap_or_else(|e| panic!("{fourcc:?} {modifier:?}: {e}"));
+            wait(fence);
+        }
+        gpu.import_dmabuf(2, &buffer, false, true)
+            .unwrap_or_else(|e| panic!("{fourcc:?} {modifier:?}: {e}"));
+        let shown = graph(vec![surface(handle(2, (w, h), true), OUTPUT)], vec![OUTPUT]);
+        let shown = gpu.render_uploaded(&shown).unwrap();
+        let (_, want) = gpu.vulkan().render_rgba(&drawn).unwrap();
+        let (diff, _) = shown.diff(&want, 3).unwrap();
+        assert_eq!(
+            diff.differing_pixels, 0,
+            "{fourcc:?} {modifier:?}: {diff:?}"
+        );
+        eprintln!("{fourcc:?} {modifier:?}: drawn and read");
+        seen += 1;
+    }
+    assert!(seen > 1, "no tiled layout was tried");
 }
 
 #[test]

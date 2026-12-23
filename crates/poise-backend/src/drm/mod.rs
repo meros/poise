@@ -81,6 +81,7 @@ use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
+use crate::renderer::GlesScene;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
@@ -1108,9 +1109,10 @@ impl DrmRuntime {
         match builder.build() {
             Ok(feedback) => {
                 state.init_dmabuf_with_feedback(&feedback);
+                let formats = gpu.renderer.egl_context().dmabuf_render_formats();
                 state
                     .screencopy
-                    .set_dmabuf_device(main_node.dev_id(), &gpu.renderer);
+                    .set_dmabuf_device(main_node.dev_id(), formats);
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
@@ -2528,12 +2530,12 @@ impl DrmRuntime {
         }
         self.upload_pending_shm_textures(state);
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-            service_captures(
-                state,
-                &mut gpu.renderer,
-                &mut gpu.gles_backend,
-                CaptureTextures::State,
-            );
+            let mut scene = GlesScene {
+                renderer: &mut gpu.renderer,
+                backend: &mut gpu.gles_backend,
+                textures: CaptureTextures::State,
+            };
+            service_captures(state, &mut scene);
         }
 
         self.distribute_scene_damage(state);

@@ -1,6 +1,6 @@
 # Vulkan on the real screen: parity and plan
 
-Status 2026-12-23: plan. The owner asked for the Vulkan renderer to be finished: `--renderer vulkan`
+Status 2026-12-23: V1 to V4 are written; V5 (the real screen) is next. The owner asked for the Vulkan renderer to be finished: `--renderer vulkan`
 (and `renderer` in the config) draws the screen, on DRM and nested, with the same picture and features
 as GLES. Read from the code on main `b9d3c181`; "probed" marks what was run on the laptop.
 
@@ -126,6 +126,25 @@ The CPU does not wait for the GPU between frames (`vulkan/recorder.rs`).
 - A commit gives one of a client's few dmabufs a new id. The image is found again by the kernel's inode, the
   offsets and the format, and an unused one is dropped after ten seconds.
 - After a failed submission the renderer says so and draws nothing more. V5 makes a new one.
+
+## In the backend
+
+Vulkan is looked at only when `--renderer vulkan` or the config asks for it. `auto` is GLES and maps no
+Vulkan loader.
+
+- **Choice at start.** The renderer runs on the DRM render node the session uses, so client buffers and
+  screen buffers are on the same GPU. It must draw one test frame. When anything fails, the session goes on
+  with GLES, the log says why, and `poisectl debug dump` has it under `backend.renderer` (`asked_for`,
+  `active`, `device`, `why_not`).
+- **Captures.** Screenshots and screencopy go through one trait, `CaptureRenderer` in
+  `poise-backend/src/renderer.rs`, with a GLES and a Vulkan side. A Vulkan capture has targets and readback
+  memory of its own, so it does not disturb the damage history of the output it shows.
+- **Nested window.** Vulkan draws into GBM buffers with `render_to_dmabuf`, the call V5 uses for the screen.
+  The window's own GLES context only copies them. Without a GPU the copy goes through memory. A frame that
+  fails while running is logged and the window keeps the last one; going over to GLES then is V5.
+- **DRM** still draws with GLES, whatever is asked for. That is V5.
+- **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure. `POISE_TEST_RENDERER=vulkan` runs the
+  harness tests that draw on Vulkan.
 
 ## Landings
 

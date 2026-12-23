@@ -10,26 +10,27 @@
 use std::time::Instant;
 
 use poise_render::RenderGraph;
-use poise_render::gles::{ClientTextureMemory, OffscreenGlesRenderer};
+use poise_render::gles::ClientTextureMemory;
 use poise_shell::Event;
 use serde_json::{Value, json};
 
 use crate::headless::flush_pending_shm_uploads;
+use crate::renderer::{CaptureRenderer, Offscreen};
 use crate::state::PoiseState;
 
 impl PoiseState {
     /// Answer the shell's commands for the engine, oldest first, until none is left (a reply
-    /// may lead to the next command). `offscreen_gles` serves `poise_capture_png`, and
+    /// may lead to the next command). `offscreen` serves `poise_capture_png`, and
     /// `backend_debug` adds the backend's state to the debug dump.
     pub fn answer_engine_commands(
         &mut self,
-        mut offscreen_gles: Option<&mut OffscreenGlesRenderer>,
+        mut offscreen: Option<&mut Offscreen>,
         backend_debug: Option<&dyn Fn() -> Value>,
     ) {
         while let Some(command) = self.engine_commands.pop_front() {
             let reply = EngineCommands {
                 state: self,
-                offscreen_gles: offscreen_gles.as_deref_mut(),
+                offscreen: offscreen.as_deref_mut(),
                 backend_debug,
             }
             .answer(&command);
@@ -56,7 +57,7 @@ impl PoiseState {
 
 struct EngineCommands<'a> {
     state: &'a mut PoiseState,
-    offscreen_gles: Option<&'a mut OffscreenGlesRenderer>,
+    offscreen: Option<&'a mut Offscreen>,
     backend_debug: Option<&'a dyn Fn() -> Value>,
 }
 
@@ -109,7 +110,15 @@ impl EngineCommands<'_> {
         let mut backend = self
             .backend_debug
             .map_or_else(|| json!({ "kind": "headless/nested" }), |f| f());
-        if let Some(gles) = self.offscreen_gles.as_deref() {
+        if let Some(r) = &self.state.renderer {
+            backend["renderer"] = json!({
+                "asked_for": r.requested.as_str(),
+                "active": r.active.as_str(),
+                "device": r.device_name,
+                "why_not": r.fallback_reason,
+            });
+        }
+        if let Some(Offscreen::Gles(gles)) = self.offscreen.as_deref() {
             backend["gl_renderer"] = json!(gles.gl_renderer_name());
             backend["gpu_memory"] = json!({ "renderer": gles.backend().gpu_memory() });
         }
@@ -131,19 +140,31 @@ impl EngineCommands<'_> {
             let err = state.refuse_while_locked("screenshot").err();
             return json!({ "success": false, "error": err.map(|e| e.to_string()) });
         }
-        let Some(gles) = self.offscreen_gles.as_deref_mut() else {
+        let Some(offscreen) = self.offscreen.as_deref_mut() else {
             return json!({
                 "success": false,
                 "error": "offscreen GLES renderer not enabled in this headless session",
             });
         };
-        flush_pending_shm_uploads(gles, state);
+        match offscreen {
+            Offscreen::Gles(gles) => flush_pending_shm_uploads(gles, state),
+            Offscreen::Vulkan(scene) => scene.flush_uploads(state),
+        }
         state.sync_scene(0.0);
         let out_rect = state.output_rect();
         let frame_start = Instant::now();
         let graph = RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
-        match gles.render_graph(&graph) {
-            Ok((frame, stats)) => {
+        let drawn = match offscreen {
+            Offscreen::Gles(gles) => gles
+                .render_graph(&graph)
+                .map(|(frame, stats)| (stats, frame)),
+            Offscreen::Vulkan(scene) => {
+                scene.import_dmabufs(state, &graph);
+                scene.picture(&graph)
+            }
+        };
+        match drawn {
+            Ok((stats, frame)) => {
                 let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                 state.record_frame(frame_us, stats.direct_scanout);
                 let saved = if path.ends_with(".rgba") {
@@ -157,7 +178,7 @@ impl EngineCommands<'_> {
                         "path": path,
                         "width": frame.width,
                         "height": frame.height,
-                        "gl_renderer": gles.gl_renderer_name(),
+                        "gl_renderer": offscreen.device_name(),
                         "pass_count": stats.pass_count,
                         "draw_op_count": stats.draw_op_count,
                         "liquid_glass_passes": stats.liquid_glass_passes,

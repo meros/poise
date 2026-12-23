@@ -21,7 +21,7 @@ use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
-use poise_render::RgbaFrame;
+use poise_render::{RendererPreference, RgbaFrame};
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
@@ -134,6 +134,25 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, true, manual_clock)
     }
 
+    /// As [`Self::start_with_gles`] with a manual clock, with the renderer of `--renderer`. Vulkan
+    /// draws on Lavapipe.
+    pub fn start_with_renderer(
+        width: u32,
+        height: u32,
+        config: PoiseConfig,
+        renderer: RendererPreference,
+    ) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
+            enable_offscreen_gles: true,
+            manual_clock: true,
+            renderer,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start with a clock that moves only with [`Self::tick_ms`], so input times and springs are
     /// the test's to set.
     pub fn start_with_manual_clock(width: u32, height: u32, config: PoiseConfig) -> Self {
@@ -202,7 +221,13 @@ impl HeadlessCompositor {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
+        // Any test that draws can be run on the Vulkan renderer: POISE_TEST_RENDERER=vulkan.
+        let renderer = std::env::var("POISE_TEST_RENDERER")
+            .ok()
+            .and_then(|name| RendererPreference::parse(&name))
+            .unwrap_or(cfg.renderer);
         let cfg = HeadlessConfig {
+            renderer,
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
             ai_socket: Some(ai_socket.clone()),

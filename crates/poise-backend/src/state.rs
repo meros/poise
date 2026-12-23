@@ -533,6 +533,11 @@ pub struct PoiseState {
     pub surface_latest_buffer: poise_scene::SurfaceMap<u64>,
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
+    /// Client buffers the Vulkan renderer has a texture of, when it draws. It frees those that are
+    /// taken out of here.
+    pub vulkan_textures: HashSet<u64>,
+    /// Which renderer draws, and why not the one that was asked for.
+    pub renderer: Option<poise_render::RendererSelectionReport>,
     /// Number of GLES3 composited frame buffer-release batches currently waiting on GPU finish
     /// fences before dropping `RendererBuffer` (signaling `linux-drm-syncobj-v1` release points).
     pub in_flight_gl_releases: Arc<AtomicUsize>,
@@ -786,6 +791,8 @@ impl PoiseState {
             surface_latest_buffer: Default::default(),
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
+            vulkan_textures: HashSet::new(),
+            renderer: None,
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             pending_screenshot_path: None,
@@ -870,13 +877,45 @@ impl PoiseState {
         info!("initialized zwp-linux-dmabuf-v1 v4 global with scanout feedback");
     }
 
-    /// Advertise `zwp-linux-dmabuf-v1` (v4 with default feedback when a DRM render node is
-    /// available, otherwise v3) backed by the active `GlesRenderer`'s EGL import formats.
+    /// Advertise `zwp-linux-dmabuf-v1` backed by the active `GlesRenderer`'s EGL import formats.
     pub fn init_dmabuf_from_renderer(&mut self, renderer: &GlesRenderer) {
-        let formats = renderer.dmabuf_formats();
+        let node = render_node_of(renderer)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.rdev() as libc::dev_t)
+            .filter(|&dev_t| dev_t != 0);
+        let captures = renderer.egl_context().dmabuf_render_formats();
+        self.init_dmabufs(renderer.dmabuf_formats(), captures, node);
+    }
+
+    /// The same for the Vulkan renderer. A window shows its frames through `presenter`, which may
+    /// have to draw the clients' buffers itself one day, so only what both can read is offered.
+    pub(crate) fn init_dmabuf_from_vulkan(
+        &mut self,
+        scene: &crate::renderer::VulkanScene,
+        presenter: Option<&GlesRenderer>,
+    ) {
+        let (clients, captures) = scene.formats();
+        let both = presenter.map(ImportDma::dmabuf_formats);
+        let clients = clients
+            .into_iter()
+            .filter(|f| both.as_ref().is_none_or(|b| b.contains(f)))
+            .collect();
+        let node = scene.vk.capabilities().render_node;
+        self.init_dmabufs(clients, &captures.into_iter().collect(), node);
+    }
+
+    /// Advertise `zwp-linux-dmabuf-v1` for buffers with these `formats`: v4 with default feedback
+    /// when the DRM render node is known, otherwise v3. Captures may go into buffers with one of
+    /// `captures`.
+    fn init_dmabufs(
+        &mut self,
+        formats: FormatSet,
+        captures: &FormatSet,
+        drm_dev: Option<libc::dev_t>,
+    ) {
         let format_count = formats.iter().count();
         if format_count == 0 {
-            warn!("GlesRenderer reported no dmabuf formats; keeping existing dmabuf global");
+            warn!("the renderer reported no dmabuf formats; keeping existing dmabuf global");
             return;
         }
         if let Some(old) = self.dmabuf_global.take() {
@@ -884,20 +923,8 @@ impl PoiseState {
                 .destroy_global::<Self>(&self.display_handle, old);
         }
         self.dmabuf_formats = formats.clone();
-
-        let drm_dev = EGLDevice::device_for_display(renderer.egl_context().display())
-            .ok()
-            .and_then(|dev| {
-                dev.render_device_path()
-                    .ok()
-                    .or_else(|| dev.drm_device_path().ok())
-            })
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| meta.rdev() as libc::dev_t)
-            .filter(|&dev_t| dev_t != 0);
-
         if let Some(dev_t) = drm_dev {
-            self.screencopy.set_dmabuf_device(dev_t, renderer);
+            self.screencopy.set_dmabuf_device(dev_t, captures);
         }
         let global = if let Some(dev_t) = drm_dev {
             match DmabufFeedbackBuilder::new(dev_t, formats.clone()).build() {
@@ -1321,6 +1348,16 @@ impl PoiseState {
         }
     }
 
+    /// Whether the renderer that draws has a texture of this client buffer.
+    fn has_texture(&self, buffer_id: u64) -> bool {
+        self.gles_textures.contains_key(&buffer_id) || self.vulkan_textures.contains(&buffer_id)
+    }
+
+    fn drop_texture(&mut self, buffer_id: u64) {
+        self.gles_textures.remove(&buffer_id);
+        self.vulkan_textures.remove(&buffer_id);
+    }
+
     /// Prune stale GPU textures and buffers no longer referenced by any live buffer, frozen
     /// snapshot, active resize crossfade snapshot, or closing/hiding ghost animation.
     pub fn prune_unused_textures(&mut self) {
@@ -1347,6 +1384,7 @@ impl PoiseState {
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
         self.gles_textures.retain(|id, _| live_ids.contains(id));
+        self.vulkan_textures.retain(|id| live_ids.contains(id));
         self.cpu_buffer_snapshots
             .retain(|id, _| live_ids.contains(id));
         self.pending_dmabuf_imports
@@ -3254,7 +3292,7 @@ impl PoiseState {
                             f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
                         })
                 }) || self.shell.get().retained_buffers().contains(&old_id);
-                same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
+                same_dims && !pinned_elsewhere && self.has_texture(old_id)
             });
 
             let (buffer_id, reuse_existing) = if can_reuse {
@@ -4263,7 +4301,7 @@ impl CompositorHandler for PoiseState {
                 .collect();
             if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
                 self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
+                self.drop_texture(prev_id);
             }
             self.scene.surfaces.clear_buffers(sid);
             if damaged.is_empty() {
@@ -4421,7 +4459,7 @@ impl BufferHandler for PoiseState {
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
             if !self.shell.get().retained_buffers().contains(&id) {
-                self.gles_textures.remove(&id);
+                self.drop_texture(id);
             }
         }
     }
@@ -4749,7 +4787,7 @@ impl XdgShellHandler for PoiseState {
             self.surface_id_to_wl.remove(&sid);
             if let Some(buf_id) = self.surface_latest_buffer.remove(&sid) {
                 self.committed_buffers.remove(&buf_id);
-                self.gles_textures.remove(&buf_id);
+                self.drop_texture(buf_id);
             }
             self.scene.surfaces.remove(sid);
         }
@@ -5386,4 +5424,13 @@ const fn tiled_states(edges: Edges) -> [(xdg_toplevel::State, bool); 4] {
         (xdg_toplevel::State::TiledTop, edges.top),
         (xdg_toplevel::State::TiledBottom, edges.bottom),
     ]
+}
+
+/// The device file of the GPU that `renderer` draws with: its render node, if it has one.
+pub(crate) fn render_node_of(renderer: &GlesRenderer) -> Option<PathBuf> {
+    let device = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?;
+    device
+        .render_device_path()
+        .ok()
+        .or_else(|| device.drm_device_path().ok())
 }

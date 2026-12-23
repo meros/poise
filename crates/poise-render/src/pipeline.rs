@@ -3,9 +3,7 @@
 //! Encapsulates runtime backend choice (`--renderer auto|gles|vulkan` or `config.renderer`):
 //! - `Vulkan`: initializes `VulkanRenderBackend`; falls back to `OffscreenGlesRenderer` with a
 //!   warning if Vulkan 1.3 or an ICD is unavailable.
-//! - `Gles`: initializes `OffscreenGlesRenderer` directly.
-//! - `Auto`: probes hardware Vulkan 1.3 when HDR is requested or Vulkan hardware is present,
-//!   otherwise uses GLES3 (with seamless fallback whenever Vulkan is absent).
+//! - `Gles` and `Auto`: initialize `OffscreenGlesRenderer`; nothing of Vulkan is loaded.
 
 #[cfg(feature = "vulkan")]
 use tracing::{info, warn};
@@ -129,65 +127,8 @@ impl Plane4Renderer {
                     }
                 }
             }
-            RendererPreference::Auto => {
-                // In Auto mode, prefer hardware Vulkan 1.3 if available; otherwise use GLES3.
-                #[cfg(feature = "vulkan")]
-                if !prefer_software && let Ok(vk) = VulkanRenderBackend::new_hardware_only() {
-                    let caps = vk.capabilities().clone();
-                    let report = RendererSelectionReport {
-                        requested: preference,
-                        active: ActiveRendererKind::Vulkan,
-                        device_name: caps.device_name,
-                        fallback_reason: None,
-                        supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_target,
-                    };
-                    info!(
-                        renderer = "vulkan",
-                        device = %report.device_name,
-                        "auto-selected hardware Vulkan 1.3 renderer"
-                    );
-                    return Ok((Self::Vulkan(Box::new(vk)), report));
-                }
-                #[cfg(feature = "gles")]
-                {
-                    let gles = if prefer_software {
-                        OffscreenGlesRenderer::new_software()?
-                    } else {
-                        OffscreenGlesRenderer::new_auto()?
-                    };
-                    let report = RendererSelectionReport {
-                        requested: preference,
-                        active: ActiveRendererKind::Gles,
-                        device_name: gles.gl_renderer_name().to_string(),
-                        fallback_reason: None,
-                        supports_hdr10: false,
-                    };
-                    Ok((Self::Gles(Box::new(gles)), report))
-                }
-                #[cfg(not(feature = "gles"))]
-                {
-                    #[cfg(feature = "vulkan")]
-                    {
-                        let vk = VulkanRenderBackend::new_auto()?;
-                        let caps = vk.capabilities().clone();
-                        let report = RendererSelectionReport {
-                            requested: preference,
-                            active: ActiveRendererKind::Vulkan,
-                            device_name: caps.device_name,
-                            fallback_reason: None,
-                            supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_target,
-                        };
-                        Ok((Self::Vulkan(Box::new(vk)), report))
-                    }
-                    #[cfg(not(feature = "vulkan"))]
-                    {
-                        Err(RenderError::Backend(
-                            "no GPU renderer features enabled".to_string(),
-                        ))
-                    }
-                }
-            }
-            RendererPreference::Gles => {
+            // GLES stays the default until the owner has seen the numbers (docs/VULKAN.md).
+            RendererPreference::Auto | RendererPreference::Gles => {
                 #[cfg(feature = "gles")]
                 {
                     let gles = if prefer_software {

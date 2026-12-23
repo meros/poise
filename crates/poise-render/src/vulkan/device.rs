@@ -743,6 +743,19 @@ unsafe extern "system" fn on_validation(
     vk::FALSE
 }
 
+/// # Safety
+///
+/// `physical` belongs to `instance` and has `VK_EXT_physical_device_drm`.
+unsafe fn render_node(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u64> {
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+    // SAFETY: the caller's promise.
+    unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+    let major = u32::try_from(drm.render_major).ok()?;
+    let minor = u32::try_from(drm.render_minor).ok()?;
+    (drm.has_render == vk::TRUE).then(|| libc::makedev(major, minor))
+}
+
 /// What a physical device offers, or `None` when the renderer cannot use it.
 fn candidate(
     instance: &ash::Instance,
@@ -765,15 +778,15 @@ fn candidate(
                     10
                 }
             }
-            VulkanDevicePreference::Auto | VulkanDevicePreference::HardwareOnly => {
-                match props.device_type {
-                    vk::PhysicalDeviceType::DISCRETE_GPU => 100,
-                    vk::PhysicalDeviceType::INTEGRATED_GPU => 80,
-                    vk::PhysicalDeviceType::VIRTUAL_GPU => 40,
-                    vk::PhysicalDeviceType::CPU => 10,
-                    _ => 5,
-                }
-            }
+            VulkanDevicePreference::Auto
+            | VulkanDevicePreference::HardwareOnly
+            | VulkanDevicePreference::RenderNode(_) => match props.device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => 100,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => 80,
+                vk::PhysicalDeviceType::VIRTUAL_GPU => 40,
+                vk::PhysicalDeviceType::CPU => 10,
+                _ => 5,
+            },
         };
         let queue_family = instance
             .get_physical_device_queue_family_properties(physical)
@@ -789,6 +802,14 @@ fn candidate(
                 .any(|e| e.extension_name_as_c_str() == Ok(name))
         };
         if !REQUIRED_EXTENSIONS.iter().all(|e| has(e)) {
+            return None;
+        }
+        let render_node = has(ash::ext::physical_device_drm::NAME)
+            .then(|| render_node(instance, physical))
+            .flatten();
+        if let VulkanDevicePreference::RenderNode(want) = pref
+            && render_node != Some(want)
+        {
             return None;
         }
         let mut core11 = vk::PhysicalDeviceVulkan11Features::default();
@@ -845,6 +866,7 @@ fn candidate(
                 ),
                 supports_dmabuf_import: dmabufs,
                 supports_sync_file: has(khr::external_semaphore_fd::NAME),
+                render_node,
             },
             score,
         })

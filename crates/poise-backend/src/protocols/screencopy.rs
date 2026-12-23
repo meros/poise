@@ -3,8 +3,8 @@
 //!
 //! Clients (`grim`, `xdg-desktop-portal-wlr`, OBS) attach a `wl_shm` or DMA-BUF `wl_buffer` and
 //! ask for a copy. Dispatch only validates and queues the copy; every backend's render loop
-//! then calls [`service_captures`] with its `GlesRenderer`, which renders the queued copies
-//! through the regular Plane 4 `RenderGraph` + `GlesRenderBackend` pipeline:
+//! then calls [`service_captures`] with its renderer, GLES or Vulkan, which renders the queued
+//! copies through the regular Plane 4 `RenderGraph` pipeline:
 //!
 //! * SHM buffers: render into an offscreen texture, read back, convert into the client's format.
 //! * DMA-BUF buffers: bind the client's buffer as the render target (zero-copy for PipeWire).
@@ -20,14 +20,13 @@ use std::sync::Mutex;
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as CalloopMode, PostAction};
 use poise_math::{LinearRgba, Mat4, Point, Rect};
-use poise_render::gles::{CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::{OutputId, WindowId};
+use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
-use smithay::backend::renderer::{Bind, Offscreen};
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::server::{
     ext_foreign_toplevel_image_capture_source_manager_v1::{
@@ -55,13 +54,13 @@ use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
-use smithay::utils::{Physical, Size, Transform};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
 use tracing::{debug, warn};
 
 use crate::desktop_compat::is_unsandboxed;
+use crate::renderer::{CaptureRenderer, Shot, ShotTarget};
 use crate::state::PoiseState;
 
 const WLR_SCREENCOPY_VERSION: u32 = 3;
@@ -174,9 +173,8 @@ impl ScreencopyState {
         }
     }
 
-    /// Advertise DMA-BUF capture targets for `device` using `renderer`'s renderable formats.
-    pub fn set_dmabuf_device(&mut self, device: libc::dev_t, renderer: &GlesRenderer) {
-        let render_formats = renderer.egl_context().dmabuf_render_formats();
+    /// Advertise DMA-BUF capture targets for `device` from the formats the renderer can draw into.
+    pub fn set_dmabuf_device(&mut self, device: libc::dev_t, render_formats: &FormatSet) {
         let mut by_code: HashMap<Fourcc, Vec<u64>> = HashMap::new();
         for fmt in render_formats.iter() {
             if DMABUF_FOURCCS.contains(&fmt.code) {
@@ -465,80 +463,34 @@ fn compile_capture(
     }
 }
 
-enum RenderCaptureOutcome {
-    /// Pixel readback is complete (SHM) and `ready` can be sent immediately.
-    Ready,
-    /// GPU render into a client DMA-BUF is in flight; `ready` fires once `SyncPoint` signals.
-    PendingFence(SyncPoint),
-}
-
+/// Draws the capture into the client's buffer, which holds it once the answer has signalled.
 fn render_into_buffer(
-    renderer: &mut GlesRenderer,
-    gles: &mut GlesRenderBackend,
-    textures: &HashMap<u64, ImportedTexture>,
+    state: &PoiseState,
+    renderer: &mut impl CaptureRenderer,
     compiled: &CompiledCapture,
     geo: &CaptureGeometry,
     buffer: &WlBuffer,
     kind: &BufferKind,
-) -> Result<RenderCaptureOutcome, String> {
-    let physical_size = Size::<i32, Physical>::from((geo.size.0 as i32, geo.size.1 as i32));
+) -> Result<SyncPoint, String> {
+    let shot = Shot {
+        graph: &compiled.graph,
+        clear: compiled.clear,
+        wallpaper: compiled.draw_wallpaper,
+        size: geo.size,
+        scale: geo.scale,
+    };
     match kind {
         BufferKind::Shm => {
-            let mut tex: GlesTexture = renderer
-                .create_buffer(
-                    Fourcc::Abgr8888,
-                    Size::from((geo.size.0 as i32, geo.size.1 as i32)),
-                )
-                .map_err(|e| format!("capture target alloc failed: {e}"))?;
-            let mut target = renderer
-                .bind(&mut tex)
-                .map_err(|e| format!("capture target bind failed: {e}"))?;
             let mut rgba = Vec::new();
-            // Readback already happened inside the GL context, so the fence is complete.
-            let (_stats, _sync) = gles
-                .render_capture(
-                    renderer,
-                    &mut target,
-                    &compiled.graph,
-                    textures,
-                    CaptureParams {
-                        physical_size,
-                        scale: geo.scale,
-                        transform: Transform::Flipped180,
-                        clear_color: compiled.clear,
-                        draw_wallpaper: compiled.draw_wallpaper,
-                    },
-                    Some(&mut rgba),
-                )
-                .map_err(|e| format!("capture render failed: {e}"))?;
-            drop(target);
+            let sync = renderer.capture(state, &shot, ShotTarget::Pixels(&mut rgba))?;
             write_shm(buffer, geo.size, &rgba)?;
-            Ok(RenderCaptureOutcome::Ready)
+            Ok(sync)
         }
         BufferKind::Dmabuf => {
-            let mut dmabuf = get_dmabuf(buffer)
+            let dmabuf = get_dmabuf(buffer)
                 .map_err(|_| "buffer is not a dmabuf".to_string())?
                 .clone();
-            let mut target = renderer
-                .bind(&mut dmabuf)
-                .map_err(|e| format!("dmabuf capture bind failed: {e}"))?;
-            let (_, sync) = gles
-                .render_capture(
-                    renderer,
-                    &mut target,
-                    &compiled.graph,
-                    textures,
-                    CaptureParams {
-                        physical_size,
-                        scale: geo.scale,
-                        transform: Transform::Normal,
-                        clear_color: compiled.clear,
-                        draw_wallpaper: compiled.draw_wallpaper,
-                    },
-                    None,
-                )
-                .map_err(|e| format!("dmabuf capture render failed: {e}"))?;
-            Ok(RenderCaptureOutcome::PendingFence(sync))
+            renderer.capture(state, &shot, ShotTarget::Dmabuf(dmabuf))
         }
     }
 }
@@ -627,13 +579,8 @@ fn refresh_sessions(state: &mut PoiseState) {
     }
 }
 
-/// Render every queued capture whose content is ready, using `renderer` + `gles`.
-pub fn service_captures(
-    state: &mut PoiseState,
-    renderer: &mut GlesRenderer,
-    gles: &mut GlesRenderBackend,
-    textures: CaptureTextures<'_>,
-) {
+/// Render every queued capture whose content is ready, using `renderer`.
+pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRenderer) {
     record_damage(state);
     refresh_sessions(state);
     if state.screencopy.pending.is_empty() {
@@ -690,20 +637,10 @@ pub fn service_captures(
         };
 
         let compiled = compile_capture(state, p.source, &geo, p.paint_cursor);
-        if matches!(textures, CaptureTextures::State) {
-            crate::nested::ensure_graph_dmabufs_imported(renderer, state, &compiled.graph);
-        }
+        renderer.import_dmabufs(state, &compiled.graph);
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
-        let tex_map = match &textures {
-            CaptureTextures::State => &state.gles_textures,
-            CaptureTextures::External(map) => *map,
-        };
-        match render_into_buffer(renderer, gles, tex_map, &compiled, &geo, &p.buffer, &kind) {
-            Ok(RenderCaptureOutcome::Ready) => {
-                drop(sampled_buffers);
-                send_ready(&p, &geo, &damage);
-            }
-            Ok(RenderCaptureOutcome::PendingFence(sync)) => {
+        match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
+            Ok(sync) => {
                 if sync.is_reached() {
                     drop(sampled_buffers);
                     send_ready(&p, &geo, &damage);

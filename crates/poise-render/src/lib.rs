@@ -25,6 +25,8 @@ pub mod shaders;
 mod targets;
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
+#[cfg(feature = "gles")]
+pub mod wallpaper;
 
 pub use backend::{
     ActiveRendererKind, FrameCpuTimes, FrameStats, HdrFrame, RecordingBackend, RenderBackend,
@@ -42,6 +44,6 @@ pub use png::{GoldenDiff, PngError, RgbaFrame};
 pub use targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 #[cfg(feature = "vulkan")]
 pub use vulkan::{
-    DmabufDesc, DmabufFormat, DmabufPlane, VulkanCapabilities, VulkanDevicePreference,
+    CaptureLook, DmabufDesc, DmabufFormat, DmabufPlane, VulkanCapabilities, VulkanDevicePreference,
     VulkanRenderBackend,
 };
