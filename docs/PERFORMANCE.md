@@ -254,6 +254,34 @@ Against the v0.9 recording before step 7b, at 40 windows:
 
 The first run of this gate caught a regression. Blur damage grown as one rectangle per region drew more at 1 and 10 windows (+25 % and +50 % on GLES open), so it was taken out and moved to landing F.
 
+### Step 7c: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `feat/v0.8-s7c-settle` (5bde59a9), at load average 17 to 34, GLES on the GPU. No gated metric is more than 10 % worse. It was re-recorded because step 7c's settle rule makes window opens and closes draw about three more frames. Those frames are real animation, not frames drawn while a transaction holds (below), so they are the new level.
+
+Every gated metric more than 3 % worse than the recording before, old → new:
+- `window_open`, frames: /1 40.0 → 41.8 (+4.6 %), /10 34.0 → 35.2 (+3.4 %), /40 36.7 → 39.5 (+7.7 %). At /40: instructions 52.3 M → 55.2 M (+5.6 %), allocations 13 360 → 13 946 (+4.4 %).
+- `window_close`, frames: /1 39.5 → 42.0 (+6.3 %), /10 34.0 → 35.7 (+4.9 %), /40 36.8 → 38.7 (+5.0 %).
+- `window_close/1`: instructions 3.58 M → 3.69 M (+3.1 %), allocations 2 486 → 2 591 (+4.2 %), scene syncs 45.5 → 48.0 (+5.5 %).
+- `window_close/40`: instructions 48.2 M → 50.2 M (+4.2 %), allocations 12 368 → 12 785 (+3.4 %), scene syncs 39.8 → 41.3 (+3.8 %).
+- `gles_window_close/1`: frames 38.8 → 40.8 (+5.2 %), instructions 12.0 M → 12.5 M (+3.9 %), allocations 2 865 → 2 967 (+3.6 %), scene syncs 45.0 → 46.5 (+3.3 %).
+- `gles_window_close/10`: frames 33.0 → 35.2 (+6.6 %), instructions 31.1 M → 32.7 M (+5.2 %), allocations 5 183 → 5 403 (+4.3 %), scene syncs 39.2 → 40.5 (+3.4 %).
+- `gles_window_open/1`: frames 39.0 → 40.7 (+4.3 %).
+- `memory/40`: end heap 6.96 → 7.19 MB (+3.4 %), peak heap 7.64 → 7.88 MB (+3.1 %). This is within the 4 % spread of the run and is not explained by 7c: the tracker's maps hold a few entries per window.
+
+From 1 to 3 % worse, all within their spread: other `window_open`, `window_close`, `gles_window_open` and `gles_window_close` counts, `memory/1` heap, `gles_memory/40` end heap (+1.1 %). Every other gated metric is within ±1 %, or better.
+
+An earlier run on 5f65ec5a measured `gles_window_open/1` instructions at 16.6 M (+11.9 %), but crashed when it wrote the file (the bench then took a relative `--save` path from its crate folder; it now takes it from the workspace root, checks it before running, and leaves `baseline-last.json` beside its profile folder first). In this run the same metric is 15.2 M (+2.4 %), with the same code for opens. The 11.9 % was measured at a load average of 8 to 20.
+
+**Why an open draws about three more frames.** Traced with one short scene (`--scene open_close --windows 1 --renderer recording --quick`), logging each scene pass, frame, reveal decision and the neighbour's animated rect:
+- The transaction applies 0 to 19 ms after the map, when the neighbour has answered. No frame is drawn without damage while it holds: every frame in both traces is a moving frame.
+- The new window shows once the neighbour has moved out of its rect: at 306 ms on main, at 353 ms with 7c. Both start the neighbour's spring at once.
+- On main, the first loop tick after the idle gap before an open passes the spring `dt = min(time since the last tick, 50 ms)`, that is 50 ms. So the neighbour's first moving frame jumps from 1896 to 1636 px wide, 27 % of its travel in one frame. Its widths, frame by frame: 1896, 1636, 1612, 1491, 1382, 1293, 1218, 1154, 1104, 1064, 1030, …
+- With 7c that idle `dt` goes to the frame in which the transaction applies, where nothing animates yet. The spring then starts from rest: 1896, 1896, 1850, 1751, 1633, 1515, 1408, 1315, 1237, 1159, 1110, …
+- So 7c draws the first 50 ms of the spring, which main skipped in one jump: about three more frames of the same animation.
+- Close: the same mechanism is assumed, not traced.
+
+Main's first-frame jump happens in every animation that starts from rest. Giving the first tick after an idle gap one frame's `dt` is a separate change, with its own baseline.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.
