@@ -8,6 +8,7 @@ risking a black-screen lockup, and how to get logs back out when something break
 | What | How |
 |---|---|
 | **Emergency exit** | **Ctrl+Alt+Shift+Escape**, hard-wired in the DRM backend before the keymap, so it works with any config, client grab or wedged WM state. It is ignored while the session is locked, because it would bypass the lock. |
+| **Black screen with HDR** | `hdr on` leaves this laptop's panel black ([HARDWARE.md](HARDWARE.md#hdr-on-the-built-in-panel)). From another screen: `poisectl output eDP-1 hdr off`. Otherwise Ctrl+Alt+F3, which turns HDR off before the console shows. |
 | VT switch | Ctrl+Alt+F1..F12, even while locked. From another VT: `pkill -TERM poise` (a clean shutdown). |
 | Signals | `SIGTERM`/`SIGINT`/`SIGHUP` shut down cleanly: KMS surfaces are dropped, then the libseat session. `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`/`SIGABRT` put the VT back in text mode with a working keyboard (`KD_TEXT`, `K_UNICODE`, `VT_AUTO`) before the default action. |
 | Panics | The hook logs the panic with a backtrace, writes `$XDG_STATE_HOME/poise/crash-<unix-ts>.log`, restores the VT, then unwinds (DRM devices and the session drop normally). Exit code 101. |
