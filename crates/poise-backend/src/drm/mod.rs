@@ -1673,6 +1673,8 @@ impl DrmRuntime {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
+        // The first frame on return is the lock.
+        state.cut_lock_fade("the session is paused");
         // Keys and buttons down now are released for clients, and new input waits for drawing.
         state.hold_input();
         self.paused_at = Some(Instant::now());
@@ -2153,9 +2155,10 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
-        if state.is_session_locked() {
-            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
-            // but only when something changed (the lock surface, an output), not every turn.
+        if state.is_session_locked() && !state.lock_covers_screens() {
+            // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
+            // keeps a part of the desktop; but only when something changed, not every turn. After
+            // that the lock is damaged like any other content.
             if state.scene.damage.is_dirty() {
                 self.mark_all_outputs_full_redraw();
                 state.scene.damage.clear();
@@ -2342,6 +2345,8 @@ impl DrmRuntime {
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
         let now = Instant::now();
+        // A lock client that stops in the middle of its fade does not leave the desktop shown.
+        wakeup = wakeup.into_iter().chain(state.lock_fade_wakeup(now)).min();
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }

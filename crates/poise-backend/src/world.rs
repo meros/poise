@@ -205,6 +205,9 @@ impl PoiseState {
     ) {
         let info = self.toplevel_info(surface, &toplevel, sid, true);
         let (title, app_id, pid) = (info.title.clone(), info.app_id.clone(), info.pid);
+        // The window and the configures its arrival sends the others form one transaction: it
+        // shows when the layout it maps into applies (step 7c).
+        self.transactions.begin();
 
         let (window_id, mut events) = match returned {
             Some(window) => {
@@ -239,6 +242,7 @@ impl PoiseState {
         if returned.is_some() {
             self.toplevel_policy.forget_surface(&surface.id());
         }
+        self.transactions.join(window_id);
         self.process_wm_events(std::mem::take(&mut events));
         if returned.is_some() && self.wm.focused_window() == returned && !self.is_session_locked() {
             self.refresh_keyboard_focus();
@@ -252,6 +256,8 @@ impl PoiseState {
         {
             self.send_toplevel_configure(window_id, rect);
         }
+        self.transactions.finish(self.now_ms());
+        self.scene_sync_pending = true;
     }
 
     /// A later commit of a window: what changed in `World` goes to the shell, and the foreign
@@ -346,6 +352,7 @@ impl PoiseState {
         surface: &WlSurface,
     ) -> Option<ToplevelSurface> {
         self.surface_to_window.remove(&surface.id());
+        self.transactions.forget(window);
         if self.floating_drag.is_some_and(|drag| drag.window == window) {
             self.floating_drag = None;
         }
@@ -400,10 +407,12 @@ impl PoiseState {
         output: OutputId,
         rect: Rect,
         scale: f32,
+        refresh_mhz: i32,
     ) -> Vec<WmEvent> {
         self.world.update_output(output, |o| {
             o.rect = rect;
             o.scale = scale;
+            o.refresh_mhz = refresh_mhz;
         });
         // The WM lays the output out again also when nothing changed, as it always did.
         self.deliver(&Event::OutputChanged { output })

@@ -9,6 +9,7 @@ pub mod child_env;
 pub mod cli;
 pub mod control;
 pub mod host;
+pub mod ipc;
 pub mod kms;
 pub mod ledger;
 pub mod rules;

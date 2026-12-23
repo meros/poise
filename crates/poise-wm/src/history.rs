@@ -92,8 +92,7 @@ pub struct HistoryStepOutcome {
 
 /// Structural snapshot of `WmState` captured at transaction and timeline boundaries.
 ///
-/// Intentionally excludes `WmHistory` (preventing recursive growth) and `ConfigureTracker`
-/// (preserving monotonic Wayland configure serials across undo/redo and time-travel restore).
+/// Intentionally excludes `WmHistory` (preventing recursive growth).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WmSnapshot {
     pub next_output_id: u64,
