@@ -451,6 +451,9 @@ pub struct KmsOutputPresenter {
     pub frame_steps: FrameSteps,
     /// When a slow frame was last logged, and how many were not logged since.
     pub slow_frames: (Option<Instant>, u32),
+    /// The next composited frame is the first after the hidden desktop's memory was freed
+    /// (`hidden_release`): it is logged with its time.
+    pub log_rebuild_frame: bool,
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
     /// HDR10 on the connector (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
@@ -656,6 +659,7 @@ impl KmsOutputPresenter {
             stats: OutputStats::default(),
             frame_steps: FrameSteps::default(),
             slow_frames: (None, 0),
+            log_rebuild_frame: false,
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
             formats,
