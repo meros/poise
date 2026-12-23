@@ -4,7 +4,7 @@
 # keep its last frame (never dark), the apps must stay, a takeover must not modeset. Prints the
 # freeze per kill. See docs/LIVE_SWITCH.md, phase 2.
 #
-#   dev/run-vkms-hosted.sh [--kills N] [--from DIR]
+#   dev/run-vkms-hosted.sh [--kills N] [--from DIR] [-- POISE ARGS]
 #
 # --kills N (default 10). --from DIR starts the host and Poise of another build (DIR/bin/poise-host
 # and DIR/bin/poise, such as the installed store path) and first switches to this one, as after
@@ -25,10 +25,12 @@ PROFILE="${POISE_PROFILE:-release}"
 LIMIT="${VKMS_TIMEOUT:-900}"
 KILLS=10
 FROM=""
+EXTRA=()
 while (($#)); do
     case "$1" in
         --kills) KILLS="$2"; shift ;;
         --from) FROM="$2"; shift ;;
+        --) shift; EXTRA=("$@"); break ;;
         *) echo "run-vkms-hosted: unknown argument $1" >&2; exit 2 ;;
     esac
     shift
@@ -110,7 +112,7 @@ PIDS+=($!)
 say "starting poise-host and poise on $CARD (logs: $OUT/host.log)"
 setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
     --probation 0 --socket "$SOCKET" -- "$RUNS_AS" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
-    --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" \
+    --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" "${EXTRA[@]}" \
     >"$OUT/host.log" 2>&1 </dev/null &
 HOST_PID=$!
 PIDS+=("$HOST_PID")

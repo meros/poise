@@ -227,3 +227,66 @@ fn a_window_cycling_its_dmabufs_imports_each_once() {
         "destroyed buffers left the set (it holds {known})"
     );
 }
+
+/// A window that drew on the GPU fades out from its last DMA-BUF, though the client destroyed that
+/// first, and then nothing holds it.
+#[test]
+fn the_dmabuf_of_a_window_that_closed_goes_after_its_fade() {
+    let Some(gbm) = render_node().and_then(|d| GbmDevice::new(d).ok()) else {
+        eprintln!("skipping: no GBM on a render node");
+        return;
+    };
+    let mut alloc = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::LINEAR);
+    let size = SIZE as u32;
+    let dmabuf = alloc
+        .create_buffer(size, size, Fourcc::Argb8888, &[Modifier::Linear])
+        .expect("gbm buffer")
+        .export()
+        .expect("dmabuf");
+
+    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with(1280, 800, |config| {
+        config.appearance.animate_layout = true;
+        config.appearance.animation_duration_ms = 3000.0;
+    });
+    let held = || {
+        let dump: serde_json::Value =
+            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+        ["closing_pictures", "client_textures", "client_buffers"]
+            .map(|what| dump["backend"][what].as_u64().expect(what))
+    };
+    let conn = Connection::from_socket(UnixStream::connect(&comp.wayland_socket).unwrap()).unwrap();
+    let mut queue = conn.new_event_queue::<Client>();
+    let qh = queue.handle();
+    let _registry = conn.display().get_registry(&qh, ());
+    let mut client = Client::default();
+    queue.roundtrip(&mut client).unwrap();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let wm_base = client.wm_base.as_ref().expect("xdg_wm_base");
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    let mut patience = poise_harness::wait::Patience::new();
+    while client.configured.is_none() && !patience.exhausted() {
+        queue.roundtrip(&mut client).expect("no protocol error");
+    }
+    xdg.ack_configure(client.configured.expect("the window was configured"));
+    let buffer = wl_dmabuf(&client, &qh, &dmabuf);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, SIZE, SIZE);
+    surface.commit();
+    let mut wait_for = |client: &mut Client, what: &str, ok: &dyn Fn([u64; 3]) -> bool| {
+        let mut patience = poise_harness::wait::Patience::new();
+        while !ok(held()) {
+            assert!(!patience.exhausted(), "{what}: {:?}", held());
+            queue.roundtrip(client).expect("no protocol error");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(&mut client, "drawn", &|h| h == [0, 1, 1]);
+    buffer.destroy();
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    wait_for(&mut client, "fades", &|h| h[0] == 1 && h[1] == 1);
+    wait_for(&mut client, "gone", &|h| h == [0, 0, 0]);
+}

@@ -40,7 +40,6 @@ use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
-pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::target_allocations;
 use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, XrayKey, create_fbo};
 use self::programs::{
@@ -66,6 +65,7 @@ use crate::graph::{
     CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
     SceneSpace, ramp_texels,
 };
+pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
     BACKDROP_BLUR_FRAG_SHADER, COPY_LINEAR_FRAG_SHADER, CROSSFADE_2D_2D_FRAG_SHADER,

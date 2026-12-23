@@ -18,6 +18,7 @@ use crate::damage::{
 };
 use crate::geometry::rect_to_gl_scissor;
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph};
+use crate::memory::GpuMemory;
 use crate::targets::{MAX_KAWASE_LEVELS, OutputPoolKey, TargetFormat, idle_since};
 
 pub(super) const fn vk_format(format: TargetFormat) -> vk::Format {
@@ -510,6 +511,19 @@ impl OutputPool {
         {
             freed.extend(self.groups.pop().map(|g| g.image));
         }
+    }
+
+    pub fn add_to(&self, memory: &mut GpuMemory) {
+        let one = |image: &Option<Image>| image.as_ref().map_or(0, Image::bytes);
+        let all = |images: &[Image]| images.iter().map(Image::bytes).sum::<u64>();
+        memory.scene += self.scene.bytes();
+        if let Some(e) = &self.effects {
+            memory.glass += e.sharp.bytes() + e.frost.bytes() + one(&e.frost_wide);
+            memory.blur_pyramid += all(&e.down) + all(&e.up);
+        }
+        memory.xray += one(&self.xray);
+        memory.band_save += one(&self.band);
+        memory.group += self.groups.iter().map(|g| g.image.bytes()).sum::<u64>();
     }
 
     pub fn into_images(self) -> impl Iterator<Item = Image> {

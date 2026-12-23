@@ -198,10 +198,7 @@ impl XdgShellHandler for PoiseState {
         }
         if let Some(sid) = self.surface_to_id.remove(&key) {
             self.surface_id_to_wl.remove(&sid);
-            if let Some(buf_id) = self.surface_latest_buffer.remove(&sid) {
-                self.committed_buffers.remove(&buf_id);
-                self.drop_texture(buf_id);
-            }
+            self.surface_latest_buffer.remove(&sid);
             self.scene.surfaces.remove(sid);
         }
         self.prune_unused_textures();

@@ -138,6 +138,10 @@ impl PoiseState {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
         self.forget_dnd_icon_surface(key);
+        // A client that quits can take the surface down before its toplevel.
+        if let Some(&window) = self.surface_to_window.get(key) {
+            self.keep_last_picture(window);
+        }
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -146,6 +150,9 @@ impl PoiseState {
             self.cursor_dirty = true;
         }
 
+        if let Some(&sid) = self.surface_to_id.get(key) {
+            self.keep_picture_of_part(sid);
+        }
         if let Some(sid) = self.surface_to_id.remove(key) {
             self.surface_id_to_wl.remove(&sid);
             self.surface_latest_buffer.remove(&sid);
@@ -600,6 +607,10 @@ impl CompositorHandler for PoiseState {
         // damage only. Whatever else it changes asks for the full pass at the end.
         let scene_gen = self.scene.generation();
         let surfaces_gen = self.scene.surfaces.generation();
+        // Before the attributes: a client that unmaps its window may reset its viewport with it.
+        if buffer_removed && let Some(&window) = self.surface_to_window.get(&surface.id()) {
+            self.keep_last_picture(window);
+        }
         self.sync_surface_attributes(surface, sid);
         let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
         let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
@@ -612,11 +623,9 @@ impl CompositorHandler for PoiseState {
                 .filter(|n| n.surface_id() == Some(sid))
                 .map(|n| n.world_bounds)
                 .collect();
-            if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
-                self.committed_buffers.remove(&prev_id);
-                self.drop_texture(prev_id);
-            }
+            self.surface_latest_buffer.remove(&sid);
             self.scene.surfaces.clear_buffers(sid);
+            self.prune_unused_textures();
             if damaged.is_empty() {
                 if !self.hidden_by_lock(sid) {
                     self.scene.damage.mark_full();

@@ -520,30 +520,39 @@ fn no_nested_window_cuts_out_what_is_below_in_fx() {
     check_ways(LookKind::Fx, &NESTED);
 }
 
-/// The fullscreen window closes: its siblings and the bar are there from the first frame.
+/// The fullscreen window closes: it fades out over its siblings and the bar, which are there from
+/// the first frame.
 #[test]
 fn closing_a_fullscreen_window_shows_what_was_below_at_once() {
     for look in [LookKind::Edge, LookKind::Fx] {
         let desk = Desk::new(look);
         let (_bar, mut apps) = desk.three(RED);
-        let width = |f: &RgbaFrame, c| box_of(f, c).map_or(0, |(l, _, r, _)| r - l);
         let rest = desk.shot("rest");
-        let all = [GREEN, OLIVE, BAR].map(|c| (c, width(&rest, c)));
+        // Spots that a sibling or the bar covers all the way, also as the siblings grow.
+        let part = |c: u32, at: u32| {
+            let (l, t, r, b) = box_of(&rest, c).expect("in view");
+            ((l + (r - l) * at / 4, (t + b) / 2), c)
+        };
+        let spots = [part(GREEN, 1), part(OLIVE, 2), part(BAR, 2)];
         desk.run("[app_id=a] fullscreen enable");
         desk.settle(&mut apps);
         drop(apps.remove(0));
-        // The window goes on the loop turn that sees its client gone.
-        let mut frames = desk.film("closed", FRAMES, &mut apps);
-        frames.retain(|f| width(f, RED) < W);
-        assert!(frames.len() > FRAMES / 2, "{look:?}: it does not close");
+        let frames = desk.film("closed", FRAMES, &mut apps);
+        let mut half_way = 0;
         for (i, frame) in frames.iter().enumerate() {
-            for (c, w) in all {
-                let is = width(frame, c);
+            for ((x, y), c) in spots {
+                let is = frame.pixel(x, y);
                 assert!(
-                    is + 2 >= w,
-                    "{look:?}: frame {i} has {is} of {w} px of {c:x}"
+                    is[2] < 90,
+                    "{look:?}: frame {i} shows the wallpaper: {is:?}"
                 );
+                half_way += usize::from(!near(is, c, 20) && !near(is, RED, 20));
             }
+        }
+        assert!(half_way > 6, "{look:?}: it does not fade out");
+        for ((x, y), c) in spots {
+            let is = frames[FRAMES - 1].pixel(x, y);
+            assert!(near(is, c, 6), "{look:?}: {is:?} is not {c:x}");
         }
     }
 }

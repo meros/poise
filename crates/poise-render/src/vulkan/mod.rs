@@ -33,6 +33,7 @@ use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
 use crate::edge_fill::{EDGE_SAMPLE, half_to_f32, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
+use crate::memory::{ClientTextureMemory, GpuMemory};
 use crate::png::RgbaFrame;
 use crate::targets::{
     MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
@@ -217,7 +218,8 @@ struct MemoryTarget {
     /// Holds a capture, not the last frame of an output.
     capture: bool,
     image: Image,
-    buffer: device::Buffer,
+    /// `None` until a frame is read back.
+    buffer: Option<device::Buffer>,
     used: Instant,
 }
 
@@ -233,9 +235,17 @@ struct ScreenBuffer {
 
 /// Where a frame goes.
 enum Target<'a> {
-    /// The index in `Resources::memory`.
-    Memory(usize),
+    /// The index in `Resources::memory`, and whether the picture is read back from there.
+    Memory(usize, Read),
     Screen(&'a DmabufKey),
+}
+
+/// What becomes of a picture in [`MemoryTarget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Back,
+    /// Nobody looks at it: a measurement.
+    Never,
 }
 
 /// Draws compiled `RenderGraph`s with Vulkan.
@@ -429,6 +439,50 @@ impl VulkanRenderBackend {
     #[must_use]
     pub fn output_pool_count(&self) -> usize {
         self.res.as_ref().map_or(0, |r| r.pools.len())
+    }
+
+    /// What this renderer holds on the GPU now, without the screens' and the clients' buffers and
+    /// what frames are read back through.
+    #[must_use]
+    pub fn gpu_memory(&self) -> GpuMemory {
+        let Some(res) = &self.res else {
+            return GpuMemory::default();
+        };
+        let mut memory = GpuMemory {
+            glyph_atlas: res.atlas_image.bytes(),
+            wallpaper: res.wallpaper.as_ref().map_or(0, |t| t.image.bytes()),
+            staging: res.recorder.buffer_bytes(),
+            output_pools: res.pools.len() as u64,
+            mipmap_entries: res.pyramids.len() as u64,
+            mipmap: res.pyramids.values().map(Pyramid::bytes).sum(),
+            ..GpuMemory::default()
+        };
+        for pool in &res.pools {
+            pool.add_to(&mut memory);
+        }
+        memory.summed()
+    }
+
+    /// The textures made from client buffers, each image once however many buffers show it.
+    #[must_use]
+    pub fn client_texture_memory(&self) -> ClientTextureMemory {
+        let mut memory = ClientTextureMemory::default();
+        let Some(res) = &self.res else {
+            return memory;
+        };
+        for texture in res.textures.values() {
+            // An RGB copy of a video frame is this renderer's own.
+            memory.uploaded += texture.rgb.as_ref().map_or(0, Image::bytes);
+            if texture.image.dmabuf.is_none() {
+                memory.uploaded += texture.image.bytes();
+                memory.uploaded_count += 1;
+            }
+        }
+        for buffer in res.dmabufs.values() {
+            memory.imported += buffer.image.bytes();
+            memory.imported_count += 1;
+        }
+        memory
     }
 
     /// Frees what no frame has needed for `idle_for`, for when no frame comes that would do it.
@@ -794,6 +848,24 @@ impl VulkanRenderBackend {
         self.render_rgba8(graph, Redraw::Damage { buffer_age }, self.screen_look())
     }
 
+    /// Draws the damage of `graph` as a screen's frame is drawn, reads nothing back, and waits for
+    /// the GPU: what [`crate::offscreen::OffscreenGlesRenderer::render_frame`] is for GLES. For
+    /// measurements.
+    pub fn render_unread(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {
+        let (width, height, _) = frame::output_size(graph);
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let now = self.now();
+        let (memory, fresh) =
+            self.ensure_memory(false, (width, height), format, Read::Never, now)?;
+        let redraw = Redraw::Damage {
+            buffer_age: u8::from(!fresh),
+        };
+        let target = Target::Memory(memory, Read::Never);
+        let look = self.screen_look();
+        let (stats, _) = self.render_frame(graph, &target, 255.0, redraw, Vec::new(), look)?;
+        Ok(stats)
+    }
+
     fn render_rgba8(
         &mut self,
         graph: &RenderGraph,
@@ -933,18 +1005,19 @@ impl VulkanRenderBackend {
         let (width, height, _) = frame::output_size(graph);
         let now = self.now();
         let (memory, fresh) =
-            self.ensure_memory(look.capture, (width, height), format, pixel_bytes, now)?;
+            self.ensure_memory(look.capture, (width, height), format, Read::Back, now)?;
         let redraw = match redraw {
             Redraw::Damage { .. } if fresh => Redraw::Damage { buffer_age: 0 },
             other => other,
         };
-        let target = Target::Memory(memory);
+        let target = Target::Memory(memory, Read::Back);
         let (stats, _) =
             self.render_frame(graph, &target, quant_steps, redraw, Vec::new(), look)?;
         // The rows come bottom first.
         let row = (u64::from(width) * pixel_bytes) as usize;
         let size = row * height as usize;
-        let bytes = self.res_mut().memory[memory].buffer.bytes_mut()[..size]
+        let buffer = self.res_mut().memory[memory].buffer.as_mut();
+        let bytes = buffer.expect("made to be read back").bytes_mut()[..size]
             .chunks_exact(row)
             .rev()
             .flatten()
@@ -1079,9 +1152,13 @@ impl VulkanRenderBackend {
         capture: bool,
         (width, height): (u32, u32),
         format: vk::Format,
-        pixel_bytes: u64,
+        read: Read,
         now: Instant,
     ) -> Result<(usize, bool), RenderError> {
+        let dev = &self.dev;
+        let new_buffer = |image: &Image| {
+            dev.create_buffer(image.bytes(), vk::BufferUsageFlags::TRANSFER_DST, true)
+        };
         let memory = &mut self.res.as_mut().expect("resources live until drop").memory;
         let at = memory
             .iter()
@@ -1090,6 +1167,9 @@ impl VulkanRenderBackend {
             let m = &mut memory[at];
             if (m.image.width, m.image.height) == (width, height) {
                 m.used = now;
+                if read == Read::Back && m.buffer.is_none() {
+                    m.buffer = Some(new_buffer(&m.image)?);
+                }
                 return Ok((at, false));
             }
             let old = memory.swap_remove(at);
@@ -1098,10 +1178,10 @@ impl VulkanRenderBackend {
         let image = self
             .dev
             .create_image(width, height, format, ImageKind::Target)?;
-        let size = u64::from(width) * u64::from(height) * pixel_bytes;
-        let buffer = self
-            .dev
-            .create_buffer(size, vk::BufferUsageFlags::TRANSFER_DST, true);
+        let buffer = match read {
+            Read::Back => new_buffer(&image).map(Some),
+            Read::Never => Ok(None),
+        };
         let buffer = match buffer {
             Ok(b) => b,
             Err(e) => {
@@ -1122,7 +1202,9 @@ impl VulkanRenderBackend {
     fn free_memory_targets(&self, targets: impl IntoIterator<Item = MemoryTarget>) {
         for target in targets {
             self.dev.retire_image(target.image);
-            self.dev.retire_buffer(target.buffer);
+            if let Some(buffer) = target.buffer {
+                self.dev.retire_buffer(buffer);
+            }
         }
     }
 
@@ -1342,7 +1424,7 @@ impl VulkanRenderBackend {
         };
         let output = Output {
             image: match target {
-                Target::Memory(at) => &targets[*at].image,
+                Target::Memory(at, _) => &targets[*at].image,
                 Target::Screen(key) => &screens[*key].image,
             },
             quant_steps,
@@ -1353,8 +1435,12 @@ impl VulkanRenderBackend {
             rec.use_image(dev, &textures[id].image, ImageState::Foreign);
         }
         let fence = match target {
-            Target::Memory(at) => {
-                rec.read_back(dev, output.image, &targets[*at].buffer);
+            Target::Memory(at, _) => {
+                if let (Target::Memory(_, Read::Back), Some(buffer)) =
+                    (target, &targets[*at].buffer)
+                {
+                    rec.read_back(dev, output.image, buffer);
+                }
                 rec.submit_and_wait(dev, waits)?;
                 None
             }

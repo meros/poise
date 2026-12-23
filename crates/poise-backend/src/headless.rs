@@ -229,8 +229,8 @@ impl BackendLoopHooks for HeadlessHooks {
                     drop(sampled);
                     result
                 }
-                Some(vulkan @ Offscreen::Vulkan(_)) => {
-                    let result = vulkan.draw(state, &graph).map(|(stats, _)| stats);
+                Some(Offscreen::Vulkan(scene)) => {
+                    let result = scene.draw_unread(state, &graph);
                     if let Err(err) = &result {
                         warn!("headless Vulkan frame failed: {err}");
                     }

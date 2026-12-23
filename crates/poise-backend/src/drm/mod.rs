@@ -380,7 +380,14 @@ impl BackendLoopHooks for DrmHooks {
             let gpu_memory = rt_ref
                 .primary_gpu_id
                 .and_then(|id| rt_ref.gpus.get(&id))
-                .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
+                .map(|gpu| match &gpu.vulkan {
+                    Some(scene) => {
+                        let mut memory = scene.memory_json();
+                        memory["gles_beside"] = json!(gpu.gles_backend.gpu_memory());
+                        memory
+                    }
+                    None => json!({ "renderer": gpu.gles_backend.gpu_memory() }),
+                });
             let extra = json!({
                 "gpu_memory": gpu_memory,
                 "dmabuf_imports": state_dmabuf_imports,

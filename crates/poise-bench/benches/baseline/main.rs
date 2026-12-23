@@ -4,9 +4,11 @@
 //! The real headless compositor runs on its own thread and serves real Wayland clients. With the
 //! recording renderer it does all the CPU work of a frame up to the render graph and sends nothing
 //! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer on llvmpipe, at
-//! most once per refresh as DRM does (docs/EFFICIENCY.md, M1).
+//! most once per refresh as DRM does (docs/EFFICIENCY.md, M1). `--renderer compare` draws with GLES
+//! and with Vulkan and prints the two beside each other (docs/VULKAN.md).
 
 mod client;
+mod gpu;
 mod probe;
 
 use std::collections::BTreeMap;
@@ -17,9 +19,9 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use poise_backend::HeadlessConfig;
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 use poise_backend::headless::run_headless_with_ready;
+use poise_backend::{HeadlessConfig, RendererPreference};
 use poise_bench as bench_save;
 use poise_config::sway::parse_sway_config;
 use poise_ipc::IpcClient;
@@ -27,6 +29,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use client::{App, Input};
+use gpu::Gpu;
 use probe::{CountingAllocator, Probe, Usage};
 
 #[global_allocator]
@@ -101,6 +104,9 @@ enum Renderer {
     Recording,
     /// The GLES renderer on llvmpipe, paced at 60 Hz. Its metrics are prefixed `gles_`.
     Gles,
+    /// The Vulkan renderer, as the GLES one. Its metrics are prefixed `vulkan_`; no baseline has
+    /// them, so they do not gate.
+    Vulkan,
 }
 
 impl Renderer {
@@ -108,7 +114,20 @@ impl Renderer {
         match self {
             Self::Recording => "",
             Self::Gles => "gles_",
+            Self::Vulkan => "vulkan_",
         }
+    }
+
+    fn draws(self) -> bool {
+        self != Self::Recording
+    }
+
+    /// The renderer a metric is of, and the metric without its prefix.
+    fn of(metric: &str) -> (Self, &str) {
+        [Self::Gles, Self::Vulkan]
+            .into_iter()
+            .find_map(|r| Some((r, metric.strip_prefix(r.prefix())?)))
+            .unwrap_or((Self::Recording, metric))
     }
 }
 
@@ -116,6 +135,8 @@ type Metrics = BTreeMap<String, f64>;
 
 /// The GL renderer the GLES run drew with (a GPU, or llvmpipe), for the results file.
 static GL_RENDERER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The device the Vulkan run drew with.
+static VULKAN_DEVICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy)]
 struct Options {
@@ -126,7 +147,7 @@ struct Options {
     /// Only the grid with this many windows.
     windows: Option<usize>,
     renderers: &'static [Renderer],
-    /// The GLES run draws on the GPU's render node (`true`) or on llvmpipe.
+    /// The drawing runs use the GPU (`true`), or llvmpipe and Lavapipe.
     gles_hardware: bool,
 }
 
@@ -143,6 +164,10 @@ struct Compositor {
     dir: TempDir,
     probe: Probe,
     thread: JoinHandle<()>,
+    /// From the start of its thread until it served clients.
+    start: Duration,
+    /// GPU memory the process had before: a driver may hold on to an earlier compositor's.
+    gpu_base: u64,
 }
 
 /// `--look`: draw with this look and not fx.
@@ -164,10 +189,16 @@ impl Compositor {
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
-            render_gles: renderer == Renderer::Gles,
+            render_gles: renderer.draws(),
             gles_hardware,
+            renderer: match renderer {
+                Renderer::Vulkan => RendererPreference::Vulkan,
+                Renderer::Recording | Renderer::Gles => RendererPreference::Gles,
+            },
             ..HeadlessConfig::default()
         };
+        let gpu_base = Gpu::read().map_or(0, |g| g.bytes);
+        let started = Instant::now();
         let (ready, is_ready) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             if let Some(cpu) = cpu {
@@ -182,11 +213,17 @@ impl Compositor {
         let (tid, allocations) = is_ready
             .recv_timeout(Duration::from_secs(10))
             .expect("compositor did not start");
-        Self {
+        let comp = Self {
             dir,
             probe: Probe::new(tid, allocations),
             thread,
+            start: started.elapsed(),
+            gpu_base,
+        };
+        if renderer == Renderer::Vulkan {
+            comp.expect_vulkan(gles_hardware);
         }
+        comp
     }
 
     fn socket(&self) -> PathBuf {
@@ -199,12 +236,29 @@ impl Compositor {
         assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
     }
 
-    /// What the GLES renderer holds on the GPU, and Poise's own client textures, in bytes; `None`
-    /// with the recording renderer.
-    fn gpu_memory(&self) -> Option<(f64, f64)> {
+    fn dump(&self) -> Value {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
         let reply = ipc.run_command("poise_debug_dump").expect("debug dump");
-        let dump: Value = serde_json::from_str(&reply).expect("debug dump json");
+        serde_json::from_str(&reply).expect("debug dump json")
+    }
+
+    /// Poise goes on with GLES when Vulkan does not start, and this would compare GLES with GLES.
+    fn expect_vulkan(&self, hardware: bool) {
+        let renderer = &self.dump()["backend"]["renderer"];
+        let device = renderer["device"].as_str().unwrap_or_default();
+        assert_eq!(renderer["active"], "vulkan", "no Vulkan: {renderer}");
+        assert!(
+            !(hardware && device.contains("llvmpipe")),
+            "no GPU for Vulkan, only {device}; pass --device software to measure that"
+        );
+        let mut seen = VULKAN_DEVICE.lock().expect("vulkan device");
+        seen.get_or_insert_with(|| device.to_string());
+    }
+
+    /// What the renderer holds on the GPU, and Poise's own client textures, in bytes; `None` with
+    /// the recording renderer.
+    fn gpu_memory(&self) -> Option<(f64, f64)> {
+        let dump = self.dump();
         if let Some(name) = dump["backend"]["gl_renderer"].as_str() {
             let mut seen = GL_RENDERER.lock().expect("gl renderer");
             seen.get_or_insert_with(|| name.to_string());
@@ -312,6 +366,22 @@ impl Scene<'_> {
         self.put(scene, "cpu_us_mean", per_step(usage.cpu_ns) / 1e3);
     }
 
+    /// How long the GPU worked, for `steps` steps with `frames` frames.
+    fn put_gpu(&mut self, scene: &str, before: Option<&Gpu>, steps: usize, frames: u64) {
+        let (Some(before), Some(now)) = (before, self.read_gpu()) else {
+            return;
+        };
+        let us = now.busy_us_since(before);
+        self.put(scene, "gpu_us_mean", us / steps as f64);
+        if frames > 0 {
+            self.put(scene, "gpu_us_per_frame", us / frames as f64);
+        }
+    }
+
+    fn read_gpu(&self) -> Option<Gpu> {
+        self.renderer.draws().then(Gpu::read).flatten()
+    }
+
     /// Open one window into the focused column and close it again, `cycles` times, and record
     /// what one open and one close cost (map, first configure, the neighbours' configures and
     /// acks, the open transition and the frames) and how long an open takes to show.
@@ -326,6 +396,7 @@ impl Scene<'_> {
         let (mut open, mut close) = (Usage::default(), Usage::default());
         let (mut open_configures, mut close_configures) = (0, 0);
         let mut shown_us = Vec::with_capacity(cycles);
+        let gpu = self.read_gpu();
         for _ in 0..cycles {
             wait_quiet(self.app, Duration::from_millis(100));
             let configures = self.app.state.configures;
@@ -350,6 +421,8 @@ impl Scene<'_> {
         }
         self.put_usage("window_open", open, open_configures, cycles);
         self.put_usage("window_close", close, close_configures, cycles);
+        let frames = open.frames + close.frames;
+        self.put_gpu("window_open_close", gpu.as_ref(), cycles, frames);
         self.put(
             "latency_open_to_frame",
             "us_median",
@@ -407,6 +480,11 @@ impl Scene<'_> {
             let suffix = metric.strip_prefix("heap").unwrap_or(metric);
             self.put("memory", &format!("gpu{suffix}"), gpu);
             self.put("memory", &format!("client_textures{suffix}"), clients);
+            // All that the driver has allocated for it, clients' textures and its own needs too.
+            if let Some(gpu) = self.read_gpu() {
+                let bytes = gpu.bytes as f64 - self.comp.gpu_base as f64;
+                self.put("memory", &format!("kernel_gpu{suffix}"), bytes);
+            }
         }
     }
 
@@ -424,6 +502,7 @@ impl Scene<'_> {
         eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let configures = self.app.state.configures;
+        let gpu = self.read_gpu();
         let first = self.comp.probe.read();
         let mut last = first;
         let mut cpu_us = Vec::with_capacity(steps);
@@ -443,6 +522,7 @@ impl Scene<'_> {
             frames,
             scene_syncs,
         } = last.since(first);
+        self.put_gpu(scene, gpu.as_ref(), steps, frames);
         let configures = self.app.state.configures - configures;
         let per_step = |total: u64| total as f64 / steps as f64;
         self.put(scene, "cpu_us_median", quantile(&mut cpu_us, 0.5));
@@ -496,8 +576,8 @@ impl Scene<'_> {
         let scale = if quick { 1 } else { 2 };
         let tiled = self.windows > 1;
 
-        // A closed curve over all windows, 1000 steps long. It draws almost nothing, so the GLES
-        // run skips it.
+        // A closed curve over all windows, 1000 steps long. It draws almost nothing, so the runs
+        // that draw skip it.
         if self.renderer == Renderer::Recording {
             self.cost(
                 "pointer_1000hz",
@@ -537,7 +617,7 @@ impl Scene<'_> {
         self.comp.command("[title=\"^w0$\"] focus");
         self.open_close(3 * scale);
         // The renderer adds nothing to input latency that the recording run does not measure.
-        if self.renderer == Renderer::Gles {
+        if self.renderer.draws() {
             return;
         }
 
@@ -659,6 +739,10 @@ fn measure_once(options: Options) -> Metrics {
                 renderer,
             };
             settle(scene.app);
+            if renderer.draws() {
+                let start_ms = comp.start.as_secs_f64() * 1e3;
+                scene.put("start", "ms", start_ms);
+            }
             scene.memory("heap_bytes", heap_base);
             scene.run(options.quick);
             settle(scene.app);
@@ -676,12 +760,16 @@ fn measure_once(options: Options) -> Metrics {
     metrics
 }
 
-/// An hour (or `minutes`) of mixed use on one GLES compositor with 10 windows: commits, resizes,
+/// An hour (or `minutes`) of mixed use on one GLES (or, with `--renderer vulkan`, Vulkan) compositor with 10 windows: commits, resizes,
 /// workspace switches, and windows that open and close. Heap and GPU memory are read each minute;
 /// it fails when the second half grows more than 5 % (docs/EFFICIENCY.md, M5).
 fn soak(options: Options, minutes: u64) -> bool {
+    let renderer = match options.renderers {
+        [Renderer::Vulkan] => Renderer::Vulkan,
+        _ => Renderer::Gles,
+    };
     let heap_base = probe::heap_live();
-    let comp = Compositor::start(options.cpu, Renderer::Gles, options.gles_hardware);
+    let comp = Compositor::start(options.cpu, renderer, options.gles_hardware);
     let mut app = comp.open_grid((5, 2));
     let input = Input::connect(&comp.socket());
     let mut samples: Vec<(f64, f64)> = Vec::new();
@@ -780,7 +868,7 @@ fn report(
     }
     let steady = |name: &str| {
         let spread = baseline.and_then(|b| b["metrics"][name]["spread"].as_f64());
-        let comparable = same_gl || !name.starts_with(Renderer::Gles.prefix());
+        let comparable = same_gl || Renderer::of(name).0 != Renderer::Gles;
         gate_slack(name).filter(|_| {
             comparable && spread.is_some_and(|s| s <= STEADY) && !bench_save::known_noisy(name)
         })
@@ -813,7 +901,7 @@ fn report(
         // `--windows` measures one grid only, `--renderer` one renderer.
         let run = |name: &str| {
             let windows = name.split('/').nth(1).map(str::to_string);
-            (windows, name.starts_with(Renderer::Gles.prefix()))
+            (windows, Renderer::of(name).0)
         };
         let grid_measured = results.keys().any(|r| run(r) == run(name));
         if steady(name).is_some() && grid_measured && !results.contains_key(name) {
@@ -822,6 +910,41 @@ fn report(
         }
     }
     failed
+}
+
+/// The GLES and the Vulkan run beside each other: what the threads and the GPU spent, and memory.
+fn compare(results: &BTreeMap<String, (f64, f64)>) {
+    let shown = |metric: &str| {
+        let name = metric.rsplit('/').next().unwrap_or(metric);
+        name.contains("_us")
+            || name.ends_with("bytes")
+            || matches!(name, "ms" | "instructions" | "frames")
+    };
+    let mut heading = Some(());
+    for (name, &(vulkan, spread)) in results {
+        let (Renderer::Vulkan, metric) = Renderer::of(name) else {
+            continue;
+        };
+        let gles = results.get(&format!("{}{metric}", Renderer::Gles.prefix()));
+        let Some(&(gles, gles_spread)) = gles.filter(|_| shown(metric)) else {
+            continue;
+        };
+        if heading.take().is_some() {
+            println!(
+                "\n{:<44} {:>13} {:>7} {:>13} {:>7} {:>8}",
+                "GLES beside Vulkan", "gles", "spread", "vulkan", "spread", "change"
+            );
+        }
+        print!(
+            "{metric:<44} {gles:>13.1} {:>6.1}% {vulkan:>13.1} {:>6.1}%",
+            gles_spread * 100.0,
+            spread * 100.0
+        );
+        if gles != 0.0 {
+            print!(" {:>+7.1}%", (vulkan / gles - 1.0) * 100.0);
+        }
+        println!();
+    }
 }
 
 fn first_line(command: &str, args: &[&str]) -> String {
@@ -902,15 +1025,19 @@ fn main() -> ExitCode {
                     "recording" => &[Renderer::Recording],
                     "gles" => &[Renderer::Gles],
                     "both" => &[Renderer::Recording, Renderer::Gles],
-                    other => panic!("--renderer: recording, gles or both, not {other}"),
+                    "vulkan" => &[Renderer::Vulkan],
+                    "compare" => &[Renderer::Gles, Renderer::Vulkan],
+                    other => {
+                        panic!("--renderer: recording, gles, both, vulkan or compare, not {other}")
+                    }
                 }
             }
             "--save" => save = Some(bench_save::resolve(Path::new(&value()))),
-            "--gles-device" => {
+            "--gles-device" | "--device" => {
                 gles_hardware = match value().as_str() {
                     "gpu" => true,
                     "software" => false,
-                    other => panic!("--gles-device: gpu or software, not {other}"),
+                    other => panic!("--device: gpu or software, not {other}"),
                 }
             }
             "--soak" => soak_minutes = Some(value().parse().expect("--soak: minutes")),
@@ -918,7 +1045,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both] [--gles-device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }
@@ -936,7 +1063,7 @@ fn main() -> ExitCode {
         eprintln!("error: --merge needs --save with a file that exists");
         return ExitCode::FAILURE;
     }
-    if gles_hardware && renderers.contains(&Renderer::Gles) {
+    if gles_hardware && renderers.iter().any(|r| r.draws()) {
         if let Some(code) = with_system_gl() {
             return code;
         }
@@ -1000,6 +1127,10 @@ fn main() -> ExitCode {
         println!("GLES run drew with: {name}");
         machine["gl_renderer"] = json!(name);
     }
+    if let Some(name) = VULKAN_DEVICE.lock().expect("vulkan device").clone() {
+        println!("Vulkan run drew with: {name}");
+        machine["vulkan_device"] = json!(name);
+    }
     let file = results_json(&results, &machine, runs);
     // Kept before the gate and the save, so that a late failure does not lose the runs.
     let last = last_results_path();
@@ -1014,6 +1145,7 @@ fn main() -> ExitCode {
         baseline.as_ref()
     };
     let failed = report(&results, gate, machine["gl_renderer"].as_str());
+    compare(&results);
 
     if let Some(path) = save {
         let noisy = bench_save::noisy(
@@ -1050,7 +1182,7 @@ fn main() -> ExitCode {
             // which then say what one scene leaves behind, not the whole run.
             let only = ONLY.get();
             for (name, value) in add {
-                let scene = name.strip_prefix(Renderer::Gles.prefix()).unwrap_or(name);
+                let scene = Renderer::of(name).1;
                 if only.is_none_or(|o| scene.starts_with(o.as_str())) {
                     metrics.insert(name.clone(), value.clone());
                 }

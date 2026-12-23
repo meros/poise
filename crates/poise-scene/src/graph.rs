@@ -124,6 +124,22 @@ pub enum SceneNodeKind {
     },
 }
 
+impl SceneNodeKind {
+    /// The surface it draws.
+    #[must_use]
+    pub fn surface_id(&self) -> Option<SurfaceId> {
+        match *self {
+            Self::SurfaceInstance { surface, .. }
+            | Self::CrossfadeSurface { surface, .. }
+            | Self::LayerSurface { surface, .. }
+            | Self::CloneNode {
+                source: surface, ..
+            } => Some(surface),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneNode {
     pub id: SceneNodeId,
@@ -299,15 +315,7 @@ impl ResolvedNode {
 
     #[must_use]
     pub fn surface_id(&self) -> Option<SurfaceId> {
-        match self.kind {
-            SceneNodeKind::SurfaceInstance { surface, .. }
-            | SceneNodeKind::CrossfadeSurface { surface, .. }
-            | SceneNodeKind::LayerSurface { surface, .. }
-            | SceneNodeKind::CloneNode {
-                source: surface, ..
-            } => Some(surface),
-            _ => None,
-        }
+        self.kind.surface_id()
     }
 
     #[must_use]
@@ -823,6 +831,43 @@ impl SceneGraph {
         }
     }
 
+    /// Let every node that draws or blurs behind surface `from` do that for `to`, of no window.
+    /// Returns the nodes that draw it.
+    pub fn redirect_surface(&mut self, from: SurfaceId, to: SurfaceId) -> Vec<SceneNodeId> {
+        let uses = |n: &SceneNode| {
+            n.kind.surface_id() == Some(from)
+                || matches!(n.kind, SceneNodeKind::BackdropBlur { surface, .. } if surface == from)
+        };
+        let users = self.nodes.values().filter(|n| uses(n)).map(|n| n.id);
+        let mut users: Vec<SceneNodeId> = users.collect();
+        for &id in &users {
+            let Some(node) = self.get_mut(id) else {
+                continue;
+            };
+            match &mut node.kind {
+                SceneNodeKind::SurfaceInstance {
+                    surface, window, ..
+                }
+                | SceneNodeKind::CrossfadeSurface {
+                    surface, window, ..
+                }
+                | SceneNodeKind::CloneNode {
+                    source: surface,
+                    window,
+                    ..
+                } => {
+                    *surface = to;
+                    *window = None;
+                }
+                SceneNodeKind::LayerSurface { surface, .. }
+                | SceneNodeKind::BackdropBlur { surface, .. } => *surface = to,
+                _ => {}
+            }
+        }
+        users.retain(|id| self.get(*id).is_some_and(|n| n.kind.surface_id().is_some()));
+        users
+    }
+
     /// Let node `id` and what is below it take hits as if the node were at `place` (in the
     /// coordinates of its rect), wherever it is drawn: a window on its way to its place has its
     /// input there at once. An empty `place` takes no hits, `None` those where it is drawn.
@@ -839,12 +884,6 @@ impl SceneGraph {
             }
         }
         self.bump_generation();
-    }
-
-    /// Whether any node takes hits elsewhere than where it is drawn.
-    #[must_use]
-    pub fn has_hit_places(&self) -> bool {
-        !self.hit_places.is_empty()
     }
 
     /// The place set for `id` or the nearest node above it that has one, with that node.
