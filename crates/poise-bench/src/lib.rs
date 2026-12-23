@@ -60,14 +60,26 @@ pub const KNOWN_NOISY: &[&str] = &[
     "gles_client_commit_60hz/10/instructions",
 ];
 
-/// Whether `name` is one of [`KNOWN_NOISY`].
+/// Gated metrics that take one of two values from run to run with no change in the code. They are
+/// shown with the value of every run, saved with them, and do not gate until they are stable.
+///
+/// `gles_memory/10/gpu_bytes`: 56.7 MB or 73.3 MB on main 1480c197. The cause is not known yet.
+pub const TWO_STATES: &[&str] = &["gles_memory/10/gpu_bytes"];
+
+/// Whether `name` is one of [`TWO_STATES`].
+#[must_use]
+pub fn two_states(name: &str) -> bool {
+    TWO_STATES.contains(&name)
+}
+
+/// Whether `name` never decides: one of [`KNOWN_NOISY`] or [`TWO_STATES`].
 #[must_use]
 pub fn known_noisy(name: &str) -> bool {
-    KNOWN_NOISY.iter().any(|k| name.starts_with(k))
+    two_states(name) || KNOWN_NOISY.iter().any(|k| name.starts_with(k))
 }
 
 /// The gated metrics of `results` (name, spread as a fraction) whose spread is over `steady`,
-/// leaving out [`KNOWN_NOISY`] ones, sorted.
+/// leaving out the [`known_noisy`] ones, sorted.
 pub fn noisy<'a>(
     results: impl IntoIterator<Item = (&'a str, f64)>,
     gated: impl Fn(&str) -> bool,
@@ -130,14 +142,17 @@ mod tests {
             ("gles_client_commit_60hz/10/frames", 0.42),
             ("open_close/1/cpu_us_median", 0.60),
             ("pointer_1000hz/40/allocations", 0.05),
+            ("gles_memory/10/gpu_bytes", 0.29),
+            ("gles_memory/40/gpu_bytes", 0.29),
         ];
         assert_eq!(
             noisy(results, gated, 0.05),
             vec![
                 "gles_client_commit_60hz/10/frames".to_string(),
+                "gles_memory/40/gpu_bytes".to_string(),
                 "tiled_resize_40hz/40/frames".to_string(),
             ],
-            "over 5 % and gated; 5 % itself, timings and the known noisy scene do not count"
+            "over 5 % and gated; 5 % itself, timings, the known noisy scene and the two-state metric do not count"
         );
     }
 }
