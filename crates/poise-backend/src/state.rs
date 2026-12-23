@@ -1702,6 +1702,7 @@ impl PoiseState {
             h.position = pos;
         }
         self.output_heads_changed();
+        self.flush_output_heads();
     }
 
     /// Resolve the `OutputId` corresponding to a client-provided `WlOutput` resource.

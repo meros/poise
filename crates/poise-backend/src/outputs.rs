@@ -10,8 +10,12 @@
 //! 3. The backend validates the plan against hardware (DRM) or its virtual subset
 //!    (headless/nested) and applies it through [`PoiseState::enable_head`],
 //!    [`PoiseState::disable_head`] and [`PoiseState::reconfigure_head`].
-//! 4. [`PoiseState::finish_output_job`] commits the overrides, answers the protocol client, and
-//!    broadcasts the new head state to `zwlr_output_manager_v1` clients, Sway IPC and `WmState`.
+//! 4. [`PoiseState::finish_output_job`] commits the overrides, broadcasts the new head state to
+//!    `zwlr_output_manager_v1` clients, and answers the protocol client.
+//!
+//! Sway IPC and `WmState` follow each head at once ([`PoiseState::output_heads_changed`]). The
+//! manager clients hear of a change when it is complete, in one `done` with one serial
+//! ([`PoiseState::flush_output_heads`]): a client that answers a half-way state is cancelled.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -249,6 +253,8 @@ pub struct OutputManagement {
     pub pending: Vec<OutputRequest>,
     /// `zwlr_output_manager_v1` configuration serial.
     pub serial: u32,
+    /// Heads changed since the manager clients last heard ([`PoiseState::flush_output_heads`]).
+    heads_dirty: bool,
     pub next_order: u64,
     pub(crate) managers: Vec<ManagerInstance>,
     pub manager_global: Option<GlobalId>,
@@ -442,7 +448,8 @@ pub fn to_smithay_transform(t: OutputTransform) -> Transform {
 
 impl PoiseState {
     /// Register (or refresh) a connected head. New heads start disabled; call
-    /// [`Self::request_output_reconcile`] to light them up according to config.
+    /// [`Self::request_output_reconcile`] to light them up according to config. That job also
+    /// announces the head to the manager clients.
     pub fn register_head(&mut self, mut head: HeadInfo) {
         let om = &mut self.output_mgmt;
         if let Some(existing) = om.heads.get(&head.name) {
@@ -521,12 +528,34 @@ impl PoiseState {
         });
     }
 
-    /// Pop the next queued request and resolve it against the current heads.
+    /// Pop the next queued request and resolve it against the current heads. `None` when the
+    /// queue is empty; the manager clients have then heard of every change.
     pub fn next_output_job(&mut self) -> Option<OutputJob> {
-        if self.output_mgmt.pending.is_empty() {
+        let om = &mut self.output_mgmt;
+        let mut next = 0;
+        if let Some(OutputRequest {
+            origin: RequestOrigin::Protocol { .. },
+            ..
+        }) = om.pending.first()
+            && om.heads_dirty
+        {
+            // A hotplug came after this client's request. Its reconcile goes first, so that the
+            // `done` that makes the request stale shows the finished layout.
+            next = om
+                .pending
+                .iter()
+                .position(|r| matches!(r.origin, RequestOrigin::Reconcile))
+                .unwrap_or(0);
+        }
+        if om.pending.is_empty() {
+            self.flush_output_heads();
             return None;
         }
-        let request = self.output_mgmt.pending.remove(0);
+        let request = om.pending.remove(next);
+        if matches!(request.origin, RequestOrigin::Protocol { .. }) {
+            // The serial below must count every change so far.
+            self.flush_output_heads();
+        }
         if let RequestOrigin::Protocol { serial, .. } = &request.origin
             && *serial != self.output_mgmt.serial
         {
@@ -600,11 +629,12 @@ impl PoiseState {
                 ),
             },
         }
-        if let RequestOrigin::Protocol { config, .. } = &request.origin {
-            crate::protocols::output_management::send_configuration_result(config, &outcome);
-        }
         if outcome.is_ok() && !request.test_only {
             self.output_heads_changed();
+        }
+        self.flush_output_heads();
+        if let RequestOrigin::Protocol { config, .. } = &request.origin {
+            crate::protocols::output_management::send_configuration_result(config, &outcome);
         }
     }
 
@@ -759,7 +789,9 @@ impl PoiseState {
         self.output_heads_changed();
     }
 
-    /// Push head state to `WmState` (IPC `get_outputs`) and `zwlr_output_manager_v1` clients.
+    /// Push head state to `WmState` (IPC `get_outputs`). The `zwlr_output_manager_v1` clients
+    /// hear of it from the next [`Self::flush_output_heads`]: at the end of the output job, or
+    /// from a caller outside one.
     pub fn output_heads_changed(&mut self) {
         let mut disabled = Vec::new();
         for head in self.output_mgmt.heads.values() {
@@ -785,7 +817,14 @@ impl PoiseState {
             }
         }
         self.wm.disabled_outputs = disabled;
-        crate::protocols::output_management::broadcast_heads(self);
+        self.output_mgmt.heads_dirty = true;
+    }
+
+    /// Tell the `zwlr_output_manager_v1` clients what changed, in one `done` with a new serial.
+    pub fn flush_output_heads(&mut self) {
+        if std::mem::take(&mut self.output_mgmt.heads_dirty) {
+            crate::protocols::output_management::broadcast_heads(self);
+        }
     }
 
     /// Clear runtime overrides and re-apply config (Sway `reload`), then re-run lid bindings
