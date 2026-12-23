@@ -75,6 +75,8 @@ struct St {
     /// Serial of every `done`, with the enabled heads and their positions at that moment.
     dones: Vec<(u32, Vec<HeadAtDone>)>,
     config_result: HashMap<ObjectId, &'static str>,
+    /// The newest serial when the result came.
+    serial_at_result: HashMap<ObjectId, Option<u32>>,
     xdg_logical: HashMap<ObjectId, XdgGeometry>,
     gamma_size: HashMap<ObjectId, u32>,
     gamma_failed: HashMap<ObjectId, bool>,
@@ -250,6 +252,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ()> for St {
             _ => return,
         };
         st.config_result.insert(cfg.id(), r);
+        st.serial_at_result.insert(cfg.id(), st.serial);
     }
 }
 
@@ -693,6 +696,7 @@ fn one_output_change_is_one_done() {
         cfg.enable_head(&dp, qh, ()).set_position(0, 0);
         cfg.enable_head(&panel, qh, ()).set_position(1920, 149);
     };
+    assert_eq!(c.configure(hotplug_serial, true, swap), "succeeded");
     assert_eq!(c.configure(hotplug_serial, false, swap), "succeeded");
     let dones = dones_after(&mut c, "both moved", |st| {
         st.heads
@@ -744,11 +748,16 @@ fn a_second_apply_on_the_same_serial_is_cancelled() {
         ids.iter().all(|id| st.config_result.contains_key(id))
     });
     assert_eq!(
-        ids.map(|id| c.st.config_result[&id]),
+        ids.each_ref().map(|id| c.st.config_result[id]),
         ["succeeded", "cancelled"]
     );
     assert_eq!(dones.len(), 1, "{dones:?}");
     assert_eq!(c.head("HEADLESS-1").position, (100, 0));
+    // The new serial is there before the answers, so a cancelled client can try again at once.
+    assert_eq!(
+        ids.each_ref().map(|id| c.st.serial_at_result[id]),
+        [Some(dones[0].0); 2]
+    );
 }
 
 #[test]
