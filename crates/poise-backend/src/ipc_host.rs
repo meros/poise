@@ -122,11 +122,16 @@ impl EngineCommands<'_> {
             backend["gl_renderer"] = json!(gles.gl_renderer_name());
             backend["gpu_memory"] = json!({ "renderer": gles.backend().gpu_memory() });
         }
+        if let Some(Offscreen::Vulkan(scene)) = self.offscreen.as_deref() {
+            backend["gpu_memory"] = scene.memory_json();
+        }
         backend["dmabuf_imports"] = json!(self.state.dmabuf_imports);
         backend["dmabufs_known"] = json!(self.state.imported_dmabufs.len());
         if let Some(memory) = backend.get_mut("gpu_memory").and_then(Value::as_object_mut) {
-            let clients = ClientTextureMemory::of(&self.state.gles_textures);
-            memory.insert("client_textures".to_string(), json!(clients));
+            // The Vulkan renderer keeps its own, and has told of them.
+            memory
+                .entry("client_textures")
+                .or_insert_with(|| json!(ClientTextureMemory::of(&self.state.gles_textures)));
         }
         backend
     }

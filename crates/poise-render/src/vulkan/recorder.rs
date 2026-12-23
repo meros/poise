@@ -480,6 +480,19 @@ impl Recorder {
         dev.wait(dev.submitted.get())
     }
 
+    /// Bytes of the mapped buffers kept for frames and uploads.
+    pub fn buffer_bytes(&self) -> u64 {
+        self.frames
+            .iter()
+            .chain(&self.uploads)
+            .chain(&self.pending)
+            .chain([&self.cur])
+            .flat_map(|slot| &slot.arena.chunks)
+            .chain([&self.quad])
+            .map(|chunk| chunk.size)
+            .sum()
+    }
+
     /// Frees the command buffers' memory that the GPU is done with, for when no frame comes.
     pub fn trim(&mut self, dev: &Device) -> Result<(), RenderError> {
         let done = dev.completed()?;
