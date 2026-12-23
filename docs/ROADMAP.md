@@ -376,3 +376,8 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | Windows are also pinged at close; only an inhibitor on a lock surface counts while locked; `GET_CONFIG` returns the config text as sway does; idle wakeups 0 | `main` (`9cf19cb`, `2529332`) | Shipped |
 | Software renderer: 2 llvmpipe threads (wakeups 54 to ~12 per small frame), embedded Inter Bold | `main` (`a84c2e8`) | Shipped; 2 against 4 threads not timed |
 | Outside-in comparison with sway, niri and Hyprland: CPU, GPU, wakeups, missed frames, relative latency, battery power; 6 set-ups, pinned nixpkgs ([COMPARE.md](COMPARE.md)) | `feat/compare-tool` (`04684d0`) | Built and tried on vkms; the real-screen runs (about 5 h) wait for the owner |
+| SDR shows client colours as they are, as SwayFX does: full white is 255 instead of 248 (the 0.92 shoulder is gone); HDR keeps BT.2408 | `main` (`cc73920`) | Shipped |
+| Live switch: poise-host is in the flake package; after `nix profile upgrade poise`, `poise-host ctl switch` starts the new Poise without a logout; `host-upgrade` VM check | `main` (`6344c3d`) | Shipped; login default unchanged, real-screen check pending |
+| The window or container the user moves draws above the tiles it passes (`Placement::lifted`, `moved_on_top`) | `main` (`f82b4ef`) | Shipped |
+| Efficiency M: GLES-on-GPU bench, open_close, heap and GPU memory gates, `baselines/v0.9.json` | `main` (`bc32a08`) | Shipped |
+| Efficiency G: blur targets made on first use and freed after 10 s unused, 64 MiB mipmap budget, no Vulkan probe on GLES; GPU memory 218 to 184 MiB with blur on two outputs, idle 0 wakeups | `main` (`2784f95`) | Shipped |
