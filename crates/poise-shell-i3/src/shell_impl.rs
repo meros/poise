@@ -6,7 +6,7 @@ use std::any::Any;
 use poise_math::Rect;
 use poise_scene::{SceneGraph, SceneNodeId, SceneOverride};
 use poise_shell::{
-    Drawn, Effects, Engine, EngineConfig, Event, Frame, Handled, Plan, Shell, World,
+    Drawn, Effect, Effects, Engine, EngineConfig, Event, Frame, Handled, Plan, Shell, World,
 };
 use poise_types::WindowId;
 
@@ -68,6 +68,11 @@ impl Shell for ShellI3 {
             Event::PointerAxis { axis, at, .. } => self.pointer_axis_event(eng, *axis, *at, fx),
             Event::Gesture(gesture) => {
                 let route = self.gesture(gesture);
+                // A swipe the shell takes moves what it shows (a strip, the overview, the
+                // workspaces) also when the WM has no event for it.
+                if !route.forward && !route.pending {
+                    fx.push(Effect::Redraw);
+                }
                 self.run_actions(eng, route.actions, fx);
                 if let Some(action) = route.binding {
                     tracing::info!(?action, "gesture binding fired");

@@ -2344,6 +2344,11 @@ impl DrmRuntime {
         }
         let any_vblank_pending = self.any_output_vblank_pending();
         let mut wakeup: Option<Duration> = None;
+        // A cursor moved by a command answered last in the turn (`poise_motion_*`) is drawn in
+        // the next one, also on an idle screen.
+        if state.cursor_dirty {
+            return Some(Duration::ZERO);
+        }
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
         if (state.scene.has_active_animations() || state.look_animating()) && !any_vblank_pending {

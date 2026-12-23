@@ -374,11 +374,10 @@ impl SharedRuntime {
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
 
-            // The shell answers what waits on its sockets (non-blocking) and sends its events;
-            // the engine answers its part through the backend hook, so debug snapshots stay
-            // lazy.
+            // The shell answers what waits on its sockets (non-blocking) and sends its events.
+            // The engine answers its part after `post_dispatch`, so that a command sees what
+            // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
-            hooks.answer_engine_commands(state);
 
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
             if started {
@@ -389,7 +388,9 @@ impl SharedRuntime {
                 started = true;
             }
 
-            // Send what `post_dispatch` caused (output reconcile, captures, agents' waits).
+            // Send what `post_dispatch` caused (output reconcile, captures, agents' waits), and
+            // answer the engine's commands, through the backend hook so debug snapshots stay
+            // lazy.
             state.poll_shell();
             hooks.answer_engine_commands(state);
             state.prune_restored_selections();
