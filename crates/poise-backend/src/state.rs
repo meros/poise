@@ -624,7 +624,7 @@ impl PoiseState {
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
-        let fd_watch = crate::engine::LoopWatch::new(loop_handle.clone());
+        let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
         let foreign_toplevel_list = ForeignToplevelListState::new_with_filter::<Self>(
             &display_handle,

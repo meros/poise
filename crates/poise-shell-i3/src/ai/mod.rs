@@ -75,7 +75,6 @@ pub trait AiEngine {
     // The modes and overlays are the shell's (step 6d): tools reach them through `shell()`.
     /// Do what the shell decided, in order: WM commands, drags, redraws, `mode.changed`.
     fn run_shell_actions(&mut self, actions: Vec<ShellAction>);
-    /// Apply the open layout preview: its transaction, or the timeline restore it shows.
 
     /// Queue an event for the agents' event stream.
     fn push_ai_event(&mut self, topic: EventTopic, kind: impl Into<String>, payload: Value) {

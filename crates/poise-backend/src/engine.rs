@@ -153,7 +153,7 @@ pub(crate) struct LoopWatch {
 }
 
 impl LoopWatch {
-    pub(crate) fn new(handle: LoopHandle<'static, PoiseState>) -> FdWatch {
+    pub(crate) fn shared(handle: LoopHandle<'static, PoiseState>) -> FdWatch {
         Rc::new(Self {
             handle,
             tokens: RefCell::new(BTreeMap::new()),
