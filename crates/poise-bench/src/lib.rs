@@ -1,7 +1,7 @@
 //! What the baseline bench (`benches/baseline`) checks before it reads or writes a baseline.
 //!
 //! Cargo runs a bench in its crate's directory, so a path given relative to where
-//! `just baseline` was typed would land in `crates/poise-harness`: relative paths are taken from
+//! `just baseline` was typed would land in `crates/poise-bench`: relative paths are taken from
 //! the workspace root instead. A recording whose gated counts varied between its runs (a loaded
 //! machine drops frames, and work then looks smaller than it is) must not become the standard:
 //! [`noisy`] names them, so that `--save` can refuse.
