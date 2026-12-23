@@ -20,7 +20,6 @@ mod memory;
 mod pool;
 mod programs;
 mod state_cache;
-mod wallpaper;
 
 use std::collections::HashMap;
 use std::ptr;
@@ -39,7 +38,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ff
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::target_allocations;
@@ -52,8 +51,6 @@ use self::programs::{
     uniform_loc,
 };
 use self::state_cache::{CachedGl, GlStateCache};
-use self::wallpaper::{LoadedWallpaper, WallpaperJob};
-pub use self::wallpaper::{WallpaperWaker, prefetch_wallpaper};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::damage::{
     band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
@@ -88,6 +85,8 @@ use crate::targets::{
     MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
     POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, idle_since,
 };
+use crate::wallpaper::WallpaperSource;
+pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size};
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
 #[derive(Debug, Clone)]
@@ -362,14 +361,8 @@ const TEXT_VERTEX_FLOATS: usize = 5;
 #[derive(Default)]
 pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
-    wallpaper: Option<Wallpaper>,
+    wallpaper: WallpaperSource,
     wallpaper_texture: Option<ImportedTexture>,
-    /// The wallpaper picture's own size and the size it was uploaded at.
-    wallpaper_size: Option<WallpaperSize>,
-    /// A picture being decoded and sized on its own thread (`ensure_wallpaper_in_background`).
-    wallpaper_job: Option<WallpaperJob>,
-    /// Called when that picture is ready (`set_wallpaper_waker`).
-    wallpaper_waker: Option<WallpaperWaker>,
     /// Registered custom GLSL ES 3.00 fragment shaders keyed by `effect_id`.
     custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
@@ -553,13 +546,13 @@ impl GlesRenderBackend {
     /// Called from another thread when a picture `ensure_wallpaper_in_background` waits for
     /// is ready to upload; the caller should then draw a frame.
     pub fn set_wallpaper_waker(&mut self, waker: WallpaperWaker) {
-        self.wallpaper_waker = Some(waker);
+        self.wallpaper.set_waker(waker);
     }
 
     /// Whether a wallpaper picture is being decoded or sized.
     #[must_use]
     pub fn wallpaper_loading(&self) -> bool {
-        self.wallpaper_job.is_some()
+        self.wallpaper.loading()
     }
 
     fn update_wallpaper(
@@ -569,119 +562,19 @@ impl GlesRenderBackend {
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
         wait: bool,
     ) {
-        // A job for a picture no longer wanted is dropped; its thread ends by itself.
-        if self
-            .wallpaper_job
-            .as_ref()
-            .is_some_and(|job| !matches!(wanted, Some(Wallpaper::Image(path)) if *path == job.path))
-        {
-            self.wallpaper_job = None;
-        }
-        if self.wallpaper_job.is_none() && self.wallpaper.as_ref() == wanted {
-            // The same picture: only an output larger than it was sized for loads it again.
-            let Some(size) = self.wallpaper_size else {
-                return;
-            };
-            let need = wallpaper_upload_size(size.native, outputs.clone());
-            if size.uploaded == size.native
-                || (need.0 <= size.uploaded.0 && need.1 <= size.uploaded.1)
-            {
-                return;
-            }
-        }
-        let path = match wanted {
-            None => {
-                self.show_wallpaper(None, None, None);
-                return;
-            }
-            Some(Wallpaper::Color([r, g, b])) => {
-                let texel = [*r, *g, *b, 255];
-                let tex = renderer
-                    .import_memory(&texel, Fourcc::Abgr8888, Size::from((1, 1)), false)
-                    .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
-                    .ok();
-                let size = WallpaperSize {
-                    native: (1, 1),
-                    uploaded: (1, 1),
-                };
-                self.show_wallpaper(wanted, tex, Some(size));
-                return;
-            }
-            Some(Wallpaper::Image(path)) => path,
-        };
-        let job = self.wallpaper_job.get_or_insert_with(|| {
-            WallpaperJob::start(path, outputs.collect(), self.wallpaper_waker.clone())
-        });
-        let done = if wait || self.wallpaper_texture.is_none() {
-            Some(job.wait())
-        } else {
-            job.poll()
-        };
-        // Not ready: the picture shown so far stays.
-        let Some(done) = done else {
+        let Some(loaded) = self.wallpaper.update(wanted, outputs, wait) else {
             return;
         };
-        let started = job.started;
-        self.wallpaper_job = None;
-        match done {
-            Ok(loaded) => self.upload_wallpaper(renderer, wanted, path, loaded, started),
-            Err(err) => {
-                warn!("failed to load wallpaper {}: {err}", path.display());
-                self.show_wallpaper(wanted, None, None);
-            }
-        }
-    }
-
-    fn upload_wallpaper(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        wanted: Option<&Wallpaper>,
-        path: &std::path::Path,
-        loaded: LoadedWallpaper,
-        started: Instant,
-    ) {
-        let uploading = Instant::now();
-        let dims = Size::from((loaded.size.0 as i32, loaded.size.1 as i32));
-        let tex = match renderer.import_memory(&loaded.pixels, Fourcc::Abgr8888, dims, false) {
-            Ok(tex) => Some(tex),
-            Err(err) => {
-                warn!("failed to upload wallpaper texture: {err}");
-                None
-            }
-        };
-        let size = tex.is_some().then_some(WallpaperSize {
-            native: loaded.native,
-            uploaded: loaded.size,
+        self.wallpaper_texture = loaded.and_then(|loaded| {
+            let uploading = Instant::now();
+            let dims = Size::from((loaded.size.0 as i32, loaded.size.1 as i32));
+            let tex = renderer
+                .import_memory(&loaded.pixels, Fourcc::Abgr8888, dims, false)
+                .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
+                .ok()?;
+            loaded.log_uploaded(uploading.elapsed());
+            Some(ImportedTexture::from_2d(tex, true))
         });
-        let uploaded = tex.is_some();
-        self.show_wallpaper(wanted, tex, size);
-        if uploaded {
-            info!(
-                path = %path.display(),
-                native_w = loaded.native.0,
-                native_h = loaded.native.1,
-                w = loaded.size.0,
-                h = loaded.size.1,
-                took_ms = started.elapsed().as_millis() as u64,
-                decode_wait_ms = loaded.decode_wait.as_millis() as u64,
-                resize_ms = loaded.resize.as_millis() as u64,
-                upload_ms = uploading.elapsed().as_millis() as u64,
-                "wallpaper loaded"
-            );
-        }
-    }
-
-    /// Show `tex` as the wallpaper from the next frame on.
-    fn show_wallpaper(
-        &mut self,
-        wanted: Option<&Wallpaper>,
-        tex: Option<GlesTexture>,
-        size: Option<WallpaperSize>,
-    ) {
-        self.wallpaper_job = None;
-        self.wallpaper = wanted.cloned();
-        self.wallpaper_texture = tex.map(|tex| ImportedTexture::from_2d(tex, true));
-        self.wallpaper_size = size;
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();
@@ -4209,71 +4102,4 @@ fn lap_time(lap: &mut Instant) -> Duration {
     let took = now - *lap;
     *lap = now;
     took
-}
-
-/// A wallpaper picture's own size and the size it was uploaded at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WallpaperSize {
-    native: (u32, u32),
-    uploaded: (u32, u32),
-}
-
-/// The size to upload a wallpaper picture of `native` pixels at, so that it fills each of
-/// `outputs` (their drawn sizes in pixels) by aspect-fill, as the wallpaper is drawn, with no
-/// output sampling it finer than 1:1. The largest need wins; a picture is never enlarged, and
-/// with no outputs it keeps its size.
-#[must_use]
-pub fn wallpaper_upload_size(
-    native: (u32, u32),
-    outputs: impl Iterator<Item = (u32, u32)>,
-) -> (u32, u32) {
-    let (w, h) = (native.0.max(1) as f64, native.1.max(1) as f64);
-    let scale = outputs
-        .map(|(ow, oh)| (f64::from(ow) / w).max(f64::from(oh) / h))
-        .fold(None, |most: Option<f64>, s| {
-            Some(most.map_or(s, |m| m.max(s)))
-        });
-    match scale {
-        Some(s) if s < 1.0 => (
-            ((w * s).ceil() as u32).clamp(1, native.0.max(1)),
-            ((h * s).ceil() as u32).clamp(1, native.1.max(1)),
-        ),
-        _ => native,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wallpaper_upload_size;
-
-    #[test]
-    fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
-        let outputs = [(2880, 1800), (3840, 2160)];
-        // 6240x4160 covering 3840x2160 is scaled by 3840 / 6240: wide enough, and taller.
-        assert_eq!(
-            wallpaper_upload_size((6240, 4160), outputs.into_iter()),
-            (3840, 2560)
-        );
-        // Cover takes the larger of the two ratios: a tall picture is limited by the width.
-        assert_eq!(
-            wallpaper_upload_size((4000, 8000), [(2000, 1000)].into_iter()),
-            (2000, 4000)
-        );
-    }
-
-    #[test]
-    fn a_wallpaper_is_never_enlarged_and_keeps_its_size_without_outputs() {
-        assert_eq!(
-            wallpaper_upload_size((3840, 2160), [(3840, 2160)].into_iter()),
-            (3840, 2160)
-        );
-        assert_eq!(
-            wallpaper_upload_size((1920, 1080), [(3840, 2160)].into_iter()),
-            (1920, 1080)
-        );
-        assert_eq!(
-            wallpaper_upload_size((6240, 4160), std::iter::empty()),
-            (6240, 4160)
-        );
-    }
 }

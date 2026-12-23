@@ -34,12 +34,13 @@ use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
 use poise_math::{Point, Rect};
-use poise_render::gles::GlesRenderBackend;
-use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
+use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use poise_shell::config::AccelProfile;
 use serde_json::json;
-use smithay::backend::allocator::Format as DrmFormat;
-use smithay::backend::allocator::gbm::GbmDevice;
+use smithay::backend::allocator::dmabuf::AsDmabuf;
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::allocator::{Allocator, Format as DrmFormat, Modifier};
 use smithay::backend::drm::{
     DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
 };
@@ -51,7 +52,7 @@ use smithay::backend::input::{
     PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 
@@ -70,18 +71,19 @@ use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use tracing::{debug, error, info, warn};
 
 use crate::drm::backlight::NitsBacklight;
-use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT};
+use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
 use crate::drm::health::{EmergencyChord, FLIP_TIMEOUT};
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
-use crate::drm::scanout::KmsOutputPresenter;
+use crate::drm::scanout::{KmsOutputPresenter, choose_swapchain_format};
 use crate::host::Pretend;
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
+use crate::renderer::{GlesScene, ScreenRenderer, VulkanScene, report_gles, start_vulkan};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
@@ -98,6 +100,9 @@ const CURSOR_HIT_MARGIN: f32 = 128.0;
 const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 /// A frame this slow is logged with where its time went.
 const SLOW_FRAME: Duration = Duration::from_millis(250);
+/// A Vulkan renderer that fails is made again, but not when the last one failed this recently: then
+/// GLES draws until Poise ends.
+const VULKAN_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// At most one slow frame log per output in this time.
 const SLOW_FRAME_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -162,12 +167,129 @@ struct GpuDevice {
     split: bool,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
+    /// Draws the screens and captures when `--renderer vulkan` asked for it and it works. GLES
+    /// stays ready to take over.
+    vulkan: Option<Box<VulkanScene>>,
+    /// Called when a wallpaper is ready to be drawn.
+    wallpaper_waker: Option<WallpaperWaker>,
     renderer_formats: Vec<DrmFormat>,
     outputs: HashMap<crtc::Handle, KmsOutputPresenter>,
     connector_to_crtc: HashMap<connector::Handle, crtc::Handle>,
     /// Every connected connector (lit or not).
     connectors: HashMap<connector::Handle, ConnectorMeta>,
     notifier_token: RegistrationToken,
+}
+
+impl GpuDevice {
+    /// What GL calls the GPU.
+    fn gl_name(&mut self) -> String {
+        let read = |gl: &ffi::Gles2| {
+            // SAFETY: the context is current; GL returns null or a string that lives as long.
+            unsafe {
+                let name = gl.GetString(ffi::RENDERER);
+                (!name.is_null()).then(|| {
+                    std::ffi::CStr::from_ptr(name.cast())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            }
+        };
+        self.renderer
+            .with_context(read)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Starts Vulkan on this GPU when it is asked for, and has it draw into buffers made as the
+    /// screens' are. Without it GLES draws, and the answer says why.
+    fn start_vulkan(&mut self, requested: RendererPreference) -> RendererSelectionReport {
+        self.vulkan = None;
+        let gl_name = self.gl_name();
+        // Any other GPU could not read these buffers, or only by way of the CPU.
+        let device = match self.render_node {
+            Some(node) => VulkanDevicePreference::RenderNode(node.dev_id()),
+            None if ["llvmpipe", "softpipe"].iter().any(|s| gl_name.contains(s)) => {
+                VulkanDevicePreference::Software
+            }
+            None => {
+                let why = (requested == RendererPreference::Vulkan)
+                    .then(|| "the GPU has no render node".to_string());
+                if let Some(why) = &why {
+                    warn!("Vulkan cannot draw here, using GLES: {why}");
+                }
+                return report_gles(requested, &gl_name, why);
+            }
+        };
+        let (scene, mut report) = start_vulkan(requested, device);
+        let Some(mut scene) = scene else {
+            report.device_name = gl_name;
+            return report;
+        };
+        if let Err(why) = self.prove_vulkan(&mut scene) {
+            warn!("Vulkan cannot draw the screens, using GLES: {why}");
+            return report_gles(requested, &gl_name, Some(why));
+        }
+        if let Some(waker) = &self.wallpaper_waker {
+            scene.set_wallpaper_waker(waker.clone());
+        }
+        self.vulkan = Some(Box::new(scene));
+        report
+    }
+
+    /// Draws into one buffer of every kind that a screen of this GPU may get.
+    fn prove_vulkan(&self, scene: &mut VulkanScene) -> Result<(), String> {
+        let formats = shared_formats(&self.renderer_formats, &scene.formats().1);
+        let mut kinds = Vec::new();
+        for crtc in self.drm.crtcs() {
+            for plane in self.drm.planes(crtc).iter().flat_map(|p| &p.primary) {
+                let plane: Vec<DrmFormat> = plane.formats.iter().copied().collect();
+                for hdr in [false, true] {
+                    let kind = choose_swapchain_format(&plane, &formats, hdr);
+                    if !kinds.contains(&kind) {
+                        kinds.push(kind);
+                    }
+                }
+            }
+        }
+        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        let mut allocator = GbmAllocator::new(self.gbm.clone(), flags);
+        for (fourcc, modifiers) in kinds {
+            if modifiers.contains(&Modifier::Invalid) {
+                return Err(format!(
+                    "no layout of {fourcc} that Vulkan and the screen share"
+                ));
+            }
+            let buffer = allocator
+                .create_buffer(256, 256, fourcc, &modifiers)
+                .map_err(|e| format!("no {fourcc} test buffer: {e}"))?;
+            let dmabuf = buffer
+                .export()
+                .map_err(|e| format!("no dmabuf of a {fourcc} test buffer: {e}"))?;
+            scene.prove(&dmabuf)?;
+        }
+        Ok(())
+    }
+
+    /// What a screen's buffers may be: GLES can draw into all of them, so that it can take over.
+    fn screen_formats(&self) -> Vec<DrmFormat> {
+        match &self.vulkan {
+            Some(scene) => shared_formats(&self.renderer_formats, &scene.formats().1),
+            None => self.renderer_formats.clone(),
+        }
+    }
+
+    /// What clients may send, by the same rule.
+    fn client_formats(&self) -> Vec<DrmFormat> {
+        match &self.vulkan {
+            Some(scene) => shared_formats(&self.renderer_formats, &scene.formats().0),
+            None => self.renderer_formats.clone(),
+        }
+    }
+}
+
+fn shared_formats(a: &[DrmFormat], b: &[DrmFormat]) -> Vec<DrmFormat> {
+    a.iter().filter(|f| b.contains(f)).copied().collect()
 }
 
 struct ConnectorMeta {
@@ -214,6 +336,13 @@ struct DrmRuntime {
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
     /// Frees the desktop's GPU memory while a lock at rest or dark screens hide it.
     hidden_release: hidden_release::HiddenRelease,
+    /// What `--renderer` asks for.
+    renderer: RendererPreference,
+    /// The Vulkan device that `gpu_restore` brings back too.
+    vulkan_waker: VulkanWaker,
+    /// When Vulkan last failed while it drew, and how often it did.
+    vulkan_failed_at: Option<Instant>,
+    vulkan_failures: u64,
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
@@ -258,6 +387,7 @@ impl BackendLoopHooks for DrmHooks {
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
+                "vulkan_failures": rt_ref.vulkan_failures,
                 "input_held": state_input_held,
                 "drm_errors": rt_ref.drm_errors,
                 "ignored_secondary_gpus": rt_ref.ignored_secondary_gpus.len(),
@@ -377,25 +507,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
-    // KMS always draws with GLES; the probe only reports what Vulkan would offer. It loads the
-    // Vulkan loader, the ICDs and a device, which stay mapped, so only when Vulkan is asked for.
-    if cfg.renderer == RendererPreference::Vulkan {
-        match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
-            Some(caps) => info!(
-                requested = cfg.renderer.as_str(),
-                vk_device = %caps.device_name,
-                vk_api = %caps.api_version_string(),
-                hdr10 = caps.supports_hdr10_format,
-                dmabuf = caps.supports_dmabuf_import,
-                "Vulkan 1.3 HDR device probed (KMS scanout active with GLES3/GBM bridge)"
-            ),
-            None => warn!(
-                requested = cfg.renderer.as_str(),
-                "Vulkan 1.3 unavailable on this host; falling back to Stage 1 GLES3 backend"
-            ),
-        }
-    }
-
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
     let loop_handle = runtime.loop_handle.clone();
 
@@ -444,6 +555,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|v| PretendHdr::parse(&v)),
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
+        renderer: cfg.renderer,
+        vulkan_waker: VulkanWaker::default(),
+        vulkan_failed_at: None,
+        vulkan_failures: 0,
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
@@ -930,13 +1045,16 @@ impl DrmRuntime {
 
         // A wallpaper picture is decoded off the loop; when it is ready, draw again.
         let mut gles_backend = GlesRenderBackend::new();
+        let mut wallpaper_waker: Option<WallpaperWaker> = None;
         match calloop::ping::make_ping() {
             Ok((ping, ready)) => {
                 let _ = rt
                     .loop_handle
                     .insert_source(ready, |(), &mut (), state| state.scene.damage.mark_full())
                     .map_err(|err| warn!("no wake-up for a loaded wallpaper: {err}"));
-                gles_backend.set_wallpaper_waker(Arc::new(move || ping.ping()));
+                let waker: WallpaperWaker = Arc::new(move || ping.ping());
+                gles_backend.set_wallpaper_waker(waker.clone());
+                wallpaper_waker = Some(waker);
             }
             Err(err) => warn!("no wake-up for a loaded wallpaper: {err}"),
         }
@@ -949,6 +1067,8 @@ impl DrmRuntime {
             split: hosted,
             renderer,
             gles_backend,
+            vulkan: None,
+            wallpaper_waker,
             renderer_formats,
             outputs: HashMap::new(),
             connector_to_crtc: HashMap::new(),
@@ -959,6 +1079,8 @@ impl DrmRuntime {
 
         if is_primary || rt.primary_gpu_id.is_none() {
             rt.primary_gpu_id = Some(dev_id);
+            // Before anyone is told which buffers can be drawn.
+            rt.start_renderer(state, dev_id);
             rt.configure_primary_gpu_protocols(state, dev_id, own_file);
             if let Some((old, token)) = rt.gpu_restore.take() {
                 rt.loop_handle.remove(token);
@@ -966,13 +1088,65 @@ impl DrmRuntime {
                     state.resume_input();
                 }
             }
-            rt.gpu_restore = Self::spawn_gpu_restore(self_rc, &rt.loop_handle, &rt.gpus[&dev_id]);
+            rt.gpu_restore = Self::spawn_gpu_restore(
+                self_rc,
+                &rt.loop_handle,
+                &rt.gpus[&dev_id],
+                rt.vulkan_waker.clone(),
+            );
         }
 
         rt.scan_gpu_connectors(state, dev_id);
         if rt.takeover.is_some() {
             rt.release_unused_crtcs(dev_id);
         }
+    }
+
+    /// Starts what draws the screens of a GPU, and reports what that is.
+    fn start_renderer(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        state.renderer = Some(gpu.start_vulkan(self.renderer));
+        self.vulkan_waker
+            .set(gpu.vulkan.as_ref().map(|scene| scene.vk.waker()));
+    }
+
+    /// Vulkan could not draw a frame: the device is lost, or out of memory. A new one takes over
+    /// with the buffers that the clients show now, and when that fails soon too, GLES does.
+    fn replace_vulkan(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        let started = Instant::now();
+        let why = gpu
+            .vulkan
+            .take()
+            .and_then(|scene| scene.failed)
+            .unwrap_or_default();
+        self.vulkan_waker.set(None);
+        self.vulkan_failures += 1;
+        let last = self.vulkan_failed_at.replace(started);
+        if last.is_some_and(|t| started.saturating_duration_since(t) < VULKAN_RETRY_AFTER) {
+            error!("Vulkan failed again, GLES draws from now on: {why}");
+            let name = gpu.gl_name();
+            state.renderer = Some(report_gles(self.renderer, &name, Some(why)));
+        } else {
+            error!("Vulkan failed, starting it again: {why}");
+            self.start_renderer(state, dev_id);
+        }
+        state.upload_client_buffers_again();
+        for presenter in self.presenters_mut() {
+            presenter.renderer_changed();
+        }
+        warn!(
+            took_ms = started.elapsed().as_millis() as u64,
+            vulkan = self
+                .gpus
+                .get(&dev_id)
+                .is_some_and(|gpu| gpu.vulkan.is_some()),
+            "a new renderer draws the screens"
+        );
     }
 
     /// After a takeover: switch off every CRTC still lit with the last Poise's frame that this
@@ -1057,6 +1231,7 @@ impl DrmRuntime {
         self_rc: &Rc<RefCell<Self>>,
         loop_handle: &LoopHandle<'static, PoiseState>,
         gpu: &GpuDevice,
+        vulkan: VulkanWaker,
     ) -> Option<(GpuRestore, RegistrationToken)> {
         let context = match EGLContext::new(gpu.renderer.egl_context().display()) {
             Ok(c) => c,
@@ -1078,7 +1253,7 @@ impl DrmRuntime {
             })
             .map_err(|err| warn!("GPU restore helper not registered: {err}"))
             .ok()?;
-        match GpuRestore::spawn(move || gpu_restore::gl_job(context), done) {
+        match GpuRestore::spawn(move || gpu_restore::gl_job(context, vulkan), done) {
             Ok(restore) => Some((restore, token)),
             Err(err) => {
                 warn!("GPU restore helper did not start: {err}");
@@ -1098,6 +1273,7 @@ impl DrmRuntime {
             return;
         };
         let main_node = gpu.render_node.unwrap_or(gpu.node);
+        let client_formats = gpu.client_formats();
 
         // Collect primary-plane scanout formats across CRTCs for `TrancheFlags::Scanout`.
         let mut scanout_formats = Vec::new();
@@ -1105,7 +1281,7 @@ impl DrmRuntime {
             if let Ok(planes) = gpu.drm.planes(&crtc_handle) {
                 for p in &planes.primary {
                     for fmt in p.formats.iter() {
-                        if gpu.renderer_formats.contains(fmt) && !scanout_formats.contains(fmt) {
+                        if client_formats.contains(fmt) && !scanout_formats.contains(fmt) {
                             scanout_formats.push(*fmt);
                         }
                     }
@@ -1113,8 +1289,7 @@ impl DrmRuntime {
             }
         }
 
-        let mut builder =
-            DmabufFeedbackBuilder::new(main_node.dev_id(), gpu.renderer_formats.clone());
+        let mut builder = DmabufFeedbackBuilder::new(main_node.dev_id(), client_formats.clone());
         if !scanout_formats.is_empty() {
             builder = builder.add_preference_tranche(
                 gpu.node.dev_id(),
@@ -1125,13 +1300,26 @@ impl DrmRuntime {
         match builder.build() {
             Ok(feedback) => {
                 state.init_dmabuf_with_feedback(&feedback);
+                let formats = gpu.renderer.egl_context().dmabuf_render_formats();
+                let shared;
+                let formats = match &gpu.vulkan {
+                    Some(scene) => {
+                        let targets = scene.formats().1;
+                        shared = targets
+                            .into_iter()
+                            .filter(|f| formats.contains(f))
+                            .collect();
+                        &shared
+                    }
+                    None => formats,
+                };
                 state
                     .screencopy
-                    .set_dmabuf_device(main_node.dev_id(), &gpu.renderer);
+                    .set_dmabuf_device(main_node.dev_id(), formats);
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
-                state.init_dmabuf_v3(gpu.renderer_formats.clone());
+                state.init_dmabuf_v3(client_formats);
             }
         }
 
@@ -1152,6 +1340,9 @@ impl DrmRuntime {
             if restore.is_waiting() {
                 state.resume_input();
             }
+        }
+        if gpu.vulkan.is_some() {
+            self.vulkan_waker.set(None);
         }
         drop(gpu.outputs);
         for meta in gpu.connectors.into_values() {
@@ -1506,7 +1697,7 @@ impl DrmRuntime {
         let import_node = gpu.render_node.or(Some(gpu.node));
         let gbm = gpu.gbm.clone();
         let split = gpu.split;
-        let renderer_formats = gpu.renderer_formats.clone();
+        let renderer_formats = gpu.screen_formats();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
                 .engine_config
@@ -1828,6 +2019,12 @@ impl DrmRuntime {
         }
         if let Err(err) = gpu.renderer.cleanup_texture_cache() {
             warn!("freeing texture cache failed: {err}");
+        }
+        if let Some(scene) = &mut gpu.vulkan {
+            scene.vk.release_rebuildable();
+            if let Err(err) = scene.vk.trim(Duration::ZERO) {
+                warn!("freeing Vulkan memory failed: {err}");
+            }
         }
         if swapchains {
             for presenter in gpu.outputs.values_mut() {
@@ -2492,7 +2689,10 @@ impl DrmRuntime {
         let Some(gpu) = self.gpus.get_mut(&primary_id) else {
             return;
         };
-        flush_pending_shm_uploads_gles(&mut gpu.renderer, state);
+        match &mut gpu.vulkan {
+            Some(scene) => scene.flush_uploads(state),
+            None => flush_pending_shm_uploads_gles(&mut gpu.renderer, state),
+        }
     }
 
     /// Confirm a pending session lock once no screen shows a frame from before it. Also called
@@ -2614,12 +2814,16 @@ impl DrmRuntime {
         }
         self.upload_pending_shm_textures(state);
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-            service_captures(
-                state,
-                &mut gpu.renderer,
-                &mut gpu.gles_backend,
-                CaptureTextures::State,
-            );
+            if let Some(scene) = &mut gpu.vulkan {
+                service_captures(state, &mut **scene);
+            } else {
+                let mut scene = GlesScene {
+                    renderer: &mut gpu.renderer,
+                    backend: &mut gpu.gles_backend,
+                    textures: CaptureTextures::State,
+                };
+                service_captures(state, &mut scene);
+            }
         }
 
         self.distribute_scene_damage(state);
@@ -2759,8 +2963,15 @@ impl DrmRuntime {
         }
         let was_lit = presenter.power.lit();
         let started = Instant::now();
-        let mut result =
-            presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        let mut screen =
+            ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
+        let mut result = presenter.render_and_present(state, &mut screen);
+        if screen.failed() {
+            // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
+            self.replace_vulkan(state, dev_id);
+            self.render_single_output(state, dev_id, crtc);
+            return;
+        }
         // Before HDR is blamed for its first frame, the same frame goes without VRR: that comes back
         // with the next fullscreen window, a refused HDR only with its setting.
         if let Err(err) = &result
@@ -2771,7 +2982,7 @@ impl DrmRuntime {
                 .commit_failed(&presenter.surface, &presenter.name)
         {
             state.set_vrr_active(presenter.output_id, false);
-            result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+            result = presenter.render_and_present(state, &mut screen);
         }
         if let Err(err) = &result
             && !health::is_busy_error(err)
@@ -2779,7 +2990,12 @@ impl DrmRuntime {
         {
             // Never a dark screen because of HDR: the same frame again, in SDR.
             presenter.refuse_hdr(err);
-            result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+            result = presenter.render_and_present(state, &mut screen);
+        }
+        if screen.failed() {
+            self.replace_vulkan(state, dev_id);
+            self.render_single_output(state, dev_id, crtc);
+            return;
         }
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);

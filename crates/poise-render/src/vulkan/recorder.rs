@@ -435,8 +435,11 @@ impl Recorder {
             .signal_semaphore_infos(&signals)];
         // SAFETY: the buffers are complete. What they use is retired, not destroyed, until the GPU
         // has finished `serial`.
-        unsafe { dev.raw.queue_submit2(dev.queue, &submit, vk::Fence::null()) }
-            .map_err(|e| vk_err("vkQueueSubmit2", e))?;
+        unsafe {
+            let _queue = dev.gate.hold();
+            dev.raw.queue_submit2(dev.queue, &submit, vk::Fence::null())
+        }
+        .map_err(|e| vk_err("vkQueueSubmit2", e))?;
         dev.submitted.set(serial);
         self.target = None;
         if let Some(mut slot) = self.pending.take() {
@@ -513,18 +516,26 @@ impl Recorder {
             (_, ImageState::Foreign) => (dev.queue_family, vk::QUEUE_FAMILY_FOREIGN_EXT),
             _ => (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED),
         };
-        let barrier = [vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src_stage)
-            .src_access_mask(src_access)
-            .dst_stage_mask(dst_stage)
-            .dst_access_mask(dst_access)
-            .old_layout(image.layout(last))
-            .new_layout(image.layout(next))
-            .src_queue_family_index(from)
-            .dst_queue_family_index(to)
-            .image(image.raw)
-            .subresource_range(COLOR_RANGE)];
-        let info = vk::DependencyInfo::default().image_memory_barriers(&barrier);
+        let barrier = |raw| {
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(src_stage)
+                .src_access_mask(src_access)
+                .dst_stage_mask(dst_stage)
+                .dst_access_mask(dst_access)
+                .old_layout(image.layout(last))
+                .new_layout(image.layout(next))
+                .src_queue_family_index(from)
+                .dst_queue_family_index(to)
+                .image(raw)
+                .subresource_range(COLOR_RANGE)
+        };
+        let chroma = image.chroma.as_ref();
+        let barriers = [
+            barrier(image.raw),
+            barrier(chroma.map_or(vk::Image::null(), |c| c.raw)),
+        ];
+        let info = vk::DependencyInfo::default()
+            .image_memory_barriers(&barriers[..1 + usize::from(chroma.is_some())]);
         // SAFETY: recording is open and the image is alive.
         unsafe { dev.raw.cmd_pipeline_barrier2(self.cur.cmd, &info) };
     }
@@ -634,8 +645,16 @@ impl Recorder {
         let Some(target) = self.target else {
             return Err(RenderError::Backend("draw without a target".to_string()));
         };
-        let yuv = textures.first().and_then(|t| dev.yuv_sampler(t.format));
-        let (pipeline, layout) = pipelines.get(program, target.format, yuv.map(|y| y.format))?;
+        // A video buffer fills the first two samplers.
+        let chroma = textures.first().and_then(|t| t.chroma.as_ref());
+        let program = match chroma {
+            Some(_) => program.for_planes().ok_or_else(|| {
+                RenderError::Backend(format!("{program:?} cannot read a video buffer"))
+            })?,
+            None => program,
+        };
+        debug_assert!(chroma.is_none() || textures.len() == 1);
+        let (pipeline, layout) = pipelines.get(program, target.format)?;
 
         let mut blocks = [vk::DescriptorBufferInfo::default(); 2];
         let mut block_count = 0;
@@ -666,10 +685,13 @@ impl Recorder {
             .iter()
             .map(|t| {
                 debug_assert_eq!(t.state.get(), ImageState::Sampled);
-                // The layout of a YUV image has its own sampler, and ignores this one.
+                t.view
+            })
+            .chain(chroma.map(|c| c.view))
+            .map(|image_view| {
                 [vk::DescriptorImageInfo {
                     sampler: self.sampler,
-                    image_view: t.view,
+                    image_view,
                     image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 }]
             })

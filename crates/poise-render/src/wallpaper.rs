@@ -1,10 +1,9 @@
-//! Wallpaper pictures decoded and sized off the drawing thread.
+//! The picture behind all windows, decoded and sized off the drawing thread for both renderers.
 //!
 //! Decoding a 4K JPEG and scaling it takes a few hundred milliseconds, which on the drawing
 //! thread is a frame that late. `prefetch_wallpaper` starts the decode as soon as a picture is
 //! named (config, IPC), and a [`WallpaperJob`] sizes it for the outputs on its own thread. The
-//! backend uploads the result in the frame after it is ready (`GlesRenderBackend::
-//! ensure_wallpaper_in_background`).
+//! backend uploads the result in the frame after it is ready ([`WallpaperSource`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
-use super::wallpaper_upload_size;
+use poise_types::Wallpaper;
+use tracing::{info, warn};
 
 /// Called from the job's thread when a picture is ready, so the drawing thread draws again.
 pub type WallpaperWaker = Arc<dyn Fn() + Send + Sync>;
@@ -98,19 +98,53 @@ fn taken(path: &Path, decode: &Arc<Decode>) {
 }
 
 /// A picture decoded and sized, ready to upload.
-pub(super) struct LoadedWallpaper {
+pub struct LoadedWallpaper {
     pub pixels: Vec<u8>,
     pub native: (u32, u32),
     pub size: (u32, u32),
     /// From the job's start until the decode was done (zero when the prefetch had finished).
     pub decode_wait: Duration,
     pub resize: Duration,
+    /// The picture's file and when its job started; `None` for a colour.
+    pub from: Option<(PathBuf, Instant)>,
+}
+
+impl LoadedWallpaper {
+    fn color(rgb: [u8; 3]) -> Self {
+        let [r, g, b] = rgb;
+        Self {
+            pixels: vec![r, g, b, 255],
+            native: (1, 1),
+            size: (1, 1),
+            decode_wait: Duration::ZERO,
+            resize: Duration::ZERO,
+            from: None,
+        }
+    }
+
+    /// Logs how long a picture took, when its upload is done.
+    pub fn log_uploaded(&self, upload: Duration) {
+        let Some((path, started)) = &self.from else {
+            return;
+        };
+        info!(
+            path = %path.display(),
+            native_w = self.native.0,
+            native_h = self.native.1,
+            w = self.size.0,
+            h = self.size.1,
+            took_ms = started.elapsed().as_millis() as u64,
+            decode_wait_ms = self.decode_wait.as_millis() as u64,
+            resize_ms = self.resize.as_millis() as u64,
+            upload_ms = upload.as_millis() as u64,
+            "wallpaper loaded"
+        );
+    }
 }
 
 /// Sizing one picture for the outputs, on its own thread.
-pub(super) struct WallpaperJob {
-    pub path: PathBuf,
-    pub started: Instant,
+struct WallpaperJob {
+    path: PathBuf,
     result: Receiver<Result<LoadedWallpaper, String>>,
     /// Set by `wait`: the drawing thread takes the result itself and needs no wake-up.
     collected: Arc<AtomicBool>,
@@ -156,6 +190,7 @@ impl WallpaperJob {
                     size,
                     decode_wait,
                     resize: resizing.elapsed(),
+                    from: Some((owned, started)),
                 }
             });
             if send.send(loaded).is_ok()
@@ -167,7 +202,6 @@ impl WallpaperJob {
         };
         let job = Self {
             path: path.to_path_buf(),
-            started,
             result,
             collected,
         };
@@ -176,7 +210,7 @@ impl WallpaperJob {
             .spawn(size_on)
         {
             // The closure, and with it the sender, is gone: `poll` and `wait` report it.
-            tracing::warn!("no thread to size the wallpaper on: {err}");
+            warn!("no thread to size the wallpaper on: {err}");
         }
         job
     }
@@ -196,5 +230,151 @@ impl WallpaperJob {
         self.result
             .recv()
             .unwrap_or_else(|_| Err("the wallpaper thread ended".into()))
+    }
+}
+
+/// A wallpaper picture's own size and the size it was uploaded at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WallpaperSize {
+    native: (u32, u32),
+    uploaded: (u32, u32),
+}
+
+/// Knows which wallpaper a renderer shows, and loads another when it is due.
+#[derive(Default)]
+pub struct WallpaperSource {
+    shown: Option<Wallpaper>,
+    /// `None` when no picture is shown.
+    size: Option<WallpaperSize>,
+    /// A picture being decoded and sized on its own thread.
+    job: Option<WallpaperJob>,
+    waker: Option<WallpaperWaker>,
+}
+
+impl WallpaperSource {
+    /// Called from another thread when a picture [`Self::update`] did not wait for is ready; the
+    /// caller should then draw a frame.
+    pub fn set_waker(&mut self, waker: WallpaperWaker) {
+        self.waker = Some(waker);
+    }
+
+    /// Whether a picture is being decoded or sized.
+    #[must_use]
+    pub fn loading(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// `None` while the renderer should go on with what it has. Else it drops that, and uploads what
+    /// is in the answer, if anything.
+    ///
+    /// With `wait`, or with no picture shown yet, this waits for a new one. Else the picture shown
+    /// so far stays until the new one is ready.
+    pub fn update(
+        &mut self,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+        wait: bool,
+    ) -> Option<Option<LoadedWallpaper>> {
+        // A job for a picture no longer wanted is dropped; its thread ends by itself.
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| !matches!(wanted, Some(Wallpaper::Image(path)) if *path == job.path))
+        {
+            self.job = None;
+        }
+        if self.job.is_none() && self.shown.as_ref() == wanted {
+            // The same picture: only an output larger than it was sized for loads it again.
+            let size = self.size?;
+            let need = wallpaper_upload_size(size.native, outputs.clone());
+            if size.uploaded == size.native
+                || (need.0 <= size.uploaded.0 && need.1 <= size.uploaded.1)
+            {
+                return None;
+            }
+        }
+        let loaded = match wanted {
+            None => None,
+            Some(Wallpaper::Color(rgb)) => Some(LoadedWallpaper::color(*rgb)),
+            Some(Wallpaper::Image(path)) => {
+                let job = self.job.get_or_insert_with(|| {
+                    WallpaperJob::start(path, outputs.collect(), self.waker.clone())
+                });
+                let done = if wait || self.size.is_none() {
+                    job.wait()
+                } else {
+                    job.poll()?
+                };
+                done.map_err(|err| warn!("failed to load wallpaper {}: {err}", path.display()))
+                    .ok()
+            }
+        };
+        self.job = None;
+        self.shown = wanted.cloned();
+        self.size = loaded.as_ref().map(|l| WallpaperSize {
+            native: l.native,
+            uploaded: l.size,
+        });
+        Some(loaded)
+    }
+}
+
+/// The size to upload a wallpaper picture of `native` pixels at, so that it fills each of
+/// `outputs` (their drawn sizes in pixels) by aspect-fill, as the wallpaper is drawn, with no
+/// output sampling it finer than 1:1. The largest need wins; a picture is never enlarged, and
+/// with no outputs it keeps its size.
+#[must_use]
+pub fn wallpaper_upload_size(
+    native: (u32, u32),
+    outputs: impl Iterator<Item = (u32, u32)>,
+) -> (u32, u32) {
+    let (w, h) = (native.0.max(1) as f64, native.1.max(1) as f64);
+    let scale = outputs
+        .map(|(ow, oh)| (f64::from(ow) / w).max(f64::from(oh) / h))
+        .fold(None, |most: Option<f64>, s| {
+            Some(most.map_or(s, |m| m.max(s)))
+        });
+    match scale {
+        Some(s) if s < 1.0 => (
+            ((w * s).ceil() as u32).clamp(1, native.0.max(1)),
+            ((h * s).ceil() as u32).clamp(1, native.1.max(1)),
+        ),
+        _ => native,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wallpaper_upload_size;
+
+    #[test]
+    fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
+        let outputs = [(2880, 1800), (3840, 2160)];
+        // 6240x4160 covering 3840x2160 is scaled by 3840 / 6240: wide enough, and taller.
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), outputs.into_iter()),
+            (3840, 2560)
+        );
+        // Cover takes the larger of the two ratios: a tall picture is limited by the width.
+        assert_eq!(
+            wallpaper_upload_size((4000, 8000), [(2000, 1000)].into_iter()),
+            (2000, 4000)
+        );
+    }
+
+    #[test]
+    fn a_wallpaper_is_never_enlarged_and_keeps_its_size_without_outputs() {
+        assert_eq!(
+            wallpaper_upload_size((3840, 2160), [(3840, 2160)].into_iter()),
+            (3840, 2160)
+        );
+        assert_eq!(
+            wallpaper_upload_size((1920, 1080), [(3840, 2160)].into_iter()),
+            (1920, 1080)
+        );
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), std::iter::empty()),
+            (6240, 4160)
+        );
     }
 }

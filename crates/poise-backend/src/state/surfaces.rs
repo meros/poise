@@ -605,7 +605,7 @@ impl CompositorHandler for PoiseState {
                 .collect();
             if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
                 self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
+                self.drop_texture(prev_id);
             }
             self.scene.surfaces.clear_buffers(sid);
             if damaged.is_empty() {

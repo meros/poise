@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ash::vk;
 
-use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState};
+use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
 use super::vk_err;
 use crate::backend::RenderError;
 
@@ -86,11 +86,15 @@ const FORMATS: [Format; 13] = [
 const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
 const P010: vk::Format = vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
 
-/// The formats that are sampled through a conversion.
-pub(super) const YUV_FORMATS: [vk::Format; 2] = [NV12, P010];
-
-pub(super) fn is_yuv(fourcc: u32) -> bool {
-    known(fourcc).is_some_and(|f| YUV_FORMATS.contains(&f.vk))
+/// The formats of the brightness and the colour of a video format. Each plane is an image of its own,
+/// as in Mesa's GLES. The sampler conversions of Vulkan are no way: Intel has none for P010, and
+/// Lavapipe none with the colour in the middle.
+fn plane_formats(format: vk::Format) -> Option<[vk::Format; 2]> {
+    match format {
+        NV12 => Some([vk::Format::R8_UNORM, vk::Format::R8G8_UNORM]),
+        P010 => Some([vk::Format::R16_UNORM, vk::Format::R16G16_UNORM]),
+        _ => None,
+    }
 }
 
 fn known(fourcc: u32) -> Option<&'static Format> {
@@ -175,60 +179,53 @@ fn inode(fd: BorrowedFd<'_>) -> Result<u64, RenderError> {
 pub(super) unsafe fn probe(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
-) -> (Vec<DmabufFormat>, Vec<(vk::Format, YuvSupport)>) {
+) -> Vec<DmabufFormat> {
     use vk::FormatFeatureFlags2 as F;
     let mut out = Vec::new();
-    let mut yuv = Vec::new();
     for format in &FORMATS {
-        let is_yuv = YUV_FORMATS.contains(&format.vk);
-        let mut list = vk::DrmFormatModifierPropertiesList2EXT::default();
-        let mut props = vk::FormatProperties2::default().push_next(&mut list);
-        // SAFETY: the caller's promise. The first call counts, the second fills as many.
-        unsafe {
-            instance.get_physical_device_format_properties2(physical, format.vk, &mut props);
-        }
-        let count = list.drm_format_modifier_count as usize;
-        let mut modifiers = vec![vk::DrmFormatModifierProperties2EXT::default(); count];
-        let mut list = vk::DrmFormatModifierPropertiesList2EXT::default()
-            .drm_format_modifier_properties(&mut modifiers);
-        let mut props = vk::FormatProperties2::default().push_next(&mut list);
-        // SAFETY: as above.
-        unsafe {
-            instance.get_physical_device_format_properties2(physical, format.vk, &mut props);
-        }
-        let mut support = YuvSupport {
-            midpoint: true,
-            linear: true,
-        };
+        // SAFETY: the caller's promise.
+        let modifiers = unsafe { modifiers(instance, physical, format.vk) };
+        // A video buffer's modifiers are those that also work for each of its planes.
+        let planes = plane_formats(format.vk).map(|planes| {
+            // SAFETY: as above.
+            planes.map(|p| (p, unsafe { self::modifiers(instance, physical, p) }))
+        });
         for m in modifiers {
             let features = m.drm_format_modifier_tiling_features;
-            let sample = F::SAMPLED_IMAGE
-                | if is_yuv {
-                    F::empty()
-                } else {
-                    F::SAMPLED_IMAGE_FILTER_LINEAR
-                };
+            let sample = F::SAMPLED_IMAGE | F::SAMPLED_IMAGE_FILTER_LINEAR;
             // SAFETY: as above.
-            let max = |usage| unsafe {
-                importable(instance, physical, format.vk, m.drm_format_modifier, usage)
+            let max = |format, usage| unsafe {
+                importable(instance, physical, format, m.drm_format_modifier, usage)
             };
-            let sampled = features
-                .contains(sample)
-                .then(|| max(vk::ImageUsageFlags::SAMPLED))
-                .flatten();
-            let target = (!is_yuv && features.contains(F::COLOR_ATTACHMENT))
-                .then(|| max(vk::ImageUsageFlags::COLOR_ATTACHMENT))
-                .flatten();
+            let (sampled, target) = if let Some(planes) = &planes {
+                let [y, c] = planes.each_ref().map(|(format, modifiers)| {
+                    modifiers
+                        .iter()
+                        .any(|p| {
+                            p.drm_format_modifier == m.drm_format_modifier
+                                && p.drm_format_modifier_plane_count == 1
+                                && p.drm_format_modifier_tiling_features.contains(sample)
+                        })
+                        .then(|| max(*format, vk::ImageUsageFlags::SAMPLED))
+                        .flatten()
+                });
+                let both = m.drm_format_modifier_plane_count == 2 && c.is_some();
+                (y.filter(|_| both), None)
+            } else {
+                let on = |feature, usage| {
+                    features
+                        .contains(feature)
+                        .then(|| max(format.vk, usage))
+                        .flatten()
+                };
+                (
+                    on(sample, vk::ImageUsageFlags::SAMPLED),
+                    on(F::COLOR_ATTACHMENT, vk::ImageUsageFlags::COLOR_ATTACHMENT),
+                )
+            };
             let Some(max_size) = sampled.or(target) else {
                 continue;
             };
-            if is_yuv {
-                support.midpoint &= features.contains(F::MIDPOINT_CHROMA_SAMPLES);
-                support.linear &= features.contains(
-                    F::SAMPLED_IMAGE_FILTER_LINEAR
-                        | F::SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER,
-                );
-            }
             out.push(DmabufFormat {
                 fourcc: format.fourcc,
                 modifier: m.drm_format_modifier,
@@ -238,18 +235,36 @@ pub(super) unsafe fn probe(
                 max_size,
             });
         }
-        if is_yuv && out.iter().any(|f| f.fourcc == format.fourcc) {
-            yuv.push((format.vk, support));
-        }
     }
-    (out, yuv)
+    out
 }
 
-/// How a YUV format may be sampled, with every modifier it has.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct YuvSupport {
-    midpoint: bool,
-    linear: bool,
+/// The modifiers the driver knows for `format`, with what each can do.
+///
+/// # Safety
+///
+/// As [`probe`].
+unsafe fn modifiers(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    format: vk::Format,
+) -> Vec<vk::DrmFormatModifierProperties2EXT> {
+    let mut list = vk::DrmFormatModifierPropertiesList2EXT::default();
+    let mut props = vk::FormatProperties2::default().push_next(&mut list);
+    // SAFETY: the caller's promise. The first call counts, the second fills as many.
+    unsafe {
+        instance.get_physical_device_format_properties2(physical, format, &mut props);
+    }
+    let count = list.drm_format_modifier_count as usize;
+    let mut modifiers = vec![vk::DrmFormatModifierProperties2EXT::default(); count];
+    let mut list = vk::DrmFormatModifierPropertiesList2EXT::default()
+        .drm_format_modifier_properties(&mut modifiers);
+    let mut props = vk::FormatProperties2::default().push_next(&mut list);
+    // SAFETY: as above.
+    unsafe {
+        instance.get_physical_device_format_properties2(physical, format, &mut props);
+    }
+    modifiers
 }
 
 /// The largest image of this kind that a dmabuf can be imported as, or `None` for never.
@@ -285,75 +300,6 @@ unsafe fn importable(
         .then_some((max.width, max.height))
 }
 
-/// How a YUV format is turned into RGB while it is sampled.
-pub(super) struct YuvSampler {
-    pub format: vk::Format,
-    pub conversion: vk::SamplerYcbcrConversion,
-    pub sampler: vk::Sampler,
-}
-
-impl YuvSampler {
-    /// BT.601 in narrow range, as Mesa's GLES reads a dmabuf that nothing else is said about.
-    pub fn new(
-        dev: &ash::Device,
-        format: vk::Format,
-        support: YuvSupport,
-    ) -> Result<Self, RenderError> {
-        let siting = if support.midpoint {
-            vk::ChromaLocation::MIDPOINT
-        } else {
-            vk::ChromaLocation::COSITED_EVEN
-        };
-        let filter = if support.linear {
-            vk::Filter::LINEAR
-        } else {
-            vk::Filter::NEAREST
-        };
-        let info = vk::SamplerYcbcrConversionCreateInfo::default()
-            .format(format)
-            .ycbcr_model(vk::SamplerYcbcrModelConversion::YCBCR_601)
-            .ycbcr_range(vk::SamplerYcbcrRange::ITU_NARROW)
-            .x_chroma_offset(siting)
-            .y_chroma_offset(siting)
-            .chroma_filter(filter);
-        // SAFETY: the feature is on, and `support` is what the format offers.
-        let conversion = unsafe { dev.create_sampler_ycbcr_conversion(&info, None) }
-            .map_err(|e| vk_err("vkCreateSamplerYcbcrConversion", e))?;
-        let mut with = vk::SamplerYcbcrConversionInfo::default().conversion(conversion);
-        let info = vk::SamplerCreateInfo::default()
-            .mag_filter(filter)
-            .min_filter(filter)
-            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .push_next(&mut with);
-        // SAFETY: as above.
-        match unsafe { dev.create_sampler(&info, None) } {
-            Ok(sampler) => Ok(Self {
-                format,
-                conversion,
-                sampler,
-            }),
-            Err(e) => {
-                // SAFETY: nothing uses the conversion.
-                unsafe { dev.destroy_sampler_ycbcr_conversion(conversion, None) };
-                Err(vk_err("vkCreateSampler", e))
-            }
-        }
-    }
-
-    /// # Safety
-    ///
-    /// No submitted work, pipeline or view may still use it.
-    pub unsafe fn destroy(&self, dev: &ash::Device) {
-        // SAFETY: the caller's promise.
-        unsafe {
-            dev.destroy_sampler(self.sampler, None);
-            dev.destroy_sampler_ycbcr_conversion(self.conversion, None);
-        }
-    }
-}
-
 /// Makes an image over the dmabuf: a client's to sample, or a screen's to draw to.
 pub(super) fn import(
     dev: &Device,
@@ -371,10 +317,6 @@ pub(super) fn import(
             desc.modifier
         ))
     };
-    let external = dev
-        .external
-        .as_ref()
-        .ok_or_else(|| refuse("the device has no dmabuf import"))?;
     let format = known(desc.fourcc).ok_or_else(|| refuse("unknown format"))?;
     let offered = dev
         .dmabuf_formats
@@ -398,9 +340,71 @@ pub(super) fn import(
         return Err(refuse("its planes are in different buffers"));
     }
 
+    let fd = desc.planes[0]
+        .fd
+        .try_clone_to_owned()
+        .map_err(|e| RenderError::Backend(format!("dup of a dmabuf: {e}")))?;
+    let size = (desc.width, desc.height);
+    let modifier = desc.modifier;
+    let (image, chroma) = if let Some([y, c]) = plane_formats(format.vk) {
+        let y = import_plane(dev, y, size, modifier, &desc.planes[..1], target, false)?;
+        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+        match import_plane(dev, c, half, modifier, &desc.planes[1..], target, false) {
+            Ok(c) => (y, Some(c)),
+            Err(e) => {
+                // SAFETY: nothing uses the plane yet.
+                unsafe { dev.destroy_plane(y) };
+                return Err(e);
+            }
+        }
+    } else {
+        let no_alpha = format.no_alpha && !target;
+        let all = &desc.planes;
+        (
+            import_plane(dev, format.vk, size, modifier, all, target, no_alpha)?,
+            None,
+        )
+    };
+    Ok(Image {
+        raw: image.raw,
+        view: image.view,
+        memory: image.memory,
+        chroma,
+        width: desc.width,
+        height: desc.height,
+        format: format.vk,
+        kind: if target {
+            ImageKind::Target
+        } else {
+            ImageKind::Texture
+        },
+        // A client's buffer holds its picture. What a screen's holds is not known.
+        state: Cell::new(if target {
+            ImageState::Undefined
+        } else {
+            ImageState::Foreign
+        }),
+        dmabuf: Some(fd),
+    })
+}
+
+/// Makes an image over `planes`, which lie in one buffer. The format, modifier, usage and size are
+/// among those the device offers.
+fn import_plane(
+    dev: &Device,
+    format: vk::Format,
+    (width, height): (u32, u32),
+    modifier: u64,
+    planes: &[DmabufPlane<'_>],
+    target: bool,
+    no_alpha: bool,
+) -> Result<Plane, RenderError> {
+    let external = dev
+        .external
+        .as_ref()
+        .ok_or_else(|| RenderError::Backend("the device has no dmabuf import".to_string()))?;
     // A size of 0 is required here; the driver works it out.
-    let planes: Vec<vk::SubresourceLayout> = desc
-        .planes
+    let layouts: Vec<vk::SubresourceLayout> = planes
         .iter()
         .map(|p| {
             vk::SubresourceLayout::default()
@@ -409,16 +413,16 @@ pub(super) fn import(
         })
         .collect();
     let mut by_modifier = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
-        .drm_format_modifier(desc.modifier)
-        .plane_layouts(&planes);
+        .drm_format_modifier(modifier)
+        .plane_layouts(&layouts);
     let mut handles = vk::ExternalMemoryImageCreateInfo::default()
         .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
-        .format(format.vk)
+        .format(format)
         .extent(vk::Extent3D {
-            width: desc.width,
-            height: desc.height,
+            width,
+            height,
             depth: 1,
         })
         .mip_levels(1)
@@ -434,14 +438,10 @@ pub(super) fn import(
         .initial_layout(vk::ImageLayout::UNDEFINED)
         .push_next(&mut by_modifier)
         .push_next(&mut handles);
-    let fd = desc.planes[0]
-        .fd
-        .try_clone_to_owned()
-        .map_err(|e| RenderError::Backend(format!("dup of a dmabuf: {e}")))?;
-    // SAFETY: the format, modifier, usage and size are among those the device offers.
+    // SAFETY: the caller's promise.
     let raw = unsafe { dev.raw.create_image(&info, None) }
         .map_err(|e| vk_err("vkCreateImage for a dmabuf", e))?;
-    let memory = match allocate(dev, external, raw, desc.planes[0].fd) {
+    let memory = match allocate(dev, external, raw, planes[0].fd) {
         Ok(m) => m,
         Err(e) => {
             // SAFETY: nothing uses the image yet.
@@ -449,57 +449,28 @@ pub(super) fn import(
             return Err(e);
         }
     };
-    let conversion = dev.yuv_sampler(format.vk).map(|y| y.conversion);
-    let mut through =
-        vk::SamplerYcbcrConversionInfo::default().conversion(conversion.unwrap_or_default());
     let mut view_info = vk::ImageViewCreateInfo::default()
         .image(raw)
         .view_type(vk::ImageViewType::TYPE_2D)
-        .format(format.vk)
+        .format(format)
         .subresource_range(COLOR_RANGE);
-    if conversion.is_some() {
-        view_info = view_info.push_next(&mut through);
-    } else if format.no_alpha && !target {
+    if no_alpha {
         view_info = view_info.components(vk::ComponentMapping {
             a: vk::ComponentSwizzle::ONE,
             ..Default::default()
         });
     }
     // SAFETY: the memory was made for this image. Each failure frees what came before it.
-    let view = unsafe {
+    unsafe {
         dev.raw
             .bind_image_memory(raw, memory, 0)
             .and_then(|()| dev.raw.create_image_view(&view_info, None))
-    };
-    match view {
-        Ok(view) => Ok(Image {
-            raw,
-            view,
-            memory,
-            width: desc.width,
-            height: desc.height,
-            format: format.vk,
-            kind: if target {
-                ImageKind::Target
-            } else {
-                ImageKind::Texture
-            },
-            // A client's buffer holds its picture. What a screen's holds is not known.
-            state: Cell::new(if target {
-                ImageState::Undefined
-            } else {
-                ImageState::Foreign
-            }),
-            dmabuf: Some(fd),
-        }),
-        Err(e) => {
-            // SAFETY: nothing uses the image yet.
-            unsafe {
+            .map(|view| Plane { raw, view, memory })
+            .map_err(|e| {
                 dev.raw.destroy_image(raw, None);
                 dev.raw.free_memory(memory, None);
-            }
-            Err(vk_err("a dmabuf's memory or view", e))
-        }
+                vk_err("a dmabuf's memory or view", e)
+            })
     }
 }
 

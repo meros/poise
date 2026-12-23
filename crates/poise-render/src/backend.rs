@@ -51,6 +51,17 @@ pub enum ActiveRendererKind {
     Vulkan,
 }
 
+impl ActiveRendererKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Gles => "gles",
+            Self::Vulkan => "vulkan",
+        }
+    }
+}
+
 /// High-precision floating-point RGBA frame produced by linear/HDR render passes.
 ///
 /// Channel semantics depend on `color_description`:

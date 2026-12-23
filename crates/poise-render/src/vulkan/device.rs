@@ -6,11 +6,12 @@ use std::ffi::{CStr, c_void};
 use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::{khr, vk};
 use tracing::warn;
 
-use super::dmabuf::{self, DmabufFormat, YuvSampler, YuvSupport};
+use super::dmabuf::{self, DmabufFormat};
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
 
@@ -54,13 +55,14 @@ pub(super) struct Device {
     pub raw: ash::Device,
     pub push: khr::push_descriptor::Device,
     pub queue: vk::Queue,
+    /// Held while the queue is used. A [`GpuWaker`] may use it from another thread.
+    pub gate: Arc<Gate>,
     pub queue_family: u32,
     pub capabilities: VulkanCapabilities,
     memory: vk::PhysicalDeviceMemoryProperties,
     pub external: Option<External>,
     /// The dmabufs it can import.
     pub dmabuf_formats: Vec<DmabufFormat>,
-    yuv: Vec<YuvSampler>,
     /// Counts the submissions the GPU has finished.
     pub timeline: vk::Semaphore,
     /// The last submission's number.
@@ -88,7 +90,6 @@ struct Candidate {
     capabilities: VulkanCapabilities,
     uniform_align: u64,
     dmabufs: bool,
-    yuv: bool,
     score: u32,
 }
 
@@ -120,25 +121,22 @@ impl Device {
             memory_fd: khr::external_memory_fd::Device::new(&instance, &raw),
             semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &raw),
         });
-        let (mut dmabuf_formats, yuv_formats) = if chosen.dmabufs {
+        let dmabuf_formats = if chosen.dmabufs {
             // SAFETY: the device has the extensions.
             unsafe { dmabuf::probe(&instance, chosen.physical) }
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
-        if !chosen.yuv {
-            dmabuf_formats.retain(|f| !dmabuf::is_yuv(f.fourcc));
-        }
         let mut this = Self {
             push: khr::push_descriptor::Device::new(&instance, &raw),
             raw,
             queue,
+            gate: Arc::new(Gate(Mutex::new(true))),
             queue_family: chosen.queue_family,
             capabilities: chosen.capabilities,
             memory,
             external,
             dmabuf_formats,
-            yuv: Vec::new(),
             timeline: vk::Semaphore::null(),
             submitted: Cell::new(0),
             recording: Cell::new(false),
@@ -152,11 +150,11 @@ impl Device {
             _entry: entry,
         };
         // An error from here on drops `this`, which destroys what there is.
-        this.make_objects(if chosen.yuv { &yuv_formats } else { &[] })?;
+        this.make_timeline()?;
         Ok(this)
     }
 
-    fn make_objects(&mut self, yuv: &[(vk::Format, YuvSupport)]) -> Result<(), RenderError> {
+    fn make_timeline(&mut self) -> Result<(), RenderError> {
         let mut kind = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
@@ -164,16 +162,7 @@ impl Device {
         // SAFETY: a valid create info on a live device with timeline semaphores.
         self.timeline = unsafe { self.raw.create_semaphore(&info, None) }
             .map_err(|e| vk_err("vkCreateSemaphore", e))?;
-        for (format, support) in yuv {
-            self.yuv
-                .push(YuvSampler::new(&self.raw, *format, *support)?);
-        }
         Ok(())
-    }
-
-    /// The conversion a YUV `format` is sampled through; `None` for RGB.
-    pub fn yuv_sampler(&self, format: vk::Format) -> Option<&YuvSampler> {
-        self.yuv.iter().find(|y| y.format == format)
     }
 
     /// An error once a submission has failed.
@@ -190,7 +179,7 @@ impl Device {
     pub fn completed(&self) -> Result<u64, RenderError> {
         // SAFETY: the semaphore lives as long as the device.
         unsafe { self.raw.get_semaphore_counter_value(self.timeline) }
-            .map_err(|e| vk_err("vkGetSemaphoreCounterValue", e))
+            .map_err(|e| self.lost("vkGetSemaphoreCounterValue", e))
     }
 
     /// Waits until the GPU has finished submission `serial`.
@@ -201,7 +190,29 @@ impl Device {
             .values(&values);
         // SAFETY: as in `completed`; the submission was made.
         unsafe { self.raw.wait_semaphores(&info, u64::MAX) }
-            .map_err(|e| vk_err("vkWaitSemaphores", e))
+            .map_err(|e| self.lost("vkWaitSemaphores", e))
+    }
+
+    /// An error after which nothing more can be drawn.
+    fn lost(&self, what: &str, err: vk::Result) -> RenderError {
+        self.broken.set(true);
+        vk_err(what, err)
+    }
+
+    /// Waits until the GPU has finished everything, or is lost.
+    pub fn wait_idle(&self) {
+        let _queue = self.gate.hold();
+        // SAFETY: the device is alive, and nobody else uses its queue.
+        let _ = unsafe { self.raw.device_wait_idle() };
+    }
+
+    pub fn waker(&self) -> GpuWaker {
+        GpuWaker {
+            raw: self.raw.clone(),
+            queue: self.queue,
+            queue_family: self.queue_family,
+            gate: Arc::clone(&self.gate),
+        }
     }
 
     fn throw(&self, garbage: Garbage) {
@@ -283,8 +294,6 @@ impl Device {
             )
             .map(|e| e.as_ptr())
             .collect();
-        let mut core11 =
-            vk::PhysicalDeviceVulkan11Features::default().sampler_ycbcr_conversion(chosen.yuv);
         let mut core12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
@@ -296,7 +305,6 @@ impl Device {
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
-            .push_next(&mut core11)
             .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
@@ -416,6 +424,7 @@ impl Device {
                     raw,
                     view,
                     memory,
+                    chroma: None,
                     width,
                     height,
                     format,
@@ -438,9 +447,24 @@ impl Device {
     pub unsafe fn destroy_image(&self, image: Image) {
         // SAFETY: the caller's promise; the handles are owned by `image`.
         unsafe {
+            if let Some(chroma) = image.chroma {
+                self.destroy_plane(chroma);
+            }
             self.raw.destroy_image_view(image.view, None);
             self.raw.destroy_image(image.raw, None);
             self.raw.free_memory(image.memory, None);
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No submitted work may still use the plane.
+    pub unsafe fn destroy_plane(&self, plane: Plane) {
+        // SAFETY: the caller's promise; the handles are owned by `plane`.
+        unsafe {
+            self.raw.destroy_image_view(plane.view, None);
+            self.raw.destroy_image(plane.raw, None);
+            self.raw.free_memory(plane.memory, None);
         }
     }
 
@@ -512,18 +536,94 @@ impl Drop for Device {
     fn drop(&mut self) {
         // SAFETY: the renderer destroyed everything else it made from the device before this, and
         // nothing runs on an idle device.
+        self.wait_idle();
+        // From here on a waker does nothing.
+        *self.gate.hold() = false;
+        // SAFETY: as above.
         unsafe {
-            let _ = self.raw.device_wait_idle();
             self.empty_trash(u64::MAX);
-            for yuv in &self.yuv {
-                yuv.destroy(&self.raw);
-            }
             self.raw.destroy_semaphore(self.timeline, None);
             self.raw.destroy_device(None);
             if let Some((ext, m)) = &self.messenger {
                 ext.destroy_debug_utils_messenger(*m, None);
             }
             self.instance.destroy_instance(None);
+        }
+    }
+}
+
+/// Guards a device's queue. It holds whether the device is still alive.
+pub(super) struct Gate(Mutex<bool>);
+
+impl Gate {
+    pub fn hold(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Makes the GPU do nothing, from another thread. A driver brings all memory of the device back
+/// from swap in the first submission after a while away, which can take seconds, and this lets
+/// somebody else than the drawing thread wait for that. It may outlive its renderer.
+#[derive(Clone)]
+pub struct GpuWaker {
+    raw: ash::Device,
+    queue: vk::Queue,
+    queue_family: u32,
+    gate: Arc<Gate>,
+}
+
+impl GpuWaker {
+    /// Returns when the GPU has run an empty command buffer. The renderer cannot draw meanwhile.
+    pub fn wake(&self) -> Result<(), RenderError> {
+        let alive = self.gate.hold();
+        if !*alive {
+            return Ok(());
+        }
+        let info = vk::CommandPoolCreateInfo::default().queue_family_index(self.queue_family);
+        // SAFETY: the device lives while the gate is held, and the queue is ours. Nothing made here
+        // is in use when it is destroyed: the wait for the fence has no limit, and after an error
+        // the device runs nothing more.
+        unsafe {
+            let pool = self
+                .raw
+                .create_command_pool(&info, None)
+                .map_err(|e| vk_err("vkCreateCommandPool", e))?;
+            let fence = self
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+                .map_err(|e| vk_err("vkCreateFence", e));
+            let done = fence.and_then(|fence| {
+                let done = self.run_nothing(pool, fence);
+                self.raw.destroy_fence(fence, None);
+                done.map_err(|e| vk_err("an empty submission", e))
+            });
+            self.raw.destroy_command_pool(pool, None);
+            done
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The gate is held and says that the device is alive.
+    unsafe fn run_nothing(
+        &self,
+        pool: vk::CommandPool,
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
+        let info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .command_buffer_count(1);
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: the caller's promise.
+        unsafe {
+            let cmd = self.raw.allocate_command_buffers(&info)?[0];
+            self.raw.begin_command_buffer(cmd, &begin)?;
+            self.raw.end_command_buffer(cmd)?;
+            let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds)];
+            self.raw.queue_submit2(self.queue, &submit, fence)?;
+            self.raw.wait_for_fences(&[fence], true, u64::MAX)
         }
     }
 }
@@ -565,10 +665,20 @@ pub(super) enum ImageState {
     Foreign,
 }
 
+/// One image over a dmabuf.
+pub(super) struct Plane {
+    pub raw: vk::Image,
+    pub view: vk::ImageView,
+    pub memory: vk::DeviceMemory,
+}
+
 pub(super) struct Image {
     pub raw: vk::Image,
     pub view: vk::ImageView,
     pub memory: vk::DeviceMemory,
+    /// The colour of a video buffer, whose brightness is the image itself. Both are always in the
+    /// same state.
+    pub chroma: Option<Plane>,
     pub width: u32,
     pub height: u32,
     pub format: vk::Format,
@@ -743,6 +853,19 @@ unsafe extern "system" fn on_validation(
     vk::FALSE
 }
 
+/// # Safety
+///
+/// `physical` belongs to `instance` and has `VK_EXT_physical_device_drm`.
+unsafe fn render_node(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u64> {
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+    // SAFETY: the caller's promise.
+    unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+    let major = u32::try_from(drm.render_major).ok()?;
+    let minor = u32::try_from(drm.render_minor).ok()?;
+    (drm.has_render == vk::TRUE).then(|| libc::makedev(major, minor))
+}
+
 /// What a physical device offers, or `None` when the renderer cannot use it.
 fn candidate(
     instance: &ash::Instance,
@@ -765,15 +888,15 @@ fn candidate(
                     10
                 }
             }
-            VulkanDevicePreference::Auto | VulkanDevicePreference::HardwareOnly => {
-                match props.device_type {
-                    vk::PhysicalDeviceType::DISCRETE_GPU => 100,
-                    vk::PhysicalDeviceType::INTEGRATED_GPU => 80,
-                    vk::PhysicalDeviceType::VIRTUAL_GPU => 40,
-                    vk::PhysicalDeviceType::CPU => 10,
-                    _ => 5,
-                }
-            }
+            VulkanDevicePreference::Auto
+            | VulkanDevicePreference::HardwareOnly
+            | VulkanDevicePreference::RenderNode(_) => match props.device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => 100,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => 80,
+                vk::PhysicalDeviceType::VIRTUAL_GPU => 40,
+                vk::PhysicalDeviceType::CPU => 10,
+                _ => 5,
+            },
         };
         let queue_family = instance
             .get_physical_device_queue_family_properties(physical)
@@ -791,12 +914,18 @@ fn candidate(
         if !REQUIRED_EXTENSIONS.iter().all(|e| has(e)) {
             return None;
         }
-        let mut core11 = vk::PhysicalDeviceVulkan11Features::default();
+        let render_node = has(ash::ext::physical_device_drm::NAME)
+            .then(|| render_node(instance, physical))
+            .flatten();
+        if let VulkanDevicePreference::RenderNode(want) = pref
+            && render_node != Some(want)
+        {
+            return None;
+        }
         let mut core12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default();
         let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
         let mut features = vk::PhysicalDeviceFeatures2::default()
-            .push_next(&mut core11)
             .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
@@ -823,7 +952,6 @@ fn candidate(
         let dmabufs = DMABUF_EXTENSIONS.iter().all(|e| has(e));
         Some(Candidate {
             dmabufs,
-            yuv: core11.sampler_ycbcr_conversion == vk::TRUE,
             physical,
             queue_family,
             uniform_align: props.limits.min_uniform_buffer_offset_alignment.max(16),
@@ -845,6 +973,7 @@ fn candidate(
                 ),
                 supports_dmabuf_import: dmabufs,
                 supports_sync_file: has(khr::external_semaphore_fd::NAME),
+                render_node,
             },
             score,
         })
