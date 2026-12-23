@@ -12,8 +12,8 @@
 //!   beyond white is rounded in large steps: at 4000 nits one step is 12 of 255.
 //! - On a PQ output the same bound holds in light: a channel may also differ by as many rounding steps
 //!   of the pixel's brightest channel, and never by more than 1 nit or 0.1 % of that channel,
-//!   whichever is more. The scene has sRGB primaries, so a channel that is almost black in BT.2020 is the small rest of large terms, and PQ spreads
-//!   the first nit over 38 codes.
+//!   whichever is more. The scene has sRGB primaries, so a channel that is almost black in BT.2020
+//!   is the small rest of large terms, and PQ spreads the first nit over 38 codes.
 //!
 //! The Khronos validation layer watches the Vulkan side, and any message of it fails the test.
 //! `POISE_PARITY_REPORT=1` prints the numbers of each frame; `POISE_PARITY_DIR=<dir>` saves the
