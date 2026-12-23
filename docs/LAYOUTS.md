@@ -16,6 +16,8 @@ Each workspace has an engine (`Workspace::layout_engine`) and the state of every
 - `command` takes `poise_layout ...`;
 - `viewport` says how far a strip is scrolled.
 
+`poisectl debug dump` names the engine of each workspace (`workspaces[].layout_engine`).
+
 Windows always stay leaves of the workspace's tree, so IPC, marks, criteria, kill and focus history
 work the same for every engine. Floating windows are never an engine's.
 
@@ -61,6 +63,10 @@ Columns lie side by side on a strip that may be much wider than the output, as i
 A window keeps its own size: a new window becomes a column right of the focused one, and nobody
 else is resized. A column is a part of the output's width (`1/3`, `1/2`, `2/3` by `cycle`) or a
 fixed number of pixels.
+
+A column that is alone fills the output. When a second one opens it goes to its own width (half, for
+a new column), and when it is alone again it fills again. A width set by hand (`column_width`,
+`resize`) is kept, alone or not; `cycle`, `+N` and `-N` start from the width that is shown.
 
 - Container rects are in strip coordinates. Scrolling changes no rect and sends no configure.
   A window that only moves along when a column opens next to it gets no configure either: a
