@@ -988,8 +988,14 @@ fn main() -> ExitCode {
                 eprintln!("error: {} has no metrics to merge into", path.display());
                 return ExitCode::FAILURE;
             };
+            // Only the scene measured again: a run of one scene also measures memory and idle,
+            // which then say what one scene leaves behind, not the whole run.
+            let only = ONLY.get();
             for (name, value) in add {
-                metrics.insert(name.clone(), value.clone());
+                let scene = name.strip_prefix(Renderer::Gles.prefix()).unwrap_or(name);
+                if only.is_none_or(|o| scene.starts_with(o.as_str())) {
+                    metrics.insert(name.clone(), value.clone());
+                }
             }
             serde_json::to_string_pretty(&old).expect("json") + "\n"
         } else {
