@@ -1,4 +1,4 @@
-//! `present-watch [--for-s <n>] [--size <w>x<h>]`: missed frames as a client sees them.
+//! `present-watch [--for-s <n>] [--skip-s <n>] [--size <w>x<h>]`: missed frames as a client sees them.
 //!
 //! Maps one window on the running compositor (`$WAYLAND_DISPLAY`), draws a new frame at every
 //! frame callback, and asks `wp_presentation` when each one reached the screen. The kernel's
@@ -40,9 +40,18 @@ fn main() {
     // so only events after the request count.
     let mut feedbacks: Vec<(u32, usize)> = Vec::new();
     let mut frame = 0usize;
-    let until = Instant::now() + Duration::from_secs(secs);
-    let start = Instant::now();
+    // The first seconds are not counted: the window may still be placed or moved.
+    let skip = Duration::from_secs(arg("--skip-s").and_then(|s| s.parse().ok()).unwrap_or(2));
+    let mut start = Instant::now();
+    let until = start + skip + Duration::from_secs(secs);
+    let mut counting = skip.is_zero();
     while Instant::now() < until && !c.closed {
+        if !counting && start.elapsed() >= skip {
+            counting = true;
+            feedbacks.clear();
+            frame = 0;
+            start = Instant::now();
+        }
         let from = c.events.len();
         let feedback = c.call(presentation, "feedback", vec![A::O(window.surface)]);
         feedbacks.push((feedback, from));
