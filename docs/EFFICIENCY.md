@@ -331,6 +331,29 @@ Moved to F: patching the cached paint order in place on a buffer commit, with bu
 when drawing. A surface's subsurfaces are expanded during the walk, so a commit can change how
 many entries there are; that needs the incremental frame.
 
+### Step 7b against v0.9 at 1, 10 and 40 windows
+
+Instructions per event, `baselines/v0.9.json` as landing G recorded it against the recording
+after step 7b part 2, both with `--runs 3`. The owner usually has fewer than 40 windows, so from
+landing F on, the headline number is GLES at 10 windows, with 40 as the stress case.
+
+| Scene | 1 window | 10 windows | 40 windows |
+| --- | --- | --- | --- |
+| `window_open` | 6.57 M → 4.74 M (−28 %) | 26.38 M → 13.37 M (−49 %) | 111.81 M → 52.32 M (−53 %) |
+| `window_close` | 4.87 M → 3.58 M (−26 %) | 22.92 M → 11.70 M (−49 %) | 102.06 M → 48.16 M (−53 %) |
+| `tiled_resize_40hz` | – | 8.28 M → 4.48 M (−46 %) | 84.08 M → 29.91 M (−64 %) |
+| `client_commit_60hz` | 172 k → 147 k (−15 %) | 483 k → 317 k (−34 %) | 1.69 M → 1.01 M (−40 %) |
+| `pointer_1000hz` | 25 k → 21 k (−14 %) | 75 k → 48 k (−36 %) | 369 k → 208 k (−44 %) |
+| `workspace_switch` | 552 k → 506 k (−8 %) | 1.35 M → 1.17 M (−13 %) | 3.96 M → 3.30 M (−17 %) |
+| `gles_window_open` | 18.71 M → 14.82 M (−21 %) | 48.94 M → 33.73 M (−31 %) | 235.21 M → 150.04 M (−36 %) |
+| `gles_window_close` | 13.78 M → 12.01 M (−13 %) | 43.67 M → 31.08 M (−29 %) | 218.03 M → 140.44 M (−36 %) |
+| `gles_tiled_resize_40hz` | – | 8.44 M → 5.45 M (−35 %) | 77.80 M → 32.71 M (−58 %) |
+| `gles_client_commit_60hz` | 1.27 M → 1.23 M (−3 %) | 1.94 M → 1.70 M (−13 %) | 3.99 M → 3.01 M (−25 %) |
+| `gles_workspace_switch` | 2.75 M → 2.68 M (−3 %) | 3.83 M → 3.50 M (−9 %) | 7.54 M → 6.40 M (−15 %) |
+
+Allocations per open: 3.6 k → 3.0 k at 1 window, 9.4 k → 5.5 k at 10, 30.0 k → 13.4 k at 40. At
+1 window most of a GLES frame is the driver's fixed work per frame, which only landing R changes.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against
