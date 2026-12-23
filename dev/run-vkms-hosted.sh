@@ -4,7 +4,12 @@
 # keep its last frame (never dark), the apps must stay, a takeover must not modeset. Prints the
 # freeze per kill. See docs/LIVE_SWITCH.md, phase 2.
 #
-#   dev/run-vkms-hosted.sh [--kills N]      (default 10)
+#   dev/run-vkms-hosted.sh [--kills N] [--from DIR]
+#
+# --kills N (default 10). --from DIR starts the host and Poise of another build (DIR/bin/poise-host
+# and DIR/bin/poise, such as the installed store path) and first switches to this one, as after
+# `nix profile upgrade`: the same path, another build behind it. The old host stays, as it does
+# until the next login.
 #
 # Same safety as dev/run-vkms.sh: only the vkms card on udev seat $VKMS_SEAT (never card0), given
 # to the host as its only --allow-device and to Poise as its only --drm-device, the host limited to
@@ -19,9 +24,11 @@ SEAT="${VKMS_SEAT:-seat-vkms}"
 PROFILE="${POISE_PROFILE:-release}"
 LIMIT="${VKMS_TIMEOUT:-900}"
 KILLS=10
+FROM=""
 while (($#)); do
     case "$1" in
         --kills) KILLS="$2"; shift ;;
+        --from) FROM="$2"; shift ;;
         *) echo "run-vkms-hosted: unknown argument $1" >&2; exit 2 ;;
     esac
     shift
@@ -56,6 +63,14 @@ mkdir -p "$OUT"
 RUNTIME="$(mktemp -d -t poise-vkms-run.XXXXXX)"
 chmod 700 "$RUNTIME"
 CONFIG="$OUT/config.toml"
+# The host runs Poise by this path, which stands for ~/.nix-profile/bin/poise.
+RUNS_AS="$RUNTIME/poise"
+ln -s "$BIN" "$RUNS_AS"
+if [[ -n "$FROM" ]]; then
+    [[ -x "$FROM/bin/poise" && -x "$FROM/bin/poise-host" ]] || die "no poise and poise-host in $FROM/bin"
+    ln -sfn "$FROM/bin/poise" "$RUNS_AS"
+    HOST="$FROM/bin/poise-host"
+fi
 [[ -e "$CONFIG" ]] || : >"$CONFIG"
 IPC_SOCK="$RUNTIME/sway-ipc.sock"
 AI_SOCK="$RUNTIME/poise-ai.sock"
@@ -94,7 +109,7 @@ trap 'exit 130' INT TERM
 PIDS+=($!)
 say "starting poise-host and poise on $CARD (logs: $OUT/host.log)"
 setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
-    --probation 0 --socket "$SOCKET" -- "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
+    --probation 0 --socket "$SOCKET" -- "$RUNS_AS" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
     --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" \
     >"$OUT/host.log" 2>&1 </dev/null &
 HOST_PID=$!
@@ -175,6 +190,17 @@ after_takeover() { # after_takeover <label>
     check "$1: all ${#APPS[@]} apps alive" "((alive == ${#APPS[@]}))"
     check "$1: all $WINDOWS windows back" "(($(windows) == WINDOWS))"
 }
+if [[ -n "$FROM" ]]; then
+    old="$POISE"
+    check "upgrade: the old build runs" "[[ $(readlink -f /proc/$old/exe) == $FROM/* ]]"
+    ln -sfn "$BIN" "$RUNS_AS"
+    t="$(now_ms)"
+    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/upgrade.json" || fail "the upgrade switch answered"
+    POISE="$(wait_ready "$old")"
+    echo "upgrade $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover upgrade
+    check "upgrade: the new build runs, no fallback" "[[ $(readlink -f "/proc/$POISE/exe") == $BIN ]]"
+fi
 for i in $(seq 1 "$KILLS"); do
     t="$(now_ms)"
     kill -9 "$POISE"
@@ -226,6 +252,38 @@ sleep 2
 check "session back: Poise active and presenting" \
     "dump | jq -e '.backend.state.session_active == true and ([.backend.gpus[].outputs[].stats.frames_presented] | add > 0)' >/dev/null"
 echo "$away_from $(now_ms)" >>"$OUT/expected-dark.txt"
+
+# 7b. What commands set outlives a kill and a switch, on the screen too: another mode and scale
+# without a modeset in the takeover (docs/LIVE_SWITCH.md, "What survives").
+last="${NAMES[-1]}"
+output_json() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -c --arg n "$last" '.[] | select(.name == $n) | {current_mode, scale, rect, transform}'; }
+was="$(output_json)"
+other="$(timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -r --arg n "$last" '.[] | select(.name == $n) | .current_mode as $c
+    | [.modes[] | select(.width < $c.width and .width >= 800)][0] | "\(.width)x\(.height)@\(.refresh / 1000)Hz"')"
+settings_from="$(now_ms)"
+ipc output "$last" mode "$other" scale 1.25
+ipc output '*' bg '#204060' solid_color
+ipc gaps inner all set 7
+sleep 2
+echo "$settings_from $(now_ms)" >>"$OUT/expected-dark.txt"
+want="$(output_json)"
+say "$last set to $want"
+check "settings: the mode and scale changed" "[[ '$want' != '$was' ]] && jq -e '.scale == 1.25' <<<'$want' >/dev/null"
+for how in kill switch; do
+    old="$POISE"
+    t="$(now_ms)"
+    if [[ "$how" == kill ]]; then
+        kill -9 "$POISE"
+    else
+        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/settings-switch.json" || fail "the switch answered"
+    fi
+    POISE="$(wait_ready "$old")"
+    echo "settings-$how $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "settings-$how"
+    check "settings-$how: mode, scale and place are kept" "[[ '$(output_json)' == '$want' ]]"
+    check "settings-$how: wallpaper and gaps are kept" \
+        "jq -e '.set_at_runtime | .wallpaper == [\"#204060\", \"solid_color\"] and .inner_gap == 7' $OUT/dump-settings-$how.json >/dev/null"
+done
 
 # 8. An output powered off stays off through a kill.
 if ((${#NAMES[@]} > 1)); then
