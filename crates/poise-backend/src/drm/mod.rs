@@ -1683,6 +1683,8 @@ impl DrmRuntime {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
         self.session_active = false;
         self.session_pauses += 1;
+        // The first frame on return is the lock.
+        state.cut_lock_fade("the session is paused");
         // Keys and buttons down now are released for clients, and new input waits for drawing.
         state.hold_input();
         self.paused_at = Some(Instant::now());
@@ -2353,6 +2355,8 @@ impl DrmRuntime {
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
         let now = Instant::now();
+        // A lock client that stops in the middle of its fade does not leave the desktop shown.
+        wakeup = wakeup.into_iter().chain(state.lock_fade_wakeup(now)).min();
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }

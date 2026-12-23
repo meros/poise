@@ -528,6 +528,26 @@ fn wallpaper_cursor_and_direct_scanout() {
 }
 
 #[test]
+fn the_wallpaper_fades_in_over_the_desktop() {
+    let mut gpu = gpu();
+    // First the black stand-in, then a wallpaper.
+    for wallpaper in [None, Some(Wallpaper::Color([40, 90, 160]))] {
+        if let Some(wallpaper) = &wallpaper {
+            gpu.set_wallpaper(wallpaper);
+        }
+        for scale in SCALES {
+            for opacity in [0.3, 1.0] {
+                let fade = DrawOp::Wallpaper {
+                    rect: OUTPUT,
+                    opacity,
+                };
+                draw(&mut gpu, &graph(scale, vec![over_backdrop([fade])]));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_hdr_output_gets_the_same_signal() {
     let mut gpu = gpu();
     let hdr10 = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);

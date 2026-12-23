@@ -368,7 +368,9 @@ impl FrameContext<'_> {
             ]),
             None,
         );
-        self.draw_wallpaper(rec, canvas, &colors)?;
+        if let Some(wallpaper) = self.wallpaper {
+            self.draw_wallpaper(rec, canvas, &colors, wallpaper, 1.0)?;
+        }
         for pass in &graph.passes {
             match &pass.kind {
                 PassKind::DirectScanout { buffer, .. } => {
@@ -501,6 +503,26 @@ impl FrameContext<'_> {
             scale_clip(clip, scale * quad_local_units(world))
         };
         match op {
+            DrawOp::Wallpaper { rect, opacity } => {
+                if *opacity <= 0.001 {
+                    return Ok(());
+                }
+                if let Some(wallpaper) = self.wallpaper {
+                    return self.draw_wallpaper(rec, canvas, colors, wallpaper, *opacity);
+                }
+                let r = canvas.to_phys(*rect);
+                self.draw_solid(
+                    rec,
+                    canvas,
+                    Mat4::translation(r.x, r.y, 0.0),
+                    (r.w, r.h),
+                    LinearRgba::BLACK,
+                    *opacity,
+                    None,
+                    0.0,
+                    0.0,
+                )
+            }
             DrawOp::SolidRect {
                 rect,
                 local_rect,
@@ -1066,10 +1088,9 @@ impl FrameContext<'_> {
         rec: &mut Recorder,
         canvas: Canvas,
         colors: &Colors,
+        wallpaper: &Texture,
+        opacity: f32,
     ) -> Result<(), RenderError> {
-        let Some(wallpaper) = self.wallpaper else {
-            return Ok(());
-        };
         let (w, h) = (wallpaper.image.width as f32, wallpaper.image.height as f32);
         let [dw, dh] = canvas.size_f32();
         let aspect = dw / dh;
@@ -1082,6 +1103,7 @@ impl FrameContext<'_> {
         };
         let mut draw = SurfaceDraw::plain(Mat4::IDENTITY, (dw, dh), true, srgb_to(colors));
         draw.src = Some(crop);
+        draw.opacity = opacity;
         self.draw_surface(rec, canvas, wallpaper, &draw)
     }
 

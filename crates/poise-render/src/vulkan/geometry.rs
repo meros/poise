@@ -137,7 +137,8 @@ pub(super) fn op_physical_bounds(
     };
     match op {
         DrawOp::Clip { .. } => None,
-        DrawOp::SolidRect { rect, .. }
+        DrawOp::Wallpaper { rect, .. }
+        | DrawOp::SolidRect { rect, .. }
         | DrawOp::HaloOutline { rect, .. }
         | DrawOp::Text { rect, .. }
         | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),
