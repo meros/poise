@@ -28,10 +28,13 @@ use std::time::Instant;
 use poise_math::{Rect, TransferFunction, pq_to_nits};
 use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
-    DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
-    VulkanDevicePreference, VulkanRenderBackend,
+    DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph,
+    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
+use smithay::backend::allocator::Buffer as _;
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::ImportDma;
 
 const TOLERANCE: u8 = 2;
 const EFFECT_TOLERANCE: u8 = 4;
@@ -101,6 +104,41 @@ impl Mirror {
             Some(vulkan) => vulkan.import_rgba8(id, width, height, rgba, false),
             None => Ok(()),
         }
+    }
+
+    pub fn vulkan(&mut self) -> &mut VulkanRenderBackend {
+        self.vulkan.as_mut().expect("a mirror with Vulkan")
+    }
+
+    /// The same client dmabuf for both. GLES reads a YUV one with `samplerExternalOES`.
+    pub fn import_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &Dmabuf,
+        external: bool,
+        opaque: bool,
+    ) -> Result<(), RenderError> {
+        let texture = self
+            .gles
+            .renderer
+            .import_dmabuf(dmabuf, None)
+            .map_err(|e| RenderError::Backend(format!("GLES import: {e}")))?;
+        let texture = ImportedTexture::from_dmabuf(texture, external, opaque);
+        self.gles.textures.insert(id, texture);
+        let format = dmabuf.format();
+        let desc = DmabufDesc {
+            width: dmabuf.width(),
+            height: dmabuf.height(),
+            fourcc: format.code as u32,
+            modifier: format.modifier.into(),
+            planes: dmabuf
+                .handles()
+                .zip(dmabuf.offsets().zip(dmabuf.strides()))
+                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .collect(),
+            y_inverted: dmabuf.y_inverted(),
+        };
+        self.vulkan().import_dmabuf(id, &desc, opaque)
     }
 
     /// The same wallpaper for both, from an image file or a colour.

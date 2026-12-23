@@ -145,6 +145,8 @@ pub(super) struct Output<'a> {
     pub image: &'a Image,
     /// Steps of a channel for dithering, 0 for none.
     pub quant_steps: f32,
+    /// A screen shows the first row at the top. The other targets hold the bottom row first.
+    pub top_first: bool,
 }
 
 /// Physical size of the output `graph` was compiled for.
@@ -1061,7 +1063,7 @@ impl FrameContext<'_> {
             &quad_params(&d.transform, d.size, canvas.size_f32()),
             &shaders::surface::Params {
                 u_src_uv: texture.source_uv(d.src),
-                u_y_inverted: 0,
+                u_y_inverted: i32::from(texture.y_inverted),
                 u_opaque: i32::from(d.opaque),
                 u_srgb_blend: i32::from(d.srgb_blend),
                 u_rect_size: [d.size.0, d.size.1],
@@ -1152,6 +1154,8 @@ impl FrameContext<'_> {
             .space
             .surface_transform(color_description, *rendering_intent);
         let (radius, exponent) = clip_params(clip);
+        let (old_image, old_inverted) = old.texture.rgb();
+        let (new_image, new_inverted) = new.texture.rgb();
         let program = if *srgb_blend
             && (!old.opaque || !new.opaque || *opacity < 0.999 || *edge_fill_alpha > 0.001)
         {
@@ -1165,11 +1169,11 @@ impl FrameContext<'_> {
             &quad_params(&m, size, canvas.size_f32()),
             &shaders::crossfade::Params {
                 u_old_src_uv: old.texture.source_uv(old.src),
-                u_old_y_inverted: 0,
+                u_old_y_inverted: old_inverted,
                 u_old_opaque: i32::from(old.opaque),
                 u_old_size_px: [old.size.0.max(1.0), old.size.1.max(1.0)],
                 u_new_src_uv: new.texture.source_uv(new.src),
-                u_new_y_inverted: 0,
+                u_new_y_inverted: new_inverted,
                 u_new_opaque: i32::from(new.opaque),
                 u_new_size_px: [new.size.0.max(1.0), new.size.1.max(1.0)],
                 u_blend: blend.clamp(0.0, 1.0),
@@ -1186,7 +1190,7 @@ impl FrameContext<'_> {
                 u_undo_display_curve: i32::from(color.undo_display_curve),
                 u_gamut_mat: color.gamut_matrix.to_cols_array(),
             },
-            &[&old.texture.image, &new.texture.image],
+            &[old_image, new_image],
             Vertices::Quad,
         )
     }
@@ -1521,7 +1525,7 @@ impl FrameContext<'_> {
             u_surface_rect: [origin.x, origin.y, origin.w, origin.h],
             u_surface_src_uv: surface.map_or([0.0; 4], |t| t.source_uv(surface_src)),
             u_has_surface_tex: i32::from(surface.is_some()),
-            u_surface_y_inverted: 0,
+            u_surface_y_inverted: surface.map_or(0, |t| t.rgb().1),
             u_shape_count: count as i32,
             u_shape_rects: rects,
             u_shape_radii: radii,
@@ -1569,7 +1573,7 @@ impl FrameContext<'_> {
                 &effects.frost,
                 wide_target,
                 // Every sampler of the shader needs an image, also one it does not read.
-                surface.map_or(&effects.sharp, |t| &t.image),
+                surface.map_or(&effects.sharp, |t| t.rgb().0),
             ],
             Vertices::Quad,
         )
@@ -1592,7 +1596,7 @@ impl FrameContext<'_> {
             output.quant_steps
         };
         let params = shaders::present::Params {
-            u_flip_y: 0,
+            u_flip_y: i32::from(output.top_first),
             u_dst_tf: x.dst_transfer.shader_code() as i32,
             u_power_exp: x.dst_transfer.power_exponent(),
             u_is_sdr: i32::from(x.is_sdr),
@@ -1626,13 +1630,13 @@ impl FrameContext<'_> {
         let Some(all) = parts.iter().copied().reduce(|a, b| a.union(b)) else {
             return Ok(());
         };
-        let Some(area) = rect_to_gl_scissor(all, w, h, false) else {
+        let Some(area) = rect_to_gl_scissor(all, w, h, output.top_first) else {
             return Ok(());
         };
         rec.use_image(self.dev, scene, ImageState::Sampled);
         rec.open(self.dev, output.image, Load::Keep, Some(area));
         for part in parts {
-            if let Some(scissor) = rect_to_gl_scissor(*part, w, h, false) {
+            if let Some(scissor) = rect_to_gl_scissor(*part, w, h, output.top_first) {
                 rec.scissor(self.dev, Some(scissor));
                 draw(rec)?;
             }
@@ -1654,6 +1658,62 @@ fn srgb_to(colors: &Colors) -> SurfaceColorTransform {
     )
 }
 
+/// Calls `f` for every buffer `graph` samples, with whether a shader reads it that cannot read YUV.
+pub(super) fn for_each_buffer(graph: &RenderGraph, mut f: impl FnMut(u64, bool)) {
+    for pass in &graph.passes {
+        match &pass.kind {
+            PassKind::MipmapDownscale { buffer, .. } | PassKind::DirectScanout { buffer, .. } => {
+                f(buffer.id, false);
+            }
+            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
+                for op in ops {
+                    match op {
+                        DrawOp::Surface { buffer, .. } => f(buffer.id, false),
+                        DrawOp::CrossfadeSurface {
+                            old_buffer,
+                            new_buffer,
+                            ..
+                        } => {
+                            f(old_buffer.id, true);
+                            f(new_buffer.id, true);
+                        }
+                        DrawOp::LiquidGlassOverlay {
+                            surface_buffer: Some(b),
+                            ..
+                        } => f(b.id, true),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let CursorPlanePlan::SoftwareComposite {
+        buffer: Some(b), ..
+    } = &graph.kms_plan.cursor
+    {
+        f(b.id, false);
+    }
+}
+
+/// Copies a YUV `texture` to `dst` as RGB, still in the client's encoding.
+pub(super) fn copy_rgb(
+    dev: &Device,
+    pipelines: &Pipelines,
+    rec: &mut Recorder,
+    texture: &Texture,
+    dst: &Image,
+) -> Result<(), RenderError> {
+    let same = SurfaceColorTransform {
+        src_transfer: TransferFunction::ExtendedLinear,
+        gamut_matrix: Mat3::IDENTITY,
+        decode_scale: 1.0,
+        src_peak_ref: 1.0,
+        undo_display_curve: false,
+    };
+    fill_with_texture(dev, pipelines, rec, texture, true, None, &same, dst)
+}
+
 /// Decodes `texture` into the linear target `dst`, which it fills.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode_texture(
@@ -1671,6 +1731,31 @@ pub(super) fn decode_texture(
         working,
         RenderingIntent::Perceptual,
     );
+    let foreign = texture.image.state.get() == ImageState::Foreign;
+    if foreign {
+        rec.use_image(dev, &texture.image, ImageState::Sampled);
+    }
+    let done = fill_with_texture(dev, pipelines, rec, texture, opaque, src, &color, dst);
+    if foreign && done.is_ok() {
+        rec.use_image(dev, &texture.image, ImageState::Foreign);
+    } else if foreign {
+        // None of this recording will run.
+        texture.image.state.set(ImageState::Foreign);
+    }
+    done
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_with_texture(
+    dev: &Device,
+    pipelines: &Pipelines,
+    rec: &mut Recorder,
+    texture: &Texture,
+    opaque: bool,
+    src: Option<Rect>,
+    color: &SurfaceColorTransform,
+    dst: &Image,
+) -> Result<(), RenderError> {
     let size = [dst.width as f32, dst.height as f32];
     rec.open(dev, dst, Load::Clear([0.0; 4]), None);
     rec.draw(
@@ -1680,7 +1765,7 @@ pub(super) fn decode_texture(
         &quad_params(&Mat4::IDENTITY, (size[0], size[1]), size),
         &shaders::surface::Params {
             u_src_uv: texture.source_uv(src),
-            u_y_inverted: 0,
+            u_y_inverted: i32::from(texture.y_inverted),
             u_opaque: i32::from(opaque),
             u_srgb_blend: 0,
             u_rect_size: size,
