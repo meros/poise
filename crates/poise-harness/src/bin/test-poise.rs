@@ -62,6 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Seconds from the close of the apps' sockets to the end of the process, as when a
             // busy machine or a GPU driver takes long.
             "--slow-exit" => slow_exit = Duration::from_secs_f32(value()?.parse()?),
+            // Seconds a fading lock may take to its first frame.
+            "--lock-first-frame" => {
+                cfg.lock_first_frame_limit = Some(Duration::from_secs_f32(value()?.parse()?));
+            }
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),

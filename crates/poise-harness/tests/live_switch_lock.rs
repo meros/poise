@@ -69,7 +69,17 @@ impl Locker {
 }
 
 fn start() -> (HostedDesk, RawClient) {
-    let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
+    start_with(&["--gles"])
+}
+
+/// For a lock that fades: its first frame may take a minute, not half a second, which a loaded
+/// machine can miss.
+fn start_for_fade() -> (HostedDesk, RawClient) {
+    start_with(&["--gles", "--lock-first-frame", "60"])
+}
+
+fn start_with(poise_args: &[&str]) -> (HostedDesk, RawClient) {
+    let desk = HostedDesk::start_with(&["--probation", "0"], poise_args);
     let mut app = RawClient::connect(&desk.wayland_socket);
     let w = app.window("secret");
     app.draw(w.surface, 1280, 720, SECRET);
@@ -261,7 +271,7 @@ fn a_lock_that_was_only_asked_for_is_kept() {
 /// Poise dies while the lock fades over the desktop: the next one shows no more of it.
 #[test]
 fn a_lock_that_was_fading_in_comes_back_locked() {
-    let (desk, mut app) = start();
+    let (desk, mut app) = start_for_fade();
     assert!(desk.command("lock_fade on 60000").contains("true"));
     let mut locker = Locker::ask(&desk);
     locker.half_seen();
@@ -291,7 +301,7 @@ fn a_lock_that_was_fading_in_comes_back_locked() {
 /// A planned switch waits for the desktop: the fade is not disturbed, in or out.
 #[test]
 fn a_switch_is_refused_while_the_lock_fades() {
-    let (desk, _app) = start();
+    let (desk, _app) = start_for_fade();
     let pid = desk.poise_pid();
     let refused = |want: &str| {
         let (ok, reply) = desk.ctl(&["switch"]);

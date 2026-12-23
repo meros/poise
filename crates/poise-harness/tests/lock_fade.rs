@@ -74,7 +74,7 @@ fn unlock(locker: &mut WaylandTestClient) {
 
 #[test]
 fn the_client_fades_the_lock_in_and_out() {
-    let comp = HeadlessCompositor::start(640, 360);
+    let comp = HeadlessCompositor::start_with_patient_lock(640, 360, false);
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("app", "demo");
     arm(&comp, 60_000);
@@ -156,7 +156,7 @@ fn a_fade_that_stops_is_cut_at_its_deadline_and_may_still_fade_out() {
 
 #[test]
 fn a_client_that_dies_in_its_fade_leaves_no_desktop_and_the_next_one_cuts() {
-    let comp = HeadlessCompositor::start(640, 360);
+    let comp = HeadlessCompositor::start_with_patient_lock(640, 360, false);
     arm(&comp, 60_000);
     let mut locker = request_lock(&comp);
     draw(&mut locker, 0.5);
@@ -176,7 +176,7 @@ fn a_client_that_dies_in_its_fade_leaves_no_desktop_and_the_next_one_cuts() {
 fn no_input_and_no_capture_goes_through_a_fading_lock() {
     const BTN_LEFT: u32 = 0x110;
     const KEY_X: u32 = 45;
-    let comp = HeadlessCompositor::start_with_gles(640, 360, Default::default(), false);
+    let comp = HeadlessCompositor::start_with_patient_lock(640, 360, true);
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("secrets", "demo");
     let win = comp.ai().get_desktop().unwrap().windows[0].id;
@@ -232,7 +232,7 @@ fn no_input_and_no_capture_goes_through_a_fading_lock() {
 /// Screens that turn off (lid, idle) end the fade, and come back on with the lock.
 #[test]
 fn a_screen_that_turns_off_during_the_fade_cuts() {
-    let comp = HeadlessCompositor::start(640, 360);
+    let comp = HeadlessCompositor::start_with_patient_lock(640, 360, false);
     arm(&comp, 60_000);
     let mut locker = request_lock(&comp);
     draw(&mut locker, 0.5);

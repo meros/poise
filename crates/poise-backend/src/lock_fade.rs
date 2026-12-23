@@ -74,6 +74,8 @@ pub(crate) struct LockFade {
     first_frame_by: Option<Instant>,
     /// The outputs that were lit when the fade began.
     outputs: Vec<OutputId>,
+    /// Instead of [`FIRST_FRAME_LIMIT`], for tests: `HeadlessConfig::lock_first_frame_limit`.
+    pub(crate) first_frame_limit: Option<Duration>,
 }
 
 impl LockFade {
@@ -89,7 +91,10 @@ impl LockFade {
     }
 
     pub(crate) fn end(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            first_frame_limit: self.first_frame_limit,
+            ..Self::default()
+        };
     }
 
     /// For `poisectl debug dump`.
@@ -203,7 +208,9 @@ impl PoiseState {
         }
         self.lock_fade.limit = limit;
         self.lock_fade.enter(Phase::In, lit);
-        self.lock_fade.first_frame_by = Some(Instant::now() + FIRST_FRAME_LIMIT.min(limit));
+        let first_frame = self.lock_fade.first_frame_limit;
+        let first_frame = first_frame.unwrap_or(FIRST_FRAME_LIMIT).min(limit);
+        self.lock_fade.first_frame_by = Some(Instant::now() + first_frame);
     }
 
     /// Hide the desktop now if a fade shows it.
