@@ -395,6 +395,14 @@ impl GlesRenderBackend {
         self.scene_format = format;
     }
 
+    /// What a session draws with (G2): SDR outputs keep their scene, group and blur targets in
+    /// `Srgb8A8`, half the bytes of `Rgba16F` with no visible banding, and the frost copies are
+    /// made at half size. HDR outputs and HDR content still get `Rgba16F` (`SceneFormats`).
+    pub fn use_sdr_storage(&mut self) {
+        self.set_scene_format(TargetFormat::Srgb8A8);
+        self.set_half_frost(true);
+    }
+
     /// Fix the time that frames and trims see, so tests that judge what is idle or in use do
     /// not depend on how fast the machine is; `None` goes back to the wall clock.
     pub fn set_fixed_time(&mut self, now: Option<Instant>) {

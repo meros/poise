@@ -134,10 +134,58 @@ impl SceneFormats {
             self.float_used.insert(place, now);
         }
         let used = self.float_used.get(&place).copied();
+        // An HDR output's scene holds light above SDR white even with SDR content (the brightness
+        // its SDR white is given), so it keeps half floats for as long as the output is HDR.
+        let sdr = if graph.shows_display_curve() {
+            TargetFormat::Rgba16F
+        } else {
+            sdr
+        };
         let format = scene_format_for(needs_float, used, now, sdr);
         if !needs_float && format == sdr {
             self.float_used.remove(&place);
         }
         format
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_math::Rect;
+    use poise_math::color_management::ColorDescription;
+
+    use super::{SceneFormats, TargetFormat};
+    use crate::graph::{KmsCapabilities, RenderGraph};
+    use poise_scene::SceneGraph;
+
+    fn graph(output_color: ColorDescription) -> RenderGraph {
+        let caps = KmsCapabilities {
+            output_color,
+            ..KmsCapabilities::default()
+        };
+        let rect = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        RenderGraph::compile_for_output(&SceneGraph::new(), rect, vec![rect], caps, None)
+    }
+
+    #[test]
+    fn an_sdr_output_takes_the_sdr_format_and_an_hdr_output_half_floats() {
+        let now = std::time::Instant::now();
+        let mut formats = SceneFormats::default();
+        let sdr = graph(ColorDescription::srgb());
+        let hdr = graph(ColorDescription::hdr10_bt2020_pq(1000.0, 203.0));
+        let size = (1920, 1080);
+        let srgb8 = TargetFormat::Srgb8A8;
+        assert_eq!(formats.choose(&sdr, false, size, now, srgb8), srgb8);
+        assert_eq!(
+            formats.choose(&hdr, false, size, now, srgb8),
+            TargetFormat::Rgba16F
+        );
+        // HDR off again: back to the SDR format at once, there was no HDR content to hold for.
+        assert_eq!(formats.choose(&sdr, false, size, now, srgb8), srgb8);
+        // HDR content on an SDR output keeps half floats.
+        assert_eq!(
+            formats.choose(&sdr, true, size, now, srgb8),
+            TargetFormat::Rgba16F
+        );
     }
 }
