@@ -77,6 +77,36 @@ impl Desk {
         }
     }
 
+    /// What a full layout from scratch would change: containers that an operation left where they
+    /// were, and containers that no layout places at all. `None` when every rect is right.
+    fn stale(&self) -> Option<String> {
+        const UNPLACED: Rect = Rect::new(-9999.0, -9999.0, 1.0, 1.0);
+        let mut fresh = self.wm.clone();
+        // A root keeps its rect: floating containers are carried over from it.
+        let roots: Vec<NodeId> = fresh.workspaces.values().map(|w| w.root).collect();
+        for c in fresh.containers.values_mut() {
+            if !roots.contains(&c.id) {
+                c.rect = UNPLACED;
+            }
+        }
+        fresh.set_gaps(fresh.inner_gap, fresh.outer_gap);
+        self.wm
+            .containers
+            .values()
+            .filter(|c| !self.wm.scratchpad.contains(&self.wm.toplevel(c.id)))
+            .find_map(|c| {
+                let right = fresh.containers[&c.id].rect;
+                (right == UNPLACED || !c.rect.approx_eq(right, 0.5)).then(|| {
+                    format!(
+                        "{} is at {:?}, a full layout gives {right:?}\n{}",
+                        self.describe(c.id),
+                        c.rect,
+                        self.all()
+                    )
+                })
+            })
+    }
+
     /// The same desk in a new process, whose outputs have other ids. Outputs not in `names` are
     /// gone.
     fn switched(&self, names: &[&str]) -> Self {
@@ -1106,6 +1136,11 @@ const COMMANDS: &[&str] = &[
     "master",
     "manual",
     "agent",
+    "scrolling",
+    "poise_layout column_width cycle",
+    "poise_layout scroll 300",
+    "drag",
+    "drag end",
 ];
 
 /// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
@@ -1190,11 +1225,24 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                         .add_output("O1", Rect::new(1000.0, 0.0, 600.0, 900.0), 1.0);
                 }
             }
-            "master" | "manual" => {
-                let engine = if command == "master" {
-                    poise_wm::LayoutEngineKind::MasterStack
-                } else {
-                    poise_wm::LayoutEngineKind::ManualTree
+            "drag" => {
+                if let Some(window) = desk.wm.focused_window()
+                    && let Some(at) = desk.wm.begin_floating_drag(window)
+                {
+                    let to = Rect::new(at.x + 150.0 * pick as f32, at.y + 20.0, at.w, at.h);
+                    desk.wm.update_floating_drag(window, to);
+                }
+            }
+            "drag end" => {
+                if let Some(window) = desk.wm.focused_window() {
+                    desk.wm.end_floating_drag(window);
+                }
+            }
+            "master" | "manual" | "scrolling" => {
+                let engine = match command.as_str() {
+                    "master" => poise_wm::LayoutEngineKind::MasterStack,
+                    "scrolling" => poise_wm::LayoutEngineKind::Scrolling,
+                    _ => poise_wm::LayoutEngineKind::ManualTree,
                 };
                 desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
             }
@@ -1222,6 +1270,9 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
         }
         if let Err(error) = desk.wm.check_invariants() {
             prop_assert!(false, "{error}\nafter {history:?}\n{}", desk.all());
+        }
+        if let Some(stale) = desk.stale() {
+            prop_assert!(false, "{stale}\nafter {history:?}");
         }
         let names: Vec<String> = desk.wm.outputs.values().map(|o| o.name.clone()).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1288,4 +1339,72 @@ fn a_workspace_keeps_the_focus_on_a_group() {
     assert_eq!(desk.tree(), "H[H[a b]!*]");
     desk.run("fullscreen");
     assert_eq!(desk.tree(), "H[H[a b]*]");
+}
+
+/// 23 Dec, 16:08: two windows floated as one group, the other one closed, the scrolling engine
+/// chosen while nothing tiled could show it, and the group tiled again. The strip gives its only
+/// column half the output, and the group must be where its window is, not where it floated.
+#[test]
+fn a_group_tiled_on_a_strip_is_where_its_window_is() {
+    for engine in ["scrolling", "master-stack"] {
+        let mut desk = Desk::build(
+            "open fyr; open term; focus parent; floating enable; move position 80 60; \
+             [title=term] focus; move container to workspace 3; [title=fyr] focus",
+        );
+        assert_eq!(desk.tree(), "H[] ~ H[fyr*]");
+        desk.run(&format!("poise_engine {engine}; floating toggle"));
+        assert_eq!(desk.tree(), "H[H[fyr*]]");
+        let group = desk.wm.containers[&desk.node("fyr")]
+            .parent
+            .expect("a group");
+        assert_eq!(
+            desk.wm.containers[&group].rect,
+            desk.rect("fyr"),
+            "{engine}"
+        );
+        // Back on the manual tree, the only window has all of the workspace.
+        desk.run("poise_engine manual");
+        assert_eq!(desk.rect("fyr"), Rect::new(0.0, 0.0, 1000.0, 500.0));
+        assert_eq!(desk.stale(), None);
+    }
+}
+
+#[test]
+fn a_window_over_all_outputs_follows_every_change_of_them() {
+    let mut desk = Desk::build("open a; fullscreen toggle global");
+    let covers = |desk: &Desk, w: f32, after: &str| {
+        assert_eq!(desk.rect("a"), Rect::new(0.0, 0.0, w, 500.0), "{after}");
+        assert_eq!(desk.stale(), None, "{after}");
+    };
+    covers(&desk, 2000.0, "fullscreen");
+    let o1 = desk.wm.find_output_by_name("O1").expect("O1");
+    desk.wm
+        .resize_output(o1, Rect::new(1000.0, 0.0, 600.0, 500.0));
+    covers(&desk, 1600.0, "resize");
+    desk.wm
+        .configure_output(o1, Rect::new(1000.0, 0.0, 800.0, 500.0), 1.0, 60_000);
+    covers(&desk, 1800.0, "configure");
+    desk.wm.remove_output(o1);
+    covers(&desk, 1000.0, "unplug");
+    desk.wm
+        .add_output("O1", Rect::new(1000.0, 0.0, 700.0, 500.0), 1.0);
+    covers(&desk, 1700.0, "plug");
+}
+
+#[test]
+fn a_fullscreen_group_is_not_dragged() {
+    let mut desk = Desk::build("open a; floating enable; splith; focus parent; fullscreen");
+    assert_eq!(desk.tree(), "H[] ~ H[a]!*");
+    let a = desk.windows[0];
+    let full = Rect::new(0.0, 0.0, 1000.0, 500.0);
+    assert_eq!(desk.wm.begin_floating_drag(a), None);
+    // Fullscreen that starts during a drag ends it for the layout.
+    desk.run("fullscreen");
+    let at = desk.wm.begin_floating_drag(a).expect("floats");
+    desk.run("fullscreen");
+    desk.wm.update_floating_drag(a, at);
+    assert_eq!(desk.rect("a"), full);
+    desk.wm.end_floating_drag(a);
+    assert_eq!(desk.rect("a"), full);
+    assert_eq!(desk.stale(), None);
 }
