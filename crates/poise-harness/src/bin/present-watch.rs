@@ -193,7 +193,9 @@ fn main() {
                 });
             csv.push_str(&format!("{i},{commit},{cb},{ns},{seq}\n"));
         }
-        std::fs::write(path, csv).expect("write the log");
+        if let Err(err) = std::fs::write(&path, csv) {
+            eprintln!("present-watch: could not write {path}: {err}");
+        }
     }
     let flags = presented.first().map_or(0, |p| p.3);
     let span = shown
