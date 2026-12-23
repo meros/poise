@@ -79,7 +79,8 @@ wait_for "a screen without HDR stays SDR" "$sdr and all(.[]; .hdr.supported | no
 ipc 'output * hdr on'
 draws "'hdr on' there changes nothing"
 wait_for "still SDR, nothing refused" "$sdr and all(.[]; .hdr.refused == null)"
-if grep -iE '(WARN|ERROR).*hdr' "$OUT/plain/poise.log"; then
+# Only the level column counts, and not a log path that has "hdr" in it.
+if sed -e 's/\x1b\[[0-9;]*m//g' -e "s|$OUT||g" "$OUT/plain/poise.log" | grep -iE '^[^ ]+ +(WARN|ERROR) .*hdr'; then
     say "FAIL plain: a warning about HDR"; FAILS=$((FAILS + 1))
 else
     say "ok   plain: no warning about HDR"
