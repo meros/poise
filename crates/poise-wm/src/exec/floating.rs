@@ -161,25 +161,29 @@ impl WmState {
             rect.w.clamp(min_w, max_w),
             rect.h.clamp(min_h, max_h),
         );
-        let before: Vec<(crate::id::WindowId, Rect)> = self
-            .subtree(top)
-            .into_iter()
-            .filter_map(|nid| {
+        // A single window that only moves, the usual step: nothing inside it to lay out.
+        let moves = self.containers.get_mut(&top).is_some_and(|c| {
+            c.floating_rect = clamped;
+            let moves = c.is_leaf() && c.rect.w == clamped.w && c.rect.h == clamped.h;
+            if moves {
+                c.rect = clamped;
+            }
+            moves
+        });
+        let mut before: Vec<(crate::id::WindowId, Rect)> = Vec::new();
+        if !moves {
+            before.extend(self.subtree(top).into_iter().filter_map(|nid| {
                 let c = self.containers.get(&nid)?;
                 let meta = c.as_leaf()?;
                 Some((meta.window, c.rect))
-            })
-            .collect();
-
-        if let Some(c) = self.containers.get_mut(&top) {
-            c.floating_rect = clamped;
+            }));
+            let spacing = crate::layout::Spacing {
+                inner_gap: self.inner_gap.max(0.0),
+                tab_bar_height: self.tab_bar_height.max(0.0),
+                hide_lone_tab: self.hide_lone_tab,
+            };
+            crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
         }
-        let spacing = crate::layout::Spacing {
-            inner_gap: self.inner_gap.max(0.0),
-            tab_bar_height: self.tab_bar_height.max(0.0),
-            hide_lone_tab: self.hide_lone_tab,
-        };
-        crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
 
         // If the floating container crossed onto another output, follow it without triggering a
         // full tiled relayout on either workspace.

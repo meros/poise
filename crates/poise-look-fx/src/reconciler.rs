@@ -1466,9 +1466,6 @@ impl SceneReconciler {
         let close_duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
         let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
-        let focused_color = self.config.focused_border.to_linear_rgba();
-        let unfocused_color = self.config.unfocused_border.to_linear_rgba();
-
         // A settle can end on its timeout with nothing else changed: then every window may move.
         let skip_at_rest = only_time_moved && !self.settle.is_settling();
 
@@ -1547,7 +1544,6 @@ impl SceneReconciler {
                 && self.covers_shown_tiled(win, parent, target_rect, scene);
             let visible = self.settle.reveal(win, covered) && visible;
             let use_frozen = around.held.contains(&win);
-            let is_focused = p.in_focus;
             let style = &p.frame.style;
 
             let border_w = self.metrics.1.border_width(p.frame.kind, style);
@@ -1564,25 +1560,7 @@ impl SceneReconciler {
                 None
             };
 
-            // A colour of its own is a little brighter while the window is in focus.
-            let lit = |color: Oklch| {
-                let mut color = color;
-                if is_focused {
-                    color.l = (color.l + 0.04).min(0.92);
-                }
-                color.to_linear_rgba()
-            };
-            let border_color = if let Some(accent) = style.accent {
-                lit(accent)
-            } else if let Some(titles) = &self.config.titles {
-                // Sway's `child_border` of the window's class.
-                let class = TitleClass::of(p.urgent, p.in_focus, p.focused_inactive);
-                titles.colors(class).child_border.to_linear()
-            } else if is_focused {
-                focused_color
-            } else {
-                unfocused_color
-            };
+            let border_color = self.border_color(p);
 
             // A ring, not a filled rectangle: nothing may sit behind a translucent window but
             // the desktop.
@@ -1606,13 +1584,11 @@ impl SceneReconciler {
             if let Some(override_shadows) = style.shadow {
                 shadow.enabled = override_shadows;
             }
-            let shadow_color = shadow.color_for(is_focused);
-            let shadow_blur_radius = shadow.blur_radius;
-            let shadow_offset = shadow.offset;
+            let shadow_color = shadow.color_for(p.in_focus);
             let shadow_kind = SceneNodeKind::WindowShadow {
                 color: shadow_color,
-                blur_radius: shadow_blur_radius,
-                offset: shadow_offset,
+                blur_radius: shadow.blur_radius,
+                offset: shadow.offset,
             };
             // Tiles without gaps get `shadow: Some(false)` from the WM, as in SwayFX.
             let has_shadow = shadow.enabled && shadow_color.a > 0.0;
@@ -1621,13 +1597,7 @@ impl SceneReconciler {
                 .group
                 .and_then(|g| desktop.groups().find(|o| o.id == g))
                 .map_or(target_rect, |g| g.outer);
-            let shadow_rect = shadow_base.expand(shadow_blur_radius);
-            let shadow_rect = Rect::new(
-                shadow_rect.x + shadow_offset[0],
-                shadow_rect.y + shadow_offset[1],
-                shadow_rect.w,
-                shadow_rect.h,
-            );
+            let shadow_rect = shadow_rect(shadow_base, &self.config.shadow);
 
             let group_kind = SceneNodeKind::Group {
                 offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp()) && has_subsurfaces,
@@ -2027,7 +1997,7 @@ impl SceneReconciler {
                 content_rect,
                 outer_clip,
                 border_color,
-                lit_halo: style.halo.map(|h| lit(h.color)),
+                lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
             };
             self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
             self.window_nodes.insert(win, entry);
@@ -2062,6 +2032,102 @@ impl SceneReconciler {
             output_rect,
             now_ms,
         );
+    }
+
+    /// The colour of a window's ring.
+    fn border_color(&self, p: &Placement) -> LinearRgba {
+        if let Some(accent) = p.frame.style.accent {
+            lit(accent, p.in_focus)
+        } else if let Some(titles) = &self.config.titles {
+            // Sway's `child_border` of the window's class.
+            let class = TitleClass::of(p.urgent, p.in_focus, p.focused_inactive);
+            titles.colors(class).child_border.to_linear()
+        } else if p.in_focus {
+            self.config.focused_border.to_linear_rgba()
+        } else {
+            self.config.unfocused_border.to_linear_rgba()
+        }
+    }
+
+    /// Draw a window that the pointer holds at its new place, when that is all that differs
+    /// between the desktop drawn last (`from`) and `desktop` (`to`): only its own nodes are
+    /// written, and nothing is allocated. Then [`Self::reconcile_if_changed`] has nothing left to
+    /// do, unless something else changed as well. Returns `false`, with nothing written, when
+    /// the window needs a full pass.
+    pub fn move_held_window(
+        &mut self,
+        window: WindowId,
+        (from, to): (u64, u64),
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let drawn = self
+            .last_inputs
+            .as_ref()
+            .is_some_and(|l| l.desktop_rev == from && l.revision == self.revision);
+        if !drawn
+            || !self.at_rest(window)
+            || around.held.contains(&window)
+            || self.settle.is_held(window)
+            || self.overlay_nodes.count() > 0
+            || self.overlays.has_active_overlays(now_ms)
+        {
+            return false;
+        }
+        let (Some(p), Some(mut entry), Some(seen)) = (
+            desktop.placement(window),
+            self.window_nodes.get(&window).copied(),
+            self.window_visuals.get(&window).copied(),
+        ) else {
+            return false;
+        };
+        let same_size = |a: Rect, b: Rect| (a.w - b.w).abs() < 0.01 && (a.h - b.h).abs() < 0.01;
+        if p.motion != Motion::Follow
+            || p.group.is_some()
+            || !seen.last_visible
+            || !self.placement_visible(desktop, p, scene)
+            || !same_size(seen.last_target_rect, p.outer)
+            || !same_size(seen.last_content_rect, p.content)
+        {
+            return false;
+        }
+
+        for (id, rect) in [
+            (entry.group_node, p.outer),
+            (entry.blur_node, p.content),
+            (entry.shadow_node, shadow_rect(p.outer, &self.config.shadow)),
+            (entry.border_node, p.outer),
+            (entry.surface_node, p.content),
+        ] {
+            set_node_rect(scene, id, rect, false, self.config.spring);
+        }
+        let style = &p.frame.style;
+        let decorated = WindowDecor {
+            visible: true,
+            animate: false,
+            target_rect: p.outer,
+            content_rect: p.content,
+            outer_clip: seen.last_outer_clip,
+            border_color: self.border_color(p),
+            lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
+        };
+        let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
+        self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
+        self.window_nodes.insert(window, entry);
+        self.window_visuals.insert(
+            window,
+            WindowVisualState {
+                last_target_rect: p.outer,
+                last_content_rect: p.content,
+                ..seen
+            },
+        );
+        if let Some(last) = &mut self.last_inputs {
+            last.desktop_rev = to;
+        }
+        true
     }
 
     /// Halo, badge and pulse inside a window's group, from what the shell set on it.
@@ -3075,6 +3141,20 @@ fn update_node_if_changed(
     }
 }
 
+/// A colour of its own is a little brighter while the window is in focus.
+fn lit(mut color: Oklch, in_focus: bool) -> LinearRgba {
+    if in_focus {
+        color.l = (color.l + 0.04).min(0.92);
+    }
+    color.to_linear_rgba()
+}
+
+/// Where the shadow of a frame at `frame` is drawn.
+fn shadow_rect(frame: Rect, shadow: &WindowShadow) -> Rect {
+    let r = frame.expand(shadow.blur_radius);
+    Rect::new(r.x + shadow.offset[0], r.y + shadow.offset[1], r.w, r.h)
+}
+
 fn set_node_rect(
     scene: &mut SceneGraph,
     id: SceneNodeId,
@@ -3170,6 +3250,38 @@ mod tests {
                 .reconcile_if_changed(builds, desktop, &world, &around, scene, now_ms);
             scene.tick(dt_secs);
             scene.commit_damage_diff()
+        }
+
+        /// Draw the held window's new place alone, as the shell does before
+        /// `reconcile_if_changed`. `from` is the build drawn last.
+        fn move_held(
+            &mut self,
+            wm: &WmState,
+            scene: &mut SceneGraph,
+            from: u64,
+            now_ms: u64,
+        ) -> bool {
+            let styles = self
+                .presence
+                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let metrics = self.look.output_metrics(wm.outputs.keys().copied());
+            self.cache.desktop(wm, metrics, &styles);
+            let Some(moved) = self.cache.moved().filter(|m| m.since <= from) else {
+                return false;
+            };
+            let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
+            let around = Surroundings {
+                held: &self.held,
+                layer_effects: &wm.layer_effects,
+            };
+            self.look.move_held_window(
+                moved.window,
+                (from, builds),
+                desktop,
+                &around,
+                scene,
+                now_ms,
+            )
         }
 
         /// One frame as main drew it before step 7b: the whole look, a diff, the springs, a diff.
@@ -5225,5 +5337,90 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 0);
         assert!(group_of(&scene, &reconciler, w1).0);
         assert!(!reconciler.is_settling());
+    }
+
+    /// A drag step that writes one window alone leaves the scene as a full pass does, node for
+    /// node, also with a halo, a badge and a glow on the window.
+    #[test]
+    fn moving_the_held_window_alone_draws_what_a_full_pass_draws() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut windows = Vec::new();
+        for _ in 0..3 {
+            let (w, _) = wm.open_window("w", "app");
+            wm.run_commands("floating enable");
+            windows.push(w);
+        }
+        let held = windows[2];
+        wm.annotate_window(
+            held,
+            AgentAnnotation {
+                badge: Some("AI".into()),
+                status: Some("done".into()),
+                owner: Some("claude".into()),
+                ..AgentAnnotation::default()
+            },
+        );
+        let config = ReconcilerConfig {
+            border_width: 3.0,
+            corner_radius: 10.0,
+            shadow: WindowShadow {
+                enabled: true,
+                offset: [2.0, 5.0],
+                ..WindowShadow::default()
+            },
+            ..ReconcilerConfig::default()
+        };
+        let (mut cheap, mut full) = (Fx::new(config.clone()), Fx::new(config));
+        let (mut scene, mut whole) = (SceneGraph::new(), SceneGraph::new());
+        let mut now = 0;
+        let mut both = |wm: &WmState, cheap: &mut Fx, scene: &mut SceneGraph, frames: u32| {
+            for _ in 0..frames {
+                now += 16;
+                cheap.draw(wm, scene, now, 1.0 / 60.0);
+                full.draw_full(wm, &mut whole, now, 1.0 / 60.0);
+            }
+            let rects = |look: &SceneReconciler, scene: &SceneGraph| {
+                let mut all = Vec::new();
+                for nodes in look.window_nodes.values() {
+                    let mut stack = vec![nodes.group_node];
+                    while let Some(id) = stack.pop() {
+                        let n = scene.get(id).expect("node");
+                        all.push((n.local_rect, n.visible, n.z_index, n.anim_rect.is_some()));
+                        stack.extend(n.children.iter().copied());
+                    }
+                }
+                all
+            };
+            assert_eq!(rects(cheap, scene), rects(&full, &whole));
+        };
+        // Everything opened, and at rest.
+        both(&wm, &mut cheap, &mut scene, 120);
+
+        let start = wm.begin_floating_drag(held).expect("floats");
+        let at = |x: f32, y: f32| Rect::new(start.x + x, start.y + y, start.w, start.h);
+        wm.update_floating_drag(held, at(1.0, 0.0));
+        both(&wm, &mut cheap, &mut scene, 1);
+        for step in 1_u8..30 {
+            let from = cheap.cache.builds();
+            // Two motions before the frame count as one move.
+            wm.update_floating_drag(held, at(f32::from(step) * 3.0, 0.0));
+            wm.update_floating_drag(held, at(f32::from(step) * 5.0, f32::from(step) * 2.0));
+            assert!(
+                cheap.move_held(&wm, &mut scene, from, u64::from(step)),
+                "step {step} moves one window"
+            );
+            both(&wm, &mut cheap, &mut scene, 1);
+        }
+
+        // A new size, and another build than the one drawn, need the full pass.
+        let from = cheap.cache.builds();
+        assert!(!cheap.move_held(&wm, &mut scene, from, 0), "nothing moved");
+        wm.update_floating_drag(held, at(200.0, 60.0));
+        assert!(!cheap.move_held(&wm, &mut scene, from + 1, 0), "not drawn");
+        let grown = Rect::new(start.x, start.y, start.w + 40.0, start.h);
+        wm.update_floating_drag(held, grown);
+        assert!(!cheap.move_held(&wm, &mut scene, from, 0), "a resize");
+        both(&wm, &mut cheap, &mut scene, 60);
     }
 }
