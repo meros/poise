@@ -7,6 +7,7 @@ use super::pipelines::{Pipelines, Program};
 use super::shaders::{Block, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, VERT_BLOCK};
 use super::vk_err;
 use crate::backend::RenderError;
+use crate::geometry::Scissor;
 
 const CHUNK_BYTES: u64 = 256 * 1024;
 
@@ -57,9 +58,6 @@ pub(super) enum Load {
     Keep,
 }
 
-/// A scissor in the target's own rows: `(x, y, w, h)`.
-pub(super) type Scissor = (i32, i32, i32, i32);
-
 /// What a draw reads its vertices from.
 #[derive(Clone, Copy)]
 pub(super) enum Vertices {
@@ -79,9 +77,17 @@ pub(super) struct Recorder {
     arena: Arena,
     quad: Buffer,
     sampler: vk::Sampler,
-    /// Format, extent and view of the target being drawn to.
-    target: Option<(vk::Format, vk::Extent2D, vk::ImageView)>,
+    target: Option<OpenTarget>,
     bound: vk::Pipeline,
+}
+
+/// The target being drawn to.
+#[derive(Clone, Copy)]
+struct OpenTarget {
+    format: vk::Format,
+    view: vk::ImageView,
+    /// Nothing may be drawn outside it.
+    area: vk::Rect2D,
 }
 
 type WriteBlock<'a> = &'a dyn Fn(&mut [u8]);
@@ -262,7 +268,11 @@ impl Recorder {
             dev.raw.cmd_set_viewport(self.cmd, 0, &viewport);
             dev.raw.cmd_set_scissor(self.cmd, 0, &[area]);
         }
-        self.target = Some((image.format, extent, image.view));
+        self.target = Some(OpenTarget {
+            format: image.format,
+            view: image.view,
+            area,
+        });
     }
 
     pub fn close(&mut self, dev: &Device) {
@@ -272,18 +282,13 @@ impl Recorder {
         }
     }
 
-    /// Limits the draws that follow; `None` lifts the limit. An empty scissor draws nothing.
+    /// Limits the draws that follow, inside the area the target was opened with; `None` lifts the
+    /// limit. An empty scissor draws nothing.
     pub fn scissor(&self, dev: &Device, scissor: Option<Scissor>) {
-        let Some((_, extent, _)) = self.target else {
+        let Some(target) = self.target else {
             return;
         };
-        let rect = scissor.map_or(
-            vk::Rect2D {
-                offset: vk::Offset2D::default(),
-                extent,
-            },
-            rect2d,
-        );
+        let rect = scissor.map_or(target.area, rect2d);
         // SAFETY: recording is open.
         unsafe { dev.raw.cmd_set_scissor(self.cmd, 0, &[rect]) };
     }
@@ -322,10 +327,10 @@ impl Recorder {
         textures: &[&Image],
         vertices: Vertices,
     ) -> Result<(), RenderError> {
-        let Some((format, _, target_view)) = self.target else {
+        let Some(target) = self.target else {
             return Err(RenderError::Backend("draw without a target".to_string()));
         };
-        let pipeline = pipelines.get(program, format)?;
+        let pipeline = pipelines.get(program, target.format)?;
 
         let mut blocks = [vk::DescriptorBufferInfo::default(); 2];
         let mut block_count = 0;
@@ -364,7 +369,7 @@ impl Recorder {
             .collect();
         let under = [vk::DescriptorImageInfo {
             sampler: vk::Sampler::null(),
-            image_view: target_view,
+            image_view: target.view,
             image_layout: vk::ImageLayout::RENDERING_LOCAL_READ_KHR,
         }];
         let mut writes = Vec::with_capacity(7);
@@ -485,6 +490,53 @@ impl Recorder {
                 image.layout(ImageState::CopyDst),
                 &vk::ClearColorValue::default(),
                 &[COLOR_RANGE],
+            );
+        }
+    }
+
+    /// Copies the `areas` of `src` to the same places in `dst`, which has its size and format.
+    pub fn copy(
+        &mut self,
+        dev: &Device,
+        src: &Image,
+        dst: &Image,
+        areas: impl Iterator<Item = Scissor>,
+    ) {
+        let regions: Vec<vk::ImageCopy> = areas
+            .map(rect2d)
+            .filter(|r| r.extent.width > 0 && r.extent.height > 0)
+            .map(|r| {
+                let at = vk::Offset3D {
+                    x: r.offset.x,
+                    y: r.offset.y,
+                    z: 0,
+                };
+                vk::ImageCopy::default()
+                    .src_subresource(COLOR_LAYER)
+                    .src_offset(at)
+                    .dst_subresource(COLOR_LAYER)
+                    .dst_offset(at)
+                    .extent(vk::Extent3D {
+                        width: r.extent.width,
+                        height: r.extent.height,
+                        depth: 1,
+                    })
+            })
+            .collect();
+        if regions.is_empty() {
+            return;
+        }
+        self.use_image(dev, src, ImageState::CopySrc);
+        self.use_image(dev, dst, ImageState::CopyDst);
+        // SAFETY: recording is open, no target is; the caller keeps the areas inside both images.
+        unsafe {
+            dev.raw.cmd_copy_image(
+                self.cmd,
+                src.raw,
+                src.layout(ImageState::CopySrc),
+                dst.raw,
+                dst.layout(ImageState::CopyDst),
+                &regions,
             );
         }
     }

@@ -4,18 +4,20 @@
 //! pipelines step by step as `gles/mod.rs` does. `tests/vulkan_parity.rs` compares the two pixel by
 //! pixel. The plan, and what is still missing, is in `docs/VULKAN.md`.
 //!
-//! This stage draws whole frames into memory and waits for them. Partial damage and several outputs
-//! (V2), dmabufs and fences (V3) come next.
+//! Each output keeps its scene and effect targets between frames ([`pool`]), so a frame draws only what
+//! changed. This stage draws into memory and waits for every frame; dmabufs and fences come next (V3).
 
 mod device;
 mod frame;
 mod geometry;
 mod pipelines;
+mod pool;
 mod recorder;
 mod shaders;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
@@ -24,18 +26,23 @@ use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
 use crate::font::GlyphAtlas;
-use crate::graph::{DrawOp, PassId, PassKind, RenderGraph, ramp_texels};
+use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
 use crate::png::RgbaFrame;
+use crate::targets::{
+    MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
+    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, idle_since,
+};
 use device::{Device, Image, ImageKind};
-use frame::{EffectTargets, FrameContext, MAX_KAWASE_LEVELS, Output, Pyramid};
+use frame::{FrameContext, Output, Pyramid};
 use pipelines::{EFFECT_FORMAT, Pipelines, Program};
+use pool::{Environment, FramePlan, OutputPool, Redraw, vk_format};
 use recorder::Recorder;
 
 /// Default clear colour, the same as the GLES renderer's.
 pub const DEFAULT_VK_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
 
-/// The linear targets: scene, groups, thumbnails and blur pyramid.
-const SCENE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+/// Holds any light, whatever format the scene has: HDR scenes and edge colour samples.
+const HALF_FLOAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
 /// Floats per text vertex: position, atlas UV, colour-glyph flag.
 const TEXT_VERTEX_FLOATS: usize = 5;
@@ -100,15 +107,25 @@ struct Resources {
     recorder: Recorder,
     pipelines: Pipelines,
     atlas_image: Image,
-    scene: Option<Image>,
-    effects: Option<EffectTargets>,
-    groups: HashMap<PassId, Image>,
+    /// One for each output drawn lately.
+    pools: Vec<OutputPool>,
+    /// Where frames for the CPU are drawn, by format.
+    memory: Vec<MemoryTarget>,
     pyramids: HashMap<u64, Pyramid>,
     textures: HashMap<u64, Texture>,
     wallpaper: Option<Texture>,
+    /// Tells one wallpaper upload from the next.
+    wallpaper_id: u64,
     /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
     /// without one draw, since an SDR output may take turns with an HDR one.
     ramp: Option<(Arc<[u16]>, Image)>,
+}
+
+/// A target that is read back, kept for the next frame of its size and format.
+struct MemoryTarget {
+    image: Image,
+    buffer: device::Buffer,
+    used: Instant,
 }
 
 /// Draws compiled `RenderGraph`s with Vulkan.
@@ -119,6 +136,13 @@ pub struct VulkanRenderBackend {
     /// The atlas texture may lack glyphs that [`GlyphAtlas`] no longer calls dirty.
     upload_whole_atlas: bool,
     edge_colors: HashMap<u64, LinearRgba>,
+    scene_format: TargetFormat,
+    scene_formats: SceneFormats,
+    half_frost: bool,
+    fixed_now: Option<Instant>,
+    frame_seq: u64,
+    xray_hits: u64,
+    xray_misses: u64,
     pub clear_color: LinearRgba,
     /// Last: everything above is made from it.
     dev: Device,
@@ -170,7 +194,7 @@ impl VulkanRenderBackend {
         let mut atlas = GlyphAtlas::new();
         let _ = atlas.take_dirty_rect();
         let mut recorder = Recorder::new(&dev)?;
-        let mut pipelines = match Pipelines::new(&dev) {
+        let mut pipelines = match Pipelines::new(&dev, HALF_FLOAT) {
             Ok(p) => p,
             Err(e) => {
                 // SAFETY: nothing was submitted.
@@ -209,17 +233,24 @@ impl VulkanRenderBackend {
                 recorder,
                 pipelines,
                 atlas_image,
-                scene: None,
-                effects: None,
-                groups: HashMap::new(),
+                pools: Vec::new(),
+                memory: Vec::new(),
                 pyramids: HashMap::new(),
                 textures: HashMap::new(),
                 wallpaper: None,
+                wallpaper_id: 0,
                 ramp: None,
             }),
             atlas,
             upload_whole_atlas: false,
             edge_colors: HashMap::new(),
+            scene_format: TargetFormat::default(),
+            scene_formats: SceneFormats::default(),
+            half_frost: false,
+            fixed_now: None,
+            frame_seq: 0,
+            xray_hits: 0,
+            xray_misses: 0,
             clear_color: DEFAULT_VK_CLEAR_LINEAR,
             dev,
         })
@@ -228,6 +259,69 @@ impl VulkanRenderBackend {
     #[must_use]
     pub fn capabilities(&self) -> &VulkanCapabilities {
         &self.dev.capabilities
+    }
+
+    /// The storage of the scene while an output shows only SDR content; with HDR content it is
+    /// `Rgba16F`. Makes the pipelines for it, so this is not for the frame path. The default is
+    /// `Rgba16F`.
+    pub fn set_scene_format(&mut self, format: TargetFormat) -> Result<(), RenderError> {
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.pipelines
+            .add_scene_format(&self.dev, vk_format(format))?;
+        self.scene_format = format;
+        Ok(())
+    }
+
+    /// Makes the blurred backdrop copies at half the output's width and height. Off by default.
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.half_frost = on;
+    }
+
+    /// Fixes the time that decides what is idle, for tests; `None` goes back to the clock.
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.fixed_now = now;
+    }
+
+    /// `(hits, misses)` of the x-ray blurs kept between frames.
+    #[must_use]
+    pub fn xray_cache_stats(&self) -> (u64, u64) {
+        (self.xray_hits, self.xray_misses)
+    }
+
+    /// Render targets made so far. A steady frame makes none.
+    #[must_use]
+    pub fn target_allocations(&self) -> u64 {
+        self.dev.targets_made()
+    }
+
+    #[must_use]
+    pub fn output_pool_count(&self) -> usize {
+        self.res.as_ref().map_or(0, |r| r.pools.len())
+    }
+
+    /// Frees what no frame has needed for `idle_for`, for when no frame comes that would do it.
+    pub fn trim(&mut self, idle_for: Duration) {
+        let now = self.now();
+        self.release_idle(None, now, idle_for);
+    }
+
+    /// Frees all that the next frame can make again: output targets, thumbnails and the memory
+    /// frames are read back through.
+    pub fn release_rebuildable(&mut self) {
+        let res = self.res_mut();
+        let images: Vec<Image> = res
+            .pools
+            .drain(..)
+            .flat_map(OutputPool::into_images)
+            .chain(res.pyramids.drain().flat_map(|(_, p)| p.levels))
+            .collect();
+        let memory = std::mem::take(&mut res.memory);
+        self.free(images);
+        self.free_memory_targets(memory);
+    }
+
+    fn now(&self) -> Instant {
+        self.fixed_now.unwrap_or_else(Instant::now)
     }
 
     /// Uploads an 8-bit RGBA client buffer, replacing the texture `buffer_id` had.
@@ -271,7 +365,9 @@ impl VulkanRenderBackend {
                 opaque: true,
             }),
         };
-        let old = std::mem::replace(&mut self.res_mut().wallpaper, texture);
+        let res = self.res_mut();
+        res.wallpaper_id += 1;
+        let old = std::mem::replace(&mut res.wallpaper, texture);
         self.free(old.map(|t| t.image));
         Ok(())
     }
@@ -291,13 +387,13 @@ impl VulkanRenderBackend {
         }
     }
 
-    /// Draws `graph` and returns its encoded colours as floats.
+    /// Draws all of `graph` and returns its encoded colours as floats.
     pub fn render_hdr(
         &mut self,
         graph: &RenderGraph,
     ) -> Result<(FrameStats, HdrFrame), RenderError> {
         let (stats, w, h, bytes) =
-            self.render_to_memory(graph, vk::Format::R32G32B32A32_SFLOAT, 16, 0.0)?;
+            self.render_to_memory(graph, vk::Format::R32G32B32A32_SFLOAT, 16, 0.0, Redraw::All)?;
         let floats = bytes
             .chunks_exact(4)
             .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
@@ -306,13 +402,32 @@ impl VulkanRenderBackend {
         Ok((stats, frame))
     }
 
-    /// Draws `graph` and returns it as 8-bit pixels.
+    /// Draws all of `graph` and returns it as 8-bit pixels.
     pub fn render_rgba(
         &mut self,
         graph: &RenderGraph,
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
+        self.render_rgba8(graph, Redraw::All)
+    }
+
+    /// Draws the damage of `graph` and returns the whole picture. Every call draws into the same
+    /// memory while the size stays, so frame after frame of one output `buffer_age` is 1; 0 writes
+    /// every pixel.
+    pub fn render_rgba_with_age(
+        &mut self,
+        graph: &RenderGraph,
+        buffer_age: u8,
+    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
+        self.render_rgba8(graph, Redraw::Damage { buffer_age })
+    }
+
+    fn render_rgba8(
+        &mut self,
+        graph: &RenderGraph,
+        redraw: Redraw,
+    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
         let (stats, w, h, bytes) =
-            self.render_to_memory(graph, vk::Format::R8G8B8A8_UNORM, 4, 255.0)?;
+            self.render_to_memory(graph, vk::Format::R8G8B8A8_UNORM, 4, 255.0, redraw)?;
         let frame = RgbaFrame::from_rgba(w, h, bytes)
             .map_err(|e| RenderError::Backend(format!("rgba8 readback error: {e}")))?;
         Ok((stats, frame))
@@ -378,9 +493,28 @@ impl VulkanRenderBackend {
         format: vk::Format,
         pixel_bytes: u64,
         quant_steps: f32,
+        redraw: Redraw,
     ) -> Result<(FrameStats, u32, u32, Vec<u8>), RenderError> {
+        for pass in &graph.passes {
+            if let PassKind::CustomPass(spec) = &pass.kind {
+                return Err(RenderError::Backend(format!(
+                    "the Vulkan renderer cannot run the custom shader `{}`",
+                    spec.effect_id
+                )));
+            }
+        }
         let (width, height, _) = frame::output_size(graph);
-        self.ensure_targets(graph)?;
+        let now = self.now();
+        self.frame_seq += 1;
+        let (memory, fresh) = self.ensure_memory(width, height, format, pixel_bytes, now)?;
+        let redraw = match redraw {
+            Redraw::Damage { .. } if fresh => Redraw::Damage { buffer_age: 0 },
+            other => other,
+        };
+        let pool = self.ensure_pool(graph, now)?;
+        let key = self.res_mut().pools[pool].key;
+        // After this frame has marked what it needs, so nothing it uses is freed and made again.
+        self.release_idle(Some(key), now, RELEASE_AFTER);
         self.ensure_ramp(graph)?;
         self.sample_edge_colors(graph)?;
         let mut stats = FrameStats {
@@ -394,70 +528,241 @@ impl VulkanRenderBackend {
             renderer_kind: ActiveRendererKind::Vulkan,
             ..FrameStats::default()
         };
-        stats.mipmap_builds = self.build_pyramids(graph)?;
+        stats.mipmap_builds = self.build_pyramids(graph, key.format, now)?;
 
-        let out = self
-            .dev
-            .create_image(width, height, format, ImageKind::Target)?;
-        let size = u64::from(width) * u64::from(height) * pixel_bytes;
-        let buffer = self
-            .dev
-            .create_buffer(size, vk::BufferUsageFlags::TRANSFER_DST, true);
-        let mut buffer = match buffer {
-            Ok(b) => b,
+        let drawn = self.record_and_wait(graph, key, memory, quant_steps, redraw, &mut stats);
+        match drawn {
+            Ok(plan) => {
+                match plan.draws_xray() {
+                    Some(true) => self.xray_misses += 1,
+                    Some(false) if !plan.slices.is_empty() => self.xray_hits += 1,
+                    _ => {}
+                }
+                if let Some(pool) = self.pool_mut(key) {
+                    pool.finish(plan);
+                }
+            }
             Err(e) => {
-                self.free([out]);
+                self.forget_unfinished_frame(key);
                 return Err(e);
             }
-        };
-        let drawn = self.record_and_wait(graph, &out, &buffer, quant_steps, &mut stats);
-        if drawn.is_err() {
-            self.forget_unfinished_frame();
         }
-        let bytes = drawn.map(|()| {
-            // The rows come bottom first.
-            let row = (u64::from(width) * pixel_bytes) as usize;
-            buffer.bytes_mut()[..size as usize]
-                .chunks_exact(row)
-                .rev()
-                .flatten()
-                .copied()
-                .collect()
-        });
-        self.free([out]);
-        // SAFETY: the frame was waited for, or never submitted.
-        unsafe { self.dev.destroy_buffer(buffer) };
+        // The rows come bottom first.
+        let row = (u64::from(width) * pixel_bytes) as usize;
+        let size = row * height as usize;
+        let bytes = self.res_mut().memory[memory].buffer.bytes_mut()[..size]
+            .chunks_exact(row)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
         debug!(
             width,
             height,
             draw_ops = stats.draw_op_count,
             "Vulkan frame done"
         );
-        Ok((stats, width, height, bytes?))
+        Ok((stats, width, height, bytes))
+    }
+
+    /// The index of the target frames of this size and format are read back from, and whether it
+    /// is new and so holds no frame.
+    fn ensure_memory(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: vk::Format,
+        pixel_bytes: u64,
+        now: Instant,
+    ) -> Result<(usize, bool), RenderError> {
+        let memory = &mut self.res.as_mut().expect("resources live until drop").memory;
+        let at = memory.iter().position(|m| m.image.format == format);
+        if let Some(at) = at {
+            let m = &mut memory[at];
+            if (m.image.width, m.image.height) == (width, height) {
+                m.used = now;
+                return Ok((at, false));
+            }
+            let old = memory.swap_remove(at);
+            self.free_memory_targets([old]);
+        }
+        let image = self
+            .dev
+            .create_image(width, height, format, ImageKind::Target)?;
+        let size = u64::from(width) * u64::from(height) * pixel_bytes;
+        let buffer = self
+            .dev
+            .create_buffer(size, vk::BufferUsageFlags::TRANSFER_DST, true);
+        let buffer = match buffer {
+            Ok(b) => b,
+            Err(e) => {
+                self.free([image]);
+                return Err(e);
+            }
+        };
+        let memory = &mut self.res_mut().memory;
+        memory.push(MemoryTarget {
+            image,
+            buffer,
+            used: now,
+        });
+        Ok((memory.len() - 1, true))
+    }
+
+    fn free_memory_targets(&self, targets: impl IntoIterator<Item = MemoryTarget>) {
+        for target in targets {
+            // SAFETY: as in `free`.
+            unsafe {
+                self.dev.destroy_image(target.image);
+                self.dev.destroy_buffer(target.buffer);
+            }
+        }
+    }
+
+    fn pool_mut(&mut self, key: OutputPoolKey) -> Option<&mut OutputPool> {
+        self.res_mut().pools.iter_mut().find(|p| p.key == key)
+    }
+
+    /// The index of the pool of `graph`'s output, with every target the frame needs.
+    fn ensure_pool(&mut self, graph: &RenderGraph, now: Instant) -> Result<usize, RenderError> {
+        let (width, height, _) = frame::output_size(graph);
+        let (w, h) = (width as i32, height as i32);
+        let format = self
+            .scene_formats
+            .choose(graph, (w, h), now, self.scene_format);
+        let key = OutputPoolKey::from_output(graph.output_rect, w, h, format);
+        let dev = &self.dev;
+        let pools = &mut self.res.as_mut().expect("resources live until drop").pools;
+        let mut stale: Vec<Image> = Vec::new();
+        let at = pools.iter().position(|p| p.key == key);
+        let made = match at {
+            Some(at) => Ok(at),
+            None => {
+                // The output's pool in another format holds an old picture from now on.
+                let elsewhere = |p: &OutputPool| OutputPoolKey { format, ..p.key } != key;
+                while let Some(old) = pools.iter().position(|p| !elsewhere(p)) {
+                    stale.extend(pools.swap_remove(old).into_images());
+                }
+                while pools.len() >= MAX_OUTPUT_POOLS {
+                    let oldest = (0..pools.len())
+                        .min_by_key(|i| pools[*i].last_used_frame)
+                        .expect("there are pools");
+                    stale.extend(pools.swap_remove(oldest).into_images());
+                }
+                OutputPool::new(dev, key, now, self.frame_seq).map(|pool| {
+                    pools.push(pool);
+                    pools.len() - 1
+                })
+            }
+        };
+        let ready = made.and_then(|at| {
+            let pool = &mut pools[at];
+            pool.last_used = now;
+            pool.last_used_frame = self.frame_seq;
+            pool.ensure(dev, graph, self.half_frost, now, &mut stale)
+                .map(|()| at)
+        });
+        self.free(stale);
+        ready
+    }
+
+    /// Frees targets no frame has needed for `after`. `keep` is the output being drawn; without one
+    /// no output loses its scene.
+    fn release_idle(&mut self, keep: Option<OutputPoolKey>, now: Instant, after: Duration) {
+        let frame_seq = self.frame_seq;
+        let res = self.res_mut();
+        let mut freed: Vec<Image> = Vec::new();
+        for pool in &mut res.pools {
+            pool.release_idle(now, after, &mut freed);
+        }
+        if let Some(keep) = keep {
+            while let Some(old) = res.pools.iter().position(|p| {
+                p.key != keep && idle_since(Some(p.last_used), now, POOL_RELEASE_AFTER)
+            }) {
+                freed.extend(res.pools.swap_remove(old).into_images());
+            }
+        }
+        // The last frame of every output: what each output drew last time.
+        let recent_frames = res.pools.len().max(1) as u64;
+        let mut total = 0;
+        res.pyramids.retain(|_, p| {
+            let keep = !idle_since(Some(p.last_used), now, after);
+            if keep {
+                total += p.bytes();
+            } else {
+                freed.append(&mut p.levels);
+            }
+            keep
+        });
+        while total > MIPMAP_BUDGET_BYTES {
+            let oldest = res
+                .pyramids
+                .iter()
+                .filter(|(_, p)| {
+                    frame_seq.saturating_sub(p.last_used_frame) > recent_frames
+                        && idle_since(Some(p.last_used), now, MIPMAP_IN_USE)
+                })
+                .min_by_key(|(_, p)| p.last_used_frame)
+                .map(|(id, _)| *id);
+            let Some(pyramid) = oldest.and_then(|id| res.pyramids.remove(&id)) else {
+                break;
+            };
+            total -= pyramid.bytes();
+            freed.extend(pyramid.levels);
+        }
+        let mut memory = Vec::new();
+        while let Some(old) = res
+            .memory
+            .iter()
+            .position(|m| idle_since(Some(m.used), now, after))
+        {
+            memory.push(res.memory.swap_remove(old));
+        }
+        self.free(freed);
+        self.free_memory_targets(memory);
     }
 
     fn record_and_wait(
         &mut self,
         graph: &RenderGraph,
-        out: &Image,
-        buffer: &device::Buffer,
+        key: OutputPoolKey,
+        memory: usize,
         quant_steps: f32,
+        redraw: Redraw,
         stats: &mut FrameStats,
-    ) -> Result<(), RenderError> {
+    ) -> Result<FramePlan, RenderError> {
+        let now = self.now();
         let dev = &self.dev;
         let Resources {
             recorder: rec,
             pipelines,
             atlas_image,
-            scene,
-            effects,
-            groups,
+            pools,
+            memory: targets,
             pyramids,
             textures,
             wallpaper,
+            wallpaper_id,
             ramp,
         } = self.res.as_mut().expect("resources live until drop");
+        let pool = pools
+            .iter_mut()
+            .find(|p| p.key == key)
+            .expect("made by ensure_pool");
+        let space = graph.scene_space();
+        let env = Environment {
+            clear_color: self.clear_color,
+            wallpaper: wallpaper.is_some().then_some(*wallpaper_id),
+            space: (
+                space.primaries,
+                space.display_curve && graph.needs_float_scene(),
+            ),
+            direct_scanout: graph.direct_scanout,
+        };
+        let has_texture = |id| textures.contains_key(&id);
+        let plan = pool.plan(dev, graph, env, redraw, has_texture, now)?;
         rec.begin(dev)?;
+        pool.clear_new(dev, rec);
         let text = frame::lay_out_text(dev, rec, &mut self.atlas, graph)?;
         let dirty = self.atlas.take_dirty_rect();
         if self.upload_whole_atlas {
@@ -476,140 +781,38 @@ impl VulkanRenderBackend {
             pipelines,
             textures,
             wallpaper: wallpaper.as_ref(),
-            scene: scene.as_ref().expect("made by ensure_targets"),
-            effects: effects.as_ref(),
-            groups,
+            pool,
             pyramids,
             edge_colors: &self.edge_colors,
             atlas: atlas_image,
             ramp: graph.ramp().and(ramp.as_ref()).map(|(_, image)| image),
             text: &text,
         };
+        let target = &targets[memory];
         let output = Output {
-            image: out,
+            image: &target.image,
             quant_steps,
         };
-        ctx.render(rec, graph, self.clear_color, &output, stats)?;
-        rec.read_back(dev, out, buffer);
+        ctx.render(rec, graph, self.clear_color, &output, &plan, stats)?;
+        rec.read_back(dev, &target.image, &target.buffer);
         rec.submit_and_wait(dev)?;
         self.upload_whole_atlas = false;
-        Ok(())
+        Ok(plan)
     }
 
     /// After a frame that was recorded in part and never ran: what the images' tracked states and
-    /// the glyph atlas say has not happened. Draw targets are made again, and the atlas is uploaded
-    /// whole. Client textures are left as they were: a frame only samples them.
-    fn forget_unfinished_frame(&mut self) {
+    /// the glyph atlas say has not happened. The output's targets are made again, and the atlas is
+    /// uploaded whole. Client textures are left as they were: a frame only samples them.
+    fn forget_unfinished_frame(&mut self, key: OutputPoolKey) {
         self.upload_whole_atlas = true;
         let res = self.res_mut();
-        let effects = res.effects.take().map(EffectTargets::into_images);
-        let images: Vec<Image> = res
-            .scene
-            .take()
-            .into_iter()
-            .chain(effects.into_iter().flatten())
-            .chain(res.groups.drain().map(|(_, image)| image))
-            .collect();
-        self.free(images);
-    }
-
-    /// Makes the targets this frame needs, and frees those of another size.
-    fn ensure_targets(&mut self, graph: &RenderGraph) -> Result<(), RenderError> {
-        let (width, height, scale) = frame::output_size(graph);
-        let dev = &self.dev;
-        let res = self.res.as_mut().expect("resources live until drop");
-        let mut stale = Vec::new();
-        if res
-            .scene
-            .as_ref()
-            .is_some_and(|s| (s.width, s.height) != (width, height))
-        {
-            stale.extend(res.scene.take());
-            if let Some(e) = res.effects.take() {
-                stale.extend(e.into_images());
-            }
-        }
-        let mut wanted: HashMap<PassId, (u32, u32)> = HashMap::new();
-        let (mut blur, mut glass, mut xray) = (false, false, false);
-        for pass in &graph.passes {
-            match &pass.kind {
-                PassKind::OffscreenGroup { bounds, .. } if !bounds.is_empty() => {
-                    wanted.insert(
-                        pass.id,
-                        frame::group_size(*bounds, graph.output_rect, scale),
-                    );
-                }
-                PassKind::BackdropBlur { xray: x, .. } => {
-                    blur = true;
-                    xray |= x;
-                }
-                PassKind::LiquidGlass { .. } => glass = true,
-                _ => {}
-            }
-        }
-        let gone: Vec<PassId> = res
-            .groups
-            .iter()
-            .filter(|(id, i)| wanted.get(id) != Some(&(i.width, i.height)))
-            .map(|(id, _)| *id)
-            .collect();
-        stale.extend(gone.iter().filter_map(|id| res.groups.remove(id)));
-        for image in stale {
-            // SAFETY: every earlier frame was waited for.
-            unsafe { dev.destroy_image(image) };
-        }
-
-        if res.scene.is_none() {
-            res.scene = Some(dev.create_image(width, height, SCENE_FORMAT, ImageKind::Scene)?);
-        }
-        for (id, (w, h)) in wanted {
-            if let std::collections::hash_map::Entry::Vacant(slot) = res.groups.entry(id) {
-                slot.insert(dev.create_image(w, h, SCENE_FORMAT, ImageKind::Scene)?);
-            }
-        }
-        if !(blur || glass) {
-            return Ok(());
-        }
-        let rec = &mut res.recorder;
-        rec.begin(dev)?;
-        // A blur writes only the region it needs and may sample a little beyond it.
-        let mut cleared = |w, h, format| -> Result<Image, RenderError> {
-            let image = dev.create_image(w, h, format, ImageKind::Target)?;
-            rec.clear(dev, &image);
-            Ok(image)
+        let images: Vec<Image> = match res.pools.iter().position(|p| p.key == key) {
+            Some(at) => res.pools.swap_remove(at).into_images().collect(),
+            None => Vec::new(),
         };
-        let mut changed = false;
-        if res.effects.is_none() {
-            let level = |i: u32| ((width >> (i + 1)).max(1), (height >> (i + 1)).max(1));
-            let mut pyramid = || -> Result<Vec<Image>, RenderError> {
-                (0..MAX_KAWASE_LEVELS as u32)
-                    .map(|i| cleared(level(i).0, level(i).1, SCENE_FORMAT))
-                    .collect()
-            };
-            let (down, up) = (pyramid()?, pyramid()?);
-            res.effects = Some(EffectTargets {
-                sharp: cleared(width, height, EFFECT_FORMAT)?,
-                frost: cleared(width, height, EFFECT_FORMAT)?,
-                frost_wide: None,
-                xray: None,
-                down,
-                up,
-            });
-            changed = true;
-        }
-        let effects = res.effects.as_mut().expect("just made");
-        if glass && effects.frost_wide.is_none() {
-            effects.frost_wide = Some(cleared(width, height, EFFECT_FORMAT)?);
-            changed = true;
-        }
-        if xray && effects.xray.is_none() {
-            effects.xray = Some(cleared(width, height, EFFECT_FORMAT)?);
-            changed = true;
-        }
-        if changed {
-            rec.submit_and_wait(dev)?;
-        }
-        Ok(())
+        let memory = std::mem::take(&mut res.memory);
+        self.free(images);
+        self.free_memory_targets(memory);
     }
 
     /// Uploads the graph's gamma-control ramp unless it is the one from before.
@@ -683,79 +886,79 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
-    /// Makes the halved copies for this frame's thumbnails and frees those no thumbnail uses.
-    /// Returns how many buffers were halved.
-    fn build_pyramids(&mut self, graph: &RenderGraph) -> Result<usize, RenderError> {
-        let dev = &self.dev;
-        let working = graph.working_primaries();
-        let res = self.res.as_mut().expect("resources live until drop");
-        let mut seen = HashSet::new();
+    /// Makes the halved copies this frame's thumbnails lack. They stay for the next frames;
+    /// [`Self::release_idle`] keeps them within a budget. Returns how many buffers were halved.
+    fn build_pyramids(
+        &mut self,
+        graph: &RenderGraph,
+        format: TargetFormat,
+        now: Instant,
+    ) -> Result<usize, RenderError> {
+        let primaries = graph.working_primaries();
         let mut builds = 0;
         for pass in &graph.passes {
             let PassKind::MipmapDownscale { buffer, .. } = &pass.kind else {
                 continue;
             };
-            seen.insert(buffer.id);
-            if res.pyramids.contains_key(&buffer.id) {
+            let frame_seq = self.frame_seq;
+            let res = self.res.as_mut().expect("resources live until drop");
+            let known = res.pyramids.get_mut(&buffer.id);
+            if let Some(pyramid) = known
+                && pyramid.primaries == primaries
+            {
+                pyramid.last_used = now;
+                pyramid.last_used_frame = frame_seq;
                 continue;
             }
             let Some(texture) = res.textures.get(&buffer.id) else {
                 continue;
             };
             let opaque = texture.opaque || buffer.opaque;
-            let mut scratch = Vec::new();
+            let mut unused = Vec::new();
             let mut levels = Vec::new();
             let made = build_pyramid(
-                dev,
+                &self.dev,
                 &res.pipelines,
                 &mut res.recorder,
                 texture,
                 opaque,
-                &working,
-                &mut scratch,
+                &primaries,
+                vk_format(format),
+                &mut unused,
                 &mut levels,
             );
-            let failed = made.is_err();
-            for image in scratch.into_iter().chain(if failed {
-                std::mem::take(&mut levels)
-            } else {
-                Vec::new()
-            }) {
-                // SAFETY: `build_pyramid` waited, or submitted nothing.
-                unsafe { dev.destroy_image(image) };
+            if made.is_err() {
+                unused.append(&mut levels);
             }
-            made?;
             if !levels.is_empty() {
-                res.pyramids.insert(buffer.id, Pyramid { levels });
+                let old = res.pyramids.remove(&buffer.id);
+                unused.extend(old.into_iter().flat_map(|p| p.levels));
+                while res.pyramids.len() >= MAX_MIPMAP_CACHES {
+                    let oldest = res
+                        .pyramids
+                        .iter()
+                        .min_by_key(|(_, p)| p.last_used_frame)
+                        .map(|(id, _)| *id);
+                    let Some(old) = oldest.and_then(|id| res.pyramids.remove(&id)) else {
+                        break;
+                    };
+                    unused.extend(old.levels);
+                }
+                res.pyramids.insert(
+                    buffer.id,
+                    Pyramid {
+                        levels,
+                        primaries,
+                        last_used: now,
+                        last_used_frame: frame_seq,
+                    },
+                );
                 builds += 1;
             }
-        }
-        let unused: Vec<u64> = res
-            .pyramids
-            .keys()
-            .filter(|id| !seen.contains(id))
-            .copied()
-            .collect();
-        for image in unused
-            .iter()
-            .filter_map(|id| res.pyramids.remove(id))
-            .flat_map(|p| p.levels)
-        {
-            // SAFETY: every earlier frame was waited for.
-            unsafe { dev.destroy_image(image) };
+            self.free(unused);
+            made?;
         }
         Ok(builds)
-    }
-}
-
-impl EffectTargets {
-    fn into_images(self) -> impl Iterator<Item = Image> {
-        [self.sharp, self.frost]
-            .into_iter()
-            .chain(self.frost_wide)
-            .chain(self.xray)
-            .chain(self.down)
-            .chain(self.up)
     }
 }
 
@@ -774,13 +977,15 @@ impl Drop for VulkanRenderBackend {
                 .map(|t| t.image);
             for image in textures
                 .chain(res.pyramids.into_values().flat_map(|p| p.levels))
-                .chain(res.groups.into_values())
-                .chain(res.scene)
-                .chain(res.effects.into_iter().flat_map(EffectTargets::into_images))
+                .chain(res.pools.into_iter().flat_map(OutputPool::into_images))
                 .chain(res.ramp.map(|(_, image)| image))
                 .chain([res.atlas_image])
             {
                 self.dev.destroy_image(image);
+            }
+            for target in res.memory {
+                self.dev.destroy_image(target.image);
+                self.dev.destroy_buffer(target.buffer);
             }
             let mut pipelines = res.pipelines;
             pipelines.destroy(&self.dev);
@@ -831,6 +1036,7 @@ fn build_pyramid(
     texture: &Texture,
     opaque: bool,
     working: &ColorPrimaries,
+    format: vk::Format,
     scratch: &mut Vec<Image>,
     levels: &mut Vec<Image>,
 ) -> Result<(), RenderError> {
@@ -839,7 +1045,7 @@ fn build_pyramid(
         return Ok(());
     }
     rec.begin(dev)?;
-    scratch.push(dev.create_image(w, h, SCENE_FORMAT, ImageKind::Scene)?);
+    scratch.push(dev.create_image(w, h, format, ImageKind::Scene)?);
     frame::decode_texture(
         dev,
         pipelines,
@@ -852,8 +1058,8 @@ fn build_pyramid(
     )?;
     while (w > 32 || h > 32) && levels.len() < 6 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        scratch.push(dev.create_image(nw, h, SCENE_FORMAT, ImageKind::Target)?);
-        levels.push(dev.create_image(nw, nh, SCENE_FORMAT, ImageKind::Target)?);
+        scratch.push(dev.create_image(nw, h, format, ImageKind::Target)?);
+        levels.push(dev.create_image(nw, nh, format, ImageKind::Target)?);
         let n = levels.len();
         let from = if n == 1 { &scratch[0] } else { &levels[n - 2] };
         let across = &scratch[n];
@@ -895,7 +1101,7 @@ fn sample_edge_color(
     src: Option<Rect>,
 ) -> Result<Option<LinearRgba>, RenderError> {
     let side = EDGE_SAMPLE;
-    let linear = dev.create_image(side, side, SCENE_FORMAT, ImageKind::Scene)?;
+    let linear = dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene)?;
     let encoded = dev.create_image(side, side, EFFECT_FORMAT, ImageKind::Target);
     let bytes = u64::from(side * side * 4);
     let buffer = dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true);

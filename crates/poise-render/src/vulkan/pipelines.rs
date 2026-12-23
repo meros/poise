@@ -1,4 +1,5 @@
-//! The graphics pipelines. All of them are made when the renderer starts, never on a frame.
+//! The graphics pipelines. They are made when the renderer starts and when its scene format is set,
+//! never on a frame.
 
 use std::collections::HashMap;
 
@@ -6,7 +7,7 @@ use ash::vk;
 
 use super::device::Device;
 use super::shaders::{self, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, MAX_SAMPLERS, VERT_BLOCK};
-use super::{SCENE_FORMAT, vk_err};
+use super::vk_err;
 use crate::backend::RenderError;
 
 /// Encoded 8-bit copies of the scene, for blur and glass.
@@ -77,12 +78,13 @@ impl Program {
         matches!(self, Self::SurfaceFetch | Self::CrossfadeFetch)
     }
 
-    fn formats(self) -> &'static [vk::Format] {
+    /// What it draws into, for scenes in `scene`.
+    fn formats(self, scene: vk::Format) -> Vec<vk::Format> {
         match self {
-            Self::KawaseUp => &[SCENE_FORMAT, EFFECT_FORMAT],
-            Self::EncodeSrgb => &[EFFECT_FORMAT],
-            Self::Present => &[vk::Format::R8G8B8A8_UNORM, vk::Format::R32G32B32A32_SFLOAT],
-            _ => &[SCENE_FORMAT],
+            Self::KawaseUp => vec![scene, EFFECT_FORMAT],
+            Self::EncodeSrgb => vec![EFFECT_FORMAT],
+            Self::Present => vec![vk::Format::R8G8B8A8_UNORM, vk::Format::R32G32B32A32_SFLOAT],
+            _ => vec![scene],
         }
     }
 
@@ -112,7 +114,8 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
-    pub fn new(dev: &Device) -> Result<Self, RenderError> {
+    /// Pipelines for scenes in `scene`; [`Self::add_scene_format`] adds others.
+    pub fn new(dev: &Device, scene: vk::Format) -> Result<Self, RenderError> {
         let binding = |n: u32, ty, stage| {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(n)
@@ -166,21 +169,26 @@ impl Pipelines {
             layout,
             made: HashMap::new(),
         };
+        if let Err(e) = this.add_scene_format(dev, scene) {
+            // SAFETY: no command uses the pipelines yet.
+            unsafe { this.destroy(dev) };
+            return Err(e);
+        }
+        Ok(this)
+    }
+
+    /// Makes what is missing for scenes in `scene`.
+    pub fn add_scene_format(&mut self, dev: &Device, scene: vk::Format) -> Result<(), RenderError> {
         for program in Program::ALL {
-            for &format in program.formats() {
-                match build(dev, layout, program, format) {
-                    Ok(p) => {
-                        this.made.insert((program, format), p);
-                    }
-                    Err(e) => {
-                        // SAFETY: no command uses the pipelines yet.
-                        unsafe { this.destroy(dev) };
-                        return Err(e);
-                    }
+            for format in program.formats(scene) {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.made.entry((program, format))
+                {
+                    slot.insert(build(dev, self.layout, program, format)?);
                 }
             }
         }
-        Ok(this)
+        Ok(())
     }
 
     pub fn get(&self, program: Program, format: vk::Format) -> Result<vk::Pipeline, RenderError> {
