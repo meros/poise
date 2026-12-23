@@ -82,6 +82,12 @@ impl LateDraw {
     /// A frame came on screen; `missed` when that was later than the refresh it was drawn for.
     pub fn presented(&mut self, missed: bool, period: Duration) {
         if missed {
+            if self.wait(period).is_zero() {
+                // It was drawn at once, or its cost alone rules a wait out: the machine was busy,
+                // which says nothing about the guard.
+                self.calm = 0;
+                return;
+            }
             self.floor = self.floor.max(self.guard);
             self.guard = (self.guard * 2).min(period);
             self.calm = 0;
@@ -124,6 +130,18 @@ mod tests {
             missed += usize::from(miss);
         }
         missed
+    }
+
+    #[test]
+    fn a_busy_spell_does_not_end_the_wait_for_good() {
+        let mut late = LateDraw::new(HZ_120);
+        run(&mut late, 200, us(500), us(500));
+        let before = late.wait(HZ_120);
+        assert!(run(&mut late, 200, us(9_000), us(500)) >= 199);
+        assert_eq!(late.wait(HZ_120), Duration::ZERO);
+        assert!(run(&mut late, 400, us(500), us(500)) <= 1);
+        let after = late.wait(HZ_120);
+        assert!(after > before / 2, "{after:?} after {before:?}");
     }
 
     #[test]
