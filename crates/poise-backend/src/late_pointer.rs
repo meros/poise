@@ -9,7 +9,7 @@ use smithay::wayland::seat::SeatUserData;
 
 use crate::state::PoiseState;
 
-/// Takes `wl_seat` requests in place of `SeatState` (see `delegate_seat!` in `state.rs`).
+/// Takes `wl_seat` requests in place of `SeatState` (see `delegate_seat!` in `state/seat.rs`).
 pub struct SeatRequests;
 
 type Smithay = SeatState<PoiseState>;
