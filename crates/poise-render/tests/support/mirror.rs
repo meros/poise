@@ -10,6 +10,9 @@
 //! - On an output with a linear signal (scRGB), a channel may also differ by [`HALF_FLOAT_STEPS`]
 //!   rounding steps of the pixel's brightest channel. The scene holds half floats, and light far
 //!   beyond white is rounded in large steps: at 4000 nits one step is 12 of 255.
+//! - On a PQ output the same bound holds in light: a channel may also differ by as many rounding steps
+//!   of the pixel's brightest channel. The scene has sRGB primaries, so a channel that is almost
+//!   black in BT.2020 is the small rest of large terms, and PQ spreads the first nit over 38 codes.
 //!
 //! The Khronos validation layer watches the Vulkan side, and any message of it fails the test.
 //! `POISE_PARITY_REPORT=1` prints the numbers of each frame; `POISE_PARITY_DIR=<dir>` saves the
@@ -20,7 +23,7 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
-use poise_math::{Rect, TransferFunction};
+use poise_math::{Rect, TransferFunction, pq_to_nits};
 use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer};
 use poise_render::{
     DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
@@ -250,6 +253,7 @@ impl Report {
             worst: (0, 0, [0; 4], [0; 4]),
             largest_cluster: (0, (0, 0)),
         };
+        let pq = graph.output_color.transfer == TransferFunction::St2084Pq;
         let mut outlier = vec![false; (w * h) as usize];
         for y in 0..h {
             for x in 0..w {
@@ -274,6 +278,9 @@ impl Report {
                 });
                 if step > 0.0 {
                     out.max_steps = out.max_steps.max((f32::from(delta) - 1.0) / step.max(1.0));
+                }
+                if pq && within_light_steps(a, b) {
+                    continue;
                 }
                 let rounding = (step * HALF_FLOAT_STEPS) as u8;
                 out.max_beyond = out.max_beyond.max(delta.saturating_sub(rounding));
@@ -300,6 +307,17 @@ impl Report {
             None
         }
     }
+}
+
+/// Whether every channel of two PQ pixels differs by at most [`HALF_FLOAT_STEPS`] half-float steps of
+/// the brightest channel's light, or by one code.
+fn within_light_steps(a: [u8; 4], b: [u8; 4]) -> bool {
+    let nits = |p: [u8; 4]| [p[0], p[1], p[2]].map(|c| pq_to_nits(f32::from(c) / 255.0));
+    let (la, lb) = (nits(a), nits(b));
+    let step = la.into_iter().chain(lb).fold(0.0, f32::max) / 1024.0;
+    a[3] == b[3]
+        && (0..3)
+            .all(|i| a[i].abs_diff(b[i]) <= 1 || (la[i] - lb[i]).abs() <= step * HALF_FLOAT_STEPS)
 }
 
 /// Size and one pixel of the largest 8-connected group. Clears `set`.
