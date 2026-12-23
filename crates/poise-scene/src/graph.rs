@@ -124,6 +124,22 @@ pub enum SceneNodeKind {
     },
 }
 
+impl SceneNodeKind {
+    /// The surface it draws.
+    #[must_use]
+    pub fn surface_id(&self) -> Option<SurfaceId> {
+        match *self {
+            Self::SurfaceInstance { surface, .. }
+            | Self::CrossfadeSurface { surface, .. }
+            | Self::LayerSurface { surface, .. }
+            | Self::CloneNode {
+                source: surface, ..
+            } => Some(surface),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneNode {
     pub id: SceneNodeId,
@@ -299,15 +315,7 @@ impl ResolvedNode {
 
     #[must_use]
     pub fn surface_id(&self) -> Option<SurfaceId> {
-        match self.kind {
-            SceneNodeKind::SurfaceInstance { surface, .. }
-            | SceneNodeKind::CrossfadeSurface { surface, .. }
-            | SceneNodeKind::LayerSurface { surface, .. }
-            | SceneNodeKind::CloneNode {
-                source: surface, ..
-            } => Some(surface),
-            _ => None,
-        }
+        self.kind.surface_id()
     }
 
     #[must_use]
@@ -827,7 +835,7 @@ impl SceneGraph {
     /// Returns the nodes that draw it.
     pub fn redirect_surface(&mut self, from: SurfaceId, to: SurfaceId) -> Vec<SceneNodeId> {
         let uses = |n: &SceneNode| {
-            n.surface_id() == Some(from)
+            n.kind.surface_id() == Some(from)
                 || matches!(n.kind, SceneNodeKind::BackdropBlur { surface, .. } if surface == from)
         };
         let users = self.nodes.values().filter(|n| uses(n)).map(|n| n.id);
@@ -856,7 +864,7 @@ impl SceneGraph {
                 _ => {}
             }
         }
-        users.retain(|id| self.get(*id).is_some_and(|n| n.surface_id().is_some()));
+        users.retain(|id| self.get(*id).is_some_and(|n| n.kind.surface_id().is_some()));
         users
     }
 
@@ -1524,9 +1532,10 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(*use_frozen_snapshot)) {
+                    Some((b, placement)) => {
+                        let (crop, (w, h)) =
+                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
                         (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
@@ -1563,11 +1572,11 @@ impl SceneGraph {
                     .or(Some(params.old_buffer));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let content = s.content_bounds(b);
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
+                    Some((b, placement)) => {
+                        let content = placement.content_bounds(b);
                         (
-                            s.sample_rect(b),
+                            placement.sample_rect(b),
                             Rect::new(
                                 local_rect.x,
                                 local_rect.y,
@@ -1605,9 +1614,10 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match (src, buffer) {
-                    (Some(s), Some(b)) => {
-                        let (crop, (w, h)) = s.clipped_sample(b, (local_rect.w, local_rect.h));
+                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
+                    Some((b, placement)) => {
+                        let (crop, (w, h)) =
+                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
                         (crop, Rect::new(local_rect.x, local_rect.y, w, h))
                     }
                     _ => (None, local_rect),
@@ -1644,7 +1654,9 @@ impl SceneGraph {
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src.and_then(|s| s.sample_rect(buffer?));
+                let src_rect = src
+                    .and_then(|s| s.shown(false))
+                    .and_then(|(b, placement)| placement.sample_rect(b));
                 let color_description = src.map_or_else(
                     ColorDescription::srgb,
                     crate::surface::SurfaceSource::effective_color_description,

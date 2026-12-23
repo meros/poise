@@ -1588,7 +1588,7 @@ impl SceneReconciler {
                 // The engine keeps the picture of a window that went under an id of its own.
                 let sid = scene
                     .get(nodes.surface_node)
-                    .and_then(poise_scene::SceneNode::surface_id)
+                    .and_then(|n| n.kind.surface_id())
                     .or(sid);
                 let spawned_close = self.config.animate_layout
                     && self.config.animation_duration_ms > 0.0

@@ -20,8 +20,8 @@ use smithay::reexports::wayland_server::Resource;
 
 use super::PoiseState;
 
-/// No fade lasts this long.
-const OLD_MS: u64 = 2000;
+/// No fade lasts this long: a picture this old waits for a frame that does not come.
+const OLD_MS: u64 = 10_000;
 
 /// What was drawn of a surface when it went.
 #[derive(Debug)]
@@ -38,7 +38,7 @@ pub(crate) struct Leaving {
 impl PoiseState {
     /// `window` goes: keep what is drawn of it. Call it before anything of its surface is
     /// dropped. Again for the same window it does nothing.
-    pub(super) fn keep_last_picture(&mut self, window: WindowId) {
+    pub(crate) fn keep_last_picture(&mut self, window: WindowId) {
         let Some(sid) = self.window_surface_id(window) else {
             return;
         };
@@ -46,7 +46,7 @@ impl PoiseState {
     }
 
     /// Keep what is drawn of `sid`, the main surface of a window, and of its subsurfaces.
-    pub(super) fn keep_picture_of(&mut self, sid: SurfaceId) {
+    fn keep_picture_of(&mut self, sid: SurfaceId) {
         if !self.leave_behind(sid, None) {
             return;
         }

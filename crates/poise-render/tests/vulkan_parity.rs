@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use mirror::Mirror;
 use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, Srgba};
 use poise_render::{
-    CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame, TargetFormat,
-    VulkanDevicePreference, VulkanRenderBackend,
+    CaptureLook, CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
+    TargetFormat, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeId, SurfaceId};
 use poise_types::{FontFamily, TextFont, Wallpaper};
@@ -839,6 +839,67 @@ fn steady_frames_of_two_outputs_make_no_targets() {
         .render_rgba(&card_and_square(1.0, true, square(0), vec![OUTPUT]))
         .unwrap();
     assert!(vulkan.target_allocations() > made, "the blur's were freed");
+    assert_eq!(vulkan.validation_messages(), Some(0));
+}
+
+/// A window alone on nothing, in a size that does not follow from the width and the scale, with and
+/// without the wallpaper, at any scale.
+#[test]
+fn captures_have_their_own_size_and_background() {
+    let mut gpu = gpu();
+    gpu.set_wallpaper(&Wallpaper::Color([30, 90, 60]));
+    let window = Rect::new(120.0, 60.0, 80.0, 60.5);
+    let size = (120, 90);
+    gpu.import_rgba(41, 120, 90, &pixels(120, 90, 5, true))
+        .unwrap();
+    for (scale, size) in [(1.5, size), (1.5, (120, 91)), (1.0, (80, 61))] {
+        let ops = vec![surface(buffer(41, 120, 90, false), window)];
+        let mut graph = graph(scale, vec![PassKind::MainComposite { ops }]);
+        graph.output_rect = window;
+        for (clear_color, wallpaper) in [
+            (LinearRgba::new(0.0, 0.0, 0.0, 0.0), false),
+            (LinearRgba::new(0.2, 0.1, 0.3, 1.0), false),
+            (LinearRgba::BLACK, true),
+        ] {
+            let look = CaptureLook {
+                clear_color,
+                wallpaper,
+                size,
+            };
+            let picture = gpu.capture(&graph, look);
+            assert_eq!((picture.width, picture.height), size);
+        }
+    }
+}
+
+/// The frames of an output build on each other, and a capture of the same output between two of them
+/// draws something else in the same place.
+#[test]
+fn a_capture_does_not_show_in_the_next_partial_frame() {
+    let mut vulkan = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
+    // Without one of these an x-ray blur is drawn again in the next frame.
+    for (id, w, h, seed) in [(1, 200, 150, 0), (3, 260, 110, 2)] {
+        let px = pixels(w, h, seed, false);
+        vulkan.import_rgba8(id, w, h, &px, false).unwrap();
+    }
+    let all = || vec![OUTPUT];
+    let frame = |i: usize, damage| card_and_square(1.0, true, square(i), damage);
+    vulkan.render_rgba_with_age(&frame(0, all()), 0).unwrap();
+    let other = graph(1.0, vec![over_backdrop([])]);
+    let look = CaptureLook {
+        clear_color: LinearRgba::new(1.0, 0.0, 0.0, 1.0),
+        wallpaper: false,
+        size: (400, 300),
+    };
+    vulkan.capture_rgba(&other, look).unwrap();
+    let damage = vec![square(0), square(1)];
+    let (stats, partial) = vulkan.render_rgba_with_age(&frame(1, damage), 1).unwrap();
+    assert!(
+        stats.partial_damage_active,
+        "the capture cost a full redraw"
+    );
+    let (_, whole) = vulkan.render_rgba(&frame(1, all())).unwrap();
+    assert!(worst_delta(&partial, &whole) <= 1);
     assert_eq!(vulkan.validation_messages(), Some(0));
 }
 

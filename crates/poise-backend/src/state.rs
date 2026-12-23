@@ -67,11 +67,11 @@ mod selection;
 mod surfaces;
 mod toplevels;
 
-pub(crate) use buffers::decode_shm_buffer_rgba;
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
     is_fourcc_opaque,
 };
+pub(crate) use buffers::{decode_shm_buffer_rgba, render_node_of};
 pub use layers::TrackedLayerSurface;
 pub use lock::{SessionLockStatus, TrackedLockSurface};
 pub use managed_outputs::ManagedOutput;
@@ -284,6 +284,11 @@ pub struct PoiseState {
     pub gles_textures: HashMap<u64, ImportedTexture>,
     /// The last pictures of windows that went, while the look fades them out.
     pub(crate) leaving: Vec<leaving::Leaving>,
+    /// Client buffers the Vulkan renderer has a texture of, when it draws. It frees those that are
+    /// taken out of here.
+    pub vulkan_textures: HashSet<u64>,
+    /// Which renderer draws, and why not the one that was asked for.
+    pub renderer: Option<poise_render::RendererSelectionReport>,
     /// Number of GLES3 composited frame buffer-release batches currently waiting on GPU finish
     /// fences before dropping `RendererBuffer` (signaling `linux-drm-syncobj-v1` release points).
     pub in_flight_gl_releases: Arc<AtomicUsize>,
@@ -542,6 +547,8 @@ impl PoiseState {
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
             leaving: Vec::new(),
+            vulkan_textures: HashSet::new(),
+            renderer: None,
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             pending_screenshot_path: None,

@@ -158,8 +158,16 @@ struct Needs {
     xray: bool,
 }
 
+/// Which targets a frame draws with. A capture has its own: it draws other things than the screen's
+/// frames of the same output, which build on what they drew before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PoolKey {
+    pub output: OutputPoolKey,
+    pub capture: bool,
+}
+
 pub(super) struct OutputPool {
-    pub key: OutputPoolKey,
+    pub key: PoolKey,
     pub scene: Image,
     pub effects: Option<EffectTargets>,
     pub xray: Option<Image>,
@@ -180,16 +188,11 @@ pub(super) struct OutputPool {
 }
 
 impl OutputPool {
-    pub fn new(
-        dev: &Device,
-        key: OutputPoolKey,
-        now: Instant,
-        frame: u64,
-    ) -> Result<Self, RenderError> {
+    pub fn new(dev: &Device, key: PoolKey, now: Instant, frame: u64) -> Result<Self, RenderError> {
         let scene = dev.create_image(
-            key.width as u32,
-            key.height as u32,
-            vk_format(key.format),
+            key.output.width as u32,
+            key.output.height as u32,
+            vk_format(key.output.format),
             ImageKind::Scene,
         )?;
         Ok(Self {
@@ -382,7 +385,7 @@ impl OutputPool {
         now: Instant,
     ) -> Result<FramePlan, RenderError> {
         let (_, _, scale) = frame::output_size(graph);
-        let (w, h) = (self.key.width, self.key.height);
+        let (w, h) = (self.key.output.width, self.key.output.height);
         let all = Rect::new(0.0, 0.0, w as f32, h as f32);
         let origin = (graph.output_rect.x, graph.output_rect.y);
         let mut damage =

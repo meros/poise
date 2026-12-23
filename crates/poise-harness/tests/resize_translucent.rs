@@ -21,7 +21,7 @@ const TOLERANCE: u8 = 2;
 /// Premultiplied black at 80 %.
 const BLACK_80: u32 = 0xCC00_0000;
 
-fn compositor(blur: bool) -> HeadlessCompositor {
+fn compositor(look: poise_config::LookKind, blur: bool) -> HeadlessCompositor {
     let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         wallpaper: WallpaperConfig {
@@ -30,7 +30,13 @@ fn compositor(blur: bool) -> HeadlessCompositor {
         },
         ..PoiseConfig::default()
     };
-    config.appearance.look = poise_config::LookKind::Fx;
+    config.appearance.look = look;
+    config.appearance.explicit = poise_config::Explicit {
+        border_width: true,
+        corner_radius: true,
+        shadows: true,
+        ..poise_config::Explicit::default()
+    };
     config.layout.inner_gap = 20.0;
     config.layout.outer_gap = 40.0;
     config.appearance.border_width = 4.0;
@@ -189,8 +195,8 @@ impl<'a> Film<'a> {
     }
 }
 
-fn run(margin: i32, blur: bool) {
-    let comp = compositor(blur);
+fn run(look: poise_config::LookKind, margin: i32, blur: bool) {
+    let comp = compositor(look, blur);
     let film = Film::new(&comp);
     let mut a = Terminal::open(&comp, "a", margin, BLACK_80);
     film.settle(&mut [&mut a]);
@@ -213,26 +219,22 @@ fn run(margin: i32, blur: bool) {
     }
 }
 
-#[test]
-fn a_see_through_window_keeps_its_alpha_while_it_changes_size() {
-    run(0, false);
+fn a_see_through_window_keeps_its_alpha_while_it_changes_size(look: poise_config::LookKind) {
+    run(look, 0, false);
 }
 
-#[test]
-fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha() {
-    run(12, false);
+fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha(look: poise_config::LookKind) {
+    run(look, 12, false);
 }
 
-#[test]
-fn a_see_through_window_over_blur_keeps_its_alpha() {
-    run(0, true);
+fn a_see_through_window_over_blur_keeps_its_alpha(look: poise_config::LookKind) {
+    run(look, 0, true);
 }
 
 /// `Mod+arrow` on a see-through tile with blur: while it passes over its red neighbour, the red
 /// shows through it, as it does through a floating window. At rest neither is under the other.
-#[test]
-fn a_see_through_tile_shows_the_tile_it_moves_across() {
-    let comp = compositor(true);
+fn a_see_through_tile_shows_the_tile_it_moves_across(look: poise_config::LookKind) {
+    let comp = compositor(look, true);
     let film = Film::new(&comp);
     let mut red = Terminal::open(&comp, "red", 0, 0xFFFF_1010);
     let mut black = Terminal::open(&comp, "black", 0, BLACK_80);
@@ -259,4 +261,47 @@ fn a_see_through_tile_shows_the_tile_it_moves_across() {
     );
     film.settle(&mut [&mut red, &mut black]);
     assert_eq!(red_through_black(&film.shot("after.png")), 0);
+}
+
+/// Every test here holds in both looks that move windows this way.
+macro_rules! both_looks {
+    ($($test:ident),+ $(,)?) => {
+        mod edge {
+            $(#[test]
+            fn $test() {
+                super::$test(poise_config::LookKind::Edge);
+            })+
+        }
+        mod fx {
+            $(#[test]
+            fn $test() {
+                super::$test(poise_config::LookKind::Fx);
+            })+
+        }
+    };
+}
+
+both_looks!(a_see_through_tile_shows_the_tile_it_moves_across,);
+
+// Measured in fx only: these take every flat colour that is not there at rest for a wrong alpha, and
+// edge's ring has such colours while it moves.
+mod fx_only {
+    #[test]
+    fn a_see_through_window_keeps_its_alpha_while_it_changes_size() {
+        super::a_see_through_window_keeps_its_alpha_while_it_changes_size(
+            poise_config::LookKind::Fx,
+        );
+    }
+
+    #[test]
+    fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha() {
+        super::a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha(
+            poise_config::LookKind::Fx,
+        );
+    }
+
+    #[test]
+    fn a_see_through_window_over_blur_keeps_its_alpha() {
+        super::a_see_through_window_over_blur_keeps_its_alpha(poise_config::LookKind::Fx);
+    }
 }

@@ -1,6 +1,6 @@
 # Vulkan on the real screen: parity and plan
 
-Status 2026-12-23: plan. The owner asked for the Vulkan renderer to be finished: `--renderer vulkan`
+Status 2026-12-23: V1 to V4 are written; V5 (the real screen) is next. The owner asked for the Vulkan renderer to be finished: `--renderer vulkan`
 (and `renderer` in the config) draws the screen, on DRM and nested, with the same picture and features
 as GLES. Read from the code on main `b9d3c181`; "probed" marks what was run on the laptop.
 
@@ -100,12 +100,12 @@ Rules from the specs that shape the code. The valid-usage text of each call is r
 - A sync_file is imported into a semaphore as a temporary payload; the wait covers all stages, since it
   orders the ownership transfer. An export comes after the submission that signals, resets the semaphore,
   and may return -1, which means done.
-- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots, in BT.601 narrow range with the
-  chroma in the middle: what Mesa's GLES does when nothing else is said. Its sampler is fixed in the set
-  layout, so each format has its own pipelines, made when such a buffer first arrives. A shader that
-  cannot sample YUV (resize crossfade, glass over a client) gets an RGB copy, made once a commit.
-  Where a device has no midpoint chroma (Lavapipe; Intel and AMD have it), it is read as cosited, which
-  moves the colour, not the brightness, by half a pixel. So the comparison test keeps its colours almost flat.
+- NV12 and P010 are two images over one dmabuf, brightness and colour, that the shader reads and converts
+  in BT.601 narrow range with the colour in the middle: what Mesa's GLES does when nothing else is said.
+  `build.rs` makes these variants of the client shaders. `VkSamplerYcbcrConversion` was tried first and
+  cannot do it: Intel has no conversion for P010 at all, and Lavapipe none with the colour in the middle.
+  A shader that reads other textures too (resize crossfade, glass over a client) gets an RGB copy, made
+  once a commit.
 - Vulkan does no implicit sync. The first submission that samples a commit's dmabuf waits for the sync_file
   the kernel exports for it (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ). When that fails, the CPU waits for
   the buffer, for a second at most. No read fence is put back: the backend keeps the `wl_buffer` until the
@@ -126,6 +126,37 @@ The CPU does not wait for the GPU between frames (`vulkan/recorder.rs`).
 - A commit gives one of a client's few dmabufs a new id. The image is found again by the kernel's inode, the
   offsets and the format, and an unused one is dropped after ten seconds.
 - After a failed submission the renderer says so and draws nothing more. V5 makes a new one.
+
+## In the backend
+
+Vulkan is looked at only when `--renderer vulkan` or the config asks for it. `auto` is GLES and maps no
+Vulkan loader.
+
+- **Choice at start.** The renderer runs on the DRM render node the session uses, so client buffers and
+  screen buffers are on the same GPU. It must draw one test frame. When anything fails, the session goes on
+  with GLES, the log says why, and `poisectl debug dump` has it under `backend.renderer` (`asked_for`,
+  `active`, `device`, `why_not`).
+- **Captures.** Screenshots and screencopy go through one trait, `CaptureRenderer` in
+  `poise-backend/src/renderer.rs`, with a GLES and a Vulkan side. A Vulkan capture has targets and readback
+  memory of its own, so it does not disturb the damage history of the output it shows.
+- **Nested window.** Vulkan draws into GBM buffers with `render_to_dmabuf`, the call V5 uses for the screen.
+  The window's own GLES context only copies them. Without a GPU the copy goes through memory. A frame that
+  fails while running is logged and the window keeps the last one.
+- **DRM.** `GpuDevice` keeps its GLES renderer and may have a `VulkanScene` beside it, which then draws the
+  screens and captures and takes the clients' uploads. Before it is used it draws into one GBM buffer of
+  every format and layout the screens may get. Screen, client and capture buffers are limited to what both
+  renderers can use, so GLES can take over at any frame. A GPU without a render node (vkms) gets Lavapipe
+  when its GL is software too, else GLES.
+- **A failed frame** ends that renderer, whatever the error was: `replace_vulkan` starts a new one, uploads
+  what the clients show and draws the same frame in full. A second failure within a minute leaves GLES
+  drawing until Poise ends. Closing windows whose client has gone lose their last picture. The dump counts
+  `vulkan_failures`.
+- **Away from the screens** (VT switch, suspend) Vulkan frees what it can make again, as GLES does. On
+  return the restore thread also submits to the Vulkan queue, so the drawing thread does not wait for the
+  kernel to bring that memory back.
+- **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure at start, `=lost` one in every
+  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `POISE_TEST_RENDERER=vulkan` runs the
+  harness tests that draw on Vulkan.
 
 ## Landings
 
@@ -185,5 +216,3 @@ holds. Tests force each of these failures through an environment variable.
 - The flake's Mesa and the system's must be close: a different Mesa next to the system's GBM backend crashes, so
   GPU tests in the dev shell need the same version. Both are 26.3.2 since `chore/mesa-26.3`. The recorded
   baselines do not depend on it: the benchmark and the packaged Poise draw with the system's Mesa.
-- YUV: Vulkan needs a sampler made for each YUV format where GLES has `samplerExternalOES`. Its colour matrix
-  and range must be compared with GLES.

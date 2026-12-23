@@ -1,7 +1,7 @@
 //! Client buffers: shm, DMA-BUF and single-pixel buffers, explicit sync, and the damage they bring.
 
-use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -137,13 +137,102 @@ impl PoiseState {
         info!("initialized zwp-linux-dmabuf-v1 v4 global with scanout feedback");
     }
 
-    /// Advertise `zwp-linux-dmabuf-v1` (v4 with default feedback when a DRM render node is
-    /// available, otherwise v3) backed by the active `GlesRenderer`'s EGL import formats.
+    /// Advertise `zwp-linux-dmabuf-v1` backed by the active `GlesRenderer`'s EGL import formats.
     pub fn init_dmabuf_from_renderer(&mut self, renderer: &GlesRenderer) {
-        let formats = renderer.dmabuf_formats();
+        let node = render_node_of(renderer)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.rdev() as libc::dev_t)
+            .filter(|&dev_t| dev_t != 0);
+        let captures = renderer.egl_context().dmabuf_render_formats();
+        self.init_dmabufs(renderer.dmabuf_formats(), captures, node);
+    }
+
+    /// After the renderer lost its textures: queues what every surface shows from shared memory for
+    /// upload again. Dmabufs are imported when a frame needs them. Pictures of buffers that a client
+    /// has taken back or destroyed, as an animation may still show, are gone.
+    pub(crate) fn upload_client_buffers_again(&mut self) {
+        self.vulkan_textures.clear();
+        self.gles_textures.clear();
+        self.pending_shm_uploads.clear();
+        for (object, &surface_id) in &self.surface_to_id {
+            let Some(&buffer_id) = self.surface_latest_buffer.get(&surface_id) else {
+                continue;
+            };
+            if self.committed_buffers.contains_key(&buffer_id) {
+                continue;
+            }
+            let Ok(surface) = WlSurface::from_id(&self.display_handle, object.clone()) else {
+                continue;
+            };
+            let Some(buffer) = surface_buffer(&surface) else {
+                continue;
+            };
+            let live = self
+                .scene
+                .surfaces
+                .get(surface_id)
+                .and_then(|s| s.live_buffer)
+                .filter(|b| b.id == buffer_id);
+            let Some(BufferHandle {
+                width,
+                height,
+                opaque,
+                ..
+            }) = live
+            else {
+                continue;
+            };
+            self.pending_shm_uploads
+                .push(match get_single_pixel_buffer(&buffer) {
+                    Ok(pixel) => PendingShmUpload::SinglePixel {
+                        surface_id,
+                        buffer_id,
+                        opaque,
+                        rgba: [pixel.r, pixel.g, pixel.b, pixel.a].map(|c| (c >> 24) as u8),
+                    },
+                    Err(_) => PendingShmUpload::Shm {
+                        surface_id,
+                        buffer_id,
+                        reuse_existing: false,
+                        width,
+                        height,
+                        opaque,
+                        buffer,
+                        damage_rects: Vec::new(),
+                    },
+                });
+        }
+    }
+
+    /// The same for the Vulkan renderer. A window shows its frames through `presenter`, which may
+    /// have to draw the clients' buffers itself one day, so only what both can read is offered.
+    pub(crate) fn init_dmabuf_from_vulkan(
+        &mut self,
+        scene: &crate::renderer::VulkanScene,
+        presenter: Option<&GlesRenderer>,
+    ) {
+        let (clients, captures) = scene.formats();
+        let both = presenter.map(ImportDma::dmabuf_formats);
+        let clients = clients
+            .into_iter()
+            .filter(|f| both.as_ref().is_none_or(|b| b.contains(f)))
+            .collect();
+        let node = scene.vk.capabilities().render_node;
+        self.init_dmabufs(clients, &captures.into_iter().collect(), node);
+    }
+
+    /// Advertise `zwp-linux-dmabuf-v1` for buffers with these `formats`: v4 with default feedback
+    /// when the DRM render node is known, otherwise v3. Captures may go into buffers with one of
+    /// `captures`.
+    fn init_dmabufs(
+        &mut self,
+        formats: FormatSet,
+        captures: &FormatSet,
+        drm_dev: Option<libc::dev_t>,
+    ) {
         let format_count = formats.iter().count();
         if format_count == 0 {
-            warn!("GlesRenderer reported no dmabuf formats; keeping existing dmabuf global");
+            warn!("the renderer reported no dmabuf formats; keeping existing dmabuf global");
             return;
         }
         if let Some(old) = self.dmabuf_global.take() {
@@ -151,20 +240,8 @@ impl PoiseState {
                 .destroy_global::<Self>(&self.display_handle, old);
         }
         self.dmabuf_formats = formats.clone();
-
-        let drm_dev = EGLDevice::device_for_display(renderer.egl_context().display())
-            .ok()
-            .and_then(|dev| {
-                dev.render_device_path()
-                    .ok()
-                    .or_else(|| dev.drm_device_path().ok())
-            })
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| meta.rdev() as libc::dev_t)
-            .filter(|&dev_t| dev_t != 0);
-
         if let Some(dev_t) = drm_dev {
-            self.screencopy.set_dmabuf_device(dev_t, renderer);
+            self.screencopy.set_dmabuf_device(dev_t, captures);
         }
         let global = if let Some(dev_t) = drm_dev {
             match DmabufFeedbackBuilder::new(dev_t, formats.clone()).build() {
@@ -308,6 +385,16 @@ impl PoiseState {
         true
     }
 
+    /// Whether the renderer that draws has a texture of this client buffer.
+    fn has_texture(&self, buffer_id: u64) -> bool {
+        self.gles_textures.contains_key(&buffer_id) || self.vulkan_textures.contains(&buffer_id)
+    }
+
+    pub(super) fn drop_texture(&mut self, buffer_id: u64) {
+        self.gles_textures.remove(&buffer_id);
+        self.vulkan_textures.remove(&buffer_id);
+    }
+
     /// Prune stale GPU textures and buffers no longer referenced by any live buffer, frozen
     /// snapshot, active resize crossfade snapshot, or closing/hiding ghost animation.
     pub fn prune_unused_textures(&mut self) {
@@ -321,6 +408,7 @@ impl PoiseState {
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
         self.gles_textures.retain(|id, _| live_ids.contains(id));
+        self.vulkan_textures.retain(|id| live_ids.contains(id));
         self.cpu_buffer_snapshots
             .retain(|id, _| live_ids.contains(id));
         self.pending_dmabuf_imports
@@ -554,7 +642,7 @@ impl PoiseState {
                             f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
                         })
                 }) || self.shell.get().retained_buffers().contains(&old_id);
-                same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
+                same_dims && !pinned_elsewhere && self.has_texture(old_id)
             });
 
             let (buffer_id, reuse_existing) = if can_reuse {
@@ -750,16 +838,21 @@ fn buffer_damage_to_scene_rects(
     }
 }
 
-/// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
-/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
-fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
-    let buffer = with_states(surface, |states| {
+/// The buffer a surface shows, which its client gets back with the next commit.
+fn surface_buffer(surface: &WlSurface) -> Option<RendererBuffer> {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<RendererSurfaceStateUserData>()
             .and_then(|d| d.lock().ok())
             .and_then(|g| g.buffer().cloned())
-    })?;
+    })
+}
+
+/// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
+/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
+fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
+    let buffer = surface_buffer(surface)?;
     if let Ok(spb) = get_single_pixel_buffer(&buffer) {
         let rgba = vec![
             (spb.r >> 24) as u8,
@@ -898,14 +991,14 @@ impl BufferHandler for PoiseState {
         let shown = self.shown_buffers();
         for id in destroyed_ids {
             if shown.contains(&id) {
-                if self.gles_textures.contains_key(&id) {
+                if self.has_texture(id) {
                     self.committed_buffers.remove(&id);
                 }
                 continue;
             }
             self.committed_buffers.remove(&id);
             if !self.shell.get().retained_buffers().contains(&id) {
-                self.gles_textures.remove(&id);
+                self.drop_texture(id);
             }
         }
     }
@@ -956,3 +1049,12 @@ delegate_shm!(PoiseState);
 delegate_dmabuf!(PoiseState);
 delegate_drm_syncobj!(PoiseState);
 delegate_single_pixel_buffer!(PoiseState);
+
+/// The device file of the GPU that `renderer` draws with: its render node, if it has one.
+pub(crate) fn render_node_of(renderer: &GlesRenderer) -> Option<PathBuf> {
+    let device = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?;
+    device
+        .render_device_path()
+        .ok()
+        .or_else(|| device.drm_device_path().ok())
+}

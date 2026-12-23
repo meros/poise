@@ -38,12 +38,13 @@ use crate::targets::{
     MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
     POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, idle_since,
 };
+pub use device::GpuWaker;
 use device::{Device, Image, ImageKind, ImageState};
 pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 use dmabuf::{DmabufKey, Use};
 use frame::{FrameContext, Output, Pyramid};
 use pipelines::{Pipelines, Program};
-use pool::{Environment, FramePlan, OutputPool, Redraw, vk_format};
+use pool::{Environment, FramePlan, OutputPool, PoolKey, Redraw, vk_format};
 use recorder::Recorder;
 
 /// Default clear colour, the same as the GLES renderer's.
@@ -65,6 +66,8 @@ pub struct VulkanCapabilities {
     pub supports_hdr10_format: bool,
     pub supports_dmabuf_import: bool,
     pub supports_sync_file: bool,
+    /// The device number of its DRM render node, as `stat` gives it.
+    pub render_node: Option<u64>,
 }
 
 impl VulkanCapabilities {
@@ -86,6 +89,47 @@ pub enum VulkanDevicePreference {
     HardwareOnly,
     /// Lavapipe, for tests that must not depend on the machine.
     Software,
+    /// The GPU with this DRM render node, by its device number.
+    RenderNode(u64),
+}
+
+/// How a capture differs from a frame for the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaptureLook {
+    pub clear_color: LinearRgba,
+    pub wallpaper: bool,
+    /// The picture's size in pixels.
+    pub size: (u32, u32),
+}
+
+impl CaptureLook {
+    /// `graph` with an output that rounds to exactly this size: a window's capture has the size of
+    /// its buffer, whose height need not follow from the width and the scale.
+    fn sized(&self, graph: &RenderGraph) -> RenderGraph {
+        let scale = frame::output_size(graph).2;
+        let mut graph = graph.clone();
+        graph.output_rect.w = self.size.0 as f32 / scale;
+        graph.output_rect.h = self.size.1 as f32 / scale;
+        graph
+    }
+}
+
+/// What a frame has behind its scene, and whose targets it uses.
+#[derive(Clone, Copy)]
+struct Look {
+    clear_color: LinearRgba,
+    wallpaper: bool,
+    capture: bool,
+}
+
+impl From<CaptureLook> for Look {
+    fn from(c: CaptureLook) -> Self {
+        Self {
+            clear_color: c.clear_color,
+            wallpaper: c.wallpaper,
+            capture: true,
+        }
+    }
 }
 
 /// A client buffer on the GPU.
@@ -159,6 +203,8 @@ struct Resources {
     /// The screens' buffers.
     screens: HashMap<DmabufKey, ScreenBuffer>,
     wallpaper: Option<Texture>,
+    /// The pointer of a screen without a cursor plane, when no client's buffer is it.
+    cursor: Option<Texture>,
     /// Tells one wallpaper upload from the next.
     wallpaper_id: u64,
     /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
@@ -168,6 +214,8 @@ struct Resources {
 
 /// A target that is read back, kept for the next frame of its size and format.
 struct MemoryTarget {
+    /// Holds a capture, not the last frame of an output.
+    capture: bool,
     image: Image,
     buffer: device::Buffer,
     used: Instant,
@@ -302,6 +350,7 @@ impl VulkanRenderBackend {
                 dmabufs: HashMap::new(),
                 screens: HashMap::new(),
                 wallpaper: None,
+                cursor: None,
                 wallpaper_id: 0,
                 ramp: None,
             }),
@@ -386,15 +435,23 @@ impl VulkanRenderBackend {
         self.dev.broken.get()
     }
 
-    /// Frees all that the next frame can make again: output targets, thumbnails and the memory
-    /// frames are read back through.
+    /// Brings the GPU's memory back from another thread.
+    #[must_use]
+    pub fn waker(&self) -> GpuWaker {
+        self.dev.waker()
+    }
+
+    /// Frees all that the next frame can make again: output targets, thumbnails, the memory frames
+    /// are read back through and what was imported of the screens' buffers.
     pub fn release_rebuildable(&mut self) {
         let res = self.res_mut();
+        let screens = std::mem::take(&mut res.screens);
         let images: Vec<Image> = res
             .pools
             .drain(..)
             .flat_map(OutputPool::into_images)
             .chain(res.pyramids.drain().flat_map(|(_, p)| p.levels))
+            .chain(screens.into_values().map(|s| s.image))
             .collect();
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
@@ -429,12 +486,6 @@ impl VulkanRenderBackend {
             Rc::clone(&known.image)
         } else {
             let image = dmabuf::import(dev, desc, &key, false)?;
-            if let Some(yuv) = dev.yuv_sampler(image.format)
-                && let Err(e) = res.pipelines.add_yuv(dev, yuv)
-            {
-                dev.retire_image(image);
-                return Err(e);
-            }
             let image = Rc::new(image);
             let buffer = ClientBuffer {
                 image: Rc::clone(&image),
@@ -605,6 +656,24 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
+    /// The pointer to draw where a frame has one and no client's buffer for it: RGBA pixels with
+    /// premultiplied alpha, or none.
+    pub fn set_cursor_rgba(
+        &mut self,
+        cursor: Option<(u32, u32, &[u8])>,
+    ) -> Result<(), RenderError> {
+        let texture = match cursor {
+            None => None,
+            Some((w, h, rgba)) => Some(Texture::new(
+                self.upload(w, h, vk::Format::R8G8B8A8_UNORM, 4, rgba)?,
+                false,
+            )),
+        };
+        let old = std::mem::replace(&mut self.res_mut().cursor, texture);
+        self.free_texture(old);
+        Ok(())
+    }
+
     pub fn remove_texture(&mut self, buffer_id: u64) {
         self.edge_colors.remove(&buffer_id);
         let res = self.res_mut();
@@ -612,6 +681,26 @@ impl VulkanRenderBackend {
         let levels = res.pyramids.remove(&buffer_id).map(|p| p.levels);
         self.free(levels.into_iter().flatten());
         self.free_texture(old);
+    }
+
+    /// Removes the client textures that `keep` says no to.
+    pub fn retain_textures(&mut self, keep: impl Fn(u64) -> bool) {
+        let ids: Vec<u64> = self
+            .res_mut()
+            .textures
+            .keys()
+            .copied()
+            .filter(|id| !keep(*id))
+            .collect();
+        for id in ids {
+            self.remove_texture(id);
+        }
+    }
+
+    /// Client textures there are now.
+    #[must_use]
+    pub fn texture_count(&self) -> usize {
+        self.res.as_ref().map_or(0, |r| r.textures.len())
     }
 
     pub fn clear_textures(&mut self) {
@@ -626,8 +715,10 @@ impl VulkanRenderBackend {
         &mut self,
         graph: &RenderGraph,
     ) -> Result<(FrameStats, HdrFrame), RenderError> {
-        let (stats, w, h, bytes) =
-            self.render_to_memory(graph, vk::Format::R32G32B32A32_SFLOAT, 16, 0.0, Redraw::All)?;
+        let (stats, w, h, bytes) = {
+            let format = vk::Format::R32G32B32A32_SFLOAT;
+            self.render_to_memory(graph, format, 16, 0.0, Redraw::All, self.screen_look())?
+        };
         let floats = bytes
             .chunks_exact(4)
             .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
@@ -641,7 +732,42 @@ impl VulkanRenderBackend {
         &mut self,
         graph: &RenderGraph,
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        self.render_rgba8(graph, Redraw::All)
+        self.render_rgba8(graph, Redraw::All, self.screen_look())
+    }
+
+    /// Draws all of `graph` as a capture, which the frames of its output do not notice. Transparent
+    /// parts of the picture have premultiplied colours, as in a client's buffer.
+    pub fn capture_rgba(
+        &mut self,
+        graph: &RenderGraph,
+        look: CaptureLook,
+    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
+        self.render_rgba8(&look.sized(graph), Redraw::All, look.into())
+    }
+
+    /// As [`Self::capture_rgba`], into a client's dmabuf. Returns the fence as
+    /// [`Self::render_to_dmabuf`] does.
+    pub fn capture_to_dmabuf(
+        &mut self,
+        graph: &RenderGraph,
+        look: CaptureLook,
+        desc: &DmabufDesc<'_>,
+    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+        self.render_to_buffer(
+            &look.sized(graph),
+            desc,
+            Redraw::All,
+            Vec::new(),
+            look.into(),
+        )
+    }
+
+    fn screen_look(&self) -> Look {
+        Look {
+            clear_color: self.clear_color,
+            wallpaper: true,
+            capture: false,
+        }
     }
 
     /// Draws the damage of `graph` and returns the whole picture. Every call draws into the same
@@ -652,16 +778,17 @@ impl VulkanRenderBackend {
         graph: &RenderGraph,
         buffer_age: u8,
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        self.render_rgba8(graph, Redraw::Damage { buffer_age })
+        self.render_rgba8(graph, Redraw::Damage { buffer_age }, self.screen_look())
     }
 
     fn render_rgba8(
         &mut self,
         graph: &RenderGraph,
         redraw: Redraw,
+        look: Look,
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
         let (stats, w, h, bytes) =
-            self.render_to_memory(graph, vk::Format::R8G8B8A8_UNORM, 4, 255.0, redraw)?;
+            self.render_to_memory(graph, vk::Format::R8G8B8A8_UNORM, 4, 255.0, redraw, look)?;
         let frame = RgbaFrame::from_rgba(w, h, bytes)
             .map_err(|e| RenderError::Backend(format!("rgba8 readback error: {e}")))?;
         Ok((stats, frame))
@@ -735,7 +862,19 @@ impl VulkanRenderBackend {
         graph: &RenderGraph,
         desc: &DmabufDesc<'_>,
         buffer_age: u8,
+        waits: Vec<OwnedFd>,
+    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+        let redraw = Redraw::Damage { buffer_age };
+        self.render_to_buffer(graph, desc, redraw, waits, self.screen_look())
+    }
+
+    fn render_to_buffer(
+        &mut self,
+        graph: &RenderGraph,
+        desc: &DmabufDesc<'_>,
+        redraw: Redraw,
         mut waits: Vec<OwnedFd>,
+        look: Look,
     ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
         if (desc.width, desc.height) != (width, height) {
@@ -748,17 +887,17 @@ impl VulkanRenderBackend {
         let screen = &self.res_mut().screens[&key].image;
         let steps = dmabuf::quant_steps(screen.format);
         // Nothing is known of what a new image holds.
-        let buffer_age = if screen.state.get() == ImageState::Undefined {
-            0
-        } else {
-            buffer_age
+        let redraw = match redraw {
+            Redraw::Damage { .. } if screen.state.get() == ImageState::Undefined => {
+                Redraw::Damage { buffer_age: 0 }
+            }
+            other => other,
         };
         if let Some(fd) = &screen.dmabuf {
             waits.extend(dmabuf::fence_before(fd.as_fd(), Use::Write));
         }
-        let redraw = Redraw::Damage { buffer_age };
-        let (stats, fence) =
-            self.render_frame(graph, &Target::Screen(&key), steps, redraw, waits)?;
+        let target = Target::Screen(&key);
+        let (stats, fence) = self.render_frame(graph, &target, steps, redraw, waits, look)?;
         // For those who read the buffer without being given the fence.
         if let Some(fence) = &fence
             && let Some(fd) = &self.res_mut().screens[&key].image.dmabuf
@@ -776,16 +915,19 @@ impl VulkanRenderBackend {
         pixel_bytes: u64,
         quant_steps: f32,
         redraw: Redraw,
+        look: Look,
     ) -> Result<(FrameStats, u32, u32, Vec<u8>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
         let now = self.now();
-        let (memory, fresh) = self.ensure_memory(width, height, format, pixel_bytes, now)?;
+        let (memory, fresh) =
+            self.ensure_memory(look.capture, (width, height), format, pixel_bytes, now)?;
         let redraw = match redraw {
             Redraw::Damage { .. } if fresh => Redraw::Damage { buffer_age: 0 },
             other => other,
         };
         let target = Target::Memory(memory);
-        let (stats, _) = self.render_frame(graph, &target, quant_steps, redraw, Vec::new())?;
+        let (stats, _) =
+            self.render_frame(graph, &target, quant_steps, redraw, Vec::new(), look)?;
         // The rows come bottom first.
         let row = (u64::from(width) * pixel_bytes) as usize;
         let size = row * height as usize;
@@ -812,6 +954,7 @@ impl VulkanRenderBackend {
         quant_steps: f32,
         redraw: Redraw,
         mut waits: Vec<OwnedFd>,
+        look: Look,
     ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
         self.dev.check()?;
         for pass in &graph.passes {
@@ -824,7 +967,7 @@ impl VulkanRenderBackend {
         }
         let now = self.now();
         self.frame_seq += 1;
-        let pool = self.ensure_pool(graph, now)?;
+        let pool = self.ensure_pool(graph, look.capture, now)?;
         let key = self.res_mut().pools[pool].key;
         // After this frame has marked what it needs, so nothing it uses is freed and made again.
         self.release_idle(Some(key), now, RELEASE_AFTER);
@@ -841,7 +984,7 @@ impl VulkanRenderBackend {
             renderer_kind: ActiveRendererKind::Vulkan,
             ..FrameStats::default()
         };
-        stats.mipmap_builds = self.build_pyramids(graph, key.format, now)?;
+        stats.mipmap_builds = self.build_pyramids(graph, key.output.format, now)?;
 
         let shown = self.shown_dmabufs(graph);
         self.make_rgb_copies(graph)?;
@@ -856,6 +999,7 @@ impl VulkanRenderBackend {
             quant_steps,
             redraw,
             waits,
+            look,
             &mut stats,
         );
         match drawn {
@@ -903,7 +1047,7 @@ impl VulkanRenderBackend {
                 && done.is_ok()
                 && let Some(t) = textures.get_mut(&id)
                 && t.rgb.is_none()
-                && dev.yuv_sampler(t.image.format).is_some()
+                && t.image.chroma.is_some()
             {
                 let (w, h) = (t.image.width, t.image.height);
                 match dev.create_image(w, h, HALF_FLOAT, ImageKind::Target) {
@@ -919,14 +1063,16 @@ impl VulkanRenderBackend {
     /// is new and so holds no frame.
     fn ensure_memory(
         &mut self,
-        width: u32,
-        height: u32,
+        capture: bool,
+        (width, height): (u32, u32),
         format: vk::Format,
         pixel_bytes: u64,
         now: Instant,
     ) -> Result<(usize, bool), RenderError> {
         let memory = &mut self.res.as_mut().expect("resources live until drop").memory;
-        let at = memory.iter().position(|m| m.image.format == format);
+        let at = memory
+            .iter()
+            .position(|m| m.image.format == format && m.capture == capture);
         if let Some(at) = at {
             let m = &mut memory[at];
             if (m.image.width, m.image.height) == (width, height) {
@@ -952,6 +1098,7 @@ impl VulkanRenderBackend {
         };
         let memory = &mut self.res_mut().memory;
         memory.push(MemoryTarget {
+            capture,
             image,
             buffer,
             used: now,
@@ -966,12 +1113,17 @@ impl VulkanRenderBackend {
         }
     }
 
-    fn pool_mut(&mut self, key: OutputPoolKey) -> Option<&mut OutputPool> {
+    fn pool_mut(&mut self, key: PoolKey) -> Option<&mut OutputPool> {
         self.res_mut().pools.iter_mut().find(|p| p.key == key)
     }
 
     /// The index of the pool of `graph`'s output, with every target the frame needs.
-    fn ensure_pool(&mut self, graph: &RenderGraph, now: Instant) -> Result<usize, RenderError> {
+    fn ensure_pool(
+        &mut self,
+        graph: &RenderGraph,
+        capture: bool,
+        now: Instant,
+    ) -> Result<usize, RenderError> {
         let (width, height, _) = frame::output_size(graph);
         let (w, h) = (width as i32, height as i32);
         let format = self.scene_formats.choose(
@@ -981,7 +1133,10 @@ impl VulkanRenderBackend {
             now,
             self.scene_format,
         );
-        let key = OutputPoolKey::from_output(graph.output_rect, w, h, format);
+        let key = PoolKey {
+            output: OutputPoolKey::from_output(graph.output_rect, w, h, format),
+            capture,
+        };
         let dev = &self.dev;
         let pools = &mut self.res.as_mut().expect("resources live until drop").pools;
         let mut stale: Vec<Image> = Vec::new();
@@ -990,7 +1145,13 @@ impl VulkanRenderBackend {
             Some(at) => Ok(at),
             None => {
                 // The output's pool in another format holds an old picture from now on.
-                let elsewhere = |p: &OutputPool| OutputPoolKey { format, ..p.key } != key;
+                let elsewhere = |p: &OutputPool| {
+                    let output = OutputPoolKey {
+                        format,
+                        ..p.key.output
+                    };
+                    PoolKey { output, ..p.key } != key
+                };
                 while let Some(old) = pools.iter().position(|p| !elsewhere(p)) {
                     stale.extend(pools.swap_remove(old).into_images());
                 }
@@ -1019,7 +1180,7 @@ impl VulkanRenderBackend {
 
     /// Frees targets no frame has needed for `after`. `keep` is the output being drawn; without one
     /// no output loses its scene.
-    fn release_idle(&mut self, keep: Option<OutputPoolKey>, now: Instant, after: Duration) {
+    fn release_idle(&mut self, keep: Option<PoolKey>, now: Instant, after: Duration) {
         let frame_seq = self.frame_seq;
         let res = self.res_mut();
         let mut freed: Vec<Image> = Vec::new();
@@ -1086,12 +1247,13 @@ impl VulkanRenderBackend {
     fn record(
         &mut self,
         graph: &RenderGraph,
-        key: OutputPoolKey,
+        key: PoolKey,
         target: &Target<'_>,
         shown: &[u64],
         quant_steps: f32,
         redraw: Redraw,
         waits: Vec<OwnedFd>,
+        look: Look,
         stats: &mut FrameStats,
     ) -> Result<(FramePlan, Option<OwnedFd>), RenderError> {
         let now = self.now();
@@ -1107,6 +1269,7 @@ impl VulkanRenderBackend {
             dmabufs: _,
             screens,
             wallpaper,
+            cursor,
             wallpaper_id,
             ramp,
         } = self.res.as_mut().expect("resources live until drop");
@@ -1115,8 +1278,9 @@ impl VulkanRenderBackend {
             .find(|p| p.key == key)
             .expect("made by ensure_pool");
         let space = graph.scene_space();
+        let wallpaper = wallpaper.as_ref().filter(|_| look.wallpaper);
         let env = Environment {
-            clear_color: self.clear_color,
+            clear_color: look.clear_color,
             wallpaper: wallpaper.is_some().then_some(*wallpaper_id),
             space: (
                 space.primaries,
@@ -1154,7 +1318,8 @@ impl VulkanRenderBackend {
             dev,
             pipelines,
             textures,
-            wallpaper: wallpaper.as_ref(),
+            wallpaper,
+            cursor: cursor.as_ref(),
             pool,
             pyramids,
             edge_colors: &self.edge_colors,
@@ -1170,7 +1335,7 @@ impl VulkanRenderBackend {
             quant_steps,
             top_first: matches!(target, Target::Screen(_)),
         };
-        ctx.render(rec, graph, self.clear_color, &output, &plan, stats)?;
+        ctx.render(rec, graph, look.clear_color, &output, &plan, stats)?;
         for id in shown {
             rec.use_image(dev, &textures[id].image, ImageState::Foreign);
         }
@@ -1194,7 +1359,7 @@ impl VulkanRenderBackend {
     /// the glyph atlas say has not happened. The output's targets are made again, and the atlas is
     /// uploaded whole. Client textures are left as they were: a frame only samples them, though it
     /// takes dmabufs over and may have waited for their clients.
-    fn forget_unfinished_frame(&mut self, key: OutputPoolKey, target: &Target<'_>, shown: &[u64]) {
+    fn forget_unfinished_frame(&mut self, key: PoolKey, target: &Target<'_>, shown: &[u64]) {
         self.upload_whole_atlas = true;
         let res = self.res_mut();
         let mut copies = Vec::new();
@@ -1373,13 +1538,18 @@ impl Drop for VulkanRenderBackend {
         let Some(res) = self.res.take() else {
             return;
         };
+        self.dev.wait_idle();
         // SAFETY: once the device is idle nothing uses these. What is freed here goes with the
         // device, which is dropped after.
         unsafe {
-            let _ = self.dev.raw.device_wait_idle();
             // Several textures may show one image; the last hold on it frees it.
             let clients: Vec<Rc<Image>> = res.dmabufs.into_values().map(|b| b.image).collect();
-            for texture in res.textures.into_values().chain(res.wallpaper) {
+            for texture in res
+                .textures
+                .into_values()
+                .chain(res.wallpaper)
+                .chain(res.cursor)
+            {
                 self.free_texture(Some(texture));
             }
             self.free(

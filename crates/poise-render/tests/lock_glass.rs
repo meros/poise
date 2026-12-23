@@ -611,9 +611,11 @@ fn a_lock_at_rest_frees_the_desktop_and_the_unlock_draws_it_again() {
         "the clock frame after the release",
     );
     let locked = gpu.backend.gpu_memory();
+    // Here the lock card has glass as the panel does, so the lock makes the same full-output
+    // targets again; never more.
     assert!(
-        locked.total < with_desktop.total,
-        "the lock alone holds less than the desktop: {} vs {} bytes",
+        locked.total <= with_desktop.total,
+        "the lock alone holds no more than the desktop: {} vs {} bytes",
         locked.total,
         with_desktop.total
     );

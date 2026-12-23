@@ -16,7 +16,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Point, Rect};
-use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, OverlayPlanePlan, PrimaryPlanePlan,
     RenderGraph, ScanoutDemotionReason,
@@ -55,6 +55,7 @@ use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
 use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
+use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
 use poise_math::SdrPlaneEncoder;
@@ -1064,6 +1065,14 @@ impl KmsOutputPresenter {
         })
     }
 
+    /// Draws the whole next frame, into new buffers: another renderer took over.
+    pub fn renderer_changed(&mut self) {
+        self.swapchain.reset_buffers();
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        self.cursor_dirty = true;
+    }
+
     /// Reset internal KMS state after VT switch reactivation (`SessionEvent::ActivateSession`).
     pub fn reset_after_vt_switch(&mut self) {
         if let Err(err) = self.surface.reset_state() {
@@ -1182,11 +1191,10 @@ impl KmsOutputPresenter {
     /// Compile Plane 4's `RenderGraph` + `KmsScanoutPlan` and submit to KMS (cursor-only fast
     /// path, atomic Direct Scanout, or GLES3 swapchain with explicit sync release retention and
     /// guaranteed software-cursor fallback).
-    pub fn render_and_present(
+    pub(crate) fn render_and_present(
         &mut self,
         state: &mut PoiseState,
-        renderer: &mut GlesRenderer,
-        gles_backend: &mut GlesRenderBackend,
+        renderer: &mut ScreenRenderer<'_>,
     ) -> Result<PresentOutcome, String> {
         self.frame_steps = FrameSteps::default();
         if !self.power.may_render(Instant::now()) {
@@ -1466,7 +1474,6 @@ impl KmsOutputPresenter {
         let render_fence = self.render_graph_into_swapchain(
             state,
             renderer,
-            gles_backend,
             &mut dmabuf,
             &comp_graph,
             physical_size,
@@ -1540,7 +1547,6 @@ impl KmsOutputPresenter {
             let full_fence = self.render_graph_into_swapchain(
                 state,
                 renderer,
-                gles_backend,
                 &mut dmabuf,
                 &full_graph,
                 physical_size,
@@ -1587,7 +1593,6 @@ impl KmsOutputPresenter {
                 let sw_fence = self.render_graph_into_swapchain(
                     state,
                     renderer,
-                    gles_backend,
                     &mut dmabuf,
                     &sw_graph,
                     physical_size,
@@ -1656,7 +1661,6 @@ impl KmsOutputPresenter {
             let sw_fence = self.render_graph_into_swapchain(
                 state,
                 renderer,
-                gles_backend,
                 &mut dmabuf,
                 &sw_graph,
                 physical_size,
@@ -1727,13 +1731,18 @@ impl KmsOutputPresenter {
     fn render_graph_into_swapchain(
         &mut self,
         state: &mut PoiseState,
-        renderer: &mut GlesRenderer,
-        gles_backend: &mut GlesRenderBackend,
+        screen: &mut ScreenRenderer<'_>,
         dmabuf: &mut smithay::backend::allocator::dmabuf::Dmabuf,
         graph: &RenderGraph,
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let (renderer, gles_backend) = match screen {
+            ScreenRenderer::Gles { renderer, backend } => (&mut **renderer, &mut **backend),
+            ScreenRenderer::Vulkan(scene) => {
+                return self.render_graph_with_vulkan(state, scene, dmabuf, graph, buffer_age);
+            }
+        };
         let started = Instant::now();
         ensure_graph_dmabufs_imported(renderer, state, graph);
         let imported = Instant::now();
@@ -1755,11 +1764,7 @@ impl KmsOutputPresenter {
             .bind(dmabuf)
             .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
 
-        let clear_color = if state.is_session_locked() && state.lock_hides_desktop() {
-            LinearRgba::BLACK
-        } else {
-            DEFAULT_CLEAR_LINEAR
-        };
+        let clear_color = clear_color(state);
 
         // A new picture is decoded off this thread; this only uploads one that is ready.
         let wallpaper_started = Instant::now();
@@ -1804,6 +1809,55 @@ impl KmsOutputPresenter {
             drop(sampled_buffers);
         }
         Ok(render_fence)
+    }
+
+    /// The same with Vulkan.
+    fn render_graph_with_vulkan(
+        &mut self,
+        state: &mut PoiseState,
+        scene: &mut VulkanScene,
+        buffer: &smithay::backend::allocator::dmabuf::Dmabuf,
+        graph: &RenderGraph,
+        age: u8,
+    ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let started = Instant::now();
+        scene.import_dmabufs(state, graph);
+        let sampled = collect_graph_buffers(graph, state);
+        let imported = Instant::now();
+        self.frame_steps.import += imported - started;
+
+        if let CursorPlanePlan::SoftwareComposite { .. } = graph.kms_plan.cursor
+            && let Some(icon) = software_cursor_icon(state)
+        {
+            let size = self
+                .cursor_theme
+                .target_size_for_scale(self.scale, self.cursor_size);
+            scene.set_cursor(named_cursor_signature(icon, size), || {
+                let image = self.cursor_theme.load(icon, size);
+                (image.width, image.height, image.to_rgba8())
+            });
+        }
+        let cursor_done = Instant::now();
+        self.frame_steps.cursor += cursor_done - imported;
+        scene.ensure_wallpaper(state, false);
+        self.frame_steps.wallpaper += cursor_done.elapsed();
+
+        let frame = ScreenFrame {
+            buffer,
+            age,
+            clear: clear_color(state),
+        };
+        let (stats, done) = scene.draw_screen(graph, &frame)?;
+        self.frame_steps.draw += imported.elapsed();
+        self.stats.missing_textures += stats.missing_textures as u64;
+
+        // The clients get their buffers back when Vulkan has read them. No fence means that it has.
+        let fence = done.export();
+        self.last_render_fence = fence.as_ref().and_then(|f| f.try_clone().ok());
+        if fence.is_some() {
+            let _retained = state.retain_buffers_until_fence(sampled, &done);
+        }
+        Ok(fence)
     }
 
     /// Build a `DRM_MODE_FB_DAMAGE_CLIPS` kernel blob for the primary plane when supported by the
@@ -2106,15 +2160,7 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         state: &PoiseState,
     ) -> Option<ImportedTexture> {
-        let icon = match &state.cursor_status {
-            CursorImageStatus::Hidden => return None,
-            CursorImageStatus::Named(icon) => *icon,
-            CursorImageStatus::Surface(_) => {
-                // Client cursor surfaces are already sampled directly from `state.gles_textures`;
-                // provide the default cursor only if the client surface texture is absent.
-                smithay::input::pointer::CursorIcon::Default
-            }
-        };
+        let icon = software_cursor_icon(state)?;
         let target = self
             .cursor_theme
             .target_size_for_scale(self.scale, self.cursor_size);
@@ -2287,6 +2333,25 @@ impl KmsOutputPresenter {
         });
         self.cursor_signature = Some(signature);
         Ok(())
+    }
+}
+
+/// What a screen shows where nothing is.
+fn clear_color(state: &PoiseState) -> LinearRgba {
+    if state.is_session_locked() && state.lock_hides_desktop() {
+        LinearRgba::BLACK
+    } else {
+        DEFAULT_CLEAR_LINEAR
+    }
+}
+
+/// The themed pointer of a frame that draws the pointer itself. A client's cursor is drawn from its
+/// buffer, and the default one stands in while there is no such buffer.
+fn software_cursor_icon(state: &PoiseState) -> Option<smithay::input::pointer::CursorIcon> {
+    match &state.cursor_status {
+        CursorImageStatus::Hidden => None,
+        CursorImageStatus::Named(icon) => Some(*icon),
+        CursorImageStatus::Surface(_) => Some(smithay::input::pointer::CursorIcon::Default),
     }
 }
 

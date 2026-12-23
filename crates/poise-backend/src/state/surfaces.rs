@@ -265,8 +265,17 @@ impl PoiseState {
                 let parent_node = self.scene.get(sub.scene_node)?.parent?;
                 let p = self.scene.get(parent_node)?;
                 let content_offset = match p.kind {
-                    SceneNodeKind::SurfaceInstance { surface, .. }
-                    | SceneNodeKind::CrossfadeSurface { surface, .. } => self
+                    SceneNodeKind::SurfaceInstance {
+                        surface,
+                        use_frozen_snapshot,
+                        ..
+                    } => self
+                        .scene
+                        .surfaces
+                        .get(surface)
+                        .and_then(|s| s.shown(use_frozen_snapshot))
+                        .map_or(Point::ZERO, |(_, placement)| placement.content_offset()),
+                    SceneNodeKind::CrossfadeSurface { surface, .. } => self
                         .scene
                         .surfaces
                         .get(surface)
@@ -598,14 +607,15 @@ impl CompositorHandler for PoiseState {
         // damage only. Whatever else it changes asks for the full pass at the end.
         let scene_gen = self.scene.generation();
         let surfaces_gen = self.scene.surfaces.generation();
+        // Before the attributes: a client that unmaps its window may reset its viewport with it.
+        if buffer_removed && let Some(&window) = self.surface_to_window.get(&surface.id()) {
+            self.keep_last_picture(window);
+        }
         self.sync_surface_attributes(surface, sid);
         let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
         let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
 
         if buffer_removed {
-            if let Some(&window) = self.surface_to_window.get(&surface.id()) {
-                self.keep_last_picture(window);
-            }
             let damaged: Vec<Rect> = self
                 .scene
                 .collect_paint_order()

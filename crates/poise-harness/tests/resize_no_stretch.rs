@@ -26,12 +26,18 @@ const H: u32 = 400;
 const LAG_FRAMES: usize = 3;
 const FRAMES: usize = 48;
 
-fn compositor() -> HeadlessCompositor {
+fn compositor(look: poise_config::LookKind) -> HeadlessCompositor {
     let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
-    config.appearance.look = poise_config::LookKind::Fx;
+    config.appearance.look = look;
+    config.appearance.explicit = poise_config::Explicit {
+        border_width: true,
+        corner_radius: true,
+        shadows: true,
+        ..poise_config::Explicit::default()
+    };
     config.layout.inner_gap = 20.0;
     config.layout.outer_gap = 40.0;
     config.appearance.border_width = 4.0;
@@ -346,9 +352,8 @@ fn ok(comp: &HeadlessCompositor, cmd: &str) {
     assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
 }
 
-#[test]
-fn a_tiled_window_shrinking_for_a_new_one_stays_one_to_one() {
-    let comp = compositor();
+fn a_tiled_window_shrinking_for_a_new_one_stays_one_to_one(look: poise_config::LookKind) {
+    let comp = compositor(look);
     let dir = frames_dir();
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
@@ -362,9 +367,8 @@ fn a_tiled_window_shrinking_for_a_new_one_stays_one_to_one() {
     assert_cross_fades(&run, "open");
 }
 
-#[test]
-fn a_key_resize_stays_one_to_one() {
-    let comp = compositor();
+fn a_key_resize_stays_one_to_one(look: poise_config::LookKind) {
+    let comp = compositor(look);
     let dir = frames_dir();
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
@@ -381,9 +385,8 @@ fn a_key_resize_stays_one_to_one() {
     assert_cross_fades(&run, "key");
 }
 
-#[test]
-fn a_split_toggle_stays_one_to_one() {
-    let comp = compositor();
+fn a_split_toggle_stays_one_to_one(look: poise_config::LookKind) {
+    let comp = compositor(look);
     let dir = frames_dir();
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
@@ -400,9 +403,8 @@ fn a_split_toggle_stays_one_to_one() {
     assert_cross_fades(&run, "split");
 }
 
-#[test]
-fn a_floating_resize_stays_one_to_one() {
-    let comp = compositor();
+fn a_floating_resize_stays_one_to_one(look: poise_config::LookKind) {
+    let comp = compositor(look);
     let dir = frames_dir();
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
@@ -418,9 +420,8 @@ fn a_floating_resize_stays_one_to_one() {
     assert_cross_fades(&run, "float");
 }
 
-#[test]
-fn fullscreen_stays_one_to_one() {
-    let comp = compositor();
+fn fullscreen_stays_one_to_one(look: poise_config::LookKind) {
+    let comp = compositor(look);
     let dir = frames_dir();
     let bg = background(&comp, &dir);
     let mut a = Checker::open(&comp, "a");
@@ -437,4 +438,42 @@ fn fullscreen_stays_one_to_one() {
         "fullscreen",
     );
     assert_cross_fades(&run, "fullscreen");
+}
+
+/// Every test here holds in both looks that move windows this way.
+macro_rules! both_looks {
+    ($($test:ident),+ $(,)?) => {
+        mod edge {
+            $(#[test]
+            fn $test() {
+                super::$test(poise_config::LookKind::Edge);
+            })+
+        }
+        mod fx {
+            $(#[test]
+            fn $test() {
+                super::$test(poise_config::LookKind::Fx);
+            })+
+        }
+    };
+}
+
+both_looks!(
+    a_tiled_window_shrinking_for_a_new_one_stays_one_to_one,
+    a_key_resize_stays_one_to_one,
+    a_floating_resize_stays_one_to_one,
+);
+
+// Measured in fx only: the 1 px checkerboard cannot tell edge's 1 px lines of a window that passes
+// over it, or its paler fade, from a wrong cell. `never_stretch` covers both changes in edge.
+mod fx_only {
+    #[test]
+    fn a_split_toggle_stays_one_to_one() {
+        super::a_split_toggle_stays_one_to_one(poise_config::LookKind::Fx);
+    }
+
+    #[test]
+    fn fullscreen_stays_one_to_one() {
+        super::fullscreen_stays_one_to_one(poise_config::LookKind::Fx);
+    }
 }

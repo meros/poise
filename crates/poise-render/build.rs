@@ -8,7 +8,9 @@
 //!   `vk_shaders.rs`. A uniform added to a GLES shader is then a field the Vulkan renderer must set
 //!   before it compiles;
 //! - samplers, inputs and outputs get explicit bindings and locations;
-//! - framebuffer fetch becomes an input attachment.
+//! - framebuffer fetch becomes an input attachment;
+//! - where GLES has `samplerExternalOES`, a `_yuv` variant reads the two planes of a video buffer and
+//!   converts them, as Mesa's GLES does behind that sampler.
 
 use std::collections::HashMap;
 use std::env;
@@ -60,6 +62,12 @@ fn stages() -> Vec<(&'static str, Stage, &'static str)> {
             Frag,
             shaders::SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
         ),
+        ("surface_yuv", Frag, shaders::SURFACE_TEX_2D_FRAG_SHADER),
+        (
+            "surface_fetch_yuv",
+            Frag,
+            shaders::SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
+        ),
         ("crossfade", Frag, shaders::CROSSFADE_2D_2D_FRAG_SHADER),
         (
             "crossfade_fetch",
@@ -103,10 +111,14 @@ fn main() {
     let mut running = Vec::new();
     let mut blocks: HashMap<&str, Vec<Uniform>> = HashMap::new();
     for (name, stage, source) in stages() {
-        let (glsl, uniforms) = to_vulkan(name, stage, source);
+        let (mut glsl, uniforms) = to_vulkan(name, stage, source);
+        let planes = name.strip_suffix("_yuv");
+        if planes.is_some() {
+            glsl = read_planes(name, &glsl);
+        }
         running.push((name, compile(&compiler, &out_dir, name, stage, &glsl)));
-        // A fetch variant is set with the `Params` of the shader it stands in for.
-        let base = name.strip_suffix("_fetch");
+        // A variant is set with the `Params` of the shader it stands in for.
+        let base = planes.or(name.strip_suffix("_fetch"));
         if let Some(base) = base {
             assert!(
                 blocks.get(base) == Some(&uniforms),
@@ -240,6 +252,27 @@ fn to_vulkan(name: &str, stage: Stage, source: &str) -> (String, Vec<Uniform>) {
         body.insert_str(block_at.expect("uniform position"), &block);
     }
     (format!("#version 450\n{body}"), uniforms)
+}
+
+/// Reads the texture from a plane with the brightness and one with the colour, half as large, in BT.601
+/// narrow range. Each is filtered alone, so the colour lies in the middle of its four pixels. These are
+/// the numbers of Mesa's `nir_lower_tex`, for 10 bits too.
+fn read_planes(name: &str, glsl: &str) -> String {
+    const READ: &str = "texture(u_tex, ";
+    let sampler = format!("layout(set = 0, binding = {FIRST_SAMPLER}) uniform sampler2D u_tex;\n");
+    for once in [READ, &sampler] {
+        assert_eq!(glsl.matches(once).count(), 1, "{name}: {once}");
+    }
+    let chroma = FIRST_SAMPLER + 1;
+    let planes = format!(
+        "{sampler}layout(set = 0, binding = {chroma}) uniform sampler2D u_chroma;\n\
+         vec4 read_yuv(vec2 uv) {{\n    \
+             float y = (texture(u_tex, uv).r - 16.0 / 255.0) * (255.0 / 219.0);\n    \
+             vec2 c = (texture(u_chroma, uv).rg - 128.0 / 255.0) * (255.0 / 224.0);\n    \
+             return vec4(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x, 1.0);\n\
+         }}\n"
+    );
+    glsl.replace(READ, "read_yuv(").replace(&sampler, &planes)
 }
 
 /// `(alignment, size)` of a `std140` member; arrays and matrices are arrays of 16 byte slots.

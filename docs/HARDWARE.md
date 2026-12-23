@@ -86,6 +86,56 @@ What follows from the rule:
 - If KMS refuses VRR, or a frame fails with it on, the output goes on at the fixed rate. Entering
   fullscreen never causes a modeset for it.
 
+## HDR on the built-in panel
+
+**HDR leaves eDP-1 black. Keep it off** (the default). `output eDP-1 hdr on` still turns it on. Tried twice on
+2026-12-23 with kernel 7.3.9 (`xe`): black for as long as HDR was on, and back when it went off. Parked by the
+owner the same day; the cause is not known.
+
+**To get the picture back:** from a terminal on another screen, `poisectl output eDP-1 hdr off`. With no other
+screen, Ctrl+Alt+F3: Poise turns HDR off before the text console shows. Run
+`poisectl -s <socket> output eDP-1 hdr off` there before you go back (the socket is
+`$XDG_RUNTIME_DIR/sway-ipc.*.sock`), because Poise turns HDR on again when you return. Remove `hdr on` from
+the config too, if it is there. The same can happen on other laptops whose panel is eDP 1.5 with an Intel GPU.
+
+What was read (panel registers over AUX, as root):
+
+| Register | SDR | HDR on | Meaning |
+|---|---|---|---|
+| `0x700` | `06` | | eDP 1.5 |
+| `0x721`, `0x734` | `82`, 496 nits | the same | The kernel sets the level through the VESA luminance control |
+| `0x340`, `0x341` | `01`, `77` | the same | The panel also has Intel's HDR interface: PQ decode, BT.2020, level in nits |
+| `0x344` | `10` | `10` | There: level over AUX on, PQ decode off |
+| `0x354` | 0 | 0 | There: the level, in nits |
+
+With HDR on, the kernel accepted everything and logged no error: 10 bits, `XR30` in `4_TILED_LNL_CCS` at full
+size on the primary plane, pages flipping.
+
+**Hypothesis, not proven, and weaker after the trial:** the kernel uses Intel's HDR interface only up to
+eDP 1.4b (`intel_dp_aux_init_backlight_funcs` in `intel_dp_aux_backlight.c`; the same in drm-tip on
+2026-12-23), so on this panel nothing turns PQ decode on or sets the level there. But
+`dev/hdr-panel-trial.sh` wrote both while HDR was on (200 nits, then `0x344` = `93`), the panel read them
+back, and it stayed black. So these registers alone, written late, are not enough. They may have to be set
+during the mode set, or the cause is another.
+
+- **Ruled out:** link bandwidth (SDR already runs 10 bits).
+- **Unlikely:** panel self refresh (off in SDR; not read in HDR), a wrong metadata blob (its values follow
+  the EDID, from reading the code), a night-light ramp (none was running at the second trial).
+- **Not checked:** whether our own 10-bit picture is black. No test reads back what the GPU leaves in an
+  `XR30` scanout buffer; `hdr_output.rs` draws on llvmpipe in 8 bits.
+- **Seen elsewhere:** an HP Spectre with an Intel GPU and a Samsung OLED
+  [goes black in GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877)
+  and works in Windows. So it may not be Poise.
+
+Next, if this is taken up again:
+
+1. Draw a known desktop into an `XR30` buffer on the real GPU, off-screen, and read it back. Black: the fault
+   is ours.
+2. If the picture is right, try a kernel that uses Intel's HDR interface on eDP 1.5 while HDR is on, so the
+   registers are set in the mode set. `enable_dpcd_backlight=3` does not get there: the version check stands
+   before it.
+3. Only then another trial on the panel, 10 s at most.
+
 ## Re-probing
 
 ```sh

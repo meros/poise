@@ -21,7 +21,7 @@ use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
-use poise_render::RgbaFrame;
+use poise_render::{RendererPreference, RgbaFrame};
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
@@ -152,6 +152,25 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, true, manual_clock)
     }
 
+    /// As [`Self::start_with_gles`] with a manual clock, with the renderer of `--renderer`. Vulkan
+    /// draws on Lavapipe.
+    pub fn start_with_renderer(
+        width: u32,
+        height: u32,
+        config: PoiseConfig,
+        renderer: RendererPreference,
+    ) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
+            enable_offscreen_gles: true,
+            manual_clock: true,
+            renderer,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start with a clock that moves only with [`Self::tick_ms`], so input times and springs are
     /// the test's to set.
     pub fn start_with_manual_clock(width: u32, height: u32, config: PoiseConfig) -> Self {
@@ -171,12 +190,22 @@ impl HeadlessCompositor {
     /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
     /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
     pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
+        Self::start_drawing_on_the_gpu_with(width, height, |_| {})
+    }
+
+    /// [`Self::start_drawing_on_the_gpu`] with something else in the config.
+    pub fn start_drawing_on_the_gpu_with(
+        width: u32,
+        height: u32,
+        change: impl FnOnce(&mut PoiseConfig),
+    ) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
         };
         config.appearance.look = poise_config::LookKind::Fx;
         config.appearance.animate_layout = false;
+        change(&mut config);
         Self::start_cfg(HeadlessConfig {
             width,
             height,
@@ -221,7 +250,13 @@ impl HeadlessCompositor {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
+        // Any test that draws can be run on the Vulkan renderer: POISE_TEST_RENDERER=vulkan.
+        let renderer = std::env::var("POISE_TEST_RENDERER")
+            .ok()
+            .and_then(|name| RendererPreference::parse(&name))
+            .unwrap_or(cfg.renderer);
         let cfg = HeadlessConfig {
+            renderer,
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
             ai_socket: Some(ai_socket.clone()),
@@ -649,6 +684,19 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Ask for a `wp_viewport` destination that takes effect with the next commit, as a client at
+    /// a fractional scale does: its new size and its new buffer come in one commit.
+    pub fn stage_viewport_destination(&mut self, dst: (i32, i32)) {
+        let qh = self.queue.handle();
+        let vp_mgr = self.state.viewporter.as_ref().expect("wp_viewporter");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let vp = self
+            .state
+            .viewport
+            .get_or_insert_with(|| vp_mgr.get_viewport(surface, &qh, ()));
+        vp.set_destination(dst.0, dst.1);
+    }
+
     pub fn attach_child_subsurface(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let qh = self.queue.handle();
         let comp = self.state.compositor.as_ref().expect("wl_compositor");
@@ -989,6 +1037,12 @@ impl WaylandTestClient {
             let _ = self.queue.roundtrip(&mut self.state);
             self.answer_configure();
         }
+    }
+
+    /// Read what the compositor sent and answer nothing: a client that still draws, or hangs. The
+    /// next `commit_rgba_shm_buffer` acks the configure with the buffer it is for.
+    pub fn listen(&mut self) {
+        let _ = self.queue.roundtrip(&mut self.state);
     }
 
     /// Roundtrip, acking configures and committing, until `pred` holds; false once the hang

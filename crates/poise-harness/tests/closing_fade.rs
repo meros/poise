@@ -5,7 +5,7 @@
 
 use poise_config::{LookKind, PoiseConfig, WallpaperConfig};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
-use poise_render::RgbaFrame;
+use poise_render::{RendererPreference, RgbaFrame};
 use serde_json::Value;
 
 const W: u32 = 640;
@@ -22,6 +22,10 @@ type Windows = Vec<Option<WaylandTestClient>>;
 
 impl Desk {
     fn new(look: LookKind) -> Self {
+        Self::with(look, RendererPreference::Gles)
+    }
+
+    fn with(look: LookKind, renderer: RendererPreference) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             wallpaper: WallpaperConfig {
@@ -40,7 +44,7 @@ impl Desk {
             dir
         });
         Self {
-            comp: HeadlessCompositor::start_with_gles(W, H, config, true),
+            comp: HeadlessCompositor::start_with_renderer(W, H, config, renderer),
             keep,
         }
     }
@@ -82,7 +86,7 @@ impl Desk {
         frame
     }
 
-    /// What is held of clients: textures, their bytes, buffers, and pictures of closed windows.
+    /// What is held of clients: textures, buffers, and pictures of closed windows.
     fn held(&self) -> [Value; 3] {
         let dump: Value =
             serde_json::from_str(&self.comp.run_command("poise_debug_dump")).expect("json");
@@ -94,7 +98,7 @@ impl Desk {
         };
         assert!(backend["closing_pictures"].is_u64(), "{backend}");
         [
-            backend["gpu_memory"]["client_textures"].clone(),
+            backend["client_textures"].clone(),
             backend["client_buffers"].clone(),
             backend["closing_pictures"].clone(),
         ]
@@ -165,45 +169,68 @@ fn red_box(frame: &RgbaFrame) -> Option<(u32, u32)> {
     Some((row.clone().min()?, row.max()?))
 }
 
-#[test]
-fn a_window_fades_out_however_it_goes() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        for how in [Goes::Crash, Goes::Destroy, Goes::NullBuffer, Goes::Key] {
-            let desk = Desk::new(look);
-            let empty = desk.held();
-            let mut windows = Windows::new();
-            desk.open(&mut windows, "one", RED);
-            let rest = desk.shot("rest");
-            let (l, r) = red_box(&rest).expect("the window");
-            go(&desk, &mut windows, 0, "one", how);
+/// One window goes `how` from an empty desktop.
+fn fades_out(look: LookKind, how: Goes) {
+    fades_out_on(&Desk::new(look), look, how);
+}
 
-            let mut frames = Vec::new();
-            for i in 0..40 {
-                frames.push(desk.shot(&format!("{how:?}-{i:02}")));
-                desk.step(&mut windows);
-            }
-            let at: Vec<f32> = frames
-                .iter()
-                .map(|f| redness(f.pixel(W / 2, H / 2)))
-                .collect();
-            assert!(at[0] > 0.8, "{look:?} {how:?}: cut on frame 0: {at:?}");
-            assert!(
-                at.windows(2)
-                    .all(|p| p[1] <= p[0] + 0.02 && p[0] - p[1] < 0.5),
-                "{look:?} {how:?}: a jump in {at:?}"
-            );
-            let between = at.iter().filter(|a| (0.05..0.95).contains(*a)).count();
-            assert!(between > 3, "{look:?} {how:?}: no fade: {at:?}");
-            assert!(at[39].abs() < 0.03, "{look:?} {how:?}: stays: {at:?}");
-            for f in &frames {
-                if let Some((fl, fr)) = red_box(f) {
-                    assert!(fl + 1 >= l && fr <= r + 1, "{look:?} {how:?}: it grows");
-                }
-            }
-            desk.settle(&mut windows);
-            assert_eq!(desk.held(), empty, "{look:?} {how:?}: something stays");
+fn fades_out_on(desk: &Desk, look: LookKind, how: Goes) {
+    let empty = desk.held();
+    let mut windows = Windows::new();
+    desk.open(&mut windows, "one", RED);
+    let rest = desk.shot("rest");
+    let (l, r) = red_box(&rest).expect("the window");
+    go(desk, &mut windows, 0, "one", how);
+
+    let mut frames = Vec::new();
+    for i in 0..24 {
+        frames.push(desk.shot(&format!("{how:?}-{i:02}")));
+        desk.step(&mut windows);
+    }
+    let at: Vec<f32> = frames
+        .iter()
+        .map(|f| redness(f.pixel(W / 2, H / 2)))
+        .collect();
+    assert!(at[0] > 0.8, "{look:?} {how:?}: cut on frame 0: {at:?}");
+    assert!(
+        at.windows(2)
+            .all(|p| p[1] <= p[0] + 0.02 && p[0] - p[1] < 0.5),
+        "{look:?} {how:?}: a jump in {at:?}"
+    );
+    let between = at.iter().filter(|a| (0.05..0.95).contains(*a)).count();
+    assert!(between > 3, "{look:?} {how:?}: no fade: {at:?}");
+    assert!(at[23].abs() < 0.03, "{look:?} {how:?}: stays: {at:?}");
+    for f in &frames {
+        if let Some((fl, fr)) = red_box(f) {
+            assert!(fl + 1 >= l && fr <= r + 1, "{look:?} {how:?}: it grows");
         }
     }
+    desk.settle(&mut windows);
+    assert_eq!(desk.held(), empty, "{look:?} {how:?}: something stays");
+}
+
+#[test]
+fn a_window_fades_out_when_its_client_crashes() {
+    fades_out(LookKind::Edge, Goes::Crash);
+    fades_out(LookKind::Fx, Goes::Crash);
+}
+
+#[test]
+fn a_window_fades_out_when_its_client_takes_it_down() {
+    fades_out(LookKind::Edge, Goes::Destroy);
+    fades_out(LookKind::Fx, Goes::Destroy);
+}
+
+#[test]
+fn a_window_fades_out_when_its_client_unmaps_it() {
+    fades_out(LookKind::Edge, Goes::NullBuffer);
+    fades_out(LookKind::Fx, Goes::NullBuffer);
+}
+
+#[test]
+fn a_window_closed_by_key_fades_out() {
+    fades_out(LookKind::Edge, Goes::Key);
+    fades_out(LookKind::Fx, Goes::Key);
 }
 
 /// Its neighbour takes the room, as after any close, and is never seen through.
@@ -228,12 +255,59 @@ fn the_neighbour_grows_meanwhile() {
     for i in 0..60 {
         let f = desk.shot(&format!("{i:02}"));
         widths.push(green(&f));
-        seen += usize::from(red_box(&f).is_some());
+        // Not its neighbour's light ring.
+        let red = |x| f.pixel(x, H / 2)[0] > 100 && f.pixel(x, H / 2)[1] < 60;
+        seen += usize::from((0..W).any(red));
         desk.step(&mut windows);
+        if i == 3 {
+            // Its new size.
+            let two = windows[1].as_mut().expect("open");
+            two.commit_solid_shm_buffer(GREEN);
+        }
     }
     assert!(seen > 3, "the closed window fades");
     assert!(widths.iter().all(|w| w + 2 >= before), "{widths:?}");
     assert!(*widths.last().unwrap() > before * 9 / 5, "{widths:?}");
+}
+
+/// A client that scales its buffer with a viewport takes the viewport away as it unmaps. The
+/// picture keeps the size it was drawn at.
+#[test]
+fn a_viewport_that_goes_with_the_window_does_not_stretch_it() {
+    let desk = Desk::new(LookKind::Edge);
+    let mut windows = Windows::new();
+    desk.open(&mut windows, "one", RED);
+    let client = windows[0].as_mut().expect("open");
+    let (w, h) = client.state.last_configure_size.expect("configured");
+    // Twice as large as the window: red on the left, green on the right.
+    let row = |x| {
+        if x < w {
+            [200, 30, 30, 255]
+        } else {
+            [30, 160, 30, 255]
+        }
+    };
+    let pixels: Vec<u8> = (0..2 * h).flat_map(|_| (0..2 * w).flat_map(row)).collect();
+    client.commit_rgba_shm_buffer(2 * w as u32, 2 * h as u32, &pixels);
+    client.set_viewport((0.0, 0.0, f64::from(2 * w), f64::from(2 * h)), (w, h));
+    desk.settle(&mut windows);
+    let spots = [(W / 4, H / 2), (W * 3 / 4, H / 2)];
+    let rest = desk.shot("rest");
+    let at = |f: &RgbaFrame| spots.map(|(x, y)| f.pixel(x, y));
+    assert!(
+        at(&rest)[0][0] > 150 && at(&rest)[1][1] > 120,
+        "{:?}",
+        at(&rest)
+    );
+
+    let client = windows[0].as_mut().expect("open");
+    client.state.viewport.take().expect("viewport").destroy();
+    go(&desk, &mut windows, 0, "one", Goes::NullBuffer);
+    let first = desk.shot("first");
+    for (a, b) in at(&first).iter().zip(at(&rest)) {
+        let same = a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 40);
+        assert!(same, "{b:?} became {a:?}");
+    }
 }
 
 /// The part of a window in a subsurface (a video, a browser's page) goes with the rest of it.
@@ -275,23 +349,39 @@ fn a_subsurface_fades_with_its_window() {
     }
 }
 
+/// The harness draws GLES captures with textures of its own, which it never frees. Vulkan draws
+/// with those of the session, so here a texture that goes too early shows.
+#[test]
+fn a_window_fades_out_the_same_on_vulkan() {
+    let desk = Desk::with(LookKind::Edge, RendererPreference::Vulkan);
+    fades_out_on(&desk, LookKind::Edge, Goes::Crash);
+    let desk = Desk::with(LookKind::Edge, RendererPreference::Vulkan);
+    fades_out_on(&desk, LookKind::Edge, Goes::NullBuffer);
+}
+
+/// Every frame is drawn, as on a screen, with the textures of the session.
 #[test]
 fn nothing_stays_of_many_windows_that_go_at_once() {
-    let desk = Desk::new(LookKind::Edge);
+    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with(1280, 800, |config| {
+        config.appearance.animate_layout = true;
+    });
+    let desk = Desk { comp, keep: None };
     let empty = desk.held();
-    let mut windows = Windows::new();
+    let mut windows = Vec::new();
     for i in 0..10 {
         let mut client = WaylandTestClient::connect(&desk.comp.wayland_socket);
         client.open_toplevel(&format!("w{i}"), &format!("w{i}"));
         client.commit_solid_shm_buffer(RED);
-        windows.push(Some(client));
+        windows.push(client);
     }
-    desk.settle(&mut windows);
-    assert_ne!(desk.held(), empty);
+    let wait_for = |what: &str, ok: &dyn Fn(&[Value; 3]) -> bool| {
+        let mut patience = poise_harness::wait::Patience::new();
+        while !ok(&desk.held()) {
+            assert!(!patience.exhausted(), "{what}: {:?}", desk.held());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait_for("open", &|h| h[0].as_u64() >= Some(10));
     drop(windows);
-    for i in 0..10 {
-        desk.wait_gone(&format!("w{i}"));
-    }
-    desk.settle(&mut Windows::new());
-    assert_eq!(desk.held(), empty);
+    wait_for("gone", &|h| *h == empty);
 }
