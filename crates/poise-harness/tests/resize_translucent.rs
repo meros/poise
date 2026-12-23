@@ -209,11 +209,18 @@ fn run(look: poise_config::LookKind, margin: i32, blur: bool) {
     comp.run_command("[app_id=a] floating disable");
     let mut b = Terminal::open(&comp, "b", margin, BLACK_80);
     film.settle(&mut [&mut a, &mut b]);
-    // Side by side, one grows while the other shrinks.
-    for (label, cmd) in [
-        ("grow", "[app_id=a] resize grow width 120 px"),
-        ("shrink", "[app_id=a] resize shrink width 160 px"),
-    ] {
+    // Side by side, one grows while the other shrinks. A tile that is resized gets a tag with its
+    // size and a mark on the seam in edge, both with colours of their own: there both tiles
+    // shrink and grow with the gap between them.
+    let changes = if look == poise_config::LookKind::Edge {
+        ["gaps inner all set 60", "gaps inner all set 20"]
+    } else {
+        [
+            "[app_id=a] resize grow width 120 px",
+            "[app_id=a] resize shrink width 160 px",
+        ]
+    };
+    for (label, cmd) in ["first", "second"].into_iter().zip(changes) {
         film.check(label, cmd, &mut [&mut a, &mut b]);
         film.settle(&mut [&mut a, &mut b]);
     }
@@ -281,27 +288,9 @@ macro_rules! both_looks {
     };
 }
 
-both_looks!(a_see_through_tile_shows_the_tile_it_moves_across,);
-
-// Measured in fx only: these take every flat colour that is not there at rest for a wrong alpha, and
-// edge's ring has such colours while it moves.
-mod fx_only {
-    #[test]
-    fn a_see_through_window_keeps_its_alpha_while_it_changes_size() {
-        super::a_see_through_window_keeps_its_alpha_while_it_changes_size(
-            poise_config::LookKind::Fx,
-        );
-    }
-
-    #[test]
-    fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha() {
-        super::a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha(
-            poise_config::LookKind::Fx,
-        );
-    }
-
-    #[test]
-    fn a_see_through_window_over_blur_keeps_its_alpha() {
-        super::a_see_through_window_over_blur_keeps_its_alpha(poise_config::LookKind::Fx);
-    }
-}
+both_looks!(
+    a_see_through_tile_shows_the_tile_it_moves_across,
+    a_see_through_window_keeps_its_alpha_while_it_changes_size,
+    a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha,
+    a_see_through_window_over_blur_keeps_its_alpha,
+);

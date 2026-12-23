@@ -1540,7 +1540,7 @@ impl SceneReconciler {
         self.look_metrics();
         let is_edge = self.config.edge.is_some();
         if is_edge {
-            self.edge.begin(desktop);
+            self.edge.begin(desktop, &self.config);
         }
 
         let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();

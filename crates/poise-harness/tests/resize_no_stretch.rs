@@ -201,7 +201,8 @@ fn blended(px: [u8; 4]) -> bool {
 /// checkerboard breaks the zigzag with short flats (two cells of one colour side by side), or
 /// turns grey, which leaves too little zigzag in the probe.
 fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {
-    const STEEP: i32 = 24;
+    // White and the red differ from grey by little in the middle of a fade.
+    const STEEP: i32 = 16;
     let mut zigzag = 0usize;
     let mut total = 0usize;
     for y in (p.y0..p.y1).step_by(7) {
@@ -392,7 +393,9 @@ fn a_split_toggle_stays_one_to_one(look: poise_config::LookKind) {
     let mut a = Checker::open(&comp, "a");
     let mut b = Checker::open(&comp, "b");
     settle(&comp, &mut [&mut a, &mut b]);
-    ok(&comp, "[app_id=a] focus");
+    // `b` passes over `a`. In focus it has a whole ring in edge too, where a window without focus
+    // has only a line of 1 px, which looks like a wrong cell here.
+    ok(&comp, "[app_id=b] focus");
     settle(&comp, &mut [&mut a, &mut b]);
     let before = outer(&comp, "a");
     ok(&comp, "layout toggle split");
@@ -462,18 +465,6 @@ both_looks!(
     a_tiled_window_shrinking_for_a_new_one_stays_one_to_one,
     a_key_resize_stays_one_to_one,
     a_floating_resize_stays_one_to_one,
+    a_split_toggle_stays_one_to_one,
+    fullscreen_stays_one_to_one,
 );
-
-// Measured in fx only: the 1 px checkerboard cannot tell edge's 1 px lines of a window that passes
-// over it, or its paler fade, from a wrong cell. `never_stretch` covers both changes in edge.
-mod fx_only {
-    #[test]
-    fn a_split_toggle_stays_one_to_one() {
-        super::a_split_toggle_stays_one_to_one(poise_config::LookKind::Fx);
-    }
-
-    #[test]
-    fn fullscreen_stays_one_to_one() {
-        super::fullscreen_stays_one_to_one(poise_config::LookKind::Fx);
-    }
-}
