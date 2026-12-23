@@ -78,13 +78,14 @@ if [[ -n "${POISE_BIN:-}" ]]; then
 else
     say "building poise + poisectl ($PROFILE)..."
     if [[ "$PROFILE" == release ]]; then
-        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl)
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader)
     else
-        (cd "$ROOT" && cargo build --bin poise --bin poisectl)
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader)
     fi
     BIN="$ROOT/target/$PROFILE/poise"
     CTL="$ROOT/target/$PROFILE/poisectl"
 fi
+FADER="$(dirname "$BIN")/lock-fader"
 
 # 3. A private world: runtime dir, config, state, output dir.
 OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
@@ -405,15 +406,16 @@ if [[ -z "$SWAYLOCK" ]]; then
     [[ -n "$SWAYLOCK" ]] && SWAYLOCK="$SWAYLOCK/bin/swaylock"
 fi
 if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
-    lock_check() { # lock_check <number of confirmed locks expected> <description>
+    confirmed_locks() { grep -c 'confirmed locked' "$LOG" || true; }
+    lock_check() { # lock_check <number of locks confirmed since $LOCKS> <description>
         env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 30 "$SWAYLOCK" -C /dev/null -c 202020 \
             >>"$OUT/swaylock.log" 2>&1 &
         LOCKER=$!
         for _ in $(seq 1 50); do
-            (($(grep -c 'confirmed locked' "$LOG") >= $1)) && break
+            (($(confirmed_locks) >= LOCKS + $1)) && break
             sleep 0.1
         done
-        if (($(grep -c 'confirmed locked' "$LOG") == $1)) && ! grep -q 'confirming the lock anyway' "$LOG"; then
+        if (($(confirmed_locks) == LOCKS + $1)) && ! grep -q 'confirming the lock anyway' "$LOG"; then
             say "ok   $2"
         else
             say "FAIL $2"
@@ -446,17 +448,52 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     dump >"$OUT/dump.json"
     check "unlocking ends lock_fade" '.session_locked == false and .lock_fade == "off"'
 
+    # The session is paused (a suspend, a VT switch) in the middle of a fade: it comes back locked.
+    if [[ -x "$FADER" ]]; then
+        confirmed="$(confirmed_locks)"
+        [[ -p "$OUT/fader.in" ]] || mkfifo "$OUT/fader.in"
+        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$FADER" <"$OUT/fader.in" >"$OUT/fader.log" 2>&1 &
+        LOCKER=$!
+        ipc lock_fade on 60000
+        exec 9>"$OUT/fader.in"
+        for _ in $(seq 1 50); do
+            grep -q fading "$OUT/fader.log" && break
+            sleep 0.1
+        done
+        dump >"$OUT/dump.json"
+        check "the lock fades over the desktop" '.session_locked == true and .lock_fade == "in"'
+        expect "a fading lock is not confirmed" "$confirmed" "$(confirmed_locks)"
+        ipc poise_test_session pause
+        sleep 0.5
+        dump >"$OUT/dump.json"
+        check "a pause in the fade cuts to the lock" '.session_locked == true and .lock_fade == "cut"'
+        expect "the cut lock is confirmed" "$((confirmed + 1))" "$(confirmed_locks)"
+        ipc poise_test_session resume
+        sleep $((RESTORE_DELAY_MS / 1000 + 2))
+        dump >"$OUT/dump.json"
+        check "still cut to the lock after the return" \
+            '.session_locked == true and .lock_fade == "cut" and .backend.state.session_active == true'
+        exec 9>&-
+        wait "$LOCKER" 2>/dev/null || true
+        sleep 0.5
+        dump >"$OUT/dump.json"
+        check "unlocked after the cut fade" '.session_locked == false and .lock_fade == "off"'
+    else
+        say "skip the pause in a fade: no lock-fader next to $BIN"
+    fi
+    LOCKS="$(confirmed_locks)"
+
     ipc output "$(jq -r "$outputs[0].name" "$OUT/dump.json")" power off
     sleep 0.3
-    lock_check 2 "lock is confirmed with one output off"
+    lock_check 1 "lock is confirmed with one output off"
     is_off "$(jq -r "$outputs[0].name" "$OUT/dump.json")" "the output that is off stays dark while locking"
     ipc output '*' power off
     sleep 0.3
-    lock_check 3 "lock is confirmed with every output off"
+    lock_check 2 "lock is confirmed with every output off"
     for n in "${NAMES[@]}"; do is_off "$n" "$n stays off while the session locks"; done
     (for _ in $(seq 1 12); do ipc output '*' power toggle; sleep 0.02; done) &
     TOGGLER=$!
-    lock_check 4 "lock is confirmed while outputs go off and on"
+    lock_check 3 "lock is confirmed while outputs go off and on"
     wait "$TOGGLER"
     ipc output '*' power off
     sleep 0.5
