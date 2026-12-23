@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
-use poise_config::PoiseConfig;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
@@ -54,7 +53,7 @@ impl WaylandSocketSpec {
     /// The host does not accept this Poise.
     pub fn host_or(
         host: Option<&Arc<OwnedFd>>,
-        config: &PoiseConfig,
+        config: &poise_shell::EngineConfig,
         pretend: &Pretend,
         own: impl FnOnce() -> Self,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -66,6 +65,17 @@ impl WaylandSocketSpec {
                 )?)))
             },
         )
+    }
+}
+
+/// Where the shell's sockets are: the IPC socket given, and the agents' socket given or beside it.
+#[must_use]
+pub fn shell_args(ipc_socket: &Path, ai_socket: Option<&Path>) -> poise_shell::ShellArgs {
+    poise_shell::ShellArgs {
+        ipc_socket: ipc_socket.to_path_buf(),
+        ai_socket: ai_socket
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| default_ai_socket_for_ipc(ipc_socket)),
     }
 }
 
@@ -140,9 +150,7 @@ impl SharedRuntime {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut display: Display<PoiseState> = Display::new()?;
         let mut ipc_server = IpcServer::bind(ipc_socket)?;
-        let ai_socket_path = ai_socket
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| default_ai_socket_for_ipc(ipc_socket));
+        let ai_socket_path = shell_args(ipc_socket, ai_socket).ai_socket;
         let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
 
         let event_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
@@ -495,17 +503,19 @@ mod tests {
             Some(&ai_sock),
         )
         .expect("create shared runtime");
+        // Windows jump into place, as the backend tests have always had it.
+        let mut config = poise_config::PoiseConfig::default();
+        config.appearance.animate_layout = false;
+        let shell = poise_shell_i3::ShellI3::factory(config, None)
+            .make(&shell_args(&ipc_sock, Some(&ai_sock)));
         let state = PoiseState::new(
             runtime.display.handle(),
             runtime.loop_handle.clone(),
-            PoiseConfig::default(),
-            None,
+            shell,
             runtime.wayland_label.clone(),
-            ipc_sock,
             "OUT-1",
             1280,
             720,
-            false,
         );
         (tmp, runtime, state)
     }

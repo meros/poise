@@ -678,6 +678,7 @@ impl PoiseConfig {
             input: self.input.clone(),
             xwayland: self.xwayland,
             locked_bindings: Vec::new(),
+            child_env: Vec::new(),
         }
     }
 

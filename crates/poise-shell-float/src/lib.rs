@@ -128,6 +128,15 @@ pub struct FloatShell {
 }
 
 impl FloatShell {
+    /// Makes a floating shell with `config` and `terminal` in each Poise process.
+    #[must_use]
+    pub fn factory(config: EngineConfig, terminal: impl Into<String>) -> poise_shell::ShellFactory {
+        let terminal = terminal.into();
+        poise_shell::ShellFactory::new(move |_| {
+            Box::new(Self::new(config.clone(), terminal.clone()))
+        })
+    }
+
     /// A shell that hands the engine `config` and starts `terminal` on `Super+Return`.
     #[must_use]
     pub fn new(config: EngineConfig, terminal: impl Into<String>) -> Self {

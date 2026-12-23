@@ -118,8 +118,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
-            config_path: Some(config_path),
+            shell: poise_shell_i3::ShellI3::factory(config, Some(config_path)),
             ..HeadlessConfig::default()
         })
     }
@@ -141,10 +140,21 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, false, true)
     }
 
+    /// Start with another shell than the i3 one (`poise --shell`).
+    pub fn start_with_shell(width: u32, height: u32, shell: poise_shell::ShellFactory) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
     pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
         Self::start_cfg(HeadlessConfig {
             syncobj_device: Some(device),
+            shell: poise_shell_i3::ShellI3::factory(PoiseConfig::default(), None),
             ..HeadlessConfig::default()
         })
     }
@@ -159,7 +169,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
             enable_offscreen_gles,
             manual_clock,
             ..HeadlessConfig::default()

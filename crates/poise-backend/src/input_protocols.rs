@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use poise_config::InputConfig;
+use poise_shell::config::InputConfig;
 use poise_input::{
     GestureKind, InhibitorState, RegionOp, ShortcutsInhibitorPolicy, confine_point,
     region_contains,

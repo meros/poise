@@ -226,7 +226,12 @@ impl ShellI3 {
         shell.refresh_engine_config();
         let mut wm = WmState::new();
         shell.configure_wm(&mut wm);
+        wm.seat_name = "seat0".to_string();
         shell.wm = wm;
+        // Layout takes the height of titles from the look.
+        shell.look.output_metrics(&BTreeMap::new());
+        let metrics = shell.look.metrics_of(None);
+        shell.wm.take_look_metrics(metrics);
         shell
     }
 

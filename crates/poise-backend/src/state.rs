@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use std::time::Instant;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
 use poise_config::InputAction;
-use poise_config::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig};
+use poise_config::{FocusFollowsMouse, FocusOnWindowActivation};
 use poise_input::Modifiers;
 use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -18,7 +18,7 @@ use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_shell::{Edges, Focus, SizeRule, WindowPlan, WindowStates};
+use poise_shell::{Edges, Focus, Shell, SizeRule, WindowPlan, WindowStates};
 use poise_shell_i3::ShellI3;
 use poise_shell_i3::{InputEvent, LayoutPreviewMode, ModeOutcome, PointerButton, ShellAction};
 use poise_types::{
@@ -454,6 +454,8 @@ pub struct PoiseState {
     pub wallpaper: Option<Wallpaper>,
     /// The serial of each window's plan that its client was last configured for.
     pub(crate) configure_serials: HashMap<WindowId, u64>,
+    /// The engine's settings, as the shell last handed them over (contract 1).
+    pub engine_config: poise_shell::EngineConfig,
     /// The focus of the plan that keyboard focus last followed.
     pub(crate) applied_focus: Focus,
 
@@ -548,24 +550,14 @@ impl PoiseState {
     pub fn new(
         display_handle: DisplayHandle,
         loop_handle: LoopHandle<'static, Self>,
-        config: PoiseConfig,
-        config_path: Option<PathBuf>,
+        shell: Box<dyn Shell>,
         wayland_display_name: String,
-        ipc_socket_path: PathBuf,
         output_name: &str,
         width: u32,
         height: u32,
-        animate_layout: bool,
     ) -> Self {
-        let mut state = Self::new_bare_metal(
-            display_handle,
-            loop_handle,
-            config,
-            config_path,
-            wayland_display_name,
-            ipc_socket_path,
-            animate_layout,
-        );
+        let mut state =
+            Self::new_bare_metal(display_handle, loop_handle, shell, wayland_display_name);
         // Advertise baseline zwp-linux-dmabuf-v1 formats even in headless/nested sessions so
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
@@ -595,12 +587,10 @@ impl PoiseState {
     pub fn new_bare_metal(
         display_handle: DisplayHandle,
         loop_handle: LoopHandle<'static, Self>,
-        config: PoiseConfig,
-        config_path: Option<PathBuf>,
+        mut shell: Box<dyn Shell>,
         wayland_display_name: String,
-        ipc_socket_path: PathBuf,
-        animate_layout: bool,
     ) -> Self {
+        let config = shell.engine_config().clone();
         let compositor_state = CompositorState::new::<Self>(&display_handle);
         let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(
             &display_handle,
@@ -659,19 +649,18 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
-        let mut shell = ShellI3::new(config, config_path, animate_layout);
-        shell.ipc.socket_path.clone_from(&ipc_socket_path);
-        shell.wm.seat_name = seat.name().to_string();
-
         let mut scene = SceneGraph::new();
         let world = poise_shell::World::new();
-        // Layout takes the height of titles from the look.
-        shell.look.output_metrics(&BTreeMap::new());
-        let metrics = shell.look.metrics_of(None);
-        shell.wm.take_look_metrics(metrics);
-        shell.draw_desktop(&world, &std::collections::BTreeSet::new(), &mut scene, 0);
-
-        shell.ai_socket_path = poise_shell_i3::ai::default_ai_socket_for_ipc(&ipc_socket_path);
+        {
+            let no_surfaces = |_| None;
+            let frame = poise_shell::Frame {
+                world: &world,
+                held: &std::collections::BTreeSet::new(),
+                surfaces: &no_surfaces,
+                now_ms: 0,
+            };
+            shell.draw(&frame, &mut scene);
+        }
 
         Self {
             start_time: Instant::now(),
@@ -726,7 +715,8 @@ impl PoiseState {
             configure_serials: HashMap::new(),
             applied_focus: Focus::None,
             scene,
-            shell: crate::shell_box::ShellBox::new(Box::new(shell)),
+            shell: crate::shell_box::ShellBox::new(shell),
+            engine_config: config,
             world,
             pointer_pos: Point::new(0.0, 0.0),
             pointer_over: (None, None),
@@ -993,9 +983,7 @@ impl PoiseState {
             .arg("-c")
             .arg(cmd_str)
             .env("WAYLAND_DISPLAY", &self.wayland_display_name)
-            .env("SWAYSOCK", &self.shell.ipc.socket_path)
-            .env("I3SOCK", &self.shell.ipc.socket_path)
-            .env("POISE_AI_SOCK", &self.shell.ai_socket_path)
+            .envs(self.engine_config.child_env().iter().map(|(k, v)| (k, v)))
             .env(
                 "XDG_CURRENT_DESKTOP",
                 crate::session_env::XDG_CURRENT_DESKTOP,
@@ -2335,6 +2323,7 @@ impl PoiseState {
         // What the look reads of the config is compared, but a reload is rare: draw anew.
         self.shell.look.invalidate();
         let actions = self.shell.reload_config(self.primary_output_id);
+        self.engine_config = self.shell.get().engine_config().clone();
         self.run_shell_actions(actions);
     }
 

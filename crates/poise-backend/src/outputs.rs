@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use poise_config::{OutputConfig, PoiseConfig};
+use poise_shell::config::OutputConfig;
+
+use poise_shell::EngineConfig;
 use poise_types::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
 use smithay::utils::Transform;
 use tracing::{info, warn};
@@ -223,7 +225,7 @@ pub struct OutputManagement {
 /// Effective config for `head`: Sway config entries, then runtime overrides.
 #[must_use]
 pub fn effective_config(
-    config: &PoiseConfig,
+    config: &EngineConfig,
     overrides: &BTreeMap<String, OutputConfig>,
     head: &HeadInfo,
 ) -> Option<OutputConfig> {
@@ -251,7 +253,7 @@ fn find_mode(head: &HeadInfo, w: u32, h: u32, refresh: Option<u32>) -> Option<Ou
 /// `strict` turns per-head problems into an error for the whole request; otherwise the head
 /// keeps its current state and a warning is logged.
 pub fn resolve_plan(
-    config: &PoiseConfig,
+    config: &EngineConfig,
     candidate: &BTreeMap<String, OutputConfig>,
     heads: &BTreeMap<String, HeadInfo>,
     strict: bool,
@@ -496,7 +498,7 @@ impl PoiseState {
         }
         let strict = !matches!(request.origin, RequestOrigin::Reconcile);
         let plan = resolve_plan(
-            &self.shell.config,
+            &self.engine_config,
             &request.candidate,
             &self.output_mgmt.heads,
             strict,
@@ -725,7 +727,7 @@ impl PoiseState {
 
 #[cfg(test)]
 mod tests {
-    use poise_config::OutputModeConfig;
+    use poise_shell::config::OutputModeConfig;
 
     use super::*;
 
@@ -796,7 +798,8 @@ mod tests {
 
     #[test]
     fn defaults_enable_preferred_modes_and_tile_left_to_right() {
-        let plan = resolve_plan(&PoiseConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
+        let plan =
+            resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].name, "eDP-1");
         assert_eq!(plan[0].mode, mode(2880, 1800, 120_000, true));
@@ -807,7 +810,7 @@ mod tests {
 
     #[test]
     fn config_and_overrides_layer_and_explicit_positions_stick() {
-        let mut cfg = PoiseConfig::default();
+        let mut cfg = EngineConfig::default();
         let dp = cfg.output_entry_mut("DP-1");
         dp.mode = Some(OutputModeConfig {
             width: 2560,
@@ -841,10 +844,10 @@ mod tests {
             refresh_mhz: None,
         });
         overrides.insert("DP-1".to_string(), o);
-        let err = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), true).unwrap_err();
+        let err = resolve_plan(&EngineConfig::default(), &overrides, &heads(), true).unwrap_err();
         assert!(err.contains("not supported"), "{err}");
         // Lenient: DP-1 keeps its preferred mode.
-        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads(), false).unwrap();
+        let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads(), false).unwrap();
         assert_eq!(plan[1].mode.width, 2560);
 
         let mut off = BTreeMap::new();
@@ -853,15 +856,15 @@ mod tests {
             c.enabled = Some(false);
             off.insert(n.to_string(), c);
         }
-        assert!(resolve_plan(&PoiseConfig::default(), &off, &heads(), true).is_err());
-        let plan = resolve_plan(&PoiseConfig::default(), &off, &heads(), false).unwrap();
+        assert!(resolve_plan(&EngineConfig::default(), &off, &heads(), true).is_err());
+        let plan = resolve_plan(&EngineConfig::default(), &off, &heads(), false).unwrap();
         assert!(plan[0].enabled && !plan[1].enabled);
 
         let mut flip = BTreeMap::new();
         let mut c = OutputConfig::named("DP-1");
         c.transform = Some(OutputTransform::Flipped);
         flip.insert("DP-1".to_string(), c);
-        assert!(resolve_plan(&PoiseConfig::default(), &flip, &heads(), true).is_err());
+        assert!(resolve_plan(&EngineConfig::default(), &flip, &heads(), true).is_err());
     }
 
     #[test]
@@ -877,7 +880,7 @@ mod tests {
         let mut c = OutputConfig::named("eDP-1");
         c.apply_directive(&OutputDirective::Disable, true);
         overrides.insert("eDP-1".to_string(), c);
-        let plan = resolve_plan(&PoiseConfig::default(), &overrides, &heads, true).unwrap();
+        let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads, true).unwrap();
         let edp = plan.iter().find(|p| p.name == "eDP-1").unwrap();
         let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
         assert!(!edp.enabled);

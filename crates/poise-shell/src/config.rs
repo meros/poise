@@ -24,6 +24,9 @@ pub struct EngineConfig {
     /// The bindings that work while the session is locked. The engine matches them itself, so no
     /// key reaches the shell behind the lock; it sends `Event::LockedBinding` with the index.
     pub locked_bindings: Vec<LockedBinding>,
+    /// Environment for every program the engine starts (`SWAYSOCK`, ...): see
+    /// [`EngineConfig::child_env`].
+    pub child_env: Vec<(String, String)>,
 }
 
 /// A key binding that works while the session is locked.
@@ -51,6 +54,22 @@ impl EngineConfig {
             .and_then(|o| o.wallpaper)
             .and_then(|w| w.wallpaper())
             .or_else(|| self.wallpaper.wallpaper())
+    }
+
+    /// The entry for `name` in `outputs`, created on first use.
+    pub fn output_entry_mut(&mut self, name: &str) -> &mut OutputConfig {
+        if let Some(idx) = self.outputs.iter().position(|o| o.name == name) {
+            return &mut self.outputs[idx];
+        }
+        self.outputs.push(OutputConfig::named(name));
+        self.outputs.last_mut().expect("just pushed")
+    }
+
+    /// Environment that every program the engine starts gets, besides the session's own
+    /// (`WAYLAND_DISPLAY`, the desktop and session type): the shell's sockets.
+    #[must_use]
+    pub fn child_env(&self) -> &[(String, String)] {
+        &self.child_env
     }
 }
 

@@ -26,10 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.appearance.shadow.enabled = false;
     config.appearance.corner_radius = 0.0;
     config.xwayland = XwaylandMode::Disable;
-    let mut cfg = HeadlessConfig {
-        config,
-        ..HeadlessConfig::default()
-    };
+    let mut cfg = HeadlessConfig::default();
+    let mut float_shell = false;
     let mut pretend = Pretend::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -40,7 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--ai-socket" => cfg.ai_socket = Some(PathBuf::from(value()?)),
             "--exec" => cfg.exec_on_start = Some(value()?),
             "--gles" => cfg.enable_offscreen_gles = true,
-            "--xwayland" => cfg.config.xwayland = XwaylandMode::default(),
+            "--xwayland" => config.xwayland = XwaylandMode::default(),
+            "--shell-float" => float_shell = true,
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
@@ -52,5 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     cfg.pretend = pretend;
+    cfg.shell = if float_shell {
+        poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
+    } else {
+        poise_shell_i3::ShellI3::factory(config, None)
+    };
     run_headless(cfg)
 }

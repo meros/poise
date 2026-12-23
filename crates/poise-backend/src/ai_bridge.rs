@@ -56,7 +56,7 @@ impl PoiseState {
         }
         #[cfg(not(feature = "ai"))]
         {
-            self.shell.set_command_palette(&self.shell.wm, None, None);
+            self.shell.set_command_palette(None, None);
             self.sync_scene(0.0);
         }
     }

@@ -28,10 +28,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use poise_config::{AccelProfile, PoiseConfig};
 use poise_math::{ColorDescription, Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use poise_shell::config::AccelProfile;
 use serde_json::json;
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
@@ -103,8 +103,8 @@ pub struct DrmConfig {
     pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Run the config's `exec`/`exec_always` lines. Off for a test run on a spare VT next to
     /// another session: a sway config's startup lines typically re-point the systemd user
@@ -134,8 +134,7 @@ impl Default for DrmConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             run_startup: true,
             seat: None,
@@ -295,9 +294,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             range: 1..32,
         },
     };
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let wayland_spec = WaylandSocketSpec::host_or(
         cfg.host.as_ref(),
-        &cfg.config,
+        shell.engine_config(),
         &Pretend::default(),
         own_socket,
     )?;
@@ -379,13 +382,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut poise = PoiseState::new_bare_metal(
         runtime.display.handle(),
         loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
-        cfg.config.appearance.animate_layout,
     );
-    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1435,8 +1434,7 @@ impl DrmRuntime {
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
-                .shell
-                .config
+                .engine_config
                 .output_config_for(&h.name, &h.identifier())
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
@@ -2547,7 +2545,10 @@ fn cursor_hit_box(pos: Point) -> Rect {
     )
 }
 
-fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {
+fn configure_libinput_device(
+    device: &mut libinput_rs::Device,
+    cfg: &poise_shell::config::InputConfig,
+) {
     let is_touchpad = device.config_tap_finger_count() > 0;
     if is_touchpad {
         let _ = device.config_tap_set_enabled(cfg.touchpad.tap);

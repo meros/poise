@@ -30,7 +30,7 @@ pub use input::{
 pub use poise_scene::HitTag;
 pub use shell::{
     CursorShape, Drawn, Effect, Effects, Engine, Frame, Handled, LayerSurfaceInfo, NoShell,
-    PointerWarp, RgbaImage, Shell,
+    PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
 };
 pub use world::{
     DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,

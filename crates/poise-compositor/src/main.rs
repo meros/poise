@@ -107,6 +107,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
     let mut look_override: Option<poise_config::LookKind> = None;
+    let mut float_shell = false;
     let mut run_config_exec = false;
     let mut no_startup = false;
     let mut seat: Option<String> = None;
@@ -157,6 +158,17 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         .ok_or_else(|| format!("unknown look {val:?}; expected fx or win31"))?,
                 );
             }
+            "--shell" => {
+                float_shell = match args.next().as_deref() {
+                    Some("i3") => false,
+                    Some("float") => true,
+                    other => {
+                        return Err(
+                            format!("unknown --shell {other:?}; expected i3 or float").into()
+                        );
+                    }
+                };
+            }
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
                 println!(
@@ -180,6 +192,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
                        --look <fx|win31>             Which look draws the desktop (default: config, else fx)\n  \
+                       --shell <i3|float>            The shell: i3 (tiling, sway's config and IPC; default) or float\n  \
                        --exec <cmd>                  Command to run once compositor is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
@@ -251,6 +264,12 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let default_ipc = PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{pid}.sock"));
     let default_ai = PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{pid}.sock"));
     let ipc_socket = ipc_socket.unwrap_or(default_ipc);
+    let shell = if float_shell {
+        info!("shell: float");
+        poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
+    } else {
+        poise_shell_i3::ShellI3::factory(config.clone(), loaded_config_path.clone())
+    };
     let ai_socket = Some(ai_socket.unwrap_or(default_ai));
 
     match resolved_mode {
@@ -260,8 +279,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_startup: !no_startup,
                 seat,
@@ -279,8 +297,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_config_exec,
                 renderer,
@@ -295,8 +312,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_config_exec,
                 renderer,
@@ -311,8 +327,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 ..HeadlessConfig::default()
             };

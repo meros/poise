@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use poise_config::{FocusFollowsMouse, PoiseConfig, XwaylandMode};
+use poise_config::FocusFollowsMouse;
 use poise_host::control::{
     ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Welcome, Xwayland,
 };
 use poise_host::wire::{Conn, FdCount, Link};
 use poise_math::Point;
+use poise_shell::config::XwaylandMode;
 use poise_types::{LayerEffects, WindowId};
 use poise_wm::{SESSION_FORMAT, WmSession};
 use serde::{Deserialize, Serialize};
@@ -247,7 +248,7 @@ impl HostConnection {
     /// The host is gone, or cannot work with this build.
     pub fn connect(
         fd: &OwnedFd,
-        config: &PoiseConfig,
+        config: &poise_shell::EngineConfig,
         pretend: &Pretend,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let sock = UnixStream::from(fd.try_clone()?);

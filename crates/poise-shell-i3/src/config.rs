@@ -2,6 +2,8 @@
 //! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
 //! to start) as [`ShellAction`]s.
 
+use std::path::PathBuf;
+
 use poise_config::{AccelProfile, PoiseConfig};
 use poise_types::OutputId;
 use poise_wm::{InputDeviceInfo, WmState};
@@ -33,8 +35,36 @@ impl ShellI3 {
         let locked = crate::bindings::locked_bindings(&self.keymap);
         let mut engine = self.config.engine_config();
         engine.locked_bindings = locked.iter().map(|(b, _)| b.clone()).collect();
+        let ipc = self.ipc.socket_path.to_string_lossy().into_owned();
+        engine.child_env = vec![
+            ("SWAYSOCK".to_string(), ipc.clone()),
+            ("I3SOCK".to_string(), ipc),
+            (
+                "POISE_AI_SOCK".to_string(),
+                self.ai_socket_path.to_string_lossy().into_owned(),
+            ),
+        ];
         self.locked_binding_index = locked.into_iter().map(|(_, i)| i).collect();
         self.engine = engine;
+    }
+
+    /// Makes an i3 shell from `config` in each Poise process.
+    #[must_use]
+    pub fn factory(config: PoiseConfig, config_path: Option<PathBuf>) -> poise_shell::ShellFactory {
+        poise_shell::ShellFactory::new(move |args| {
+            let animate = config.appearance.animate_layout;
+            let mut shell = Self::new(config.clone(), config_path.clone(), animate);
+            shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
+            Box::new(shell)
+        })
+    }
+
+    /// Where the shell's sockets are: Sway IPC (`SWAYSOCK`) and the agents' socket. Programs the
+    /// engine starts get them in their environment.
+    pub fn set_sockets(&mut self, ipc: PathBuf, ai: PathBuf) {
+        self.ipc.socket_path = ipc;
+        self.ai_socket_path = ai;
+        self.refresh_engine_config();
     }
 
     /// The config's `exec` and `exec_always` commands, for the first start of a session.

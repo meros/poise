@@ -7,7 +7,10 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::os::fd::RawFd;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use poise_math::{Point, Rect};
@@ -392,5 +395,43 @@ impl Shell for NoShell {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+/// What a shell is made with: where the engine's sockets for it are.
+#[derive(Debug, Clone)]
+pub struct ShellArgs {
+    /// The Sway IPC socket (`SWAYSOCK`).
+    pub ipc_socket: PathBuf,
+    /// The agents' socket (`POISE_AI_SOCK`).
+    pub ai_socket: PathBuf,
+}
+
+/// Makes the shell a Poise process runs: the compositor picks it (`--shell`), the harness hands
+/// one in. A live switch makes a new one in each process.
+#[derive(Clone)]
+pub struct ShellFactory(Arc<dyn Fn(&ShellArgs) -> Box<dyn Shell> + Send + Sync>);
+
+impl ShellFactory {
+    pub fn new(make: impl Fn(&ShellArgs) -> Box<dyn Shell> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+
+    #[must_use]
+    pub fn make(&self, args: &ShellArgs) -> Box<dyn Shell> {
+        (self.0)(args)
+    }
+}
+
+/// No shell: nothing is placed or drawn but what the engine draws itself.
+impl Default for ShellFactory {
+    fn default() -> Self {
+        Self::new(|_| NoShell::boxed())
+    }
+}
+
+impl fmt::Debug for ShellFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShellFactory")
     }
 }

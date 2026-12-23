@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = ["ai"]
-ai = ["poise-backend/ai"]
+ai = ["poise-backend/ai", "poise-shell-i3/ai"]
 
 [[bin]]
 name = "poise"
@@ -19,6 +19,9 @@ path = "src/main.rs"
 [dependencies]
 poise-backend = { workspace = true, default-features = false }
 poise-config = { workspace = true }
+poise-shell = { workspace = true }
+poise-shell-i3 = { workspace = true }
+poise-shell-float = { workspace = true }
 poise-wm = { workspace = true }
 libc = { workspace = true }
 tracing = { workspace = true }

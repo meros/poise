@@ -20,7 +20,7 @@ use calloop::channel::{Event as ChannelEvent, Sender, channel};
 use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
-use poise_config::XwaylandMode;
+use poise_shell::config::XwaylandMode;
 use serde_json::json;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -79,7 +79,7 @@ impl PoiseState {
     /// Call once per backend, after `PoiseState` exists and before startup `exec`s run, so they
     /// inherit `DISPLAY`.
     pub fn start_xwayland(&mut self, handle: &LoopHandle<'static, Self>) {
-        let mode = self.shell.config.xwayland;
+        let mode = self.engine_config.xwayland;
         self.xwayland.mode = mode;
         if mode == XwaylandMode::Disable {
             info!("xwayland disabled by config");
