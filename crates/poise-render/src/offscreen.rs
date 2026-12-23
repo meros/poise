@@ -1788,6 +1788,62 @@ void main() {
         );
     }
 
+    /// A window's outline fades as the client content in it does: at the same opacity the same
+    /// colour gives the same pixel, over dark, grey and white.
+    #[test]
+    fn llvmpipe_an_outline_fades_as_client_content_does() {
+        let output = Rect::new(0.0, 0.0, 96.0, 48.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(96, 48).expect("llvmpipe");
+        let rgb = [104_u8, 157, 106];
+        let texture = offscreen
+            .import_texture(&[rgb[0], rgb[1], rgb[2], 255].repeat(256), 16, 16, true)
+            .expect("texture");
+        let textures = HashMap::from([(1, texture)]);
+        for backdrop in [0.0, 0.2, 0.5, 1.0] {
+            for opacity in [0.1, 0.35, 0.7, 1.0] {
+                let mut scene = SceneGraph::new();
+                let under = poise_math::Srgba::new(backdrop, backdrop, backdrop, 1.0).to_linear();
+                scene.add_node(
+                    scene.root,
+                    SceneNodeKind::SolidRect { color: under },
+                    output,
+                );
+                let surface = scene.surfaces.create_surface();
+                let buffer = poise_scene::BufferHandle {
+                    id: 1,
+                    width: 16,
+                    height: 16,
+                    opaque: true,
+                    generation: 1,
+                };
+                scene.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+                let content = SceneNodeKind::SurfaceInstance {
+                    surface,
+                    window: None,
+                    use_frozen_snapshot: false,
+                };
+                let ring = SceneNodeKind::HaloOutline {
+                    color: poise_math::Srgba::from_u8(rgb[0], rgb[1], rgb[2], 255).to_linear(),
+                    thickness: 6.0,
+                    rim_highlight: 0.0,
+                };
+                for (kind, x) in [(content, 8.0), (ring, 40.0)] {
+                    let id = scene.add_node(scene.root, kind, Rect::new(x, 8.0, 16.0, 16.0));
+                    let node = scene.get_mut(id).unwrap();
+                    node.z_index = 1;
+                    node.opacity = opacity;
+                }
+                let graph = RenderGraph::compile(&scene, output, vec![output]);
+                let (_, img) = offscreen.render_rgba(&graph, &textures).unwrap();
+                let (content, ring) = (img.pixel(11, 16), img.pixel(43, 16));
+                assert!(
+                    (0..3).all(|c| content[c].abs_diff(ring[c]) <= 2),
+                    "at {opacity} over {backdrop}: content {content:?}, outline {ring:?}"
+                );
+            }
+        }
+    }
+
     /// Axis-aligned, unrounded rects get exact box-filter coverage: an edge on a pixel boundary is
     /// sharp, a fractional edge covers its pixel by the covered fraction in linear light, and a
     /// scaled transform keeps both. A rotated rect stays antialiased (see the test above).

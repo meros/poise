@@ -847,9 +847,15 @@ impl FrameContext<'_> {
         } else {
             (transform, size, [0.0; 2])
         };
+        // An outline fades as the client content inside it does.
+        let program = if border_thickness > 0.0 && opacity < 0.999 {
+            Program::SolidFetch
+        } else {
+            Program::Solid
+        };
         self.draw(
             rec,
-            Program::Solid,
+            program,
             &quad_params(&quad, quad_size, canvas.size_f32()),
             &shaders::solid::Params {
                 u_color: rgba(color),

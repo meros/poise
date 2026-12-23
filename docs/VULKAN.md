@@ -19,7 +19,7 @@ barrier after each, and its own copies of the shaders. Those copies are why it f
 
 - **One shader source.** `build.rs` takes the GLSL ES sources in `src/shaders.rs` as they are, rewrites the
   header, uniforms and bindings, and compiles them with `glslangValidator` (nixpkgs `glslang` 16.6.0, a
-  build tool the flake already had; nothing of it is in the runtime closure). The two shaders that read the
+  build tool the flake already had; nothing of it is in the runtime closure). The three shaders that read the
   framebuffer do it through `subpassLoad`. A change to a GLES shader then reaches Vulkan too, and a new
   uniform is a field the Vulkan renderer must set before it compiles. No `.spv` file is checked in, and
   nothing is compiled from source at run time: every pipeline is made when the renderer starts.

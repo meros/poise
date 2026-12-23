@@ -10,10 +10,11 @@
 //!   tiled windows of its space, so the old layout stays on screen whole. When the engine lets
 //!   them go, they all take their new rects in one frame: springs where the look animates, a jump
 //!   in the Windows 3.1 look.
-//! - A new window is drawn (content, border, focus ring, shadow, blur) once the engine no longer
-//!   holds it and its client has a buffer, and only once no shown tiled window of its space that
-//!   is still held or moving covers its rect, so its ring is never drawn over a window that has
-//!   not yet moved out of the way. Springs settle, so that wait is bounded. A window that comes
+//! - A new window is drawn (content, border, focus ring, shadow, blur) from its first buffer on,
+//!   also while the engine holds the layout it maps into. While a shown tiled window of its space
+//!   that is held or moving still covers its rect, it is drawn below every such window, so nothing
+//!   of it is ever over a window that has not yet moved out of the way: they uncover it as they go.
+//!   Then it takes its normal height. Springs settle, so that is bounded. A window that comes
 //!   back without a buffer after a live switch waits for one up to [`SETTLE_TIMEOUT_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,10 @@ struct Opening {
     tiled: bool,
 }
 
+/// Heights of new windows that are still below the others: under every tile and the ghosts of
+/// closing ones, above the `bottom` layer. A newer one goes below an older one.
+const Z_BELOW: (i32, i32) = (1, 6);
+
 #[derive(Debug, Clone, Copy)]
 struct Held {
     target: Rect,
@@ -48,6 +53,8 @@ struct Held {
 #[derive(Debug, Clone, Default)]
 pub struct Settle {
     opening: BTreeMap<WindowId, Opening>,
+    /// New tiled windows that have not taken their normal height yet, with the one they have.
+    below: BTreeMap<WindowId, i32>,
     held: BTreeMap<WindowId, Held>,
     /// The engine's held windows, as of the last [`Self::begin`].
     members: BTreeSet<WindowId>,
@@ -76,7 +83,13 @@ impl Settle {
         for p in desktop.placements() {
             live.insert(p.window);
             let tiled = p.plan.states.tiled != Edges::NONE && !p.plan.states.fullscreen;
-            if !known(p.window) && (timeout_ms > 0 || held.contains(&p.window)) {
+            let new = !known(p.window);
+            if new && tiled && !self.below.contains_key(&p.window) {
+                let lowest = self.below.values().min().copied();
+                let z = lowest.map_or(Z_BELOW.1, |z| (z - 1).max(Z_BELOW.0));
+                self.below.insert(p.window, z);
+            }
+            if new && (timeout_ms > 0 || held.contains(&p.window)) {
                 self.opening.entry(p.window).or_insert(Opening {
                     since_ms: now_ms,
                     timeout_ms,
@@ -94,6 +107,7 @@ impl Settle {
             }
         }
         self.opening.retain(|w, _| live.contains(w));
+        self.below.retain(|w, _| live.contains(w));
         for (&w, o) in &mut self.opening {
             if !o.committed && (has_buffer(w) || now_ms.saturating_sub(o.since_ms) >= o.timeout_ms)
             {
@@ -115,8 +129,8 @@ impl Settle {
     }
 
     /// Whether a new window still waits to be drawn: the loop must keep running frames until it
-    /// is let go, has content, or its rect is clear. (The engine keeps the loop awake while it
-    /// holds a transaction.)
+    /// has content or its timeout passes. (The engine keeps the loop awake while it holds a
+    /// transaction, and the springs of the windows that move do.)
     #[must_use]
     pub fn is_settling(&self) -> bool {
         !self.opening.is_empty()
@@ -152,19 +166,34 @@ impl Settle {
         self.held.contains_key(&window)
     }
 
-    /// Whether the new `window` may be drawn this frame. `covered` says whether a shown tiled
-    /// window of its space, held or moving, still covers its rect. Drawn once means drawn from
-    /// then on.
-    pub fn reveal(&mut self, window: WindowId, covered: bool) -> bool {
-        let Some(o) = self.opening.get(&window) else {
-            return true;
-        };
-        let clear = !o.tiled || !covered;
-        if o.committed && clear && !self.members.contains(&window) {
-            self.opening.remove(&window);
-            true
-        } else {
-            false
+    /// Whether the new `window` may be drawn this frame. Drawn once means drawn from then on.
+    pub fn reveal(&mut self, window: WindowId) -> bool {
+        if self.opening.get(&window).is_some_and(|o| !o.committed) {
+            return false;
         }
+        self.opening.remove(&window);
+        true
+    }
+
+    /// Whether `window` is new and has not taken its normal height yet.
+    #[must_use]
+    pub fn is_below(&self, window: WindowId) -> bool {
+        self.below.contains_key(&window)
+    }
+
+    /// Whether any window is still below its normal height.
+    #[must_use]
+    pub fn has_below(&self) -> bool {
+        !self.below.is_empty()
+    }
+
+    /// The height `window` is drawn at while it is new and `covered`: whether a shown tiled window
+    /// of its space, held or moving, still covers its rect. `None`: its normal height, from then on.
+    pub fn height_below(&mut self, window: WindowId, covered: bool) -> Option<i32> {
+        if covered || self.opening.contains_key(&window) {
+            return self.below.get(&window).copied();
+        }
+        self.below.remove(&window);
+        None
     }
 }
