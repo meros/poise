@@ -559,3 +559,77 @@ fn the_lock_fades_over_the_desktop() {
         assert_same(&last, &full(&d, scale), 1, "alpha 1 is the locked picture");
     }
 }
+
+/// A lock at rest frees the hidden desktop's targets (the DRM backend's `hidden_release`): the
+/// clock frame after that makes and draws only the lock over the wallpaper, and the unlock draws
+/// the desktop as it was, its targets made anew.
+#[test]
+fn a_lock_at_rest_frees_the_desktop_and_the_unlock_draws_it_again() {
+    let scale = 1.0;
+    let mut d = build(scale, true, true);
+    let mut reference = build(scale, false, true);
+    let mut gpu = d.renderer();
+
+    let desktop = render(&mut gpu, &graph(&d.scene, scale, vec![OUTPUT]), 0);
+    let _ = d.scene.commit_damage_diff();
+    let with_desktop = gpu.backend.gpu_memory();
+    assert!(
+        with_desktop.glass > 0,
+        "the panel's glass: {with_desktop:?}"
+    );
+
+    d.lock();
+    reference.lock();
+    let damage = d.scene.commit_damage_diff();
+    render(&mut gpu, &graph(&d.scene, scale, damage), 1);
+
+    // At rest: freed.
+    gpu.release_rebuildable().expect("release");
+    let freed = gpu.backend.gpu_memory();
+    assert_eq!(
+        (
+            freed.scene,
+            freed.glass,
+            freed.blur_pyramid,
+            freed.mipmap,
+            freed.band_save
+        ),
+        (0, 0, 0, 0, 0),
+        "{freed:?}"
+    );
+
+    // The clock ticks: a whole frame (its history is gone), the lock and nothing of the desktop.
+    d.tick(scale);
+    reference.tick(scale);
+    let _ = d.scene.commit_damage_diff();
+    let tick = render(&mut gpu, &graph(&d.scene, scale, vec![OUTPUT]), 0);
+    assert_no_canary(&tick, "the clock frame after the release");
+    assert_same(
+        &tick,
+        &full(&reference, scale),
+        2,
+        "the clock frame after the release",
+    );
+    let locked = gpu.backend.gpu_memory();
+    assert!(
+        locked.total < with_desktop.total,
+        "the lock alone holds less than the desktop: {} vs {} bytes",
+        locked.total,
+        with_desktop.total
+    );
+
+    // Unlocked: the desktop again, as before the lock.
+    d.scene.set_overrides(Vec::new());
+    let _ = d.scene.commit_damage_diff();
+    let started = std::time::Instant::now();
+    let unlocked = render(&mut gpu, &graph(&d.scene, scale, vec![OUTPUT]), 0);
+    let took = started.elapsed();
+    assert_same(&unlocked, &desktop, 2, "the desktop after the unlock");
+    println!(
+        "GPU memory: desktop {:.1} MiB, freed {:.1}, lock alone {:.1}; first desktop frame \
+         after the release {took:?} (llvmpipe, readback included)",
+        with_desktop.total as f64 / 1048576.0,
+        freed.total as f64 / 1048576.0,
+        locked.total as f64 / 1048576.0,
+    );
+}
