@@ -32,7 +32,28 @@ pub struct LogSinks {
     pub guards: Vec<WorkerGuard>,
 }
 
-/// A writer on a thread of its own that never drops a line (a full queue waits instead).
+/// How long the end of `main` waits for queued lines: a stalled disk or journald must not hold
+/// an exit (the emergency chord's included) for the writers' own 1.1 s each.
+pub const FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Write what is queued, waiting at most `limit` for both writers together. Dropping a guard
+/// waits up to 1.1 s for its writer; here they are dropped on a thread of their own, and an
+/// exit after `limit` leaves the rest unwritten.
+pub fn flush(guards: Vec<WorkerGuard>, limit: std::time::Duration) {
+    let (done, wait) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("poise-log-flush".into())
+        .spawn(move || {
+            drop(guards);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = wait.recv_timeout(limit);
+    }
+}
+
+/// A writer on a thread of its own that never drops a line: a full queue (128 000 lines, about
+/// 400 hours of Poise's usual 300 lines an hour) waits instead.
 fn off_thread<W: std::io::Write + Send + 'static>(
     name: &str,
     writer: W,
@@ -171,6 +192,30 @@ mod tests {
                 .iter()
                 .enumerate()
                 .all(|(i, l)| *l == format!("line {i}"))
+        );
+    }
+
+    #[test]
+    fn a_stalled_writer_holds_the_exit_flush_no_longer_than_the_limit() {
+        struct Stalled;
+        impl std::io::Write for Stalled {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        use std::io::Write as _;
+        let (mut writer, guard) = off_thread("poise-log-stalled", Stalled);
+        writeln!(writer, "a line the disk will not take").unwrap();
+        let started = std::time::Instant::now();
+        flush(vec![guard], FLUSH_LIMIT);
+        let waited = started.elapsed();
+        assert!(
+            waited < FLUSH_LIMIT + std::time::Duration::from_millis(200),
+            "{waited:?}"
         );
     }
 

@@ -45,7 +45,8 @@ fn main() {
     unsafe { poise_backend::software_render::apply(&raster_threads) };
 
     let mut sinks = logging::init(&state_dir);
-    // Kept to the end of `main`; dropped by hand before `process::exit`, which skips drops.
+    // Flushed at the end of `main` and before `process::exit` (which skips drops), each time
+    // waiting at most `logging::FLUSH_LIMIT`.
     let log_guards = std::mem::take(&mut sinks.guards);
     safety::install_signal_handlers();
     let on_vt = safety::remember_controlling_vt();
@@ -64,19 +65,22 @@ fn main() {
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(raw_args)));
     match result {
-        Ok(Ok(())) => info!("poise exited cleanly"),
+        Ok(Ok(())) => {
+            info!("poise exited cleanly");
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
+        }
         Ok(Err(err)) => {
             error!("poise exited with error: {err}");
             safety::restore_vt();
             eprintln!("poise: {err}");
-            drop(log_guards);
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
             std::process::exit(1);
         }
         Err(_) => {
             // The panic hook already logged, wrote the crash report and restored the VT;
             // unwinding dropped the DRM devices and the libseat session.
             safety::restore_vt();
-            drop(log_guards);
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
             std::process::exit(101);
         }
     }
