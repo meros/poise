@@ -2405,17 +2405,21 @@ fn golden_window_blur_and_shadows() {
         .expect("window blur and shadows golden match");
 }
 
-/// GPU memory of this process in KiB, from the DRM fdinfo of the kernel.
+/// GPU memory of this process in KiB that the kernel cannot take back, from the DRM fdinfo:
+/// the total less what is purgeable. Mesa keeps freed buffers in its cache and marks them
+/// purgeable (`xe` reports them as `drm-purgeable-*`), so the kernel drops them under memory
+/// pressure instead of swapping them; they still count in `drm-total-*`.
 fn gpu_memory_kib() -> u64 {
     let mut most = 0;
     for entry in std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-        let total = text
-            .lines()
-            .filter(|l| l.starts_with("drm-total-") && l.ends_with("KiB"))
-            .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .sum();
-        most = most.max(total);
+        let sum = |prefix: &str| -> u64 {
+            text.lines()
+                .filter(|l| l.starts_with(prefix) && l.ends_with("KiB"))
+                .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .sum()
+        };
+        most = most.max(sum("drm-total-").saturating_sub(sum("drm-purgeable-")));
     }
     most
 }
@@ -2454,7 +2458,9 @@ fn release_frees_gpu_memory() {
     let started = std::time::Instant::now();
     gpu.release_rebuildable().unwrap();
     let took = started.elapsed();
-    // Mesa keeps freed buffers for a second, and lets them go at a later free.
+    // Mesa keeps freed buffers in its cache: older Mesa for a second, letting them go at a later
+    // free (the trim below); Mesa 26 on `xe` marks them purgeable, which `gpu_memory_kib` leaves
+    // out.
     let at_once = gpu_memory_kib();
     std::thread::sleep(std::time::Duration::from_millis(2500));
     gpu.renderer

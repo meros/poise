@@ -1727,8 +1727,12 @@ impl DrmRuntime {
         for presenter in gpu.outputs.values_mut() {
             presenter.swapchain.reset_buffers();
         }
+        // Mesa keeps what was freed in its cache as purgeable: the kernel drops it, not swaps it.
+        let memory = self.primary_gpu_memory();
         info!(
             took_ms = started.elapsed().as_millis() as u64,
+            gpu_total_kib = memory.map(|m| m.total_kib),
+            gpu_purgeable_kib = memory.map(|m| m.purgeable_kib),
             "freed rebuildable GPU memory on pause"
         );
     }
@@ -1787,6 +1791,7 @@ impl DrmRuntime {
             power_ms = power.as_millis() as u64,
             total_ms = started.elapsed().as_millis() as u64,
             gpu_total_kib = memory.map(|m| m.total_kib),
+            gpu_purgeable_kib = memory.map(|m| m.purgeable_kib),
             gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
             "session back"
         );
