@@ -536,6 +536,16 @@ fn idle(options: Options, metrics: &mut Metrics) {
     for (_, _, app) in &mut sessions {
         settle(app);
     }
+    // Once quiet, the loop wakes once more to give freed heap back to the system, then sleeps
+    // until something happens. Count that apart, so the window below sees the loop at rest.
+    let settling: Vec<_> = sessions.iter().map(|(_, c, _)| c.probe.sleeps()).collect();
+    std::thread::sleep(poise_backend::runtime::HEAP_TRIM_AFTER + Duration::from_secs(1));
+    for (((columns, rows), comp, _), sleeps) in sessions.iter().zip(settling) {
+        metrics.insert(
+            format!("idle/{}/wakeups_settling", columns * rows),
+            (comp.probe.sleeps() - sleeps) as f64,
+        );
+    }
     let before: Vec<_> = sessions
         .iter()
         .map(|(_, c, _)| (c.probe.sleeps(), c.probe.read()))

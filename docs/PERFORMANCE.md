@@ -209,6 +209,20 @@ What the new metrics show at first:
 
 An open and a close each rebuild the scene on every frame of the 250 ms transition (about 45 rebuilds), and at 40 windows a rebuild costs about 2.5 M instructions: that is landing L's (step 7b) largest single target. The GLES numbers include the driver's CPU work on the compositor thread, so they are compared only with a baseline drawn by the same GL renderer.
 
+### Landing G: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-22 with `--runs 3` on `perf/g-memory`, load average about 12, GLES on the GPU. It records three deliberate changes:
+- `gles_memory` GPU bytes: 65.0 → 56.7 MB (−12.8 %). The wide frost copy is no longer made for a plain blur.
+- `idle/1/wakeups_per_30s`: 1 → 0.
+- New `idle/N/wakeups_settling`: exactly 1. This is the one heap trim, 10 s after activity stops.
+
+`gles_window_open/1` instructions rose 7 %, because the first frame with blur now makes the blur targets. Every other gated count is within its spread.
+
+On the laptop's own set-up, measured with the GPU tests in `crates/poise-render/tests/gpu_reuse.rs`:
+- Set-up: a 2880x1800 panel and a 2560x1440 screen, blur on both.
+- GPU memory: 218.3 MiB on main, 184.4 MiB with G (−15 %).
+- A frame that makes the blur targets again: about 0.1 ms longer than a normal 6.4 ms full redraw.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.

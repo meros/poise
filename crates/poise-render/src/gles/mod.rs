@@ -22,6 +22,7 @@ mod programs;
 
 use std::collections::HashMap;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, OutputColorTransform, Rect,
@@ -42,7 +43,8 @@ pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
-    MipmapPyramid, OutputFboPool, XrayKey, create_fbo, damage_covers_full_output,
+    MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
+    RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
 use self::programs::{
@@ -294,6 +296,8 @@ struct GlesPipeline {
     output_pools: HashMap<OutputPoolKey, OutputFboPool>,
     /// Reusable linear `F16` FBO slots for `PassKind::OffscreenGroup` within a frame.
     offscreen_group_fbos: Vec<FboTarget>,
+    /// When a frame last used each slot of `offscreen_group_fbos`.
+    offscreen_group_used: Vec<Instant>,
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
     mipmap_cache: HashMap<u64, MipmapPyramid>,
     /// Compiled custom fragment shaders keyed by `effect_id`.
@@ -391,6 +395,22 @@ impl GlesRenderBackend {
         self.pending_evict_idle_frames = Some(max_idle_frames);
     }
 
+    /// Free the GPU targets that no frame has needed for `idle_for`: blur, glass, x-ray, snapshot
+    /// and band targets, offscreen group slots and mipmap pyramids. Frames do this themselves
+    /// with a 10 s limit; this is for an idle compositor and for tests. Output pools stay.
+    pub fn trim(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        idle_for: Duration,
+    ) -> Result<(), RenderError> {
+        let Some(pipe) = self.pipeline.as_mut() else {
+            return Ok(());
+        };
+        renderer
+            .with_context(|gl| pipe.release_idle(gl, None, Instant::now(), idle_for))
+            .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
+    }
+
     /// Free the GPU memory that the next frame can make again: effect targets, downscaled copies
     /// and group targets of every output. For a session in the background, where it would only be
     /// pushed out to the swap disk and read back.
@@ -406,6 +426,7 @@ impl GlesRenderBackend {
                 for fbo in pipe.offscreen_group_fbos.drain(..) {
                     fbo.destroy(gl);
                 }
+                pipe.offscreen_group_used.clear();
                 for (_, pyramid) in pipe.mipmap_cache.drain() {
                     pyramid.destroy(gl);
                 }
@@ -725,7 +746,8 @@ impl GlesRenderBackend {
             let frame_seq = pipe.frame_seq;
 
             let pool_key = OutputPoolKey::from_output(graph.output_rect, out_w, out_h, true);
-            pipe.ensure_output_pool(gl, pool_key, frame_seq)?;
+            let now = Instant::now();
+            pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
             }
@@ -736,12 +758,16 @@ impl GlesRenderBackend {
             let scene_peak_ref = compute_scene_peak_ref(graph);
 
             // Lazily allocate glass / xray / snapshot FBOs on the active output pool only when needed.
-            let needs_glass = graph.passes.iter().any(|p| {
+            let needs_blur = graph.passes.iter().any(|p| {
                 matches!(
                     p.kind,
                     PassKind::LiquidGlass { .. } | PassKind::BackdropBlur { .. }
                 )
             });
+            let needs_wide_frost = graph
+                .passes
+                .iter()
+                .any(|p| matches!(p.kind, PassKind::LiquidGlass { .. }));
             let needs_xray = graph
                 .passes
                 .iter()
@@ -756,16 +782,19 @@ impl GlesRenderBackend {
                 .any(|p| matches!(&p.kind, PassKind::CustomPass(spec) if spec.reads_scene));
             {
                 let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
-                if needs_glass {
-                    pool.ensure_glass_fbos(gl)?;
+                if needs_blur {
+                    pool.ensure_blur_fbos(gl, needs_wide_frost, now)?;
                 }
                 if needs_xray {
-                    pool.ensure_xray_fbo(gl)?;
+                    pool.ensure_xray_fbo(gl, now)?;
                 }
                 if needs_snapshot {
-                    pool.ensure_scene_snapshot_fbo(gl)?;
+                    pool.ensure_scene_snapshot_fbo(gl, now)?;
                 }
             }
+            // After this frame has marked what it needs, so nothing it uses is freed and made
+            // again.
+            pipe.release_idle(gl, Some(pool_key), now, RELEASE_AFTER);
 
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
@@ -774,8 +803,8 @@ impl GlesRenderBackend {
                 match &pass.kind {
                     PassKind::MipmapDownscale { buffer, .. } => {
                         stats.mipmap_passes += 1;
-                        if let Some(tex) = textures.get(&buffer.id) {
-                            pipe.ensure_mipmap_pyramid(
+                        if let Some(tex) = textures.get(&buffer.id)
+                            && pipe.ensure_mipmap_pyramid(
                                 gl,
                                 buffer.id,
                                 tex,
@@ -783,7 +812,9 @@ impl GlesRenderBackend {
                                 &ColorDescription::srgb(),
                                 &working_prim,
                                 RenderingIntent::Perceptual,
-                            );
+                            )
+                        {
+                            stats.mipmap_builds += 1;
                         }
                     }
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
@@ -805,7 +836,7 @@ impl GlesRenderBackend {
                             let gh = gh.max(1.0) as i32;
                             let slot = next_group_slot;
                             next_group_slot += 1;
-                            pipe.ensure_offscreen_group_fbo(gl, slot, gw, gh)?;
+                            pipe.ensure_offscreen_group_fbo(gl, slot, gw, gh, now)?;
                             let group_fbo_id = pipe.offscreen_group_fbos[slot].fbo;
                             unsafe {
                                 gl.Disable(ffi::SCISSOR_TEST);
@@ -966,7 +997,7 @@ impl GlesRenderBackend {
                 pipe.output_pools
                     .get_mut(&pool_key)
                     .expect("pool")
-                    .ensure_band_save_fbo(gl)?;
+                    .ensure_band_save_fbo(gl, now)?;
             }
 
             // Count pass/op stats once per frame (independent of scissor slice count).
@@ -1593,6 +1624,7 @@ impl GlesPipeline {
             font_atlas_tex,
             output_pools: HashMap::new(),
             offscreen_group_fbos: Vec::new(),
+            offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
             custom_programs: HashMap::new(),
             edge_sample_fbos: None,
@@ -1609,9 +1641,11 @@ impl GlesPipeline {
         gl: &ffi::Gles2,
         key: OutputPoolKey,
         frame_seq: u64,
+        now: Instant,
     ) -> Result<(), RenderError> {
         if let Some(pool) = self.output_pools.get_mut(&key) {
             pool.last_used_frame = frame_seq;
+            pool.last_used = now;
             return Ok(());
         }
         // Evict oldest unused output pool when pool count hits the upper cap.
@@ -1657,15 +1691,102 @@ impl GlesPipeline {
         }
     }
 
+    /// Free what no frame has needed for `after`: the idle targets of every pool, offscreen group
+    /// slots at the end of the list, and mipmap pyramids (by age, and by the byte budget). With
+    /// `keep`, also whole pools other than `keep` that no frame has drawn into for
+    /// [`POOL_RELEASE_AFTER`].
+    fn release_idle(
+        &mut self,
+        gl: &ffi::Gles2,
+        keep: Option<OutputPoolKey>,
+        now: Instant,
+        after: Duration,
+    ) {
+        for pool in self.output_pools.values_mut() {
+            pool.release_idle(gl, now, after);
+        }
+        if let Some(keep) = keep {
+            let stale: Vec<OutputPoolKey> = self
+                .output_pools
+                .iter()
+                .filter(|(k, p)| {
+                    **k != keep && idle_since(Some(p.last_used), now, POOL_RELEASE_AFTER)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for key in stale {
+                if let Some(pool) = self.output_pools.remove(&key) {
+                    pool.destroy(gl);
+                }
+            }
+        }
+        while self
+            .offscreen_group_used
+            .last()
+            .is_some_and(|used| idle_since(Some(*used), now, after))
+        {
+            self.offscreen_group_used.pop();
+            if let Some(fbo) = self.offscreen_group_fbos.pop() {
+                fbo.destroy(gl);
+            }
+        }
+        let old: Vec<u64> = self
+            .mipmap_cache
+            .iter()
+            .filter(|(_, p)| idle_since(Some(p.last_used), now, after))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in old {
+            if let Some(pyramid) = self.mipmap_cache.remove(&key) {
+                pyramid.destroy(gl);
+            }
+        }
+        self.trim_mipmaps(gl, MIPMAP_BUDGET_BYTES, now);
+    }
+
+    /// Free the least recently used mipmap pyramids until they hold at most `budget` bytes. A
+    /// pyramid some output drew in its last frame, or in the last [`MIPMAP_IN_USE`], is kept over
+    /// the budget: an overview
+    /// of large windows on two outputs would otherwise evict what the other output's next frame
+    /// draws, and every frame would build its pyramids again.
+    fn trim_mipmaps(&mut self, gl: &ffi::Gles2, budget: u64, now: Instant) {
+        let mut total: u64 = self.mipmap_cache.values().map(MipmapPyramid::bytes).sum();
+        // The last frame of every output: what each output drew last time.
+        let recent_frames = self.output_pools.len().max(1) as u64;
+        let frame_seq = self.frame_seq;
+        while total > budget {
+            let Some(oldest) = self
+                .mipmap_cache
+                .iter()
+                .filter(|(_, p)| {
+                    frame_seq.saturating_sub(p.last_used_frame) > recent_frames
+                        && idle_since(Some(p.last_used), now, MIPMAP_IN_USE)
+                })
+                .min_by_key(|(_, p)| p.last_used_frame)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some(pyramid) = self.mipmap_cache.remove(&oldest) {
+                total = total.saturating_sub(pyramid.bytes());
+                pyramid.destroy(gl);
+            }
+        }
+    }
+
     fn ensure_offscreen_group_fbo(
         &mut self,
         gl: &ffi::Gles2,
         slot: usize,
         w: i32,
         h: i32,
+        now: Instant,
     ) -> Result<(), RenderError> {
         let w = w.max(1);
         let h = h.max(1);
+        self.offscreen_group_used
+            .resize(self.offscreen_group_used.len().max(slot + 1), now);
+        self.offscreen_group_used[slot] = now;
         if slot < self.offscreen_group_fbos.len() {
             let cur = &self.offscreen_group_fbos[slot];
             if cur.width == w && cur.height == h {
@@ -1693,13 +1814,14 @@ impl GlesPipeline {
         color_desc: &ColorDescription,
         working_prim: &ColorPrimaries,
         intent: RenderingIntent,
-    ) {
+    ) -> bool {
         let tex_id = imported.texture.tex_id();
         if let Some(entry) = self.mipmap_cache.get_mut(&buffer_id)
             && entry.tex_id == tex_id
         {
             entry.last_used_frame = self.frame_seq;
-            return;
+            entry.last_used = Instant::now();
+            return false;
         }
         if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
             old.destroy(gl);
@@ -1722,12 +1844,12 @@ impl GlesPipeline {
         let src_w = imported.texture.width().max(1) as i32;
         let src_h = imported.texture.height().max(1) as i32;
         if src_w <= 2 && src_h <= 2 {
-            return;
+            return false;
         }
 
         // Step 0: Decode source surface (2D or External OES) into a base linear F16 FBO.
         let Ok(base_fbo) = create_fbo(gl, src_w, src_h, true) else {
-            return;
+            return false;
         };
         let xform = SurfaceColorTransform::new(color_desc, working_prim, intent);
         unsafe {
@@ -1807,16 +1929,21 @@ impl GlesPipeline {
 
         base_fbo.destroy(gl);
 
-        if !levels.is_empty() {
+        if levels.is_empty() {
+            return false;
+        }
+        {
             self.mipmap_cache.insert(
                 buffer_id,
                 MipmapPyramid {
                     tex_id,
                     levels,
                     last_used_frame: self.frame_seq,
+                    last_used: Instant::now(),
                 },
             );
         }
+        true
     }
 
     fn xray_would_miss(
@@ -3558,7 +3685,8 @@ impl GlesPipeline {
         if has_frost {
             self.frost_backdrop(gl, pool_key, want, &glass.frost, region, sample_box);
             if wide > 0.0 {
-                self.frost_backdrop(gl, pool_key, wide, &glass.frost_wide, region, sample_box);
+                let frost_wide = glass.frost_wide.as_ref().expect("frost_wide");
+                self.frost_backdrop(gl, pool_key, wide, frost_wide, region, sample_box);
             }
         }
 
@@ -3581,7 +3709,10 @@ impl GlesPipeline {
             for (unit, (tex, loc)) in [
                 (glass.sharp.tex, p.u_backdrop_tex),
                 (glass.frost.tex, p.u_frost_tex),
-                (glass.frost_wide.tex, p.u_frost_wide_tex),
+                (
+                    glass.frost_wide.as_ref().expect("frost_wide").tex,
+                    p.u_frost_wide_tex,
+                ),
             ]
             .into_iter()
             .enumerate()

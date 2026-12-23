@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use poise_math::{ColorDescription, LinearRgba, Rect};
 use poise_types::{MAX_BLUR_PASSES, WindowBlur};
@@ -17,6 +18,22 @@ pub(super) const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
 pub(super) const MAX_DAMAGE_HISTORY: usize = 8;
 pub(super) const MAX_OUTPUT_POOLS: usize = 16;
 pub(super) const MAX_MIPMAP_CACHES: usize = 32;
+/// A target no frame has needed for this long is freed: the blur, glass, x-ray, snapshot and band
+/// targets of an output, offscreen group slots, and mipmap pyramids. Effects that stay on screen
+/// keep theirs; one that went away gives the memory back (docs/EFFICIENCY.md, item 9).
+pub(super) const RELEASE_AFTER: Duration = Duration::from_secs(10);
+/// An output pool no frame has drawn into for this long is freed (an output that moved, changed
+/// mode or went away keeps a pool under its old key otherwise, item 11).
+pub(super) const POOL_RELEASE_AFTER: Duration = Duration::from_secs(60);
+/// The most the mipmap pyramids may hold together (item 10).
+pub(super) const MIPMAP_BUDGET_BYTES: u64 = 64 << 20;
+/// A mipmap pyramid drawn this recently is in use and kept over the byte budget.
+pub(super) const MIPMAP_IN_USE: Duration = Duration::from_secs(1);
+
+/// Whether `used` is older than `after` at `now`.
+pub(super) fn idle_since(used: Option<Instant>, now: Instant, after: Duration) -> bool {
+    used.is_none_or(|t| now.saturating_duration_since(t) > after)
+}
 
 pub(super) struct FboTarget {
     pub fbo: GLuint,
@@ -27,6 +44,12 @@ pub(super) struct FboTarget {
 }
 
 impl FboTarget {
+    /// Bytes on the GPU: 4 channels of half floats or of 8 bits.
+    pub(super) fn bytes(&self) -> u64 {
+        let per_pixel = if self.is_f16 { 8 } else { 4 };
+        self.width.max(0) as u64 * self.height.max(0) as u64 * per_pixel
+    }
+
     pub(super) fn destroy(self, gl: &ffi::Gles2) {
         unsafe {
             gl.DeleteFramebuffers(1, &self.fbo);
@@ -35,18 +58,21 @@ impl FboTarget {
     }
 }
 
-/// sRGB-encoded copies of the scene that the glass material samples, at output size.
+/// sRGB-encoded copies of the scene that blur and the glass material sample, at output size.
+/// A backdrop blur uses `sharp` and `frost`; only glass needs `frost_wide`.
 pub(super) struct GlassFbos {
     pub sharp: FboTarget,
     pub frost: FboTarget,
-    pub frost_wide: FboTarget,
+    pub frost_wide: Option<FboTarget>,
 }
 
 impl GlassFbos {
     pub(super) fn destroy(self, gl: &ffi::Gles2) {
         self.sharp.destroy(gl);
         self.frost.destroy(gl);
-        self.frost_wide.destroy(gl);
+        if let Some(wide) = self.frost_wide {
+            wide.destroy(gl);
+        }
     }
 }
 
@@ -119,6 +145,15 @@ pub(super) struct OutputFboPool {
     /// Most-recent-first ring buffer of physical damage rects for swapchain buffer-age union.
     pub damage_history: VecDeque<Vec<Rect>>,
     pub last_used_frame: u64,
+    /// When a frame last drew into this pool.
+    pub last_used: Instant,
+    /// When a frame last needed the blur targets (`glass_fbos` and the Kawase chains), glass's
+    /// wide frost, x-ray, the snapshot and the band.
+    pub blur_used: Option<Instant>,
+    pub wide_used: Option<Instant>,
+    pub xray_used: Option<Instant>,
+    pub snapshot_used: Option<Instant>,
+    pub band_used: Option<Instant>,
 }
 
 impl OutputFboPool {
@@ -134,26 +169,15 @@ impl OutputFboPool {
             w,
             h,
             f16 = scene_fbo.is_f16,
-            "allocated per-output Poise GLES3 linear scene + Dual-Kawase pyramid FBOs"
+            "allocated per-output Poise GLES3 linear scene FBO"
         );
-
-        let mut down = Vec::with_capacity(MAX_KAWASE_LEVELS);
-        let mut up = Vec::with_capacity(MAX_KAWASE_LEVELS);
-        let mut lw = (w / 2).max(1);
-        let mut lh = (h / 2).max(1);
-        for _ in 0..MAX_KAWASE_LEVELS {
-            down.push(create_fbo(gl, lw, lh, scene_fbo.is_f16)?);
-            up.push(create_fbo(gl, lw, lh, scene_fbo.is_f16)?);
-            lw = (lw / 2).max(1);
-            lh = (lh / 2).max(1);
-        }
 
         Ok(Self {
             width: w,
             height: h,
             scene_fbo,
-            kawase_down_fbos: down,
-            kawase_up_fbos: up,
+            kawase_down_fbos: Vec::new(),
+            kawase_up_fbos: Vec::new(),
             glass_fbos: None,
             xray: None,
             scene_snapshot_fbo: None,
@@ -166,21 +190,94 @@ impl OutputFboPool {
             prev_sw_cursor_rect: None,
             damage_history: VecDeque::with_capacity(MAX_DAMAGE_HISTORY),
             last_used_frame: frame_seq,
+            last_used: Instant::now(),
+            blur_used: None,
+            wide_used: None,
+            xray_used: None,
+            snapshot_used: None,
+            band_used: None,
         })
     }
 
-    pub(super) fn ensure_glass_fbos(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+    /// The targets a backdrop blur or glass draws through: the sRGB copies (`frost_wide` only for
+    /// glass) and the Dual-Kawase down and up chains, made on first use.
+    pub(super) fn ensure_blur_fbos(
+        &mut self,
+        gl: &ffi::Gles2,
+        wide: bool,
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        self.blur_used = Some(now);
         if self.glass_fbos.is_none() {
             self.glass_fbos = Some(GlassFbos {
                 sharp: create_fbo(gl, self.width, self.height, false)?,
                 frost: create_fbo(gl, self.width, self.height, false)?,
-                frost_wide: create_fbo(gl, self.width, self.height, false)?,
+                frost_wide: None,
             });
+        }
+        if wide {
+            self.wide_used = Some(now);
+            let glass = self.glass_fbos.as_mut().expect("glass fbos");
+            if glass.frost_wide.is_none() {
+                glass.frost_wide = Some(create_fbo(gl, self.width, self.height, false)?);
+            }
+        }
+        if self.kawase_down_fbos.is_empty() {
+            let mut lw = (self.width / 2).max(1);
+            let mut lh = (self.height / 2).max(1);
+            for _ in 0..MAX_KAWASE_LEVELS {
+                self.kawase_down_fbos
+                    .push(create_fbo(gl, lw, lh, self.scene_fbo.is_f16)?);
+                self.kawase_up_fbos
+                    .push(create_fbo(gl, lw, lh, self.scene_fbo.is_f16)?);
+                lw = (lw / 2).max(1);
+                lh = (lh / 2).max(1);
+            }
         }
         Ok(())
     }
 
-    pub(super) fn ensure_xray_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+    /// Free the targets no frame has needed for `after`.
+    pub(super) fn release_idle(&mut self, gl: &ffi::Gles2, now: Instant, after: Duration) {
+        if idle_since(self.blur_used, now, after) {
+            if let Some(glass) = self.glass_fbos.take() {
+                glass.destroy(gl);
+            }
+            for f in self
+                .kawase_down_fbos
+                .drain(..)
+                .chain(self.kawase_up_fbos.drain(..))
+            {
+                f.destroy(gl);
+            }
+        } else if idle_since(self.wide_used, now, after)
+            && let Some(wide) = self.glass_fbos.as_mut().and_then(|g| g.frost_wide.take())
+        {
+            wide.destroy(gl);
+        }
+        if idle_since(self.xray_used, now, after)
+            && let Some(xray) = self.xray.take()
+        {
+            xray.destroy(gl);
+        }
+        if idle_since(self.snapshot_used, now, after)
+            && let Some(snapshot) = self.scene_snapshot_fbo.take()
+        {
+            snapshot.destroy(gl);
+        }
+        if idle_since(self.band_used, now, after)
+            && let Some(band) = self.band_save_fbo.take()
+        {
+            band.destroy(gl);
+        }
+    }
+
+    pub(super) fn ensure_xray_fbo(
+        &mut self,
+        gl: &ffi::Gles2,
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        self.xray_used = Some(now);
         if self.xray.is_none() {
             self.xray = Some(XrayBlurCache {
                 fbo: create_fbo(gl, self.width, self.height, false)?,
@@ -190,7 +287,12 @@ impl OutputFboPool {
         Ok(())
     }
 
-    pub(super) fn ensure_scene_snapshot_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+    pub(super) fn ensure_scene_snapshot_fbo(
+        &mut self,
+        gl: &ffi::Gles2,
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        self.snapshot_used = Some(now);
         if self.scene_snapshot_fbo.is_none() {
             self.scene_snapshot_fbo = Some(create_fbo(
                 gl,
@@ -202,7 +304,12 @@ impl OutputFboPool {
         Ok(())
     }
 
-    pub(super) fn ensure_band_save_fbo(&mut self, gl: &ffi::Gles2) -> Result<(), RenderError> {
+    pub(super) fn ensure_band_save_fbo(
+        &mut self,
+        gl: &ffi::Gles2,
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        self.band_used = Some(now);
         if self.band_save_fbo.is_none() {
             self.band_save_fbo = Some(create_fbo(
                 gl,
@@ -281,6 +388,13 @@ pub(super) struct MipmapPyramid {
     /// Progressively halved linear `F16` levels: `levels[0]` is 1/2x, `levels[1]` is 1/4x, etc.
     pub levels: Vec<FboTarget>,
     pub last_used_frame: u64,
+    pub last_used: Instant,
+}
+
+impl MipmapPyramid {
+    pub(super) fn bytes(&self) -> u64 {
+        self.levels.iter().map(FboTarget::bytes).sum()
+    }
 }
 
 impl MipmapPyramid {
