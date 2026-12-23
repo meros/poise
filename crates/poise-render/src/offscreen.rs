@@ -461,7 +461,23 @@ mod tests {
         .expect("valid directives");
         scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
 
+        // The client's own buffer, which shows nothing: only its glass is under test.
+        let clear = offscreen
+            .import_texture(&[0u8; 240 * 120 * 4], 240, 120, false)
+            .expect("upload clear buffer");
+        textures.insert(2u64, clear);
         let glass_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            glass_surf,
+            Some(BufferHandle {
+                id: 2,
+                width: 240,
+                height: 120,
+                opaque: false,
+                generation: 1,
+            }),
+            vec![],
+        );
         scene
             .surfaces
             .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
@@ -566,7 +582,12 @@ mod tests {
 
         let mut offscreen =
             OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
-        let textures = HashMap::new();
+        let mut textures = HashMap::new();
+        // The client's own buffer, which shows nothing: only its glass is under test.
+        let clear = offscreen
+            .import_texture(&[0u8; 216 * 88 * 4], 216, 88, false)
+            .expect("upload clear buffer");
+        textures.insert(1u64, clear);
 
         let render_with_photochromic = |offscreen: &mut OffscreenGlesRenderer, photo: f32| {
             let mut scene = SceneGraph::new();
@@ -598,6 +619,17 @@ mod tests {
             scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
 
             let surf = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                surf,
+                Some(BufferHandle {
+                    id: 1,
+                    width: 216,
+                    height: 88,
+                    opaque: false,
+                    generation: 1,
+                }),
+                vec![],
+            );
             scene.surfaces.set_effect_shape(
                 surf,
                 SurfaceEffectShapeState::Explicit(vec![EffectShape {
