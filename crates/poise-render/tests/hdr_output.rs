@@ -295,6 +295,51 @@ fn a_change_of_scene_format_is_not_seen() {
     }
 }
 
+/// The desktop changes while a video keeps the scene in half floats, and again without it. Each
+/// change is drawn once, with its own damage, and must still be there after the next format change.
+#[test]
+fn what_changed_before_a_format_change_stays() {
+    let mut gpu = gpu();
+    let mut scene = desktop(&mut gpu);
+    let out = oled(WHITE);
+    let t0 = Instant::now();
+    let hold = FLOAT_HOLD.as_millis() as u64;
+    let mut ms = 0;
+    let mut frame = |gpu: &mut Mirror, scene: &SceneGraph, wait: u64, damage: Vec<Rect>| {
+        ms += wait;
+        gpu.backend_mut()
+            .set_fixed_time(Some(t0 + Duration::from_millis(ms)));
+        draw(gpu, &graph(scene, &out, damage))
+    };
+    frame(&mut gpu, &scene, 0, vec![screen()]);
+    // Both videos start and end well inside the time an idle pool is kept.
+    for round in 0..2 {
+        let video = add_hdr(&mut gpu, &mut scene, 1000.0);
+        frame(&mut gpu, &scene, 16, vec![HDR]);
+
+        let during = Rect::new(8.0 + 48.0 * round as f32, 4.0, 16.0, 16.0);
+        let px = solid(during, [200, 60, 20, 255]);
+        window(&mut gpu, &mut scene, 10 + round, during, &px, None, 40);
+        frame(&mut gpu, &scene, 16, vec![during]);
+
+        scene.remove_node(video);
+        frame(&mut gpu, &scene, 16, vec![HDR]);
+        let ended = frame(&mut gpu, &scene, hold + 1, vec![]);
+
+        let after = Rect::new(8.0 + 48.0 * round as f32, 40.0, 16.0, 16.0);
+        let px = solid(after, [20, 200, 60, 255]);
+        window(&mut gpu, &mut scene, 20 + round, after, &px, None, 40);
+        let last = frame(&mut gpu, &scene, 16, vec![after]);
+
+        let whole = frame(&mut gpu, &scene, 16, vec![screen()]);
+        assert!(
+            worst(&ended, &whole, Some(after)) <= 2,
+            "round {round}: ended"
+        );
+        assert!(worst(&last, &whole, None) <= 2, "round {round}: after");
+    }
+}
+
 #[test]
 fn gamma_control_works_on_sdr_light_and_only_on_hdr_outputs() {
     let mut gpu = gpu();

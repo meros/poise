@@ -369,8 +369,8 @@ impl GlesRenderBackend {
     }
 
     /// The storage of the linear scene targets made from now on while an output shows only SDR
-    /// content; with HDR content it is `Rgba16F` (`scene_format_for`). Pools of another format are
-    /// left to the idle eviction. The default is `Rgba16F`.
+    /// content; with HDR content it is `Rgba16F` (`scene_format_for`). An output has targets of
+    /// one format at a time. The default is `Rgba16F`.
     pub fn set_scene_format(&mut self, format: TargetFormat) {
         self.scene_format = format;
     }
@@ -1821,6 +1821,20 @@ impl GlesPipeline {
             pool.last_used_frame = frame_seq;
             pool.last_used = now;
             return Ok(());
+        }
+        // The output changed to another scene format: its old pool misses what is drawn from now on,
+        // so coming back must start with a new one.
+        let place = |k: &OutputPoolKey| (k.origin_x, k.origin_y, k.width, k.height);
+        let old: Vec<OutputPoolKey> = self
+            .output_pools
+            .keys()
+            .filter(|k| place(k) == place(&key))
+            .copied()
+            .collect();
+        for k in old {
+            if let Some(pool) = self.output_pools.remove(&k) {
+                pool.destroy(gl);
+            }
         }
         // Evict oldest unused output pool when pool count hits the upper cap.
         while self.output_pools.len() >= MAX_OUTPUT_POOLS {
