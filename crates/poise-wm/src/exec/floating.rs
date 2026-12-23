@@ -152,11 +152,9 @@ impl WmState {
                 && !cur.is_empty()
                 && ((prev_rect.w - cur.w).abs() > 0.5 || (prev_rect.h - cur.h).abs() > 0.5)
             {
-                let serial = self.configures.issue(win, cur, self.clock_ms);
                 events.push(WmEvent::ConfigureRequested {
                     window: win,
                     rect: cur,
-                    serial,
                 });
             }
         }
