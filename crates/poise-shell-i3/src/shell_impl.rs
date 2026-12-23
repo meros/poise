@@ -3,7 +3,8 @@
 
 use std::any::Any;
 
-use poise_scene::{SceneGraph, SceneNodeId};
+use poise_math::Rect;
+use poise_scene::{SceneGraph, SceneNodeId, SceneOverride};
 use poise_shell::{
     Drawn, Effects, Engine, EngineConfig, Event, Frame, Handled, Plan, Shell, World,
 };
@@ -28,6 +29,17 @@ impl Shell for ShellI3 {
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
         self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
+    }
+
+    fn overrides(&self, frame: &Frame<'_>) -> Vec<SceneOverride> {
+        let output = self
+            .wm
+            .focused_output
+            .or_else(|| frame.world.outputs().next().map(|(id, _)| id))
+            .and_then(|id| self.wm.outputs.get(&id))
+            .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
+        self.mode_stack
+            .scene_overrides(&self.wm, frame.surfaces, output)
     }
 
     fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn {

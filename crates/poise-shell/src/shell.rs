@@ -11,7 +11,7 @@ use std::os::fd::RawFd;
 use std::sync::OnceLock;
 
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId, SceneOverride, SurfaceId};
 use poise_types::{OutputDirective, Wallpaper, WindowId};
 
 use crate::config::EngineConfig;
@@ -301,6 +301,11 @@ pub trait Shell {
     fn plan(&mut self, world: &World) -> &Plan;
     /// Draw into the scene. `false`: nothing needed drawing.
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool;
+    /// How the scene is shown besides what was drawn (a mode's clone or peek), unless the session
+    /// is locked. The engine sets them each frame; the scene compares.
+    fn overrides(&self, _frame: &Frame<'_>) -> Vec<SceneOverride> {
+        Vec::new()
+    }
     /// What the engine needs to know about what was drawn, at `now_ms`.
     fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn;
     /// The node a window's popups and subsurfaces attach to: where its content is drawn.

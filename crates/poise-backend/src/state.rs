@@ -2000,11 +2000,14 @@ impl PoiseState {
             let overrides = self.session_lock_overrides();
             self.scene.set_overrides(overrides);
         } else {
-            let overrides = self.shell.mode_stack.scene_overrides(
-                &self.shell.wm,
-                &|w| self.window_surface_id(w),
-                self.output_rect(),
-            );
+            let surfaces = |w| self.window_surface_id(w);
+            let frame = poise_shell::Frame {
+                world: &self.world,
+                held: self.transactions.held(),
+                surfaces: &surfaces,
+                now_ms: self.now_ms(),
+            };
+            let overrides = self.shell.get().overrides(&frame);
             self.scene.set_overrides(overrides);
         }
 
