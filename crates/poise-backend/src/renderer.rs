@@ -347,6 +347,28 @@ impl VulkanScene {
         (list(|f| f.sampled), list(|f| f.target))
     }
 
+    /// The debug dump's `gpu_memory` when this renderer draws.
+    pub(crate) fn memory_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "renderer": self.vk.gpu_memory(),
+            "client_textures": self.vk.client_texture_memory(),
+        })
+    }
+
+    /// Draws the damage of the next frame of the output for nobody to see, and waits for the GPU.
+    pub(crate) fn draw_unread(
+        &mut self,
+        state: &mut PoiseState,
+        graph: &RenderGraph,
+    ) -> Result<FrameStats, RenderError> {
+        self.import_dmabufs(state, graph);
+        // Held until the GPU has read them.
+        let shown = collect_graph_buffers(graph, state);
+        let drawn = self.vk.render_unread(graph);
+        drop(shown);
+        drawn
+    }
+
     /// Uploads what clients have committed in shared memory, and lets go of what is gone.
     pub(crate) fn flush_uploads(&mut self, state: &mut PoiseState) {
         if self.vk.texture_count() != state.vulkan_textures.len() {
