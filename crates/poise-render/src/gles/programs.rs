@@ -44,6 +44,7 @@ pub(super) struct SurfaceTexProgram {
     pub u_src_tf: GLint,
     pub u_power_exp: GLint,
     pub u_decode_scale: GLint,
+    pub u_undo_display_curve: GLint,
     pub u_gamut_mat: GLint,
     pub u_fill_key: GLint,
     pub u_fill_key_tolerance: GLint,
@@ -153,6 +154,9 @@ pub(super) struct PresentProgram {
     pub u_dst_peak_ref: GLint,
     pub u_encode_scale: GLint,
     pub u_gamut_mat: GLint,
+    pub u_display_curve: GLint,
+    pub u_ramp_size: GLint,
+    pub u_ramp_tex: GLint,
     pub u_quant_steps: GLint,
 }
 
@@ -191,6 +195,7 @@ pub(super) struct CrossfadeProgram {
     pub u_src_tf: GLint,
     pub u_power_exp: GLint,
     pub u_decode_scale: GLint,
+    pub u_undo_display_curve: GLint,
     pub u_gamut_mat: GLint,
 }
 
@@ -239,6 +244,7 @@ pub(super) fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceT
         u_src_tf: uniform_loc(gl, id, "u_src_tf"),
         u_power_exp: uniform_loc(gl, id, "u_power_exp"),
         u_decode_scale: uniform_loc(gl, id, "u_decode_scale"),
+        u_undo_display_curve: uniform_loc(gl, id, "u_undo_display_curve"),
         u_gamut_mat: uniform_loc(gl, id, "u_gamut_mat"),
         u_fill_key: uniform_loc(gl, id, "u_fill_key"),
         u_fill_key_tolerance: uniform_loc(gl, id, "u_fill_key_tolerance"),
@@ -273,6 +279,7 @@ pub(super) fn build_crossfade_program(gl: &ffi::Gles2, id: GLuint) -> CrossfadeP
         u_src_tf: uniform_loc(gl, id, "u_src_tf"),
         u_power_exp: uniform_loc(gl, id, "u_power_exp"),
         u_decode_scale: uniform_loc(gl, id, "u_decode_scale"),
+        u_undo_display_curve: uniform_loc(gl, id, "u_undo_display_curve"),
         u_gamut_mat: uniform_loc(gl, id, "u_gamut_mat"),
     }
 }

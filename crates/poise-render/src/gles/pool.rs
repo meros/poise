@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use poise_math::{ColorDescription, LinearRgba, Rect};
+use poise_math::{ColorPrimaries, LinearRgba, Rect};
 use poise_types::{MAX_BLUR_PASSES, WindowBlur};
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
@@ -70,14 +70,20 @@ impl TargetFormat {
     }
 }
 
-/// The scene target format for an output: `sdr` on an SDR output, always `Rgba16F` on an HDR one.
-///
-/// The scene is drawn in the output's own primaries, so SDR content never leaves 0..1 there and
-/// 8 sRGB-encoded bits hold it as well as the screen shows it. An HDR output draws above 1.0
-/// (headroom over reference white), which only half floats hold.
+/// How long an output keeps half-float targets after the last content that needed them, so that a
+/// video's overlays or a workspace switch do not make them anew each time.
+pub const FLOAT_HOLD: Duration = Duration::from_secs(10);
+
+/// The scene target format: `Rgba16F` while the output shows content that needs it
+/// (`RenderGraph::needs_float_scene`) or did less than [`FLOAT_HOLD`] ago, else `sdr`.
 #[must_use]
-pub fn scene_format_for(output: &ColorDescription, sdr: TargetFormat) -> TargetFormat {
-    if output.is_hdr() {
+pub fn scene_format_for(
+    needs_float: bool,
+    float_used: Option<Instant>,
+    now: Instant,
+    sdr: TargetFormat,
+) -> TargetFormat {
+    if needs_float || !idle_since(float_used, now, FLOAT_HOLD) {
         TargetFormat::Rgba16F
     } else {
         sdr
@@ -187,7 +193,9 @@ pub(super) struct OutputFboPool {
     pub scene_valid: bool,
     pub last_clear_color: Option<LinearRgba>,
     pub last_wallpaper_tex: Option<GLuint>,
-    pub last_output_color: Option<ColorDescription>,
+    /// The primaries the scene was drawn in, and whether it holds HDR content made for the display
+    /// curve: what makes a scene of one output colour unusable for another.
+    pub last_space: Option<(ColorPrimaries, bool)>,
     pub last_direct_scanout: bool,
     pub prev_sw_cursor_rect: Option<Rect>,
     /// Most-recent-first ring buffer of physical damage rects for swapchain buffer-age union.
@@ -233,7 +241,7 @@ impl OutputFboPool {
             scene_valid: false,
             last_clear_color: None,
             last_wallpaper_tex: None,
-            last_output_color: None,
+            last_space: None,
             last_direct_scanout: false,
             prev_sw_cursor_rect: None,
             damage_history: VecDeque::with_capacity(MAX_DAMAGE_HISTORY),

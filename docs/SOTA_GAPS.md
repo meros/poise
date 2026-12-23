@@ -175,7 +175,7 @@ Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks
 - Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Direct scanout, overlay planes, tearing and HDR on real hardware.
+- Direct scanout, overlay planes, tearing and HDR on real hardware. HDR is on by default where the screen supports it; vkms proves only the way back to SDR.
 - Memory growth over days.
 
 ## Versions compared

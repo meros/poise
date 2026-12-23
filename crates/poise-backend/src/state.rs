@@ -837,6 +837,7 @@ impl PoiseState {
             transforms: crate::outputs::HeadCaps::ALL_TRANSFORMS,
             adaptive_sync: false,
             gamma_size: 256,
+            kms_hdr: false,
         }
     }
 
@@ -3050,6 +3051,20 @@ impl PoiseState {
             })
             .to_string();
             return Some(reply);
+        } else if let Some(who) = trimmed.strip_prefix("poise_hdr_dimming ") {
+            // Whether a panel in HDR scales the picture by its backlight setting is not
+            // documented; this compares the two on a real screen.
+            use crate::drm::backlight::HdrDimming;
+            let dimming = match who.trim() {
+                "panel" => Some(HdrDimming::Panel),
+                "poise" => Some(HdrDimming::Poise),
+                _ => None,
+            };
+            if let Some(d) = dimming {
+                self.output_mgmt.hdr_dimming = d;
+                self.output_mgmt.backlight_changed = true;
+            }
+            return Some(json!([{ "success": dimming.is_some() }]).to_string());
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {
@@ -3070,7 +3085,21 @@ impl PoiseState {
                     ColorDescription::srgb()
                 };
                 for oid in &ids {
-                    self.set_output_color_description(*oid, desc.clone());
+                    let kms = self
+                        .output_mgmt
+                        .heads
+                        .values()
+                        .find(|h| h.output_id == Some(*oid) && h.caps.kms_hdr)
+                        .map(|h| h.name.clone());
+                    // On a real connector the colours alone would not match what it sends.
+                    if let Some(name) = kms {
+                        self.request_output_directives(
+                            &name,
+                            &[poise_wm::OutputDirective::Hdr(enable)],
+                        );
+                    } else {
+                        self.set_output_color_description(*oid, desc.clone());
+                    }
                 }
                 !ids.is_empty()
             } else {

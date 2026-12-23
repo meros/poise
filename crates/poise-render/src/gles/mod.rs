@@ -23,6 +23,7 @@ mod state_cache;
 
 use std::collections::HashMap;
 use std::ptr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::{
@@ -47,7 +48,7 @@ use self::pool::{
     RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
-pub use self::pool::{OutputPoolKey, TargetFormat, scene_format_for};
+pub use self::pool::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -312,6 +313,12 @@ struct GlesPipeline {
 
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     scene_format: TargetFormat,
+    /// When an output (origin and size) last showed content that needs half floats.
+    float_used: HashMap<(i32, i32, i32, i32), Instant>,
+    /// The last pass of this frame applies the display curve: HDR surfaces undo it.
+    display_curve: bool,
+    /// The gamma-control ramp as a texture, and the ramp it was made from.
+    ramp_tex: Option<(Arc<[u16]>, GLuint)>,
     /// The time of the frame being drawn.
     now: Instant,
     frame_seq: u64,
@@ -339,6 +346,7 @@ pub struct GlesRenderBackend {
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
     scene_format: TargetFormat,
+    sdr_ramp: Option<Arc<[u16]>>,
     /// Blurred copies at half resolution (`set_half_frost`).
     half_frost: bool,
     /// The time frames and trims see (`set_fixed_time`); `None` is the wall clock.
@@ -357,9 +365,15 @@ impl GlesRenderBackend {
         self.gl_cache.set_enabled(on);
     }
 
-    /// The storage of the linear scene targets of SDR outputs made from now on; HDR outputs
-    /// always use `Rgba16F` (`scene_format_for`). Pools of another format are left to the idle
-    /// eviction. The default is `Rgba16F`.
+    /// The gamma-control ramp for the next output frames on an HDR output: applied to SDR light in
+    /// the last pass. Captures and SDR outputs do not use it.
+    pub fn set_sdr_ramp(&mut self, ramp: Option<Arc<[u16]>>) {
+        self.sdr_ramp = ramp;
+    }
+
+    /// The storage of the linear scene targets made from now on while an output shows only SDR
+    /// content; with HDR content it is `Rgba16F` (`scene_format_for`). Pools of another format are
+    /// left to the idle eviction. The default is `Rgba16F`.
     pub fn set_scene_format(&mut self, format: TargetFormat) {
         self.scene_format = format;
     }
@@ -796,20 +810,39 @@ impl GlesRenderBackend {
             pipe.frame_seq = pipe.frame_seq.saturating_add(1);
             let frame_seq = pipe.frame_seq;
 
-            let scene_format = scene_format_for(&graph.output_color, self.scene_format);
+            let now = self.fixed_now.unwrap_or_else(Instant::now);
+            let place = (
+                graph.output_rect.x.round() as i32,
+                graph.output_rect.y.round() as i32,
+                out_w,
+                out_h,
+            );
+            let needs_float = graph.needs_float_scene();
+            if needs_float {
+                pipe.float_used.insert(place, now);
+            }
+            let scene_format = scene_format_for(
+                needs_float,
+                pipe.float_used.get(&place).copied(),
+                now,
+                self.scene_format,
+            );
+            if !needs_float && scene_format == self.scene_format {
+                pipe.float_used.remove(&place);
+            }
+            pipe.display_curve = graph.shows_display_curve();
             pipe.scene_format = scene_format;
             let half_frost = self.half_frost;
-            let fixed_now = self.fixed_now;
             let pool_key =
                 OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
-            let now = fixed_now.unwrap_or_else(Instant::now);
             pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
             }
 
-            let working_prim = graph.output_color.primaries.chromaticities();
+            let working_prim = graph.working_primaries();
+            let space = (working_prim, pipe.display_curve && needs_float);
             let srgb_to_working =
                 gamut_conversion_matrix(&ColorPrimaries::SRGB, &working_prim, true);
             let scene_peak_ref = compute_scene_peak_ref(graph);
@@ -969,7 +1002,7 @@ impl GlesRenderBackend {
                 let env_changed = !pool.scene_valid
                     || pool.last_clear_color != Some(clear_color)
                     || pool.last_wallpaper_tex != wallpaper_gl_id
-                    || pool.last_output_color.as_ref() != Some(&graph.output_color)
+                    || pool.last_space != Some(space)
                     || pool.last_direct_scanout != graph.direct_scanout
                     || has_custom_pass;
                 if let Some(prev_cur) = pool.prev_sw_cursor_rect
@@ -1136,7 +1169,8 @@ impl GlesRenderBackend {
                                     &graph.output_color,
                                     &working_prim,
                                     RenderingIntent::Perceptual,
-                                );
+                                )
+                                .undoing_display_curve(pipe.display_curve);
                                 pipe.draw_surface(
                                     gl,
                                     Mat4::IDENTITY,
@@ -1358,7 +1392,13 @@ impl GlesRenderBackend {
             };
             let scene_tex = pipe.output_pools[&pool_key].scene_fbo.tex;
             let output_xform =
-                OutputColorTransform::new(&working_prim, &graph.output_color, scene_peak_ref);
+                OutputColorTransform::new(&working_prim, &graph.output_color, scene_peak_ref)
+                    .with_display_curve(pipe.display_curve);
+            let ramp = self
+                .sdr_ramp
+                .as_ref()
+                .filter(|_| output_xform.display_curve);
+            let ramp_size = pipe.bind_ramp(gl, ramp);
             let quant_steps =
                 if matches!(output_xform.dst_transfer, TransferFunction::ExtendedLinear) {
                     0.0
@@ -1396,6 +1436,12 @@ impl GlesRenderBackend {
                     ffi::FALSE,
                     gamut_cols.as_ptr(),
                 );
+                gl.Uniform1i(
+                    pipe.present_prog.u_display_curve,
+                    i32::from(output_xform.display_curve),
+                );
+                gl.Uniform1i(pipe.present_prog.u_ramp_size, ramp_size);
+                gl.Uniform1i(pipe.present_prog.u_ramp_tex, 1);
                 gl.Uniform1f(pipe.present_prog.u_quant_steps, quant_steps);
                 gl.BindVertexArray(pipe.vao);
 
@@ -1422,7 +1468,7 @@ impl GlesRenderBackend {
                 pool.scene_valid = true;
                 pool.last_clear_color = Some(clear_color);
                 pool.last_wallpaper_tex = wallpaper_gl_id;
-                pool.last_output_color = Some(graph.output_color.clone());
+                pool.last_space = Some(space);
                 pool.last_direct_scanout = graph.direct_scanout;
                 pool.prev_sw_cursor_rect = cur_sw_cursor_rect;
                 pool.push_damage_history(if scene_full {
@@ -1679,6 +1725,9 @@ impl GlesPipeline {
                 u_dst_peak_ref: uniform_loc(gl, present_id, "u_dst_peak_ref"),
                 u_encode_scale: uniform_loc(gl, present_id, "u_encode_scale"),
                 u_gamut_mat: uniform_loc(gl, present_id, "u_gamut_mat"),
+                u_display_curve: uniform_loc(gl, present_id, "u_display_curve"),
+                u_ramp_size: uniform_loc(gl, present_id, "u_ramp_size"),
+                u_ramp_tex: uniform_loc(gl, present_id, "u_ramp_tex"),
                 u_quant_steps: uniform_loc(gl, present_id, "u_quant_steps"),
             },
             glyph_atlas,
@@ -1691,12 +1740,70 @@ impl GlesPipeline {
             edge_sample_fbos: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
+            float_used: HashMap::new(),
+            display_curve: false,
+            ramp_tex: None,
             now: Instant::now(),
             frame_seq: 0,
             pool_allocations: 0,
             xray_cache_hits: 0,
             xray_cache_misses: 0,
         })
+    }
+
+    /// Bind `ramp` (a gamma-control table: red, green, blue, `size` entries each) on texture unit
+    /// 1 for the last pass. Returns its size, 0 without one.
+    fn bind_ramp(&mut self, gl: &CachedGl<'_>, ramp: Option<&Arc<[u16]>>) -> i32 {
+        let Some(ramp) = ramp.filter(|r| r.len() >= 6) else {
+            if let Some((_, tex)) = self.ramp_tex.take() {
+                unsafe { gl.DeleteTextures(1, &tex) };
+            }
+            return 0;
+        };
+        let size = ramp.len() / 3;
+        let fresh = self.ramp_tex.as_ref().is_none_or(|(r, _)| r != ramp);
+        unsafe {
+            gl.ActiveTexture(ffi::TEXTURE1);
+            if fresh {
+                if let Some((_, old)) = self.ramp_tex.take() {
+                    gl.DeleteTextures(1, &old);
+                }
+                let texels: Vec<f32> = (0..size)
+                    .flat_map(|i| {
+                        let at = |c: usize| f32::from(ramp[c * size + i]) / 65_535.0;
+                        [at(0), at(1), at(2), 1.0]
+                    })
+                    .collect();
+                let mut tex = 0;
+                gl.GenTextures(1, &mut tex);
+                gl.BindTexture(ffi::TEXTURE_2D, tex);
+                gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
+                gl.TexImage2D(
+                    ffi::TEXTURE_2D,
+                    0,
+                    ffi::RGBA16F as GLint,
+                    size as GLsizei,
+                    1,
+                    0,
+                    ffi::RGBA,
+                    ffi::FLOAT,
+                    texels.as_ptr().cast(),
+                );
+                for (name, value) in [
+                    (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+                    (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+                    (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+                    (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+                ] {
+                    gl.TexParameteri(ffi::TEXTURE_2D, name, value as GLint);
+                }
+                self.ramp_tex = Some((Arc::clone(ramp), tex));
+            } else if let Some((_, tex)) = &self.ramp_tex {
+                gl.BindTexture(ffi::TEXTURE_2D, *tex);
+            }
+            gl.ActiveTexture(ffi::TEXTURE0);
+        }
+        size as i32
     }
 
     fn ensure_output_pool(
@@ -2425,7 +2532,8 @@ impl GlesPipeline {
                 let tex_old = textures.get(&old_buffer.id);
                 let tex_new = textures.get(&new_buffer.id);
                 let color_xform =
-                    SurfaceColorTransform::new(color_description, working_prim, *rendering_intent);
+                    SurfaceColorTransform::new(color_description, working_prim, *rendering_intent)
+                        .undoing_display_curve(self.display_curve && color_description.is_hdr());
                 let resolved_edge_color = map_ui_color(
                     edge_fill_color
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
@@ -2521,8 +2629,10 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
+                    // The pyramid is decoded as sRGB, which other content is not.
                     if *mipmapped
                         && fill_key.is_none()
+                        && !color_description.is_hdr()
                         && let Some(pyramid) = self.mipmap_cache.get(&buffer.id)
                         && pyramid.tex_id == tex.texture.tex_id()
                         && (qsize.0 < tex.texture.width() as f32 * 0.85
@@ -2539,7 +2649,8 @@ impl GlesPipeline {
                         color_description,
                         working_prim,
                         *rendering_intent,
-                    );
+                    )
+                    .undoing_display_curve(self.display_curve && color_description.is_hdr());
                     let src = if world_transform.is_pure_2d_translation() {
                         let full = Rect::new(
                             0.0,
@@ -2803,6 +2914,7 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, 2.2);
             gl.Uniform1f(prog.u_decode_scale, 1.0);
+            gl.Uniform1i(prog.u_undo_display_curve, 0);
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, identity.as_ptr());
             gl.Uniform4f(prog.u_fill_key, 0.0, 0.0, 0.0, 0.0);
             gl.Uniform1f(prog.u_fill_key_tolerance, 0.0);
@@ -2897,6 +3009,10 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, color_xform.src_transfer.power_exponent());
             gl.Uniform1f(prog.u_decode_scale, color_xform.decode_scale);
+            gl.Uniform1i(
+                prog.u_undo_display_curve,
+                i32::from(color_xform.undo_display_curve),
+            );
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
             let (key, tolerance, ramp) = fill_key.map_or(([0.0; 4], 0.0, 0.0), |k| {
                 let [r, g, b] = k.color;
@@ -3166,6 +3282,10 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, color_xform.src_transfer.power_exponent());
             gl.Uniform1f(prog.u_decode_scale, color_xform.decode_scale);
+            gl.Uniform1i(
+                prog.u_undo_display_curve,
+                i32::from(color_xform.undo_display_curve),
+            );
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
 
             gl.BindVertexArray(self.vao);

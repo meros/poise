@@ -123,6 +123,8 @@ pub enum OutputDirective {
     Transform(OutputTransform),
     AdaptiveSync(bool),
     Hdr(bool),
+    /// What SDR white shows as on an HDR output, in cd/m²; `None` follows the backlight.
+    SdrBrightness(Option<f32>),
 }
 
 /// Parse the tokens after `output <name>` (e.g. `["mode", "2560x1440@144Hz"]`).
@@ -155,6 +157,14 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
         "transform" => OutputTransform::parse(rest.first()?).map(OutputDirective::Transform),
         "adaptive_sync" => parse_bool(rest.first()?).map(OutputDirective::AdaptiveSync),
         "hdr" => parse_bool(rest.first()?).map(OutputDirective::Hdr),
+        "sdr_brightness" => match *rest.first()? {
+            "auto" => Some(OutputDirective::SdrBrightness(None)),
+            nits => {
+                let nits: f32 = nits.parse().ok()?;
+                (nits.is_finite() && nits >= 1.0)
+                    .then_some(OutputDirective::SdrBrightness(Some(nits.min(10_000.0))))
+            }
+        },
         _ => None,
     }
 }
@@ -175,6 +185,7 @@ const OUTPUT_KEYWORDS: &[&str] = &[
     "transform",
     "adaptive_sync",
     "hdr",
+    "sdr_brightness",
     "bg",
     "background",
     "power",
@@ -324,6 +335,28 @@ mod tests {
             Some(OutputDirective::Disable)
         );
         assert_eq!(parse_output_directive(&["bg", "x.png", "fill"]), None);
+    }
+
+    #[test]
+    fn parses_hdr_directives() {
+        let parse = parse_output_directive;
+        assert_eq!(parse(&["hdr", "on"]), Some(OutputDirective::Hdr(true)));
+        assert_eq!(parse(&["hdr", "off"]), Some(OutputDirective::Hdr(false)));
+        let white = |v| Some(OutputDirective::SdrBrightness(v));
+        assert_eq!(parse(&["sdr_brightness", "250"]), white(Some(250.0)));
+        assert_eq!(parse(&["sdr_brightness", "auto"]), white(None));
+        for bad in ["0", "-5", "nan", "inf", "bright"] {
+            assert_eq!(parse(&["sdr_brightness", bad]), None, "{bad}");
+        }
+        assert_eq!(parse(&["sdr_brightness"]), None);
+        assert_eq!(
+            parse_output_directives(&["hdr", "on", "sdr_brightness", "200", "scale", "2"]),
+            vec![
+                OutputDirective::Hdr(true),
+                OutputDirective::SdrBrightness(Some(200.0)),
+                OutputDirective::Scale(2.0),
+            ]
+        );
     }
 
     #[test]

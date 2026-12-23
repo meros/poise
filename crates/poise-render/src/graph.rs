@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poise_math::{
-    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle,
+    Srgba, TransferFunction,
 };
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
@@ -400,6 +401,54 @@ pub struct RenderGraph {
 }
 
 impl RenderGraph {
+    /// The primaries the scene is drawn in. On an HDR output they are sRGB's, as on an SDR one:
+    /// SDR content gives the same scene, in 0..1, whatever the output is, and only the last pass
+    /// differs. Wider colours are negative there, which half floats hold
+    /// ([`Self::needs_float_scene`]).
+    #[must_use]
+    pub fn working_primaries(&self) -> ColorPrimaries {
+        if self.shows_display_curve() {
+            ColorPrimaries::SRGB
+        } else {
+            self.output_color.primaries.chromaticities()
+        }
+    }
+
+    /// Whether the last pass shows SDR light with the gamma of an SDR screen
+    /// (`poise_math::sdr_display_light`), since the output is told absolute light.
+    #[must_use]
+    pub const fn shows_display_curve(&self) -> bool {
+        matches!(
+            self.output_color.transfer,
+            TransferFunction::St2084Pq | TransferFunction::Hlg
+        )
+    }
+
+    /// Whether the scene holds light that 8-bit targets cannot: HDR content, or on an HDR output
+    /// also colours wider than sRGB.
+    #[must_use]
+    pub fn needs_float_scene(&self) -> bool {
+        let wide = self.shows_display_curve();
+        let needs = |c: &ColorDescription| {
+            c.is_hdr() || c.peak_in_ref_white_units() > 1.001 || (wide && c.is_wide_gamut())
+        };
+        self.passes.iter().any(|pass| match &pass.kind {
+            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
+                ops.iter().any(|op| match op {
+                    DrawOp::Surface {
+                        color_description, ..
+                    }
+                    | DrawOp::CrossfadeSurface {
+                        color_description, ..
+                    } => needs(color_description),
+                    _ => false,
+                })
+            }
+            PassKind::DirectScanout { .. } => needs(&self.output_color),
+            _ => false,
+        })
+    }
+
     /// Attach an extensible custom fragment shader pass to execute after the current final pass
     /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
     pub fn push_custom_pass(&mut self, spec: CustomPassSpec) -> PassId {

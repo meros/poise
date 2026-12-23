@@ -518,6 +518,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
             transforms: crate::outputs::HeadCaps::NORMAL_ONLY,
             adaptive_sync: false,
             gamma_size: 0,
+            kms_hdr: false,
         };
         state.register_virtual_head(id, caps);
     }

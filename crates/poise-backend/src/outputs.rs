@@ -62,6 +62,8 @@ pub struct HeadCaps {
     pub adaptive_sync: bool,
     /// Entries per gamma ramp (0 = no gamma control).
     pub gamma_size: u32,
+    /// HDR is switched on the connector (KMS), not just in the colour description.
+    pub kms_hdr: bool,
 }
 
 impl HeadCaps {
@@ -139,6 +141,10 @@ pub struct HeadPlan {
     pub scale: f64,
     pub transform: OutputTransform,
     pub adaptive_sync: bool,
+    /// `hdr on|off`; `None`: on where the screen supports it.
+    pub hdr: Option<bool>,
+    /// `sdr_brightness <nits>`; `None` follows the backlight.
+    pub sdr_brightness: Option<f32>,
 }
 
 impl HeadPlan {
@@ -216,6 +222,9 @@ pub struct OutputManagement {
     pub pending_gamma: Vec<GammaChange>,
     /// Last gamma ramp applied to virtual heads (inspection / Tier 3 tests).
     pub virtual_gamma: HashMap<OutputId, Vec<u16>>,
+    /// A backlight setting changed: SDR white of the HDR outputs may follow it.
+    pub backlight_changed: bool,
+    pub hdr_dimming: crate::drm::backlight::HdrDimming,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
 }
@@ -380,6 +389,8 @@ fn resolve_head(head: &HeadInfo, cfg: Option<&OutputConfig>) -> Result<(HeadPlan
             scale,
             transform,
             adaptive_sync,
+            hdr: cfg.and_then(|c| c.hdr),
+            sdr_brightness: cfg.and_then(|c| c.sdr_brightness),
         },
         explicit.is_some(),
     ))
@@ -757,6 +768,7 @@ mod tests {
                 transforms: HeadCaps::NORMAL_ONLY | (1 << 1),
                 adaptive_sync: false,
                 gamma_size: 256,
+                kms_hdr: false,
             },
             order,
         }

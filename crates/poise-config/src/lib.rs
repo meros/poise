@@ -542,9 +542,11 @@ pub struct OutputConfig {
     pub transform: Option<OutputTransform>,
     /// Optional variable refresh rate (`adaptive_sync on|off`).
     pub adaptive_sync: Option<bool>,
-    /// Optional HDR10 / BT.2020 PQ scanout mode (`hdr on|off`).
+    /// HDR10 / BT.2020 PQ scanout mode (`hdr on|off`). Unset: on where the screen supports it.
     pub hdr: Option<bool>,
-    /// Reference SDR white brightness on HDR displays in `cd/m²` (default `203.0`).
+    /// What SDR white shows as on an HDR output, in `cd/m²` (`sdr_brightness <nits>|auto`).
+    /// Unset: the backlight's setting where it is in `cd/m²`, else 203. `auto` unsets it, so at
+    /// runtime it goes back to the config's value.
     pub sdr_brightness: Option<f32>,
     /// Allow zero-copy atomic KMS direct scanout on this output.
     pub direct_scanout: bool,
@@ -610,6 +612,7 @@ impl OutputConfig {
             OutputDirective::Transform(t) => self.transform = Some(t),
             OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
             OutputDirective::Hdr(on) => self.hdr = Some(on),
+            OutputDirective::SdrBrightness(nits) => self.sdr_brightness = nits,
         }
     }
 
@@ -1091,6 +1094,29 @@ mod tests {
         assert!((edp.scale.unwrap() - 1.5).abs() < 1e-6);
         assert_eq!(edp.mode.unwrap().refresh_mhz, Some(120_000));
         assert!(PoiseConfig::from_toml("[[outputs]]\nname = \"eDP-1\"\nscale = 0.1").is_err());
+    }
+
+    #[test]
+    fn runtime_hdr_settings_win_over_the_config_and_unset_ones_do_not() {
+        let mut config = OutputConfig::named("eDP-1");
+        assert_eq!((config.hdr, config.sdr_brightness), (None, None));
+        config.apply_directive(&OutputDirective::Hdr(false), true);
+        config.apply_directive(&OutputDirective::SdrBrightness(Some(250.0)), true);
+        let mut runtime = OutputConfig::named("eDP-1");
+        let merged = runtime.merged_over(&config);
+        assert_eq!(
+            (merged.hdr, merged.sdr_brightness),
+            (Some(false), Some(250.0))
+        );
+        runtime.apply_directive(&OutputDirective::Hdr(true), true);
+        runtime.apply_directive(&OutputDirective::SdrBrightness(Some(100.0)), true);
+        let merged = runtime.merged_over(&config);
+        assert_eq!(
+            (merged.hdr, merged.sdr_brightness),
+            (Some(true), Some(100.0))
+        );
+        runtime.apply_directive(&OutputDirective::SdrBrightness(None), true);
+        assert_eq!(runtime.merged_over(&config).sdr_brightness, Some(250.0));
     }
 
     #[test]
