@@ -1431,7 +1431,7 @@ fn plan_overlay_planes(
 fn collect_descendant_subsurfaces(
     scene: &SceneGraph,
     parent: SurfaceId,
-    out: &mut HashSet<SurfaceId>,
+    out: &mut poise_scene::SurfaceSet,
 ) {
     let Some(src) = scene.surfaces.get(parent) else {
         return;
@@ -1457,7 +1457,7 @@ fn collect_subsurface_group_ops(
     unique_sources: &mut BTreeMap<SurfaceId, ()>,
     group_ops: &mut Vec<DrawOp>,
 ) {
-    let mut sub_ids = HashSet::new();
+    let mut sub_ids = poise_scene::SurfaceSet::default();
     collect_descendant_subsurfaces(scene, parent_surface, &mut sub_ids);
     if sub_ids.is_empty() {
         return;

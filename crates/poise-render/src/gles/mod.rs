@@ -19,6 +19,7 @@
 mod memory;
 mod pool;
 mod programs;
+mod state_cache;
 
 use std::collections::HashMap;
 use std::ptr;
@@ -54,6 +55,7 @@ use self::programs::{
     build_solid_program, build_surface_tex_program, hash_str, link_program, parse_hex_linear_rgb,
     uniform_loc,
 };
+use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::font::GlyphAtlas;
 use crate::graph::{
@@ -191,7 +193,7 @@ struct SurfaceFetch {
 }
 
 impl SurfaceFetch {
-    fn init(gl: &ffi::Gles2, external: bool) -> Option<Self> {
+    fn init(gl: &CachedGl<'_>, external: bool) -> Option<Self> {
         if std::env::var_os("POISE_GLES_NO_FETCH").is_some_and(|v| v != "0") {
             return None;
         }
@@ -330,12 +332,26 @@ pub struct GlesRenderBackend {
     custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
     pending_evict_idle_frames: Option<u64>,
+    /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
+    gl_cache: std::rc::Rc<GlStateCache>,
 }
 
 impl GlesRenderBackend {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Turns the GL state cache (`gles/state_cache.rs`) off or on again, for pixel tests that
+    /// compare a cached frame with an uncached one. It is on by default.
+    pub fn set_gl_state_cache(&mut self, on: bool) {
+        self.gl_cache.set_enabled(on);
+    }
+
+    /// GL calls the state cache skipped since this backend was made.
+    #[must_use]
+    pub fn gl_calls_skipped(&self) -> u64 {
+        self.gl_cache.skipped()
     }
 
     /// Register or replace an extensible GLSL ES 3.00 fragment shader for `PassKind::CustomPass`.
@@ -403,11 +419,14 @@ impl GlesRenderBackend {
         renderer: &mut GlesRenderer,
         idle_for: Duration,
     ) -> Result<(), RenderError> {
+        let cache = self.gl_cache.clone();
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
         renderer
-            .with_context(|gl| pipe.release_idle(gl, None, Instant::now(), idle_for))
+            .with_context(|gl| {
+                pipe.release_idle(&CachedGl::new(gl, &cache), None, Instant::now(), idle_for);
+            })
             .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
     }
 
@@ -686,8 +705,9 @@ impl GlesRenderBackend {
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
             .with_context(|gl| {
+                let cache = self.gl_cache.clone();
                 render_res = self.execute_in_gl(
-                    gl,
+                    &CachedGl::new(gl, &cache),
                     out_w,
                     out_h,
                     scale,
@@ -715,7 +735,7 @@ impl GlesRenderBackend {
     #[allow(clippy::too_many_arguments)]
     fn execute_in_gl(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         out_w: i32,
         out_h: i32,
         scale: f32,
@@ -739,6 +759,8 @@ impl GlesRenderBackend {
 
         let result = (|| -> Result<(), RenderError> {
             if self.pipeline.is_none() {
+                // New programs: what the cache knew belonged to the last pipeline's.
+                self.gl_cache.forget_all();
                 self.pipeline = Some(GlesPipeline::init(gl)?);
             }
             let pipe = self.pipeline.as_mut().expect("pipeline initialized");
@@ -1406,13 +1428,17 @@ impl GlesRenderBackend {
             Ok(())
         })();
 
+        #[cfg(debug_assertions)]
+        unsafe {
+            gl.verify();
+        }
         unsafe { saved.restore(gl) };
         result
     }
 }
 
 impl GlesPipeline {
-    fn init(gl: &ffi::Gles2) -> Result<Self, RenderError> {
+    fn init(gl: &CachedGl<'_>) -> Result<Self, RenderError> {
         let solid_prog_id = link_program(gl, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER)?;
         let tex_2d_id = link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_2D_FRAG_SHADER)?;
         let tex_ext_id = match link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_EXT_FRAG_SHADER) {
@@ -1638,7 +1664,7 @@ impl GlesPipeline {
 
     fn ensure_output_pool(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         key: OutputPoolKey,
         frame_seq: u64,
         now: Instant,
@@ -1671,7 +1697,7 @@ impl GlesPipeline {
 
     fn evict_stale_pools(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         keep_key: OutputPoolKey,
         max_idle_frames: u64,
     ) {
@@ -1697,7 +1723,7 @@ impl GlesPipeline {
     /// [`POOL_RELEASE_AFTER`].
     fn release_idle(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         keep: Option<OutputPoolKey>,
         now: Instant,
         after: Duration,
@@ -1749,7 +1775,7 @@ impl GlesPipeline {
     /// the budget: an overview
     /// of large windows on two outputs would otherwise evict what the other output's next frame
     /// draws, and every frame would build its pyramids again.
-    fn trim_mipmaps(&mut self, gl: &ffi::Gles2, budget: u64, now: Instant) {
+    fn trim_mipmaps(&mut self, gl: &CachedGl<'_>, budget: u64, now: Instant) {
         let mut total: u64 = self.mipmap_cache.values().map(MipmapPyramid::bytes).sum();
         // The last frame of every output: what each output drew last time.
         let recent_frames = self.output_pools.len().max(1) as u64;
@@ -1776,7 +1802,7 @@ impl GlesPipeline {
 
     fn ensure_offscreen_group_fbo(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         slot: usize,
         w: i32,
         h: i32,
@@ -1807,7 +1833,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn ensure_mipmap_pyramid(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         buffer_id: u64,
         imported: &ImportedTexture,
         opaque: bool,
@@ -1983,7 +2009,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn execute_custom_pass(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         spec: &CustomPassSpec,
         custom_shaders: &HashMap<String, String>,
@@ -2117,7 +2143,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn execute_op(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         op: &DrawOp,
         textures: &HashMap<u64, ImportedTexture>,
@@ -2623,7 +2649,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_solid_squircle(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         transform: Mat4,
         quad_size: (f32, f32),
         color: LinearRgba,
@@ -2679,7 +2705,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_linear_fbo_tex(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         transform: Mat4,
         quad_size: (f32, f32),
         tex_id: GLuint,
@@ -2751,7 +2777,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_surface(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         transform: Mat4,
         quad_size: (f32, f32),
         imported: &ImportedTexture,
@@ -2861,7 +2887,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn ensure_edge_color_cached(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         buffer_id: u64,
         imported: &ImportedTexture,
@@ -2968,7 +2994,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_crossfade_surface(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         transform: Mat4,
         quad_size: (f32, f32),
         old_tex: &ImportedTexture,
@@ -3126,7 +3152,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_text(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         transform: Mat4,
         quad_size: (f32, f32),
         text: &str,
@@ -3217,7 +3243,7 @@ impl GlesPipeline {
     }
 
     /// Copy `region` of the linear scene, encoded as sRGB, to where the glass material samples it.
-    fn encode_backdrop(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, region: Rect) {
+    fn encode_backdrop(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, region: Rect) {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         unsafe {
@@ -3240,7 +3266,7 @@ impl GlesPipeline {
     /// Blur the encoded backdrop into `dst` over `region`: SceneFX's two-pass dual kawase.
     fn frost_backdrop(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         radius: f32,
         dst: &FboTarget,
@@ -3262,7 +3288,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn kawase_blur(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         levels: usize,
         offset: f32,
@@ -3330,7 +3356,7 @@ impl GlesPipeline {
     /// everything below the windows on this output is unchanged.
     fn update_xray(
         &mut self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         key: XrayKey,
         cacheable: bool,
@@ -3389,7 +3415,7 @@ impl GlesPipeline {
     }
 
     /// Keep the scene's pixels in `grown` (top-left physical pixels) before a slice draws there.
-    fn save_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, grown: Rect) {
+    fn save_band(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, grown: Rect) {
         let pool = &self.output_pools[&pool_key];
         let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
         // SAFETY: the compositor's GL context is current for the whole frame.
@@ -3405,7 +3431,7 @@ impl GlesPipeline {
 
     /// Put back the pixels of `grown` outside `inner` that [`Self::save_band`] kept: there the
     /// slice only drew a backdrop for the blur, and what it drew on top read beyond `grown`.
-    fn restore_band(&self, gl: &ffi::Gles2, pool_key: OutputPoolKey, inner: Rect, grown: Rect) {
+    fn restore_band(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, inner: Rect, grown: Rect) {
         let pool = &self.output_pools[&pool_key];
         let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
         // SAFETY: the compositor's GL context is current for the whole frame.
@@ -3430,7 +3456,7 @@ impl GlesPipeline {
 
     fn bind_scene(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
@@ -3452,7 +3478,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_backdrop_blur(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         rect: Rect,
         transform: Mat4,
@@ -3528,7 +3554,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_window_shadow(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         window: Rect,
         clip: Option<Squircle>,
         color: Srgba,
@@ -3566,7 +3592,7 @@ impl GlesPipeline {
     /// Draw `src` over `dst` with the current program, limited to `region` (top-left output pixels).
     unsafe fn region_pass(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         out_w: i32,
         out_h: i32,
         src: GLuint,
@@ -3593,7 +3619,7 @@ impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
     fn draw_liquid_glass(
         &self,
-        gl: &ffi::Gles2,
+        gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         origin: Rect,
         scale: f32,
@@ -4023,7 +4049,7 @@ fn clipped_scissor(
     Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
 }
 
-fn apply_scissor(gl: &ffi::Gles2, scissor: Option<(GLint, GLint, GLint, GLint)>) {
+fn apply_scissor(gl: &CachedGl<'_>, scissor: Option<(GLint, GLint, GLint, GLint)>) {
     // SAFETY: called with the scene FBO's GL context current.
     unsafe {
         if let Some((sx, sy, sw, sh)) = scissor {

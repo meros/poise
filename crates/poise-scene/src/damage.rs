@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 
 use poise_math::Rect;
 
+use crate::fingerprint::Fingerprint;
 use crate::graph::SceneNodeId;
 use crate::surface::BufferHandle;
 
@@ -105,64 +107,87 @@ impl DamageTracker {
     /// entire window. Returns all newly emitted world-space rects.
     pub fn diff_snapshots(
         &mut self,
-        prev: &BTreeMap<SceneNodeId, NodeDamageState>,
-        curr: &BTreeMap<SceneNodeId, NodeDamageState>,
+        prev: &[NodeDamageState],
+        curr: &[NodeDamageState],
         mut subrect_damage: impl FnMut(SceneNodeId, &NodeDamageState) -> Option<Vec<Rect>>,
     ) -> Vec<Rect> {
         let mut emitted = Vec::new();
-
-        for (&id, next) in curr {
-            match prev.get(&id) {
-                None => {
-                    if !next.world_aabb.is_empty() {
-                        self.add_rect(next.world_aabb);
-                        emitted.push(next.world_aabb);
-                    }
-                }
-                Some(old) => {
-                    if !old.world_aabb.approx_eq(next.world_aabb, 0.01) {
-                        emitted.extend(self.add_moved_rect(old.world_aabb, next.world_aabb));
-                    } else if old.visual_fingerprint != next.visual_fingerprint
-                        || old.paint_order != next.paint_order
-                    {
-                        if !next.world_aabb.is_empty() {
-                            self.add_rect(next.world_aabb);
-                            emitted.push(next.world_aabb);
-                        }
-                    } else if old.buffer != next.buffer {
-                        let same_buffer_shape = matches!(
-                            (old.buffer, next.buffer),
-                            (Some(a), Some(b))
-                                if a.width == b.width
-                                    && a.height == b.height
-                                    && a.opaque == b.opaque
-                        );
-                        // Known sub-rect damage, possibly none at all when every damaged
-                        // rect lies where the node is not seen (outside its bounds or clip).
-                        if same_buffer_shape && let Some(subrects) = subrect_damage(id, next) {
-                            for r in subrects {
-                                if !r.is_empty() {
-                                    self.add_rect(r);
-                                    emitted.push(r);
-                                }
-                            }
-                        } else if !next.world_aabb.is_empty() {
-                            self.add_rect(next.world_aabb);
-                            emitted.push(next.world_aabb);
-                        }
-                    }
-                }
+        // Snapshots are in paint order. When the same nodes are drawn in the same order (a
+        // buffer commit, a node that moved without changing places) the nodes pair up by
+        // position: no lookup by id (step 7b part 2, item C).
+        if prev.len() == curr.len() && prev.iter().zip(curr).all(|(a, b)| a.id == b.id) {
+            for (old, next) in prev.iter().zip(curr) {
+                self.diff_node(Some(old), next, &mut subrect_damage, &mut emitted);
             }
+            return emitted;
         }
-
-        for (&id, old) in prev {
-            if !curr.contains_key(&id) && !old.world_aabb.is_empty() {
+        type Fast = BuildHasherDefault<Fingerprint>;
+        let by_id: HashMap<SceneNodeId, &NodeDamageState, Fast> =
+            prev.iter().map(|s| (s.id, s)).collect();
+        for next in curr {
+            self.diff_node(
+                by_id.get(&next.id).copied(),
+                next,
+                &mut subrect_damage,
+                &mut emitted,
+            );
+        }
+        let drawn: HashSet<SceneNodeId, Fast> = curr.iter().map(|s| s.id).collect();
+        for old in prev {
+            if !drawn.contains(&old.id) && !old.world_aabb.is_empty() {
                 self.add_rect(old.world_aabb);
                 emitted.push(old.world_aabb);
             }
         }
-
         emitted
+    }
+
+    /// The damage of one node drawn now, against how it was drawn last (`None`: it was not).
+    fn diff_node(
+        &mut self,
+        old: Option<&NodeDamageState>,
+        next: &NodeDamageState,
+        subrect_damage: &mut impl FnMut(SceneNodeId, &NodeDamageState) -> Option<Vec<Rect>>,
+        emitted: &mut Vec<Rect>,
+    ) {
+        let Some(old) = old else {
+            if !next.world_aabb.is_empty() {
+                self.add_rect(next.world_aabb);
+                emitted.push(next.world_aabb);
+            }
+            return;
+        };
+        if !old.world_aabb.approx_eq(next.world_aabb, 0.01) {
+            emitted.extend(self.add_moved_rect(old.world_aabb, next.world_aabb));
+        } else if old.visual_fingerprint != next.visual_fingerprint
+            || old.paint_order != next.paint_order
+        {
+            if !next.world_aabb.is_empty() {
+                self.add_rect(next.world_aabb);
+                emitted.push(next.world_aabb);
+            }
+        } else if old.buffer != next.buffer {
+            let same_buffer_shape = matches!(
+                (old.buffer, next.buffer),
+                (Some(a), Some(b))
+                    if a.width == b.width
+                        && a.height == b.height
+                        && a.opaque == b.opaque
+            );
+            // Known sub-rect damage, possibly none at all when every damaged
+            // rect lies where the node is not seen (outside its bounds or clip).
+            if same_buffer_shape && let Some(subrects) = subrect_damage(next.id, next) {
+                for r in subrects {
+                    if !r.is_empty() {
+                        self.add_rect(r);
+                        emitted.push(r);
+                    }
+                }
+            } else if !next.world_aabb.is_empty() {
+                self.add_rect(next.world_aabb);
+                emitted.push(next.world_aabb);
+            }
+        }
     }
 
     /// Expand any damage rect intersecting a blurred region by `blur_radius`
@@ -242,9 +267,7 @@ mod tests {
 
         let n1 = SceneNodeId(10);
         let n2 = SceneNodeId(11);
-        let mut prev = BTreeMap::new();
-        prev.insert(
-            n1,
+        let prev = vec![
             NodeDamageState {
                 id: n1,
                 world_aabb: Rect::new(10.0, 20.0, 100.0, 80.0),
@@ -252,9 +275,6 @@ mod tests {
                 buffer: None,
                 paint_order: 0,
             },
-        );
-        prev.insert(
-            n2,
             NodeDamageState {
                 id: n2,
                 world_aabb: Rect::new(500.0, 50.0, 200.0, 150.0),
@@ -262,7 +282,7 @@ mod tests {
                 buffer: None,
                 paint_order: 1,
             },
-        );
+        ];
 
         // Identical snapshot -> zero damage.
         let same = tracker.diff_snapshots(&prev, &prev, |_, _| None);
@@ -271,7 +291,7 @@ mod tests {
 
         // Move n1 by +10px horizontally, leave n2 untouched.
         let mut curr = prev.clone();
-        curr.get_mut(&n1).unwrap().world_aabb = Rect::new(20.0, 20.0, 100.0, 80.0);
+        curr[0].world_aabb = Rect::new(20.0, 20.0, 100.0, 80.0);
         let moved = tracker.diff_snapshots(&prev, &curr, |_, _| None);
         assert_eq!(moved.len(), 1);
         assert!(moved[0].approx_eq(Rect::new(10.0, 20.0, 110.0, 80.0), 0.01));

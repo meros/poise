@@ -262,6 +262,14 @@ fn quantile(samples: &mut [f64], q: f64) -> f64 {
     samples[((samples.len() - 1) as f64 * q).round() as usize]
 }
 
+/// Only the scenes whose name starts with this run (`--scene`, for profiling one scene).
+static ONLY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn wanted(scene: &str) -> bool {
+    ONLY.get()
+        .is_none_or(|only| scene.starts_with(only.as_str()))
+}
+
 struct Scene<'a> {
     comp: &'a Compositor,
     app: &'a mut App,
@@ -295,6 +303,9 @@ impl Scene<'_> {
     /// acks, the open transition and the frames) and how long an open takes to show.
     fn open_close(&mut self, cycles: usize) {
         const TIMEOUT: Duration = Duration::from_secs(2);
+        if !wanted("open_close") {
+            return;
+        }
         let rest = Duration::from_millis(300);
         eprintln!("{}open_close/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
@@ -351,6 +362,9 @@ impl Scene<'_> {
         period: Duration,
         mut step: impl FnMut(&mut App, &Input, usize),
     ) {
+        if !wanted(scene) {
+            return;
+        }
         eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let configures = self.app.state.configures;
@@ -401,6 +415,9 @@ impl Scene<'_> {
         rest: Duration,
         mut step: impl FnMut(&mut App, &Input, usize) -> bool,
     ) {
+        if !wanted(&format!("latency_{name}")) {
+            return;
+        }
         eprintln!("{}latency_{name}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let mut us = Vec::with_capacity(samples);
@@ -596,7 +613,7 @@ fn measure_once(options: Options) -> Metrics {
             comp.stop();
         }
     }
-    if options.renderers.contains(&Renderer::Recording) {
+    if options.renderers.contains(&Renderer::Recording) && wanted("idle") {
         idle(options, &mut metrics);
     }
     metrics
@@ -803,6 +820,7 @@ fn main() -> ExitCode {
     let mut against = None;
     let mut soak_minutes = None;
     let mut gles_hardware = true;
+    let mut without_instructions = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
@@ -812,6 +830,8 @@ fn main() -> ExitCode {
             "--runs" => runs = value().parse().expect("--runs: a number"),
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
+            "--scene" => ONLY.set(value()).expect("--scene once"),
+            "--without-instructions" => without_instructions = true,
             "--renderer" => {
                 renderers = match value().as_str() {
                     "recording" => &[Renderer::Recording],
@@ -857,6 +877,21 @@ fn main() -> ExitCode {
     };
     // SAFETY: a valid pointer to the new limit.
     unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const limit) };
+    // Instructions are the main gated count: a run that cannot read them must say so, not leave
+    // their lines out.
+    static UNUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let can_count = Probe::new(probe::gettid(), &UNUSED).counts_instructions();
+    if !can_count && !without_instructions {
+        let paranoid =
+            std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid").unwrap_or_default();
+        eprintln!(
+            "error: the kernel refuses an instruction counter (perf_event_paranoid = {}). \
+             It needs 2 or lower for user-space counts of this process. Or pass \
+             --without-instructions to gate on allocations, configures and scene syncs only.",
+            paranoid.trim()
+        );
+        return ExitCode::FAILURE;
+    }
     let (compositor_cpu, client_cpu) = pick_cores();
     let options = Options {
         cpu: compositor_cpu,
@@ -889,7 +924,13 @@ fn main() -> ExitCode {
         println!("GLES run drew with: {name}");
         machine["gl_renderer"] = json!(name);
     }
-    let failed = report(&results, baseline.as_ref(), machine["gl_renderer"].as_str());
+    // One scene is a look, not a gate: the other scenes' metrics are missing.
+    let gate = if ONLY.get().is_some() {
+        None
+    } else {
+        baseline.as_ref()
+    };
+    let failed = report(&results, gate, machine["gl_renderer"].as_str());
 
     if let Some(path) = save {
         let metrics: serde_json::Map<String, Value> = results

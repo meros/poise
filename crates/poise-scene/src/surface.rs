@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use poise_math::{ColorDescription, LinearRgba, Point, Rect, RenderingIntent, Srgba};
 use serde::{Deserialize, Serialize};
@@ -531,6 +531,9 @@ pub struct SurfaceStore {
     next_id: u64,
     generation: u64,
     sources: BTreeMap<SurfaceId, SurfaceSource>,
+    /// The generation at which each surface last changed: the scene reuses what it resolved of a
+    /// node while its surface stays the same.
+    revs: HashMap<SurfaceId, u64, std::hash::BuildHasherDefault<crate::fingerprint::Fingerprint>>,
 }
 
 impl SurfaceStore {
@@ -540,6 +543,7 @@ impl SurfaceStore {
             next_id: 1,
             generation: 0,
             sources: BTreeMap::new(),
+            revs: HashMap::default(),
         }
     }
 
@@ -550,15 +554,22 @@ impl SurfaceStore {
     }
 
     #[inline]
-    fn bump(&mut self) {
+    fn bump(&mut self, id: SurfaceId) {
         self.generation = self.generation.wrapping_add(1);
+        self.revs.insert(id, self.generation);
+    }
+
+    /// The generation at which surface `id` last changed, `0` when it never did.
+    #[must_use]
+    pub fn rev(&self, id: SurfaceId) -> u64 {
+        self.revs.get(&id).copied().unwrap_or(0)
     }
 
     pub fn create_surface(&mut self) -> SurfaceId {
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
         self.sources.insert(id, SurfaceSource::new(id));
-        self.bump();
+        self.bump(id);
         id
     }
 
@@ -566,14 +577,14 @@ impl SurfaceStore {
         self.next_id = self.next_id.max(id.0.saturating_add(1));
         if let std::collections::btree_map::Entry::Vacant(slot) = self.sources.entry(id) {
             slot.insert(SurfaceSource::new(id));
-            self.bump();
+            self.bump(id);
         }
     }
 
     pub fn remove(&mut self, id: SurfaceId) -> Option<SurfaceSource> {
         let removed = self.sources.remove(&id);
         if removed.is_some() {
-            self.bump();
+            self.bump(id);
         }
         removed
     }
@@ -592,7 +603,7 @@ impl SurfaceStore {
     }
 
     pub fn get_mut(&mut self, id: SurfaceId) -> Option<&mut SurfaceSource> {
-        self.bump();
+        self.bump(id);
         self.sources.get_mut(&id)
     }
 
@@ -622,7 +633,7 @@ impl SurfaceStore {
             entry.live_buffer = None;
         }
         entry.pending_damage.extend(damage);
-        self.bump();
+        self.bump(id);
     }
 
     /// Explicitly freeze the current live frame as the transition snapshot (before async resize).
@@ -633,7 +644,7 @@ impl SurfaceStore {
             entry.snapshot_pinned = true;
             if entry.frozen_snapshot != entry.live_buffer {
                 entry.frozen_snapshot = entry.live_buffer;
-                self.bump();
+                self.bump(id);
             }
         }
     }
@@ -646,7 +657,7 @@ impl SurfaceStore {
             entry.snapshot_pinned = false;
             if entry.frozen_snapshot != entry.live_buffer {
                 entry.frozen_snapshot = entry.live_buffer;
-                self.bump();
+                self.bump(id);
             }
         }
     }
@@ -659,7 +670,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.edge_color != color {
             entry.edge_color = color;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -677,7 +688,7 @@ impl SurfaceStore {
             commit_count: entry.commit_count,
         };
         entry.resize_snapshot = Some(snap);
-        self.bump();
+        self.bump(id);
         Some(snap)
     }
 
@@ -686,7 +697,7 @@ impl SurfaceStore {
         if let Some(entry) = self.sources.get_mut(&id)
             && entry.resize_snapshot.take().is_some()
         {
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -698,7 +709,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(parent));
         if !entry.subsurfaces.contains(&child) {
             entry.subsurfaces.push(child);
-            self.bump();
+            self.bump(parent);
         }
     }
 
@@ -710,7 +721,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if (entry.alpha_multiplier - clamped).abs() > 1e-6 {
             entry.alpha_multiplier = clamped;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -721,7 +732,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.effect_shape != state {
             entry.effect_shape = state;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -732,7 +743,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.layer_namespace != namespace {
             entry.layer_namespace = namespace;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -743,7 +754,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.input_region != region {
             entry.input_region = region;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -754,7 +765,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.opaque_region != region {
             entry.opaque_region = region;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -766,7 +777,7 @@ impl SurfaceStore {
         if entry.viewport_src != src || entry.viewport_dst != dst {
             entry.viewport_src = src;
             entry.viewport_dst = dst;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -777,7 +788,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.window_geometry != geometry {
             entry.window_geometry = geometry;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -795,7 +806,7 @@ impl SurfaceStore {
         if entry.color_description != description || entry.rendering_intent != intent {
             entry.color_description = description;
             entry.rendering_intent = intent;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -807,7 +818,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.buffer_scale != clamped {
             entry.buffer_scale = clamped;
-            self.bump();
+            self.bump(id);
         }
     }
 
@@ -821,7 +832,7 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(parent));
         if entry.subsurfaces != children {
             entry.subsurfaces = children;
-            self.bump();
+            self.bump(parent);
         }
     }
 
@@ -836,7 +847,7 @@ impl SurfaceStore {
             entry.frozen_snapshot = None;
             entry.snapshot_pinned = false;
             entry.resize_snapshot = None;
-            self.bump();
+            self.bump(id);
         }
     }
 

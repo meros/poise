@@ -107,10 +107,17 @@ Found by reading. Gains are estimates unless a count is quoted; "guess" marks th
    rebuilds, a close 103 M and 44, about 2.5 M per rebuild: the look reconciles the whole desktop
    on each of the ~36 frames of the 250 ms transition (`reconcile_if_changed` treats "something
    moves" as changed). An animation of one window should advance that window's nodes (springs in
-   the scene graph, or a per-item animation pass in the look) without rebuilding the rest. Gain:
+   the scene graph, or a per-item animation pass in the look) without rebuilding the rest. Target:
    `window_open/40` and `window_close/40` from about 110 M to under 15 M, and the same for any
    transition (focus fade, workspace slide). First item of step 7b, ahead of item 8. Risk:
    medium (the look's open/close/crossfade state lives in the reconcile pass).
+   Step 7b is expected to reach 45 to 55 M of that (measured on its branch: open 111.8 M → 56.9 M,
+   close 102.1 M → 54.3 M): the look skips windows at rest, the paint order reuses unchanged
+   nodes and shares clip stacks, and a cheaper fingerprint replaces SipHash. What is left of the
+   way to 15 M is per-frame work over every node that 7b does not remove: the damage diff over all
+   nodes, the render graph built again each frame, and `expand_damage_for_region`, which is
+   quadratic per blurred window (8.6 % of an open frame after 7b). That is landing **F**
+   (incremental frame) below, a landing of its own.
 1. **Batch configure acks into one pass.** `state.rs:5121` sets `world_changed` on every ack and
    `state.rs:5154` calls `sync_scene` inside the commit handler, so a tiled resize with 40 windows runs 41
    full reconciles, paint-order rebuilds and damage diffs per step. Set a dirty flag in the handler; the
@@ -267,6 +274,86 @@ Not done:
 - The frost copy at half resolution: about −25 MiB. Compare blur and glass side by side at scale 1.5 and 2.
 - The 6.4 ms full redraw with blur at 2880x1800, close to the 8.33 ms frame at 120 Hz, belongs to R.
 
+### What step 7b (landing L, first part) did, and what moved to its second part
+
+Landed, measured at 40 windows with the recording renderer against `baselines/v0.9.json`:
+- **0:** in a frame where only the clock moved, the look skips each window at rest (`at_rest`): it
+  must have been drawn before, with no open, show, crossfade, view or hiding ghost running and no
+  reveal waiting, and with its visibility unchanged. That last condition matters because a fading
+  space's opacity is a spring in the scene. The paint order reuses the resolved entry of a node
+  whose revision and inherited values are unchanged (`node_revs`, the surface store's `rev`).
+  Clip stacks are shared (`Arc<[ResolvedClip]>`). Children that are already sorted are walked
+  without a copy. The damage diff runs once per frame, not after the look as well. SipHash gave way
+  to `Fingerprint` for the paint-cache key, the damage fingerprints, `surface_facts` and the
+  per-frame surface sets. `Fingerprint` mixes fully: a bijection per word, then murmur3's finaliser;
+  its tests change many fields at once and check avalanche. A debug build rebuilds the paint order
+  in full on every frame and asserts that the result is the same. Two look tests compare every
+  frame of an open, a close and a switcher fade against a full pass. `window_open` 111.8 M →
+  58.0 M (−48 %), `window_close` 102.1 M → 53.8 M (−47 %), allocations −46 to −49 %.
+- **1:** a commit or configure ack that changes the world sets `scene_sync_pending`. The full pass
+  runs once after `dispatch_clients`, so the acks of one layout change cost one pass.
+  `tiled_resize` 84.1 M → 30.7 M (−63 %), scene syncs 44 → 6, allocations −61 %.
+- **4 (part):** the edge-colour sampler buckets its samples with one sort, not a `BTreeMap`.
+- `client_commit` −30 %, `pointer` −12 %, `workspace_switch` −13 % from the paint order and hashing
+  above.
+
+### What step 7b part 2 did, chosen by a profile of the GLES path
+
+Profiled on the laptop's iris at 40 windows, with start-up cut out. A GLES open was 181 M
+instructions: the driver (libgallium) 59 %, Poise 27 %, libc 12 % (mostly Poise's allocations).
+Shader compiles happen only at start-up. The driver's share follows from Poise's GL calls: 150 to
+300 draws per frame, most frames full redraws, each draw with its program, a dozen uniforms and
+the state uploads they cause. So the order put GLES items first:
+- **A, a GL state cache** (`gles/state_cache.rs`). `UseProgram` and `Uniform*` calls that would set
+  the value already in place are skipped. Uniform values are kept per (program, location) across
+  frames; only Poise sets uniforms on its programs, and a deleted program or a new pipeline
+  forgets them. The current program is kept only within one entry into Poise's GL code. A debug
+  build checks the cache against `glGet` after every frame, and `tests/gl_state_cache.rs` compares
+  cached and uncached frames pixel for pixel on llvmpipe and on the render node. GLES open and
+  close −13 %, commit −12 %.
+- **B, `expand_damage_for_region` in one pass: tried, and moved to F.** Growing the damage inside a
+  blurred region as one rectangle (bounding box plus reach) made GLES open −22 % at 40 windows,
+  because the frame drew fewer slices. But at 10 windows it was +50 % and at 1 window +25 %: the
+  coarser damage drew more there. The baseline gate caught it, and a hybrid (precise up to 8
+  rectangles) did not fix 10 windows. F needs a damage policy measured at 1, 10 and 40 windows.
+- **C (part), the damage diff by position.** The snapshot is a list in paint order. When the same
+  nodes are drawn in the same order, they pair up by position, with no lookup by id. Commit −15 %,
+  allocations −21 %.
+- **D, scans kept until something can change them.** `has_active_animations` keeps its walk over
+  every node's springs until the generation or the tick count moves. The headless and nested
+  backends' `has_pending_frame_callbacks` keeps its walk over every surface until a commit, a
+  callback sent or a surface gone. Pointer −39 %.
+
+Dropped, too small in the profile to matter: `update_heights` (0 %), `prune_unused_textures`
+(0.1 %), more work on the edge sampler (0.14 %), and the hit-test cache (0.04 %; step 8 owns
+`last_hit`). Item 8: M7 gave no reason for it.
+Moved to F: patching the cached paint order in place on a buffer commit, with buffers looked up
+when drawing. A surface's subsurfaces are expanded during the walk, so a commit can change how
+many entries there are; that needs the incremental frame.
+
+### Step 7b against v0.9 at 1, 10 and 40 windows
+
+Instructions per event, `baselines/v0.9.json` as landing G recorded it against the recording
+after step 7b part 2, both with `--runs 3`. The owner usually has fewer than 40 windows, so from
+landing F on, the headline number is GLES at 10 windows, with 40 as the stress case.
+
+| Scene | 1 window | 10 windows | 40 windows |
+| --- | --- | --- | --- |
+| `window_open` | 6.57 M → 4.74 M (−28 %) | 26.38 M → 13.37 M (−49 %) | 111.81 M → 52.32 M (−53 %) |
+| `window_close` | 4.87 M → 3.58 M (−26 %) | 22.92 M → 11.70 M (−49 %) | 102.06 M → 48.16 M (−53 %) |
+| `tiled_resize_40hz` | – | 8.28 M → 4.48 M (−46 %) | 84.08 M → 29.91 M (−64 %) |
+| `client_commit_60hz` | 172 k → 147 k (−15 %) | 483 k → 317 k (−34 %) | 1.69 M → 1.01 M (−40 %) |
+| `pointer_1000hz` | 25 k → 21 k (−14 %) | 75 k → 48 k (−36 %) | 369 k → 208 k (−44 %) |
+| `workspace_switch` | 552 k → 506 k (−8 %) | 1.35 M → 1.17 M (−13 %) | 3.96 M → 3.30 M (−17 %) |
+| `gles_window_open` | 18.71 M → 14.82 M (−21 %) | 48.94 M → 33.73 M (−31 %) | 235.21 M → 150.04 M (−36 %) |
+| `gles_window_close` | 13.78 M → 12.01 M (−13 %) | 43.67 M → 31.08 M (−29 %) | 218.03 M → 140.44 M (−36 %) |
+| `gles_tiled_resize_40hz` | – | 8.44 M → 5.45 M (−35 %) | 77.80 M → 32.71 M (−58 %) |
+| `gles_client_commit_60hz` | 1.27 M → 1.23 M (−3 %) | 1.94 M → 1.70 M (−13 %) | 3.99 M → 3.01 M (−25 %) |
+| `gles_workspace_switch` | 2.75 M → 2.68 M (−3 %) | 3.83 M → 3.50 M (−9 %) | 7.54 M → 6.40 M (−15 %) |
+
+Allocations per open: 3.6 k → 3.0 k at 1 window, 9.4 k → 5.5 k at 10, 30.0 k → 13.4 k at 40. At
+1 window most of a GLES frame is the driver's fixed work per frame, which only landing R changes.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against
@@ -294,10 +381,11 @@ of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMAN
 | **L: loop and commit (step 7b)** | 1–8 (8 only if M7 says so) | resize/40 ≤ 10 M, commit/40 ≤ 400 k, pointer/40 ≤ 80 k, ws_switch/40 ≤ 1.5 M, allocations −60 % | ordering inside a dispatch; coordinate with step 7's owner and any thread in `state.rs` |
 | **G: memory** | 8–15, 21–23 | private GPU memory −60 to −80 %, heap −50 MB, binary −25 % | blur/glass quality, shm release timing |
 | **G2: target formats** | scene targets RGBA8 or 10-bit for SDR, frost at half resolution | GPU memory −60 MiB more on two outputs with blur | banding, exact colours, blur look (pictures for the owner) |
+| **F: incremental frame** | blur damage growth that is fast and still precise (step 7b part 2 tried one rectangle per region: −22 % at 40 windows, +50 % at 10), paint order patched in place on a buffer commit (buffers looked up when drawing), damage diff over dirty nodes only, render graph kept between frames and patched, fewer draws and program switches per frame (batching) | `window_open/40` and `window_close/40` about 50 M → under 15 M on the recording renderer, the rest of item 0's target. Judged on Poise's own share: of a GLES open (about 153 M after 7b), roughly half is the driver working for Poise's GL calls, which only fewer calls reduce. Estimate: one landing the size of L | goldens and damage edges under blur; it needs a damage-correctness test that compares against a full redraw |
 | **R: renderer** | 16–20 | renderer CPU per frame −5x at 40 windows with blur, GPU bandwidth −2x, fewer flushes | goldens (item 19), blur edges (item 17) |
 
 Order (set by the goal lead, 2026-12-22): M, then G (about 1 GB on this laptop is the largest single
-win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
+win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R, then F. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
 named "Step 7b" in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) (after "Step 7a") when it lands. Its
 conditions: start from main after all of step 6 (6a's stack); the hit-test work (item 6) goes through step
 6's input seam in `poise-shell-i3` (`ShellI3::route_key`, `shell.route_input`), not the old backend paths;

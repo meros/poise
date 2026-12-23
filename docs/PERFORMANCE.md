@@ -11,7 +11,7 @@ cargo bench -p poise-harness --bench baseline -- --quick                 # one s
 cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.9.json   # record new baselines
 ```
 
-Other options: `--windows 1|10|40` measures one scene size; `--renderer recording|gles|both` (default `both`) picks who draws the frames, see below; `--soak MINUTES` runs the soak instead of the scenes. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+Other options: `--windows 1|10|40` measures one scene size; `--renderer recording|gles|both` (default `both`) picks who draws the frames, see below; `--soak MINUTES` runs the soak instead of the scenes; `--scene NAME` runs only the scenes whose name starts with NAME, ungated, for profiling one scene. The bench stops with an error when the kernel refuses an instruction counter (`perf_event_paranoid` above 2); `--without-instructions` runs it anyway, gating on the other counts. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
 
 ## What it measures
 
@@ -222,6 +222,37 @@ On the laptop's own set-up, measured with the GPU tests in `crates/poise-render/
 - Set-up: a 2880x1800 panel and a 2560x1440 screen, blur on both.
 - GPU memory: 218.3 MiB on main, 184.4 MiB with G (−15 %).
 - A frame that makes the blur targets again: about 0.1 ms longer than a normal 6.4 ms full redraw.
+
+### Step 7b (landing L, first part): re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `perf/l-step7b`. The gate against the version before passed. Counts at 40 windows, recording renderer:
+- `window_open` 111.8 M → 59.0 M instructions (−47 %), allocations −48 %.
+- `window_close` 102.1 M → 54.5 M (−47 %), allocations −46 %.
+- `tiled_resize_40hz` 84.1 M → 30.7 M (−63 %), scene syncs 44 → 6, allocations −61 %.
+- `client_commit_60hz` 1.69 M → 1.19 M (−30 %), allocations −31 %.
+- `pointer_1000hz` −12 %, `workspace_switch` −12 %, with allocations −23 % and −14 %.
+- With GLES, `gles_window_open/40` and `gles_window_close/40` are −22 to −23 %, because the renderer's own share is the larger one there (landings F and R). `gles_tiled_resize_40hz/40` is −56 %.
+
+The steady heap at 40 windows rose 9 % (2.57 → 2.80 MB). That is the paint-order cache of resolved nodes, and it is within the gate. GPU memory and idle wakeups are unchanged.
+
+### Step 7b part 2: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `perf/l-step7b`. The gate against part 1's recording passed. Part 2's items came from a profile of the GLES path (`EFFICIENCY.md`, "What step 7b part 2 did"). At 40 windows, against part 1:
+- `gles_window_open` 181.2 M → 150.0 M (−17 %), `gles_window_close` −17 %, `gles_client_commit_60hz` −18 %, `gles_workspace_switch` −10 %.
+- `window_open` 59.0 M → 52.3 M (−11 %), `window_close` −12 %, `client_commit_60hz` 1.19 M → 1.01 M (−15 %).
+- `pointer_1000hz` 326 k → 208 k (−36 %).
+- Allocations −5 to −20 %.
+
+At 10 windows the gains are about −10 %; at 1 window, −1 to −5 %. Memory and idle wakeups are unchanged.
+
+Against the v0.9 recording before step 7b, at 40 windows:
+- `window_open` 111.8 M → 52.3 M (−53 %).
+- `gles_window_open` 235.2 M → 150.0 M (−36 %).
+- `tiled_resize_40hz` 84.1 M → 29.9 M (−64 %).
+- `client_commit_60hz` 1.69 M → 1.01 M (−40 %).
+- `pointer_1000hz` 369 k → 208 k (−44 %).
+
+The first run of this gate caught a regression. Blur damage grown as one rectangle per region drew more at 1 and 10 windows (+25 % and +50 % on GLES open), so it was taken out and moved to landing F.
 
 ## Not covered
 
