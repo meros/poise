@@ -22,10 +22,11 @@ fn run(comp: &HeadlessCompositor, command: &str) {
 }
 
 fn desk() -> HeadlessCompositor {
-    let config = PoiseConfig {
+    let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
+    config.appearance.look = poise_config::LookKind::Fx;
     let comp = HeadlessCompositor::start_with_gles(2560, 1440, config, true);
     run(&comp, "poise_add_virtual_output DP-1 2560 1440");
     run(&comp, "output HEADLESS-1 scale 2 pos 0 0");

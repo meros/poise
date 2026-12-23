@@ -273,40 +273,7 @@ impl Default for LayoutConfig {
     }
 }
 
-/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LookKind {
-    /// Borders, blur, shadows and springs, as SwayFX.
-    #[default]
-    Fx,
-    /// Grey frames, blue title bars and no motion, as Windows 3.1.
-    Win31,
-    /// A ring on the focused window, shadows under what is loose, glass for what is not a window
-    /// (`docs/LOOK_EDGE.md`).
-    Edge,
-}
-
-impl LookKind {
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "fx" | "swayfx" => Some(Self::Fx),
-            "win31" | "windows31" => Some(Self::Win31),
-            "edge" => Some(Self::Edge),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fx => "fx",
-            Self::Win31 => "win31",
-            Self::Edge => "edge",
-        }
-    }
-}
+pub use poise_types::LookKind;
 
 /// Which settings a config file sets itself. A look with defaults of its own
 /// ([`AppearanceConfig::for_look`]) leaves these alone.
@@ -402,7 +369,7 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            look: LookKind::Fx,
+            look: LookKind::Edge,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,
@@ -447,7 +414,7 @@ where
 
 impl AppearanceConfig {
     /// These settings with the defaults of `look` for what the config does not set. `look` is
-    /// the one that draws: `--look` wins over the file, and a reload does not change it.
+    /// the one that draws: `--look` and the command `poise_look` win over the file.
     #[must_use]
     pub fn for_look(&self, look: LookKind) -> Self {
         let mut out = self.clone();

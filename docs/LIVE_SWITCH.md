@@ -107,7 +107,7 @@ still counts after an upgrade. The same goes for a switch, a crash and a fallbac
 | Set at run time | Kept |
 | --- | --- |
 | `output`: bg, mode, scale, position, transform, adaptive_sync, enable/disable, power (also by `wlr-output-management` and switch bindings) | yes; set before the screens light up |
-| `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
+| `poise_look`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
 | Binding mode | yes, if the config still has a binding for it; `mode` subscribers hear the active one |
 | Keyboard layout, Caps Lock, Num Lock | yes |
 | Layout engine and its state, `workspace_transform` | yes, with the workspace |

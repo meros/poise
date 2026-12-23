@@ -6,6 +6,7 @@ pub mod font;
 pub mod glass;
 pub mod id;
 pub mod layer;
+pub mod look;
 pub mod output;
 pub mod text;
 pub mod title_bar;
@@ -19,6 +20,7 @@ pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
     LayerPlane, LayerSpec, arrange_layers,
 };
+pub use look::LookKind;
 pub use output::{
     DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
     parse_output_directives, split_output_directives,

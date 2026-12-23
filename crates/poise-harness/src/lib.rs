@@ -98,6 +98,7 @@ pub struct HeadlessCompositor {
 impl HeadlessCompositor {
     pub fn start(width: u32, height: u32) -> Self {
         let mut config = PoiseConfig::default();
+        config.appearance.look = poise_config::LookKind::Fx;
         // Zero gaps so exact integer tile fractions (e.g. 1280/2 = 640) are effortless to assert.
         config.layout.inner_gap = 0.0;
         config.layout.outer_gap = 0.0;
@@ -157,6 +158,7 @@ impl HeadlessCompositor {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
         };
+        config.appearance.look = poise_config::LookKind::Fx;
         config.appearance.animate_layout = false;
         Self::start_cfg(HeadlessConfig {
             width,

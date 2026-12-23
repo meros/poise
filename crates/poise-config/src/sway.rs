@@ -518,7 +518,7 @@ impl ParseCtx {
                             current_file,
                             line_no,
                             "poise_look",
-                            format!("expected fx, win31 or edge: {line}"),
+                            format!("expected edge, fx or win31: {line}"),
                         );
                     }
                 }

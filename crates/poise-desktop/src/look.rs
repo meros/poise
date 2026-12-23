@@ -89,6 +89,9 @@ pub trait Look: Any {
         false
     }
 
+    /// Take everything this look drew out of `scene`: another look takes over.
+    fn clear(&mut self, scene: &mut SceneGraph);
+
     /// Forget what was drawn last, so that the next [`Look::draw_if_changed`] draws.
     fn invalidate(&mut self) {}
 

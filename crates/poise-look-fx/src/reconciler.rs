@@ -2784,6 +2784,37 @@ impl SceneReconciler {
         (self.config.animation_duration_ms * part).max(1.0)
     }
 
+    /// Take everything drawn out of the scene, as when another look takes over.
+    pub fn clear(&mut self, scene: &mut SceneGraph) {
+        self.overlay_nodes.clear(scene);
+        self.clear_tab_bar_nodes(scene);
+        let edge = std::mem::take(&mut self.edge);
+        let groups = std::mem::take(&mut self.space_groups);
+        let clips = std::mem::take(&mut self.space_clips);
+        let nodes = edge
+            .nodes()
+            .chain(self.closing_windows.drain(..).map(|w| w.group_node))
+            .chain(self.previews.drain(..).map(|(_, p)| p.node))
+            .chain(self.background_node.take())
+            .collect::<Vec<_>>();
+        for (_, window) in std::mem::take(&mut self.window_nodes) {
+            window.remove_all(scene);
+        }
+        // Spaces last: windows are in them.
+        for id in nodes
+            .into_iter()
+            .chain(groups.into_values())
+            .chain(clips.into_values())
+        {
+            scene.remove_node(id);
+        }
+        self.window_visuals.clear();
+        self.open_anims.clear();
+        self.resize_crossfades.clear();
+        self.last_bars = None;
+        self.invalidate();
+    }
+
     fn clear_tab_bar_nodes(&mut self, scene: &mut SceneGraph) {
         for id in self.tab_bar_nodes.drain(..) {
             scene.remove_node(id);

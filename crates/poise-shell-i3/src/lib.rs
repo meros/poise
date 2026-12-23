@@ -118,6 +118,8 @@ pub struct ShellI3 {
     gestures: poise_input::GestureTracker,
     /// Who took the gesture in progress.
     gesture_claim: gesture::Claim,
+    /// The look before this one, until this one has drawn: its nodes are still in the scene.
+    last_look: Option<Box<dyn Look>>,
     /// The desktop the look last drew, when the shell changed it (the overview, a swipe).
     shown: ShownDesktop,
     /// A swipe between workspaces, held or settling.
@@ -215,7 +217,8 @@ impl ShellI3 {
     #[must_use]
     pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
         let mut shell = Self {
-            look: make_look(&config, animate_layout),
+            look: make_look(&config, config.appearance.look, animate_layout),
+            last_look: None,
             #[cfg(feature = "ai")]
             semantic_rules: SemanticRuleEngine::new(),
             presence: Presence::default(),
@@ -380,10 +383,22 @@ impl ShellI3 {
         now_ms: u64,
     ) -> bool {
         self.prepare_menu(desktop);
+        // The first picture of another look is still: no window opens in it. It has all windows,
+        // also those that wait for a resize, so that each takes over what is below its node.
+        let last_look = self.last_look.take();
+        let nothing_held = BTreeSet::new();
         let around = Surroundings {
-            held,
+            held: if last_look.is_some() {
+                &nothing_held
+            } else {
+                held
+            },
             layer_effects,
         };
+        let animate = self.animates_layout();
+        if last_look.is_some() {
+            self.set_animate_layout(false);
+        }
         self.end_settled_swipe(desktop, scene);
         let drawn = (self.shown.key, self.shown.look_builds);
         let wm_builds = builds;
@@ -406,8 +421,25 @@ impl ShellI3 {
             self.look
                 .move_held_window(moved.window, revs, desktop, &around, scene, now_ms);
         }
-        self.look
-            .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
+        let drew = self
+            .look
+            .draw_if_changed(builds, desktop, world, &around, scene, now_ms);
+        if let Some(mut last) = last_look {
+            self.set_animate_layout(animate);
+            // Popups and subsurfaces are the engine's, below the node that draws the window.
+            for (window, _) in world.windows() {
+                if let (Some(from), Some(to)) =
+                    (last.anchor_node(window), self.look.anchor_node(window))
+                {
+                    let children = scene.get(from).map(|n| n.children.clone());
+                    for child in children.unwrap_or_default() {
+                        scene.reparent(child, to);
+                    }
+                }
+            }
+            last.clear(scene);
+        }
+        drew
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
@@ -647,6 +679,53 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
+    /// `poise_look` as a command: draw with `kind` until the config names another look.
+    pub(crate) fn change_look(&mut self, kind: LookKind) -> Vec<WmEvent> {
+        if kind == self.running_look() {
+            return Vec::new();
+        }
+        let config = std::mem::take(&mut self.config);
+        let hide_lone_tab = self.wm.hide_lone_tab;
+        config::set_appearance(&mut self.wm, &config, kind);
+        self.wm.hide_lone_tab = hide_lone_tab;
+        self.replace_look(&config, kind);
+        self.config = config;
+        self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap)
+    }
+
+    /// Let `kind` draw from the next frame on. It takes over the surfaces and the overlays; what
+    /// the last look drew goes when it has drawn ([`Self::draw_if_changed`]). Lays nothing out.
+    pub(crate) fn replace_look(&mut self, config: &PoiseConfig, kind: LookKind) {
+        tracing::info!(look = kind.as_str(), "another look");
+        let animate = config.appearance.animate_layout;
+        if let Some(after) = &mut self.animate_after_restore {
+            *after = animate;
+        }
+        let mut look = make_look(
+            config,
+            kind,
+            animate && self.animate_after_restore.is_none(),
+        );
+        for &window in self.wm.window_to_node.keys() {
+            if let Some(surface) = self.look.surface_for_window(window) {
+                look.bind_surface(window, surface);
+            }
+        }
+        if let Some(overlays) = look.overlays_mut() {
+            *overlays = std::mem::take(self.overlays_mut());
+        } else {
+            self.no_overlays = std::mem::take(self.overlays_mut());
+        }
+        self.system_menu = None;
+        let metrics = look.output_metrics(&self.look_scales);
+        let metrics = metrics.values().next().cloned();
+        let metrics = metrics.unwrap_or_else(|| look.metrics_of(None).clone());
+        self.wm.take_look_metrics(&metrics);
+        let last = std::mem::replace(&mut self.look, look);
+        // Two changes before a frame: only the first look drew anything.
+        self.last_look.get_or_insert(last);
+    }
+
     /// The look that draws, whatever the config says by now.
     pub(crate) fn running_look(&self) -> LookKind {
         match self.fx() {
@@ -763,9 +842,9 @@ impl ShellI3 {
 }
 
 /// The look the config asks for. The only place that names a look.
-fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
-    match config.appearance.look {
-        kind @ (LookKind::Fx | LookKind::Edge) => {
+fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<dyn Look> {
+    match kind {
+        LookKind::Fx | LookKind::Edge => {
             let mut fx = ReconcilerConfig {
                 settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
                 // Title bars are as high as the renderer's font.

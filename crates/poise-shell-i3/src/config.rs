@@ -135,14 +135,18 @@ impl ShellI3 {
         }
         if diff.appearance_changed {
             poise_render::font::update_font_description(next.appearance.font.clone());
-            let running = self.running_look();
-            set_appearance(&mut self.wm, &next, running);
-            // The look is chosen at start; only the FX look takes its settings live.
-            if next.appearance.look != running {
-                warn!("appearance.look changes at the next start");
+            // `--look` and `poise_look` as a command hold until the file names another look.
+            let look = if next.appearance.look == self.config.appearance.look {
+                self.running_look()
+            } else {
+                next.appearance.look
+            };
+            set_appearance(&mut self.wm, &next, look);
+            if look != self.running_look() {
+                self.replace_look(&next, look);
             }
             if let Some(fx) = self.fx_mut() {
-                set_look(&mut fx.config, &next, running);
+                set_look(&mut fx.config, &next, look);
             }
             if let Some(fx) = self.fx() {
                 let metrics = fx.config.metrics();
@@ -214,7 +218,7 @@ fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
     wm.snap.enabled = config.layout.floating_snap;
 }
 
-fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookKind) {
+pub(crate) fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookKind) {
     let appearance = config.appearance.for_look(look);
     wm.border_width = appearance.border_width;
     wm.floating_border_width = appearance.floating_border_width;

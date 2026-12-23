@@ -101,6 +101,7 @@ pub enum WmEvent {
         workspace: String,
     },
     ReloadRequested,
+    LookRequested(poise_types::LookKind),
     /// `exit` was run: the compositor should shut down cleanly.
     ExitRequested,
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
@@ -2488,6 +2489,7 @@ impl WmState {
             WmCommand::ToggleAgentHud => events.push(WmEvent::AgentHudToggled),
             WmCommand::ToggleTimelineScrub => events.push(WmEvent::TimelineScrubToggled),
             WmCommand::ToggleCommandPalette => events.push(WmEvent::CommandPaletteToggled),
+            WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::Exit => events.push(WmEvent::ExitRequested),
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),

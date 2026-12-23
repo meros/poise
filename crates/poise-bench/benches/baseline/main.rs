@@ -37,6 +37,7 @@ pub const HEIGHT: u32 = 1080;
 
 /// Spelled out, so that a new default does not move the baselines.
 const CONFIG: &str = r#"
+poise_look fx
 xwayland disable
 gaps inner 8
 gaps outer 4
@@ -144,6 +145,14 @@ struct Compositor {
     thread: JoinHandle<()>,
 }
 
+/// `--look`: draw with this look and not fx.
+static LOOK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn config_text() -> String {
+    let look = LOOK.get().map_or("fx", String::as_str);
+    CONFIG.replace("poise_look fx", &format!("poise_look {look}"))
+}
+
 impl Compositor {
     fn start(cpu: Option<usize>, renderer: Renderer, gles_hardware: bool) -> Self {
         let dir = TempDir::new().expect("temp dir");
@@ -151,7 +160,7 @@ impl Compositor {
         let cfg = HeadlessConfig {
             width: WIDTH,
             height: HEIGHT,
-            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(CONFIG), None),
+            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(&config_text()), None),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
@@ -883,6 +892,8 @@ fn main() -> ExitCode {
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
+            // For a comparison by hand: the recorded baselines are of fx.
+            "--look" => LOOK.set(value()).expect("--look once"),
             "--without-instructions" => without_instructions = true,
             "--allow-noisy" => allow_noisy = true,
             "--merge" => merge = true,

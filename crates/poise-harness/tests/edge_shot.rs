@@ -19,7 +19,7 @@ fn the_edge_look_of_a_sway_config() {
     let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
     let dir = var("POISE_EDGE_SHOT_DIR");
     std::fs::create_dir_all(&dir).expect("the folder for the pictures");
-    let mut config = poise_config::PoiseConfig::load_file(&var("POISE_EDGE_SHOT_CONFIG"))
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
         .expect("load the config");
     // Draw it, start nothing from it.
     config.startup_exec.clear();

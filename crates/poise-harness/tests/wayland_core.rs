@@ -608,6 +608,7 @@ fn session_lock_protocol_locks_configures_rejects_duplicate_and_unlocks() {
 #[test]
 fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     let mut cfg = PoiseConfig::default();
+    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.layout.inner_gap = 8.0;
     cfg.layout.outer_gap = 10.0;
     cfg.appearance.border_width = 3.0;

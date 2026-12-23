@@ -610,6 +610,15 @@ impl EdgeState {
         self.windows.get(&window).is_none_or(|w| !w.changes())
     }
 
+    /// The nodes that are not in a window's group.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
+        let panels = self.previews.iter().map(|(_, panel)| panel);
+        panels
+            .chain([&self.selection, &self.resize])
+            .filter_map(|panel| panel.group)
+            .chain(self.strips.values().flat_map(Strip::nodes))
+    }
+
     /// Its nodes went with its group, or go with the group's closing animation.
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.windows.remove(&window);

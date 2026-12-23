@@ -1,8 +1,11 @@
 # The look "Edge, lift, glass"
 
-`poise_look edge` in a sway config, `[appearance] look = "edge"` in TOML, or `poise --look edge`.
-The default stays `fx`, and `fx` draws as before. The look is chosen at start: a live switch starts
-the new build with the look of the config.
+The default look. `poise_look edge|fx|win31` in a sway config, `[appearance] look = "fx"` in TOML, or
+`poise --look fx` chooses another; `fx` draws as SwayFX, as before.
+
+`poise_look fx` is also a command (`swaymsg poise_look fx`, a key binding): the other look draws from
+the next frame, and stays over a live switch or a crash until the config names a new look and is
+reloaded.
 
 ## Three rules
 

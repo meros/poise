@@ -43,6 +43,7 @@ const CONTENT_Y: f32 = FIRST + BORDER + TITLE_HEIGHT;
 
 fn start() -> HeadlessCompositor {
     let mut config = PoiseConfig::default();
+    config.appearance.look = poise_config::LookKind::Fx;
     config.xwayland = poise_config::XwaylandMode::Disable;
     let shell = FloatShell::factory(config.engine_config(), "true");
     HeadlessCompositor::start_with_shell(WIDTH, HEIGHT, shell)
