@@ -52,8 +52,8 @@ pub use layout::{
     WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
-    DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
-    parse_output_directives, split_output_directives,
+    AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
+    parse_output_directive, parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};

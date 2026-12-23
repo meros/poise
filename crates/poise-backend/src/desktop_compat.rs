@@ -188,8 +188,18 @@ impl PoiseState {
         else {
             return;
         };
+        let vrr = self
+            .wm
+            .outputs
+            .get(&output_id)
+            .is_some_and(|o| o.adaptive_sync);
         let refresh = if refresh_mhz > 0 {
-            Refresh::fixed(Duration::from_secs_f64(1_000.0 / f64::from(refresh_mhz)))
+            let period = Duration::from_secs_f64(1_000.0 / f64::from(refresh_mhz));
+            if vrr {
+                Refresh::variable(period)
+            } else {
+                Refresh::fixed(period)
+            }
         } else {
             Refresh::Unknown
         };

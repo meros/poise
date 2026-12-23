@@ -48,8 +48,43 @@ The cursor planes take `ARGB8888` linear, up to 256 × 256.
 | **Lost page flips.** A GPU reset, a resume race or an MST link retrain can drop the flip event, and with `vblank_pending` stuck the output froze for good. | Fixed: the flip watchdog (`FLIP_TIMEOUT` = 500 ms) resets the surface, counts `flip_timeouts` and logs an error. `DrmEvent::Error` is now an `error!` with a running count instead of a silent `warn!`. Only the lost flip is handled: a GPU reset that loses the GL context is not recovered. |
 | **Multi-GPU.** Client textures go only into the primary GPU's renderer, so driving a secondary GPU's connectors would render with foreign GL textures. | Guarded: connectors on non-primary GPUs are skipped with one warning. This host has a single GPU, so nothing changes here. Real multi-GPU support is future work. |
 | **120 Hz eDP.** `select_mode_index` takes the preferred mode, which is 60 Hz. | By design. To get 120 Hz, set `output eDP-1 mode 2880x1800@120Hz` in the config. |
-| **VRR.** eDP is `vrr_capable`, but the backend never set `VRR_ENABLED`. | Fixed: `output <name> adaptive_sync on` sets it per output (`crates/poise-backend/src/drm/mod.rs`). Not yet confirmed on this screen. |
+| **VRR.** eDP is `vrr_capable`, but the backend never set `VRR_ENABLED`. | On by default while something fullscreen covers the output, see [Variable refresh rate](#variable-refresh-rate). Not yet confirmed on this screen. |
 | **HiDPI.** 2880×1800 on 300 mm is about 244 dpi. | `resolve_output_scale` picks a fractional scale; set `output eDP-1 scale 2` (or 1.75) to pin it. |
+
+## Variable refresh rate
+
+`output <name> adaptive_sync off|fullscreen|on` (config file, reload and runtime):
+
+| Value | Meaning |
+|---|---|
+| `fullscreen` | The default where the output has `vrr_capable`: only while something fullscreen covers it, not on the lock screen or during a workspace slide. |
+| `on` | As in Sway: all the time, on the desktop too. |
+| `off` | As in Sway: never. |
+
+An output without VRR stays at its fixed rate whatever the config says; only a runtime `on` for it is an
+error. Here that means eDP-1 can use it and DP-3 cannot: xe refuses VRR on DisplayPort MST.
+
+`get_outputs` reports `adaptive_sync_status: enabled` while the rate really varies, so with the default
+it is `disabled` on the desktop. wlr-output-management reports whether VRR is allowed, so that a client
+can turn the default off. `poisectl debug dump` has `adaptive_sync`, `vrr_active` and `vrr_refused`.
+
+Why not the whole desktop (owner's choice, 2026-12-23, from reading; not measured here):
+
+- Frames on a desktop are rare and uneven, and the panel falls to its lowest rate (30 Hz on eDP-1) between
+  them. That is the usual cause of brightness flicker on OLED.
+- xe turns panel self refresh off while VRR is on (`_psr_compute_config` in `intel_psr.c`, 7.3.8).
+- Mutter also allows it only under a fullscreen surface. KWin has an automatic mode besides always;
+  Hyprland and niri can limit it to fullscreen or chosen windows. Sway has per-output on and off.
+
+What follows from the rule:
+
+- The mode's rate is the fastest: 30-60 Hz in eDP-1's 60 Hz mode, 30-120 Hz in its 120 Hz mode.
+- A pointer move over moving fullscreen content goes out with the content's next frame, or after 33 ms.
+  Over still content it goes out at once.
+- A fullscreen window that stands still (a terminal, a paused video) still has VRR on, so it can flicker
+  and gets no self refresh. `adaptive_sync off` is the way out.
+- If KMS refuses VRR, or a frame fails with it on, the output goes on at the fixed rate. Entering
+  fullscreen never causes a modeset for it.
 
 ## Re-probing
 

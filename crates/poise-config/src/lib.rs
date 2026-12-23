@@ -18,9 +18,9 @@ use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
 use poise_math::{Oklch, SpringConfig};
 use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
-    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
-    SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
-    WorkspaceAssignment,
+    AdaptiveSync, BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective,
+    OutputTransform, SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule,
+    WindowShadow, WorkspaceAssignment,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -540,8 +540,9 @@ pub struct OutputConfig {
     pub enabled: Option<bool>,
     /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
     pub transform: Option<OutputTransform>,
-    /// Optional variable refresh rate (`adaptive_sync on|off`).
-    pub adaptive_sync: Option<bool>,
+    /// Variable refresh rate (`adaptive_sync on|off|fullscreen`). `None` is
+    /// [`AdaptiveSync::default`] where the output supports it.
+    pub adaptive_sync: Option<AdaptiveSync>,
     /// Optional HDR10 / BT.2020 PQ scanout mode (`hdr on|off`).
     pub hdr: Option<bool>,
     /// Reference SDR white brightness on HDR displays in `cd/m²` (default `203.0`).
@@ -608,7 +609,7 @@ impl OutputConfig {
             OutputDirective::Position { x, y } => self.position = Some((x, y)),
             OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
             OutputDirective::Transform(t) => self.transform = Some(t),
-            OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
+            OutputDirective::AdaptiveSync(when) => self.adaptive_sync = Some(when),
             OutputDirective::Hdr(on) => self.hdr = Some(on),
         }
     }
@@ -1094,10 +1095,30 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_sync_reads_booleans_and_fullscreen() {
+        for (toml, want) in [
+            ("true", AdaptiveSync::Always),
+            ("false", AdaptiveSync::Off),
+            ("\"fullscreen\"", AdaptiveSync::Fullscreen),
+        ] {
+            let line = format!("adaptive_sync = {toml}");
+            let text = format!("[[outputs]]\nname = \"eDP-1\"\n{line}");
+            let cfg = PoiseConfig::from_toml(&text).expect("valid");
+            assert_eq!(
+                cfg.output_config("eDP-1").unwrap().adaptive_sync,
+                Some(want)
+            );
+            assert!(toml::to_string(&cfg).unwrap().contains(&line), "{line}");
+        }
+        let bad = "[[outputs]]\nname = \"eDP-1\"\nadaptive_sync = \"maybe\"";
+        assert!(PoiseConfig::from_toml(bad).is_err());
+    }
+
+    #[test]
     fn output_wildcard_merges_under_specific_entries() {
         let mut cfg = PoiseConfig::default();
         cfg.output_entry_mut("*").scale = Some(2.0);
-        cfg.output_entry_mut("*").adaptive_sync = Some(true);
+        cfg.output_entry_mut("*").adaptive_sync = Some(AdaptiveSync::Always);
         let edp = cfg.output_entry_mut("eDP-1");
         edp.scale = Some(1.5);
         edp.enabled = Some(false);
@@ -1106,7 +1127,7 @@ mod tests {
 
         let e = cfg.output_config("eDP-1").expect("merged");
         assert_eq!(e.scale, Some(1.5));
-        assert_eq!(e.adaptive_sync, Some(true));
+        assert_eq!(e.adaptive_sync, Some(AdaptiveSync::Always));
         assert!(!e.is_enabled());
 
         let d = cfg

@@ -82,7 +82,8 @@ Found while doing the warnings for #6; each is small.
 - **Accessibility.** No zoom and no screen reader support. niri has had [Orca
   support](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Accessibility.md) since 25.08.
   Hyprland and COSMIC can zoom. sway has neither.
-- **VRR.** Per screen only. niri and Hyprland can limit it to chosen or fullscreen windows.
+- **VRR.** Per screen: off, always, or (the default) only under fullscreen. niri can also limit it to
+  chosen windows, Hyprland to fullscreen games and video.
 - **Colour.** No ICC profile, and the screen's own primaries are not read. The wide-gamut OLED may
   show too strong colours. sway 1.12 can fix both, but not by default.
 - **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator

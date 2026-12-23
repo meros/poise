@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use poise_config::{OutputConfig, PoiseConfig};
-use poise_wm::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
+use poise_wm::{
+    AdaptiveSync, DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform,
+};
 use smithay::utils::Transform;
 use tracing::{info, warn};
 use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;
@@ -41,7 +43,10 @@ pub struct HeadInfo {
     pub position: (i32, i32),
     pub transform: OutputTransform,
     pub scale: f64,
-    pub adaptive_sync: bool,
+    /// When this head may vary its refresh rate. `Off` where it cannot.
+    pub adaptive_sync: AdaptiveSync,
+    /// The refresh rate varies now: `adaptive_sync` asks for it and KMS accepted it.
+    pub vrr_active: bool,
     /// Scale picked when nothing configures one (DPI heuristic on DRM, 1.0 for virtual heads).
     pub auto_scale: f64,
     pub output_id: Option<OutputId>,
@@ -101,6 +106,17 @@ impl HeadInfo {
             .copied()
     }
 
+    /// The setting a wlr-output-management client means by on or off. "On" where it was already
+    /// reported as on (a saved layout applied again) keeps the rule in use.
+    #[must_use]
+    pub fn adaptive_sync_asked(&self, on: bool) -> AdaptiveSync {
+        if on && self.enabled && self.adaptive_sync.allowed() {
+            self.adaptive_sync
+        } else {
+            AdaptiveSync::from(on)
+        }
+    }
+
     /// Logical size (after transform and scale) for a given mode.
     #[must_use]
     pub fn logical_size(
@@ -126,7 +142,7 @@ pub struct ResolvedHead<'a> {
     pub position: (i32, i32),
     pub scale: f64,
     pub transform: OutputTransform,
-    pub adaptive_sync: bool,
+    pub adaptive_sync: AdaptiveSync,
 }
 
 /// Owned form of [`ResolvedHead`] carried between resolve and apply.
@@ -138,7 +154,7 @@ pub struct HeadPlan {
     pub position: (i32, i32),
     pub scale: f64,
     pub transform: OutputTransform,
-    pub adaptive_sync: bool,
+    pub adaptive_sync: AdaptiveSync,
 }
 
 impl HeadPlan {
@@ -262,12 +278,18 @@ pub fn resolve_plan(
     let mut plans: Vec<(HeadPlan, bool)> = Vec::with_capacity(ordered.len());
     for head in &ordered {
         let cfg = effective_config(config, candidate, head);
-        match resolve_head(head, cfg.as_ref()) {
+        let vrr_asked = strict
+            && candidate
+                .get(&head.name)
+                .is_some_and(|c| c.adaptive_sync == Some(AdaptiveSync::Always));
+        match resolve_head(head, cfg.as_ref(), vrr_asked) {
             Ok(p) => plans.push(p),
             Err(err) if strict => return Err(format!("{}: {err}", head.name)),
             Err(err) => {
                 warn!(output = %head.name, "ignoring output config: {err}");
-                plans.push(resolve_head(head, None).map_err(|e| format!("{}: {e}", head.name))?);
+                plans.push(
+                    resolve_head(head, None, false).map_err(|e| format!("{}: {e}", head.name))?,
+                );
             }
         }
     }
@@ -302,8 +324,14 @@ pub fn resolve_plan(
     Ok(plans.into_iter().map(|(p, _)| p).collect())
 }
 
-/// Returns the plan and whether its position was explicitly configured.
-fn resolve_head(head: &HeadInfo, cfg: Option<&OutputConfig>) -> Result<(HeadPlan, bool), String> {
+/// Returns the plan and whether its position was explicitly configured. `vrr_asked`: this request
+/// itself turns adaptive sync on, so it fails on a head without it. From the config file or the
+/// default it only means "where supported", and the rest of the head's settings still apply.
+fn resolve_head(
+    head: &HeadInfo,
+    cfg: Option<&OutputConfig>,
+    vrr_asked: bool,
+) -> Result<(HeadPlan, bool), String> {
     let enabled = cfg.is_none_or(OutputConfig::is_enabled);
     let current_or_preferred = head
         .current_mode
@@ -363,12 +391,13 @@ fn resolve_head(head: &HeadInfo, cfg: Option<&OutputConfig>) -> Result<(HeadPlan
         return Err(format!("transform {} not supported", transform.sway_name()));
     }
 
-    let adaptive_sync = cfg
-        .and_then(|c| c.adaptive_sync)
-        .unwrap_or(head.enabled && head.adaptive_sync);
-    if enabled && adaptive_sync && !head.caps.adaptive_sync {
+    let adaptive_sync = if head.caps.adaptive_sync {
+        cfg.and_then(|c| c.adaptive_sync).unwrap_or_default()
+    } else if enabled && vrr_asked {
         return Err("adaptive sync not supported".to_string());
-    }
+    } else {
+        AdaptiveSync::Off
+    };
 
     let explicit = cfg.and_then(|c| c.position);
     Ok((
@@ -413,6 +442,7 @@ impl PoiseState {
             head.scale = existing.scale;
             head.transform = existing.transform;
             head.adaptive_sync = existing.adaptive_sync;
+            head.vrr_active = existing.vrr_active;
         } else {
             head.order = om.next_order;
             om.next_order += 1;
@@ -675,9 +705,38 @@ impl PoiseState {
         if let Some(h) = self.output_mgmt.heads.get_mut(name) {
             h.enabled = false;
             h.output_id = None;
+            h.vrr_active = false;
         }
         info!(output = %name, "output disabled");
         self.output_heads_changed();
+    }
+
+    /// The backend turned variable refresh on or off on `output`.
+    pub fn set_vrr_active(&mut self, output: OutputId, active: bool) {
+        let head = self
+            .output_mgmt
+            .heads
+            .values_mut()
+            .find(|h| h.output_id == Some(output));
+        if let Some(head) = head {
+            head.vrr_active = active;
+        }
+        if let Some(out) = self.wm.outputs.get_mut(&output) {
+            out.adaptive_sync = active;
+        }
+    }
+
+    /// Whether something fullscreen fills `output` and stands still: not on a locked screen, nor
+    /// while a workspace slides or a switcher shows the workspaces smaller.
+    #[must_use]
+    pub fn output_shows_fullscreen(&self, output: OutputId) -> bool {
+        !self.is_session_locked()
+            && self.wm.is_output_covered(output)
+            && self
+                .wm
+                .outputs
+                .get(&output)
+                .is_some_and(|o| self.shell.space_at_rest(o.active_workspace, &self.scene))
     }
 
     /// Push head state to `WmState` (IPC `get_outputs`) and `zwlr_output_manager_v1` clients.
@@ -691,7 +750,7 @@ impl PoiseState {
                     out.serial.clone_from(&head.serial);
                     out.modes.clone_from(&head.modes);
                     out.transform = head.transform;
-                    out.adaptive_sync = head.adaptive_sync;
+                    out.adaptive_sync = head.vrr_active;
                     if let Some(m) = head.current_mode {
                         out.mode_size = (m.width, m.height);
                     }
@@ -748,7 +807,8 @@ mod tests {
             position: (0, 0),
             transform: OutputTransform::Normal,
             scale: 1.0,
-            adaptive_sync: false,
+            adaptive_sync: AdaptiveSync::Off,
+            vrr_active: false,
             auto_scale,
             output_id: None,
             caps: HeadCaps {
@@ -859,6 +919,69 @@ mod tests {
         c.transform = Some(OutputTransform::Flipped);
         flip.insert("DP-1".to_string(), c);
         assert!(resolve_plan(&PoiseConfig::default(), &flip, &heads(), true).is_err());
+    }
+
+    #[test]
+    fn adaptive_sync_defaults_to_fullscreen_only_where_supported() {
+        let mut heads = heads();
+        heads.get_mut("eDP-1").unwrap().caps.adaptive_sync = true;
+        let sync = |cfg: &PoiseConfig, ov: &BTreeMap<_, _>, heads: &BTreeMap<_, _>, strict| {
+            let plan = resolve_plan(cfg, ov, heads, strict)?;
+            let of = |n: &str| plan.iter().find(|p| p.name == n).unwrap().adaptive_sync;
+            Ok::<_, String>((of("eDP-1"), of("DP-1")))
+        };
+        let none = BTreeMap::new();
+        let mut cfg = PoiseConfig::default();
+        for strict in [true, false] {
+            assert_eq!(
+                sync(&cfg, &none, &heads, strict),
+                Ok((AdaptiveSync::Fullscreen, AdaptiveSync::Off))
+            );
+        }
+
+        // `off` at runtime holds, and a reload (no overrides) returns to the default.
+        let ask = |name: &str, when| {
+            let mut c = OutputConfig::named(name);
+            c.adaptive_sync = Some(when);
+            BTreeMap::from([(name.to_string(), c)])
+        };
+        let off = ask("eDP-1", AdaptiveSync::Off);
+        assert_eq!(
+            sync(&cfg, &off, &heads, true),
+            Ok((AdaptiveSync::Off, AdaptiveSync::Off))
+        );
+        heads.get_mut("eDP-1").unwrap().enabled = true;
+        assert_eq!(
+            sync(&cfg, &none, &heads, false),
+            Ok((AdaptiveSync::Fullscreen, AdaptiveSync::Off))
+        );
+
+        // Asking for it on a head without it is an error; `output *` in the config is not, and
+        // leaves that head's other settings alone.
+        let on = ask("DP-1", AdaptiveSync::Always);
+        assert!(sync(&cfg, &on, &heads, true).is_err());
+        let all = cfg.output_entry_mut("*");
+        all.adaptive_sync = Some(AdaptiveSync::Always);
+        all.scale = Some(1.5);
+        for strict in [true, false] {
+            assert_eq!(
+                sync(&cfg, &none, &heads, strict),
+                Ok((AdaptiveSync::Always, AdaptiveSync::Off))
+            );
+            let plan = resolve_plan(&cfg, &none, &heads, strict).unwrap();
+            assert!(plan.iter().all(|p| p.scale == 1.5));
+        }
+    }
+
+    #[test]
+    fn a_layout_sent_back_keeps_the_adaptive_sync_rule() {
+        let mut h = heads().remove("eDP-1").unwrap();
+        h.enabled = true;
+        h.adaptive_sync = AdaptiveSync::Fullscreen;
+        assert_eq!(h.adaptive_sync_asked(true), AdaptiveSync::Fullscreen);
+        assert_eq!(h.adaptive_sync_asked(false), AdaptiveSync::Off);
+        h.adaptive_sync = AdaptiveSync::Off;
+        assert_eq!(h.adaptive_sync_asked(true), AdaptiveSync::Always);
     }
 
     #[test]

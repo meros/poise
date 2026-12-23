@@ -1959,7 +1959,7 @@ bindswitch --reload --locked lid:off output eDP-1 enable
         let dp = cfg.output_config("DP-1").expect("DP-1");
         assert_eq!(dp.position, Some((1646, 0)));
         assert_eq!(dp.transform, Some(poise_wm::OutputTransform::Rotate90));
-        assert_eq!(dp.adaptive_sync, Some(true));
+        assert_eq!(dp.adaptive_sync, Some(poise_wm::AdaptiveSync::Always));
         assert_eq!(dp.scale, Some(1.0));
         assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
         assert_eq!(

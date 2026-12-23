@@ -20,8 +20,8 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use output::{
-    DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
-    parse_output_directives, split_output_directives,
+    AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
+    parse_output_directive, parse_output_directives, split_output_directives,
 };
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};
