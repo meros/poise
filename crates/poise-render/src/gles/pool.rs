@@ -494,14 +494,6 @@ pub(super) struct EdgeSampleFbos {
     pub srgb: FboTarget,
 }
 
-impl EdgeSampleFbos {
-    #[allow(dead_code)]
-    pub(super) fn destroy(self, gl: &ffi::Gles2) {
-        self.linear.destroy(gl);
-        self.srgb.destroy(gl);
-    }
-}
-
 /// Render targets made since the process started, by every backend in it.
 static TARGET_ALLOCATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
