@@ -10,8 +10,7 @@
 use poise_config::{PoiseConfig, WallpaperConfig};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
-use std::time::Duration;
-use tempfile::TempDir;
+use std::path::PathBuf;
 
 const W: u32 = 640;
 const H: u32 = 400;
@@ -91,7 +90,7 @@ impl Terminal {
     }
 
     fn step(&mut self) {
-        self.client.pump(Duration::from_millis(1));
+        self.client.turn();
         if self.drawn == Some(self.wanted()) {
             self.waited = 0;
             return;
@@ -122,31 +121,18 @@ fn flat_spots(frame: &RgbaFrame) -> impl Iterator<Item = ((u32, u32), [u8; 4])> 
 
 struct Film<'a> {
     comp: &'a HeadlessCompositor,
-    dir: std::path::PathBuf,
-    _temp: Option<TempDir>,
+    /// Where to keep the frames as PNGs.
+    dir: Option<PathBuf>,
 }
 
 impl<'a> Film<'a> {
     /// `TRANSLUCENT_FRAMES=<dir>` keeps the frames for a look.
     fn new(comp: &'a HeadlessCompositor) -> Self {
-        let temp = TempDir::new().unwrap();
-        match std::env::var("TRANSLUCENT_FRAMES") {
-            Ok(dir) => {
-                let test = std::thread::current().name().unwrap_or("t").to_string();
-                let dir = std::path::PathBuf::from(dir).join(test);
-                std::fs::create_dir_all(&dir).unwrap();
-                Self {
-                    comp,
-                    dir,
-                    _temp: None,
-                }
-            }
-            Err(_) => Self {
-                comp,
-                dir: temp.path().to_path_buf(),
-                _temp: Some(temp),
-            },
-        }
+        let dir = std::env::var_os("TRANSLUCENT_FRAMES").map(|dir| {
+            let test = std::thread::current().name().unwrap_or("t").to_string();
+            PathBuf::from(dir).join(test)
+        });
+        Self { comp, dir }
     }
 
     fn settle(&self, clients: &mut [&mut Terminal]) {
@@ -157,7 +143,11 @@ impl<'a> Film<'a> {
     }
 
     fn shot(&self, name: &str) -> RgbaFrame {
-        self.comp.capture_png(self.dir.join(name)).0
+        let frame = self.comp.capture();
+        if let Some(dir) = &self.dir {
+            frame.save_png(dir.join(name)).unwrap();
+        }
+        frame
     }
 
     /// Run `cmd` on a desktop at rest and check each frame until it is at rest again.

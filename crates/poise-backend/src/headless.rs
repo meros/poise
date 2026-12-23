@@ -67,6 +67,9 @@ pub struct HeadlessConfig {
     /// With `enable_offscreen_gles` or `render_gles`: `Vulkan` draws with that renderer, on Lavapipe
     /// without `gles_hardware`. If it cannot start, GLES draws.
     pub renderer: RendererPreference,
+    /// How long a fading lock may take to its first frame, when a test must not depend on the
+    /// speed of the machine. `None`: as in a real session.
+    pub lock_first_frame_limit: Option<Duration>,
 }
 
 impl Default for HeadlessConfig {
@@ -93,6 +96,7 @@ impl Default for HeadlessConfig {
             render_gles: false,
             gles_hardware: false,
             renderer: RendererPreference::Auto,
+            lock_first_frame_limit: None,
         }
     }
 }
@@ -336,6 +340,7 @@ where
     if let Some(Offscreen::Vulkan(scene)) = offscreen.as_ref().filter(|_| cfg.render_gles) {
         state.init_dmabuf_from_vulkan(scene, None);
     }
+    state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,

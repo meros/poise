@@ -301,6 +301,9 @@ pub fn gl_job(context: EGLContext, vulkan: VulkanWaker) -> Result<Box<dyn Job>, 
 pub struct GpuMemory {
     pub total_kib: u64,
     pub resident_kib: u64,
+    /// Buffers Mesa freed and keeps in its cache, marked purgeable: the kernel drops them under
+    /// memory pressure instead of swapping them. Counted in `total_kib`.
+    pub purgeable_kib: u64,
 }
 
 impl GpuMemory {
@@ -324,6 +327,8 @@ impl GpuMemory {
             };
             let sum = if key.starts_with("drm-resident-") {
                 &mut memory.resident_kib
+            } else if key.starts_with("drm-purgeable-") {
+                &mut memory.purgeable_kib
             } else if key.starts_with("drm-total-") && !key.starts_with("drm-total-cycles") {
                 &mut memory.total_kib
             } else {
@@ -560,5 +565,16 @@ mod tests {
         assert_eq!(memory.total_kib, 776_652);
         assert_eq!(memory.evicted_kib(), 776_488);
         assert_eq!(GpuMemory::parse("pos:\t0\nflags:\t02\n"), None);
+    }
+
+    #[test]
+    fn reads_purgeable_memory_of_xe() {
+        // release_frees_gpu_memory after the release, Mesa 26 on Lunar Lake.
+        let text = "drm-driver:\txe\ndrm-total-gtt:\t234228 KiB\n\
+                    drm-resident-gtt:\t234228 KiB\ndrm-purgeable-gtt:\t133248 KiB\n";
+        let memory = GpuMemory::parse(text).unwrap();
+        assert_eq!(memory.total_kib, 234_228);
+        assert_eq!(memory.purgeable_kib, 133_248);
+        assert_eq!(memory.evicted_kib(), 0);
     }
 }
