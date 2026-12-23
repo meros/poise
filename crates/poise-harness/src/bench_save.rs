@@ -90,8 +90,13 @@ mod tests {
     fn a_relative_path_is_taken_from_the_workspace_root() {
         let p = resolve(Path::new("docs/baselines/v0.9.json"));
         assert_eq!(p, workspace_root().join("docs/baselines/v0.9.json"));
-        assert!(p.is_file(), "{}", p.display());
-        assert!(workspace_root().join("Cargo.lock").is_file());
+        // The workspace's own manifest is there (the Nix build has no docs/).
+        let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("[workspace]"),
+            "{}",
+            workspace_root().display()
+        );
     }
 
     #[test]

@@ -254,6 +254,33 @@ Against the v0.9 recording before step 7b, at 40 windows:
 
 The first run of this gate caught a regression. Blur damage grown as one rectangle per region drew more at 1 and 10 windows (+25 % and +50 % on GLES open), so it was taken out and moved to landing F.
 
+### Step 7c: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 on `feat/v0.8-s7c-settle` (bench d8d3cc6d to 074f1850; the compositor code is the same in all of them), GLES on the GPU, `--runs 3`. It was re-recorded because step 7c's settle rule makes window opens and closes draw about three more frames. Those frames are real animation, not frames drawn while a transaction holds (below), so they are the new level. No gated metric is more than 10 % worse.
+
+How it was recorded. A full run started at load 5.8 at 12:50, but the load rose to 15 to 22. `--save` now refuses a run whose gated counts or frames vary more than 5 % between its runs, and it refused this one. Its results became the base. Then every scene that was noisy, or that ran while the load was over 12, was measured again on its own and merged in (`--scene X --save … --merge`), each one at load 0.2 to 3.4: `client_commit_60hz`, `tiled_resize_40hz`, `workspace_switch`, `open_close`. Memory and idle are from the full run. The recording latency scenes are from a calm run of their own, next to the same scenes on main (below). No gated metric in the file has a spread over 5 %, apart from the known-noisy ones.
+
+Every gated metric more than 3 % worse than the recording before, old → new:
+- `window_open`, frames: /1 40.0 → 42.8 (+7.1 %), /10 34.0 → 37.0 (+8.8 %), /40 36.7 → 39.5 (+7.7 %). Instructions: /1 4.74 M → 4.91 M (+3.6 %), /10 13.4 M → 14.0 M (+4.9 %), /40 52.3 M → 55.6 M (+6.3 %). Allocations +3.5 to +4.7 %, scene syncs +3.2 to +4.3 %.
+- `window_close`, frames: /1 39.5 → 42.3 (+7.2 %), /10 34.0 → 36.8 (+8.3 %), /40 36.8 → 39.2 (+6.3 %). Instructions: /1 3.58 M → 3.74 M (+4.6 %), /10 11.7 M → 12.4 M (+5.6 %), /40 48.2 M → 51.1 M (+6.1 %). Allocations +4.7 to +5.2 %, scene syncs +5.8 to +6.7 %.
+- `gles_window_open`, frames: /1 39.0 → 41.7 (+6.8 %), /10 33.0 → 36.0 (+9.1 %), /40 36.2 → 38.3 (+6.0 %). Instructions: /1 14.8 M → 15.5 M (+4.5 %), /10 33.7 M → 36.2 M (+7.4 %), /40 150.0 M → 159.4 M (+6.3 %). Allocations +4.2 to +5.8 %, scene syncs +3.3 to +5.4 %.
+- `gles_window_close`, frames: /1 38.8 → 41.8 (+7.7 %), /10 33.0 → 36.0 (+9.1 %), /40 36.0 → 38.5 (+6.9 %). Instructions: /1 12.0 M → 12.7 M (+6.1 %), /10 31.1 M → 33.6 M (+8.1 %), /40 140.4 M → 150.4 M (+7.1 %). Allocations +5.4 to +6.9 %, scene syncs +5.9 to +7.3 %.
+- `gles_client_commit_60hz/10/instructions` 1.70 M → 1.99 M (+17.4 %). It is now known-noisy and does not gate: on main (226b118f), at load 1 to 3, two runs of three gave 1.93 M (spread 20 %) and 1.54 M (39 %); with 7c, 1.87 M (17 %) and 2.00 M (0.3 %). The old 1.70 M with no spread was a lucky recording. Its frames (0.98 → 1.00) and allocations stay gated.
+
+`tiled_resize_40hz` is the part that is 7c's own cost: frames are unchanged (3.00 recording, 1.50 GLES at 40 windows), and instructions grew +0.7 % at /10 and +1.8 % at /40 (GLES +0.8 % and +2.6 %). That is the transaction bookkeeping per step. The large drops in frames and instructions in the loaded run were dropped frames, not less work. Memory, GPU memory and idle wakeups are unchanged (within ±1 %).
+
+Input latency (not gated). The loaded full run had p95 latencies up to 18 times main's. Measured again back to back, recording only, `--runs 3`, main at 13:56 (load 4.4) and 7c at 14:01 (load 0.7): 7c's p95 is at or below main's in 11 of the 12 scenes, for example `key_to_client/1` 111 µs against 214, `motion_to_client/10` 70 against 898, `resize_key_to_configure/40` 1544 against 1764. The exception, `focus_key_to_next_key/40` p95 (2341 against 1297), has spreads of 60 % and 2193 %. The file takes 7c's values. Four p95 values with a spread over 50 % keep the recording before, marked `"re_recorded": false`: `focus_key_to_frame/10`, `focus_key_to_next_key/40`, `key_to_client/1`, `motion_to_client/1`.
+
+**Why an open draws about three more frames.** Traced with one short scene (`--scene open_close --windows 1 --renderer recording --quick`), logging each scene pass, frame, reveal decision and the neighbour's animated rect:
+- The transaction applies 0 to 19 ms after the map, when the neighbour has answered. No frame is drawn without damage while it holds: every frame in both traces is a moving frame.
+- The new window shows once the neighbour has moved out of its rect: at 306 ms on main, at 353 ms with 7c. Both start the neighbour's spring at once.
+- On main, the first loop tick after the idle gap before an open passes the spring `dt = min(time since the last tick, 50 ms)`, that is 50 ms. So the neighbour's first moving frame jumps from 1896 to 1636 px wide, 27 % of its travel in one frame. Its widths, frame by frame: 1896, 1636, 1612, 1491, 1382, 1293, 1218, 1154, 1104, 1064, 1030, …
+- With 7c that idle `dt` goes to the frame in which the transaction applies, where nothing animates yet. The spring then starts from rest: 1896, 1896, 1850, 1751, 1633, 1515, 1408, 1315, 1237, 1159, 1110, …
+- So 7c draws the first 50 ms of the spring, which main skipped in one jump: about three more frames of the same animation.
+- Close: the same mechanism is assumed, not traced.
+
+Main's first-frame jump happens in every animation that starts from rest. Giving the first tick after an idle gap one frame's `dt` is a separate change, with its own baseline.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.
