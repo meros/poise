@@ -43,7 +43,13 @@ pub enum Event {
     OutputRemoved {
         output: OutputId,
         last: Box<OutputInfo>,
+        /// Turned off (config or output management), not unplugged: it lights again when it
+        /// comes back.
+        disabled: bool,
     },
+    /// What displays offer, or which are connected but off, changed in `World`
+    /// ([`crate::World::output_head`], [`crate::World::disabled_outputs`]).
+    OutputHeadsChanged,
     /// A key went down or up. Never sent while the session is locked. `Handled::Yes` keeps it
     /// (and its release) from the client.
     Key {

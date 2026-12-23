@@ -454,8 +454,14 @@ pub struct PoiseState {
     pub wallpaper: Option<Wallpaper>,
     /// The serial of each window's plan that its client was last configured for.
     pub(crate) configure_serials: HashMap<WindowId, u64>,
+    /// An output is going because it was turned off, or because it was unplugged: the shell
+    /// hears which ([`poise_shell::Event::OutputRemoved`]).
+    pub(crate) disabling_output: bool,
+    pub(crate) unplugging_output: bool,
     /// The engine's settings, as the shell last handed them over (contract 1).
     pub engine_config: poise_shell::EngineConfig,
+    /// The shell's plan as the engine last applied it.
+    pub(crate) plan: poise_shell::Plan,
     /// The focus of the plan that keyboard focus last followed.
     pub(crate) applied_focus: Focus,
 
@@ -713,6 +719,9 @@ impl PoiseState {
             defer_pointer_warps: false,
             wallpaper,
             configure_serials: HashMap::new(),
+            plan: poise_shell::Plan::default(),
+            disabling_output: false,
+            unplugging_output: false,
             applied_focus: Focus::None,
             scene,
             shell: crate::shell_box::ShellBox::new(shell),
@@ -1315,6 +1324,58 @@ impl PoiseState {
         self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
     }
 
+    /// The output under `pos`.
+    #[must_use]
+    pub fn output_at(&self, pos: Point) -> Option<OutputId> {
+        self.world
+            .outputs()
+            .find(|(_, o)| o.rect.contains(pos))
+            .map(|(id, _)| id)
+    }
+
+    /// The box around every output, in the global space.
+    #[must_use]
+    pub fn total_output_bounds(&self) -> Option<Rect> {
+        let mut rects = self.world.outputs().map(|(_, o)| o.rect);
+        let first = rects.next()?;
+        Some(rects.fold(first, |a, r| {
+            let (x, y) = (a.x.min(r.x), a.y.min(r.y));
+            Rect::new(
+                x,
+                y,
+                (a.right().max(r.right()) - x).max(0.0),
+                (a.bottom().max(r.bottom()) - y).max(0.0),
+            )
+        }))
+    }
+
+    /// The output that the shell's plan focuses.
+    #[must_use]
+    pub fn focused_output(&self) -> Option<OutputId> {
+        self.plan.focused_output
+    }
+
+    /// The window that the shell's plan gives the keyboard.
+    #[must_use]
+    pub fn focused_window(&self) -> Option<WindowId> {
+        match self.plan.focus {
+            Focus::Window(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// The plan of `window`, as last applied.
+    #[must_use]
+    pub fn window_plan(&self, window: WindowId) -> Option<&WindowPlan> {
+        self.plan.windows.get(&window)
+    }
+
+    /// Whether the shell turned the display of `output` off.
+    #[must_use]
+    pub fn output_off(&self, output: OutputId) -> bool {
+        self.plan.outputs_off.contains(&output)
+    }
+
     /// What the shell drew, as the engine needs it now.
     pub(crate) fn shell_drawn(&self) -> poise_shell::Drawn {
         self.shell.get().drawn(&self.scene, self.now_ms())
@@ -1570,10 +1631,12 @@ impl PoiseState {
         }
         let events = self.world_output_removed(output_id);
         if self.primary_output_id == Some(output_id) {
+            // The plan is applied after the events below; until then, the output the WM falls
+            // back to: the focused one if it stays, else the first.
             self.primary_output_id = self
-                .shell
-                .wm
-                .focused_output
+                .focused_output()
+                .filter(|o| *o != output_id && self.outputs.contains_key(o))
+                .or_else(|| self.world.outputs().next().map(|(id, _)| id))
                 .or_else(|| self.outputs.keys().next().copied());
         }
         for layer in self.layer_surfaces.values_mut() {
@@ -1587,9 +1650,7 @@ impl PoiseState {
 
     #[must_use]
     pub fn output_rect(&self) -> Rect {
-        self.shell
-            .wm
-            .focused_output
+        self.focused_output()
             .or(self.primary_output_id)
             .and_then(|id| self.shell.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect)
@@ -1637,9 +1698,7 @@ impl PoiseState {
 
     #[must_use]
     pub fn focused_output_scale(&self) -> f32 {
-        self.shell
-            .wm
-            .focused_output
+        self.focused_output()
             .or(self.primary_output_id)
             .map_or(1.0, |id| self.output_scale(id))
     }
@@ -1776,13 +1835,13 @@ impl PoiseState {
         }
         let key = root.id();
         let output = if let Some(&window) = self.surface_to_window.get(&key) {
-            self.shell.wm.window_output(window)
+            self.window_plan(window).and_then(|p| p.output)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
             layer.output_id.or(self.primary_output_id)
         } else if self.pending_toplevels.contains_key(&key) {
-            self.shell.wm.focused_output.or(self.primary_output_id)
+            self.focused_output().or(self.primary_output_id)
         } else if matches!(&self.cursor_status, CursorImageStatus::Surface(c) if *c == root) {
-            self.shell.wm.output_at(self.pointer_pos)
+            self.output_at(self.pointer_pos)
         } else {
             self.session_lock
                 .surfaces()
@@ -2044,7 +2103,7 @@ impl PoiseState {
             "hovered": overview.and_then(|o| o.hovered).map(WindowId::raw),
             "tiles": overview.map(|o| o.tiles.iter().map(|w| w.raw()).collect::<Vec<_>>()),
             "windows": windows,
-            "focused": self.shell.wm.focused_window().map(WindowId::raw),
+            "focused": self.focused_window().map(WindowId::raw),
             "workspace": self
                 .shell
                 .wm
@@ -2209,9 +2268,13 @@ impl PoiseState {
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
         // The configures of these events form one transaction (step 7c).
         self.transactions.begin();
+        let now_ms = self.now_ms();
+        // The WM already changed: what the code below reads of the plan (focus, frames,
+        // outputs) is its new state, though its configures go out in apply_plan.
+        let plan = self.shell.get_mut().plan(&self.world, now_ms);
+        self.plan.clone_from(plan);
         // Ahead of the configures, so that a window draws once for its new output.
         self.update_all_surface_scales();
-        let now_ms = self.now_ms();
         for ev in &events {
             self.shell.ai_translate(ev, now_ms);
             // The overview, HUD and peek requests are the shell's. An overview that opens takes
@@ -2336,6 +2399,7 @@ impl PoiseState {
     pub(crate) fn apply_plan(&mut self) {
         let now = self.now_ms();
         let plan = self.shell.get_mut().plan(&self.world, now);
+        self.plan.clone_from(plan);
         for (&window, wp) in &plan.windows {
             let Some(toplevel) = self.window_toplevels.get(&window) else {
                 continue;
@@ -2824,7 +2888,7 @@ impl PoiseState {
                     .map(|l| l.namespace.clone());
                 let reply = json!([{
                     "success": true,
-                    "focused_window": self.shell.wm.focused_window().map(WindowId::raw),
+                    "focused_window": self.focused_window().map(WindowId::raw),
                     "focused_layer": focused_layer_ns,
                     "mode": self.shell.mode_stack.active_mode_name(),
                 }])
@@ -3522,7 +3586,7 @@ impl PoiseState {
             if projected(self.shell.get().anchor(win)) {
                 return;
             }
-            self.shell.wm.window_rect(win)
+            self.window_plan(win).map(|p| p.frame)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
             if projected(Some(layer.scene_node)) {
                 return;
@@ -3953,13 +4017,13 @@ impl PoiseState {
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
     fn focus_follows_pointer(&mut self, window: Option<WindowId>) {
-        let output = self.shell.wm.output_at(self.pointer_pos);
+        let output = self.output_at(self.pointer_pos);
         let under = (window, output);
         let always = self.shell.config.focus_follows_mouse == FocusFollowsMouse::Always;
         if self.pointer_over == under {
             if always
                 && let Some(win) = window
-                && self.shell.wm.focused_window() != Some(win)
+                && self.focused_window() != Some(win)
             {
                 let events = self.shell.wm.apply(WmCommand::FocusWindow(win));
                 self.process_wm_events(events);
@@ -3970,7 +4034,7 @@ impl PoiseState {
         self.pointer_over = under;
         let command = match (entered_window, output) {
             (Some(win), _) => WmCommand::FocusWindow(win),
-            (None, Some(output)) if self.shell.wm.focused_output != Some(output) => {
+            (None, Some(output)) if self.focused_output() != Some(output) => {
                 WmCommand::FocusOutput(output)
             }
             _ => return,
@@ -4060,9 +4124,9 @@ impl PoiseState {
     fn focus_on_press(&mut self) {
         let window =
             poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| hit.window_id);
-        let events = match (window, self.shell.wm.output_at(self.pointer_pos)) {
+        let events = match (window, self.output_at(self.pointer_pos)) {
             (Some(window), _) => self.shell.wm.raise_window(window),
-            (None, Some(output)) if self.shell.wm.focused_output != Some(output) => {
+            (None, Some(output)) if self.focused_output() != Some(output) => {
                 self.shell.wm.apply(WmCommand::FocusOutput(output))
             }
             _ => return,
@@ -4071,7 +4135,7 @@ impl PoiseState {
     }
 
     fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
-        if let Some(bounds) = self.shell.wm.total_output_bounds() {
+        if let Some(bounds) = self.total_output_bounds() {
             Point::new(
                 pos.x.clamp(bounds.x, (bounds.right() - 1.0).max(bounds.x)),
                 pos.y.clamp(bounds.y, (bounds.bottom() - 1.0).max(bounds.y)),
@@ -4085,7 +4149,7 @@ impl PoiseState {
         &self,
         pos: Point,
     ) -> Option<(WlSurface, SmithayPoint<f64, Logical>)> {
-        let oid = self.shell.wm.output_at(pos).or(self.primary_output_id)?;
+        let oid = self.output_at(pos).or(self.primary_output_id)?;
         let ls = self.session_lock.surfaces()?.get(&oid)?;
         let rect = self.output_rect_for(oid)?;
         Some((
@@ -4906,7 +4970,7 @@ impl SessionLockHandler for PoiseState {
         });
         surface.send_configure();
 
-        let give_focus = self.shell.wm.focused_output.or(self.primary_output_id) == Some(output_id);
+        let give_focus = self.focused_output().or(self.primary_output_id) == Some(output_id);
         if let Some(surfaces) = self.session_lock.surfaces_mut() {
             surfaces.insert(
                 output_id,
@@ -5234,7 +5298,7 @@ impl PoiseLayerShellHandler for PoiseState {
         let output_id = output
             .as_ref()
             .and_then(|o| self.output_id_for_wl_output(o))
-            .or(self.shell.wm.focused_output)
+            .or(self.focused_output())
             .or(self.primary_output_id);
         if let Some(out) = output_id.and_then(|id| self.outputs.get(&id)) {
             out.smithay_output.enter(&wl_surface);
@@ -5703,10 +5767,9 @@ impl ColorManagementHandler for PoiseState {
         // falling back to the focused/primary output and finally standard SDR sRGB.
         if let Some(&win_id) = self.surface_to_window.get(&surface.id())
             && let Some(out_id) = self
-                .shell
-                .wm
-                .window_rect(win_id)
-                .and_then(|r| self.shell.wm.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
+                .window_plan(win_id)
+                .map(|p| p.frame)
+                .and_then(|r| self.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
             && let Some(out) = self.outputs.get(&out_id)
         {
             return out.color_description.clone();
@@ -5719,9 +5782,7 @@ impl ColorManagementHandler for PoiseState {
         {
             return out.color_description.clone();
         }
-        self.shell
-            .wm
-            .focused_output
+        self.focused_output()
             .or(self.primary_output_id)
             .and_then(|id| self.outputs.get(&id))
             .map_or_else(ColorDescription::srgb, |o| o.color_description.clone())

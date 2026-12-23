@@ -436,6 +436,7 @@ impl Shell for FloatShell {
                         decoration: Decoration::Server,
                         live: true,
                         serial: 0,
+                        frame: placed.frame,
                     },
                 );
             }

@@ -425,16 +425,11 @@ impl PoiseState {
 
     /// Forget an unplugged head (disabling its output first).
     pub fn unregister_head(&mut self, name: &str) {
-        let off = self.output_mgmt.heads.get(name).is_some_and(|h| {
-            h.output_id
-                .and_then(|id| self.shell.wm.outputs.get(&id))
-                .is_some_and(|o| !o.power)
-        });
+        // Unplugged, not turned off: a monitor that drops its link in standby must not wake up
+        // from its own replug (the shell remembers it was off).
+        self.unplugging_output = true;
         self.disable_head(name);
-        if off {
-            // A monitor that drops its link in standby must not wake up from its own replug.
-            self.shell.wm.output_powered_off.insert(name.to_string());
-        }
+        self.unplugging_output = false;
         self.output_mgmt.heads.remove(name);
         self.output_heads_changed();
     }
@@ -671,9 +666,9 @@ impl PoiseState {
             control.failed();
         }
         self.output_mgmt.virtual_gamma.remove(&id);
+        self.disabling_output = true;
         self.remove_managed_output(id);
-        // Enabling it again lights it (a lid that opens must show the panel).
-        self.shell.wm.output_powered_off.remove(name);
+        self.disabling_output = false;
         if let Some(h) = self.output_mgmt.heads.get_mut(name) {
             h.enabled = false;
             h.output_id = None;
@@ -682,24 +677,26 @@ impl PoiseState {
         self.output_heads_changed();
     }
 
-    /// Push head state to `WmState` (IPC `get_outputs`) and `zwlr_output_manager_v1` clients.
+    /// Tell `World` (and so the shell's IPC `get_outputs`) and `zwlr_output_manager_v1` clients
+    /// what the heads are now.
     pub fn output_heads_changed(&mut self) {
+        let mut heads = BTreeMap::new();
         let mut disabled = Vec::new();
         for head in self.output_mgmt.heads.values() {
-            match head
-                .output_id
-                .and_then(|id| self.shell.wm.outputs.get_mut(&id))
-            {
-                Some(out) if head.enabled => {
-                    out.make.clone_from(&head.make);
-                    out.model.clone_from(&head.model);
-                    out.serial.clone_from(&head.serial);
-                    out.modes.clone_from(&head.modes);
-                    out.transform = head.transform;
-                    out.adaptive_sync = head.adaptive_sync;
-                    if let Some(m) = head.current_mode {
-                        out.mode_size = (m.width, m.height);
-                    }
+            match head.output_id.filter(|id| self.world.output(*id).is_some()) {
+                Some(id) if head.enabled => {
+                    heads.insert(
+                        id,
+                        poise_shell::OutputHead {
+                            make: head.make.clone(),
+                            model: head.model.clone(),
+                            serial: head.serial.clone(),
+                            modes: head.modes.clone(),
+                            transform: head.transform,
+                            adaptive_sync: head.adaptive_sync,
+                            mode_size: head.current_mode.map(|m| (m.width, m.height)),
+                        },
+                    );
                 }
                 _ => disabled.push(DisabledOutput {
                     name: head.name.clone(),
@@ -710,7 +707,11 @@ impl PoiseState {
                 }),
             }
         }
-        self.shell.wm.disabled_outputs = disabled;
+        self.world.set_output_heads(heads, disabled);
+        let events = self.deliver(&poise_shell::Event::OutputHeadsChanged);
+        if !events.is_empty() {
+            self.process_wm_events(events);
+        }
         crate::protocols::output_management::broadcast_heads(self);
     }
 

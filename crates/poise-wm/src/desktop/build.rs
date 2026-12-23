@@ -323,6 +323,7 @@ impl Builder<'_> {
                 // Set from the spaces once they are all known.
                 live: false,
                 serial: 0,
+                frame: outer,
             },
             frame,
         }

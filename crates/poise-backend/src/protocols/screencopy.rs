@@ -244,7 +244,7 @@ fn source_geometry(
             })
         }
         CaptureSource::Toplevel(win) => {
-            let rect = state.shell.wm.window_rect(win)?;
+            let rect = state.window_plan(win).map(|p| p.frame)?;
             if rect.w < 1.0 || rect.h < 1.0 {
                 return None;
             }

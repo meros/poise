@@ -27,10 +27,44 @@ impl WmState {
                 .output(*output)
                 .map(|o| self.configure_output(*output, o.rect, o.scale))
                 .unwrap_or_default(),
-            Event::OutputRemoved { output, .. } => self.remove_output(*output),
+            Event::OutputRemoved {
+                output,
+                last,
+                disabled,
+            } => {
+                let events = self.remove_output(*output);
+                if *disabled {
+                    // Enabling it again lights it (a lid that opens must show the panel).
+                    self.output_powered_off.remove(&last.name);
+                }
+                events
+            }
+            Event::OutputHeadsChanged => {
+                self.output_heads_changed(world);
+                Vec::new()
+            }
             // Input, timers, frames and the lock are the shell's: it turns them into commands.
             _ => Vec::new(),
         }
+    }
+
+    /// Take what the displays offer from `World`, for IPC `get_outputs`.
+    pub fn output_heads_changed(&mut self, world: &World) {
+        for (&id, out) in &mut self.outputs {
+            let Some(head) = world.output_head(id) else {
+                continue;
+            };
+            out.make.clone_from(&head.make);
+            out.model.clone_from(&head.model);
+            out.serial.clone_from(&head.serial);
+            out.modes.clone_from(&head.modes);
+            out.transform = head.transform;
+            out.adaptive_sync = head.adaptive_sync;
+            if let Some(size) = head.mode_size {
+                out.mode_size = size;
+            }
+        }
+        self.disabled_outputs = world.disabled_outputs().to_vec();
     }
 
     /// Put a window that the engine has just opened into the tree, with `options` from rules

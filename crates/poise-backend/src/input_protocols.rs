@@ -1098,10 +1098,8 @@ impl PoiseState {
                         cr.size.h.max(0) as f32,
                     );
                     let output = self
-                        .shell
-                        .wm
                         .output_at(cursor.origin())
-                        .or_else(|| self.shell.wm.output_at(parent_origin))
+                        .or_else(|| self.output_at(parent_origin))
                         .and_then(|id| self.output_rect_for(id))
                         .unwrap_or_else(|| self.output_rect());
                     let placed = place_ime_popup(cursor, (w, h), output);
@@ -1314,7 +1312,7 @@ impl VirtualPointerHandler for PoiseState {
         let rect = output
             .and_then(|o| self.output_id_for_wl_output(o))
             .and_then(|id| self.output_rect_for(id))
-            .or_else(|| self.shell.wm.total_output_bounds())
+            .or_else(|| self.total_output_bounds())
             .unwrap_or_else(|| self.output_rect());
         let pos = Point::new(rect.x + (x as f32) * rect.w, rect.y + (y as f32) * rect.h);
         self.forward_pointer_motion(pos, time_msec);

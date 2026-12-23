@@ -44,9 +44,7 @@ impl PoiseState {
             return;
         }
         if let Some(out) = self
-            .shell
-            .wm
-            .focused_output
+            .focused_output()
             .or(self.primary_output_id)
             .and_then(|id| self.outputs.get(&id))
         {

@@ -33,11 +33,11 @@ pub use shell::{
     PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
 };
 pub use world::{
-    DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,
-    X11Properties,
+    DeviceKind, InputDevice, OutputHead, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo,
+    World, X11Properties,
 };
 
-use poise_math::Size;
+use poise_math::{Rect, Size};
 use poise_types::{LayerEffects, OutputId, WindowId};
 
 /// What the shell wants told to clients, and who has the keyboard.
@@ -51,6 +51,10 @@ pub struct Plan {
     pub hidden_panels: BTreeSet<OutputId>,
     /// Materials for layer surfaces, by namespace.
     pub layer_materials: BTreeMap<String, LayerEffects>,
+    /// The output that new things without one of their own go to (layer surfaces, a drag icon).
+    pub focused_output: Option<OutputId>,
+    /// Outputs whose display the shell turned off.
+    pub outputs_off: BTreeSet<OutputId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +69,9 @@ pub struct WindowPlan {
     pub live: bool,
     /// The shell bumps it to have a configure sent although size and states stay the same.
     pub serial: u64,
+    /// The window's frame in the global space, its decoration included: where it is when it is
+    /// drawn. The engine places popups, constraints and captures by it.
+    pub frame: Rect,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

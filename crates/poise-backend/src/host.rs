@@ -467,7 +467,7 @@ impl PoiseState {
             });
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
-        if self.shell.wm.output_at(pointer).is_some() {
+        if self.output_at(pointer).is_some() {
             self.pointer_pos = pointer;
         }
         snapshot

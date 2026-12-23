@@ -92,7 +92,7 @@ impl PoiseState {
     pub(crate) fn sync_world_seat(&mut self) {
         self.world.set_now_ms(self.now_ms());
         self.world.set_pointer(self.pointer_pos);
-        self.world.set_focused_output(self.shell.wm.focused_output);
+        self.world.set_focused_output(self.focused_output());
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
@@ -245,10 +245,7 @@ impl PoiseState {
         }
         self.transactions.join(window_id);
         self.process_wm_events(std::mem::take(&mut events));
-        if returned.is_some()
-            && self.shell.wm.focused_window() == returned
-            && !self.is_session_locked()
-        {
+        if returned.is_some() && self.focused_window() == returned && !self.is_session_locked() {
             self.refresh_keyboard_focus();
         }
 
@@ -320,7 +317,7 @@ impl PoiseState {
                 self.process_wm_events(events);
             }
         }
-        if !says.initial_configure_sent && self.shell.wm.window_rect(window_id).is_some() {
+        if !says.initial_configure_sent && self.window_plan(window_id).map(|p| p.frame).is_some() {
             self.configure_from_plan(window_id);
             world_changed = true;
         }
@@ -422,6 +419,7 @@ impl PoiseState {
             Some(last) => self.deliver(&Event::OutputRemoved {
                 output,
                 last: Box::new(last),
+                disabled: self.disabling_output && !self.unplugging_output,
             }),
             None => self.shell.wm.remove_output(output),
         }

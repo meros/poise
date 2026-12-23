@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
-use poise_types::{OutputId, WindowId};
+use poise_types::{DisabledOutput, OutputId, OutputModeInfo, OutputTransform, WindowId};
 
 use crate::Decoration;
 
@@ -19,6 +19,8 @@ use crate::Decoration;
 pub struct World {
     windows: BTreeMap<WindowId, WindowInfo>,
     outputs: BTreeMap<OutputId, OutputInfo>,
+    heads: BTreeMap<OutputId, OutputHead>,
+    disabled_outputs: Vec<DisabledOutput>,
     devices: Vec<InputDevice>,
     seat: Seat,
     now_ms: u64,
@@ -116,6 +118,19 @@ pub struct OutputInfo {
     pub rect: Rect,
     pub scale: f32,
     pub refresh_mhz: i32,
+}
+
+/// What the display behind an output offers, beside where it is: for the shell's IPC.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutputHead {
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub modes: Vec<OutputModeInfo>,
+    pub transform: OutputTransform,
+    pub adaptive_sync: bool,
+    /// The current mode, in pixels, when the display has one.
+    pub mode_size: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,7 +331,32 @@ impl World {
     }
 
     pub fn remove_output(&mut self, id: OutputId) -> Option<OutputInfo> {
+        self.heads.remove(&id);
         self.outputs.remove(&id)
+    }
+
+    /// What the display behind `id` offers, once the engine told.
+    #[must_use]
+    pub fn output_head(&self, id: OutputId) -> Option<&OutputHead> {
+        self.heads.get(&id)
+    }
+
+    /// The displays that are connected but not enabled.
+    #[must_use]
+    pub fn disabled_outputs(&self) -> &[DisabledOutput] {
+        &self.disabled_outputs
+    }
+
+    /// The engine's whole picture of displays: what each enabled output offers, and the
+    /// connected displays that are off (followed by [`crate::Event::OutputHeadsChanged`]).
+    pub fn set_output_heads(
+        &mut self,
+        heads: BTreeMap<OutputId, OutputHead>,
+        disabled: Vec<DisabledOutput>,
+    ) {
+        self.heads = heads;
+        self.heads.retain(|id, _| self.outputs.contains_key(id));
+        self.disabled_outputs = disabled;
     }
 
     pub fn add_device(&mut self, device: InputDevice) {

@@ -452,7 +452,16 @@ impl ShellI3 {
             for (window, wp) in &mut plan.windows {
                 wp.serial = self.configure_serials.get(window).copied().unwrap_or(0);
             }
+            plan.focused_output = self.plan.focused_output;
+            plan.outputs_off = std::mem::take(&mut self.plan.outputs_off);
             self.plan = plan;
+        }
+        // Neither is in the desktop: kept up to date on every call, allocating nothing while
+        // they stay the same.
+        self.plan.focused_output = self.wm.focused_output;
+        let off = self.wm.outputs.values().filter(|o| !o.power).map(|o| o.id);
+        if !self.plan.outputs_off.iter().copied().eq(off.clone()) {
+            self.plan.outputs_off = off.collect();
         }
         &self.plan
     }

@@ -151,8 +151,6 @@ impl PoiseState {
                 // Positioner coordinates are relative to the parent's window geometry.
                 let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
                 let output = self
-                    .shell
-                    .wm
                     .output_at(anchor_origin)
                     .and_then(|id| self.output_rect_for(id))
                     .unwrap_or_else(|| self.output_rect());

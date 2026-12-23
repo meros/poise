@@ -74,6 +74,7 @@ fn windows_and_outputs_keep_the_engines_ids() {
         &Event::OutputRemoved {
             output: right,
             last: Box::new(last),
+            disabled: false,
         },
     );
     assert!(!wm.outputs.contains_key(&right));
@@ -189,6 +190,7 @@ fn the_stand_in_output_never_shares_an_id() {
         &Event::OutputRemoved {
             output: gone,
             last: Box::new(last),
+            disabled: false,
         },
     );
     let a = world.open_window(window("a"));

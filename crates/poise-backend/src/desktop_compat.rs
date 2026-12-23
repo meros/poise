@@ -298,7 +298,7 @@ impl PoiseState {
     /// Like Sway, a toplevel is advertised once it is mapped (has a buffer) and withdrawn when it
     /// unmaps, so taskbars never show a half-initialised "Untitled" window.
     pub fn sync_wlr_foreign_toplevels(&mut self) {
-        let focused = self.shell.wm.focused_window();
+        let focused = self.focused_window();
         let mut snapshot = Vec::with_capacity(self.window_toplevels.len());
         let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
@@ -441,7 +441,7 @@ impl XdgDialogHandler for PoiseState {
         };
         debug!(%window, is_modal, "xdg_dialog modal changed");
         // Sway floats dialogs; float a modal dialog if it is the focused window (never steal focus).
-        if is_modal && self.shell.wm.focused_window() == Some(window) {
+        if is_modal && self.focused_window() == Some(window) {
             self.apply_compat_command(WmCommand::SetFloating(true));
         }
     }
