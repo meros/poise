@@ -4,6 +4,7 @@
 #[path = "support/mirror.rs"]
 mod mirror;
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use mirror::Mirror;
@@ -382,19 +383,77 @@ fn blurs_xray_and_clips() {
     draw_blurs(&mut gpu(), 0.0);
 }
 
-/// The grain is a hash that multiplies the texture coordinate by 1689 and more. Where the two
-/// rasterisers round a coordinate to neighbouring floats, that pixel gets an unrelated grain value
-/// (about 0.2 % of the pixels), within the grain's own range: at 0.02 that
-/// is 5 of 255, and 1 more for the dither.
+/// The grain is a hash of the place on the screen that turns the last bit of an interpolated
+/// coordinate into another value: half of the pixels get another speckle from another driver, and
+/// neighbours may differ together by chance. What must match is what one can see: how strong the
+/// grain is, and that it shifts no colour. The blur below it is compared pixel by pixel without
+/// grain, also as sessions draw it ([`blurs_in_session_formats`]).
 #[test]
 fn blurs_with_grain() {
+    const BLOCK: usize = 16;
     let mut gpu = gpu();
-    gpu.max_outliers = 0.004;
-    gpu.ceiling = 7;
-    draw_blurs(&mut gpu, 0.02);
+    session_formats(&mut gpu);
+    let mut vulkan = gpu.vulkan.take().unwrap();
+    // The GLES and the Vulkan picture of every frame, without grain and with it.
+    let mut take = |noise: f32| {
+        let mut frames = Vec::new();
+        draw_blurs_with(&mut gpu, noise, &mut |gpu, g| {
+            let b = vulkan.render_rgba(g).unwrap().1;
+            frames.push([draw(gpu, g), b]);
+        });
+        frames
+    };
+    let (plain, grainy) = (take(0.0), take(0.02));
+    for (i, (plain, grainy)) in plain.iter().zip(&grainy).enumerate() {
+        let width = plain[0].width as usize;
+        assert!(worst_delta(&grainy[0], &grainy[1]) <= 7, "frame {i}");
+        // Of the grain itself: the sum of its squares, and its sum in each block.
+        let grain = [0, 1].map(|r| {
+            let (mut power, mut blocks) = (0.0, HashMap::new());
+            for (at, (p, g)) in plain[r].data.iter().zip(&grainy[r].data).enumerate() {
+                let d = f64::from(*g) - f64::from(*p);
+                let (x, y) = (at / 4 % width, at / 4 / width);
+                power += d * d;
+                *blocks.entry((x / BLOCK, y / BLOCK, at % 4)).or_insert(0.0) += d;
+            }
+            (power, blocks)
+        });
+        let ratio = (grain[1].0 / grain[0].0).sqrt();
+        assert!(grain[0].0 > 0.0, "frame {i} has no grain");
+        assert!((ratio - 1.0).abs() < 0.05, "frame {i}: strength {ratio}");
+        let mean = [0, 1].map(|r: usize| {
+            for (block, sum) in &grain[r].1 {
+                let off: f64 = sum / (BLOCK * BLOCK) as f64;
+                assert!(off.abs() < 1.0, "frame {i}, block {block:?}: {off} off");
+            }
+            grain[r].1.values().sum::<f64>() / plain[r].data.len() as f64
+        });
+        let apart = (mean[0] - mean[1]).abs();
+        assert!(apart < 0.1, "frame {i}: the averages are {apart} apart");
+    }
+    assert_eq!(vulkan.validation_messages(), Some(0));
+}
+
+/// As a session draws SDR outputs, with the usual tolerance.
+#[test]
+fn blurs_in_session_formats() {
+    let mut gpu = gpu();
+    session_formats(&mut gpu);
+    draw_blurs(&mut gpu, 0.0);
+}
+
+fn session_formats(gpu: &mut Mirror) {
+    gpu.set_scene_format(TargetFormat::Srgb8A8);
+    gpu.set_half_frost(true);
 }
 
 fn draw_blurs(gpu: &mut Mirror, noise: f32) {
+    draw_blurs_with(gpu, noise, &mut |gpu, g| {
+        draw(gpu, g);
+    });
+}
+
+fn draw_blurs_with(gpu: &mut Mirror, noise: f32, each: &mut dyn FnMut(&mut Mirror, &RenderGraph)) {
     let rect = Rect::new(160.0, 90.0, 240.0, 180.0);
     let clip = Rect::new(180.4, 100.2, 150.0, 140.0);
     for scale in SCALES {
@@ -446,7 +505,7 @@ fn draw_blurs(gpu: &mut Mirror, noise: f32) {
                     PassKind::MainComposite { ops },
                 ],
             );
-            draw(gpu, &g);
+            each(gpu, &g);
         }
     }
 }
