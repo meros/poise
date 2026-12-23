@@ -2,6 +2,7 @@
 //! never on a frame. Those for YUV clients are made when the first such buffer is imported.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use ash::vk;
 
@@ -172,9 +173,8 @@ impl Pipelines {
 
     /// Makes what is missing to show buffers in the YUV format of `sampler`.
     pub fn add_yuv(&mut self, dev: &Device, sampler: &YuvSampler) -> Result<(), RenderError> {
-        if !self.yuv.contains_key(&sampler.format) {
-            let layouts = make_layout(dev, Some(sampler.sampler))?;
-            self.yuv.insert(sampler.format, layouts);
+        if let Entry::Vacant(slot) = self.yuv.entry(sampler.format) {
+            slot.insert(make_layout(dev, Some(sampler.sampler))?);
         }
         for scene in self.scenes.clone() {
             for program in YUV_PROGRAMS {
