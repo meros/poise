@@ -161,9 +161,12 @@ impl PoiseState {
             return;
         }
         let scene_node = icon.scene_node;
-        let origin = Point::new(
-            self.pointer_pos.x + icon.offset.x,
-            self.pointer_pos.y + icon.offset.y,
+        let origin = self.wm.held_at(
+            self.pointer_pos,
+            poise_wm::Grab {
+                offset: icon.offset,
+                scale: None,
+            },
         );
         let size = self.scene.surfaces.get(icon.surface_id).and_then(|s| {
             s.viewport_dst.or_else(|| {

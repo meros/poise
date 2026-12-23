@@ -58,8 +58,6 @@
           pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
           ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
           otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
-          compFilter = path: _type: builtins.match ".*\\.comp$" path != null;
-          spvFilter = path: _type: builtins.match ".*\\.spv$" path != null;
           distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
         in
         pkgs.lib.cleanSourceWith {
@@ -70,8 +68,6 @@
             || (pngFilter path type)
             || (ttfFilter path type)
             || (otfFilter path type)
-            || (compFilter path type)
-            || (spvFilter path type)
             || (distFilter path type)
             || (craneLib.filterCargoSources path type);
         };
@@ -184,6 +180,8 @@
 
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeDeps;
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+            # The tests run Vulkan with this layer on (crates/poise-render/tests/support/mirror.rs).
+            VK_ADD_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
             # Both are for Poise itself; empty markers make it drop them for apps it launches
             # (crates/poise-host/src/child_env.rs).
             POISE_ORIG_LD_LIBRARY_PATH = "";
@@ -399,6 +397,7 @@
               __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
               VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
               VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+              VK_ADD_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
               LIBGL_ALWAYS_SOFTWARE = "1";
               GALLIUM_DRIVER = "llvmpipe";
               MESA_SHADER_CACHE_DISABLE = "true";

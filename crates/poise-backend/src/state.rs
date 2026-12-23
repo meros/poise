@@ -381,6 +381,21 @@ pub struct FloatingDrag {
     pub kind: FloatingDragKind,
     pub start_pointer: Point,
     pub start_rect: Rect,
+    /// Set by the first motion: how the pointer holds the corner that moves with it. A press without motion leaves the window as it is.
+    grab: Option<poise_wm::Grab>,
+}
+
+impl FloatingDrag {
+    /// The corner of `rect` that moves with the pointer; the opposite one stays.
+    fn held_corner(&self, rect: Rect) -> Point {
+        match self.kind {
+            FloatingDragKind::Move => rect.origin(),
+            FloatingDragKind::Resize { right, bottom, .. } => Point::new(
+                if right { rect.right() } else { rect.x },
+                if bottom { rect.bottom() } else { rect.y },
+            ),
+        }
+    }
 }
 
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
@@ -514,6 +529,13 @@ pub struct PoiseState {
     next_buffer_id: u64,
     pub pending_shm_uploads: Vec<PendingShmUpload>,
     pub pending_dmabuf_imports: Vec<PendingDmabufImport>,
+    /// Client DMA-BUFs GLES has imported (made an EGLImage of). Each commit gets a new buffer
+    /// id, but the renderer keeps one texture per DMA-BUF, so only a buffer it has not seen
+    /// costs an import.
+    pub imported_dmabufs:
+        std::collections::HashSet<smithay::backend::allocator::dmabuf::WeakDmabuf>,
+    /// DMA-BUFs imported for the first time since start. A steady frame adds none.
+    pub dmabuf_imports: u64,
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
     pub surface_latest_buffer: poise_scene::SurfaceMap<u64>,
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
@@ -775,6 +797,8 @@ impl PoiseState {
             next_buffer_id: 1,
             pending_shm_uploads: Vec::new(),
             pending_dmabuf_imports: Vec::new(),
+            imported_dmabufs: std::collections::HashSet::new(),
+            dmabuf_imports: 0,
             committed_buffers: HashMap::new(),
             surface_latest_buffer: Default::default(),
             surface_damage_commits: Default::default(),
@@ -1607,6 +1631,18 @@ impl PoiseState {
         }
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
+    }
+
+    /// The drawn size in pixels of every output, which the wallpaper is sized for.
+    pub fn wallpaper_output_sizes(&self) -> impl Iterator<Item = (u32, u32)> + Clone + '_ {
+        self.outputs.values().map(|out| {
+            let (w, h) = out.physical_size;
+            if out.transform.swaps_axes() {
+                (h, w)
+            } else {
+                (w, h)
+            }
+        })
     }
 
     #[must_use]
@@ -3381,7 +3417,7 @@ impl PoiseState {
             );
             self.scene.surfaces.set_edge_color(
                 surface_id,
-                Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear()),
+                poise_scene::dominant_edge_color(4, 4, |_, _| [r, g, b, a]),
             );
             self.surface_latest_buffer.insert(surface_id, buffer_id);
             let rgba = [r, g, b, a];
@@ -3764,17 +3800,29 @@ impl PoiseState {
         self.wm.pointer = Some(self.pointer_pos);
         self.sync_dnd_icon();
 
-        if let Some(drag) = self.floating_drag {
-            let dx = self.pointer_pos.x - drag.start_pointer.x;
-            let dy = self.pointer_pos.y - drag.start_pointer.y;
+        if let Some(mut drag) = self.floating_drag {
+            let grab = drag.grab.unwrap_or_else(|| {
+                // Grabbed where it is drawn, which is not its place yet while it still moves.
+                let shift = self.drawn_shift(drag.window, drag.start_pointer);
+                drag.start_rect.x += shift.x;
+                drag.start_rect.y += shift.y;
+                let corner = drag.held_corner(drag.start_rect);
+                let mut grab = self.wm.grab(drag.start_pointer, corner);
+                if shift != Point::ZERO {
+                    // Between pixels while it moved, on whole ones from now on.
+                    grab.scale = None;
+                }
+                drag.grab = Some(grab);
+                self.floating_drag = Some(drag);
+                grab
+            });
+            // From where the pointer is, not from how far it went: nothing adds up.
+            let held = self.wm.held_at(self.pointer_pos, grab);
             let ((min_w, min_h), (max_w, max_h)) = self.wm.floating_limits();
             let next_rect = match drag.kind {
-                FloatingDragKind::Move => Rect::new(
-                    drag.start_rect.x + dx,
-                    drag.start_rect.y + dy,
-                    drag.start_rect.w,
-                    drag.start_rect.h,
-                ),
+                FloatingDragKind::Move => {
+                    Rect::new(held.x, held.y, drag.start_rect.w, drag.start_rect.h)
+                }
                 FloatingDragKind::Resize {
                     left,
                     right,
@@ -3786,16 +3834,16 @@ impl PoiseState {
                     let mut w = drag.start_rect.w;
                     let mut h = drag.start_rect.h;
                     if right {
-                        w = (drag.start_rect.w + dx).clamp(min_w, max_w);
+                        w = (held.x - drag.start_rect.x).clamp(min_w, max_w);
                     } else if left {
-                        let new_w = (drag.start_rect.w - dx).clamp(min_w, max_w);
+                        let new_w = (drag.start_rect.right() - held.x).clamp(min_w, max_w);
                         x = drag.start_rect.right() - new_w;
                         w = new_w;
                     }
                     if bottom {
-                        h = (drag.start_rect.h + dy).clamp(min_h, max_h);
+                        h = (held.y - drag.start_rect.y).clamp(min_h, max_h);
                     } else if top {
-                        let new_h = (drag.start_rect.h - dy).clamp(min_h, max_h);
+                        let new_h = (drag.start_rect.bottom() - held.y).clamp(min_h, max_h);
                         y = drag.start_rect.bottom() - new_h;
                         h = new_h;
                     }
@@ -3877,6 +3925,37 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it
+    /// still moves there.
+    fn drawn_shift(&mut self, window: WindowId, at: Point) -> Point {
+        let node = self.shell.look.anchor_node(window);
+        let Some(drawn) = node.and_then(|n| self.scene.get(n)).map(|n| n.local_rect) else {
+            return Point::ZERO;
+        };
+        let now = self.now_ms();
+        self.refresh_look_scales();
+        let styles = self
+            .shell
+            .presence
+            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let Some(place) = desktop.placement(window).map(|p| p.content) else {
+            return Point::ZERO;
+        };
+        if drawn.is_empty() || drawn.approx_eq(place, 0.01) {
+            return Point::ZERO;
+        }
+        // The same part of the window stays under the pointer, also while its size changes.
+        let along = |at: f32, from: f32, len: f32, to: f32, to_len: f32| {
+            at - (to + (at - from) / len * to_len)
+        };
+        Point::new(
+            along(at.x, drawn.x, drawn.w, place.x, place.w),
+            along(at.y, drawn.y, drawn.h, place.y, place.h),
+        )
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
@@ -4475,7 +4554,7 @@ pub(crate) fn decode_shm_buffer_rgba(buffer: &WlBuffer) -> Option<RgbaFrame> {
     out
 }
 
-/// Zero-allocation dominant edge-color vote directly over a `wl_shm` pixel slice.
+/// The edge colour of a `wl_shm` frame, read in place.
 fn sample_shm_edge_color(
     slice: &[u8],
     stride: usize,
@@ -4484,84 +4563,12 @@ fn sample_shm_edge_color(
     swap_rb: bool,
     opaque: bool,
 ) -> Option<LinearRgba> {
-    let w = width as usize;
-    let h = height as usize;
-    if w < 4 || h < 4 || slice.len() < stride.saturating_mul(h) {
-        return None;
-    }
-    let inset = 2usize.min(w / 4).min(h / 4);
-    let strip = 6usize;
-    // At most about 600 samples, bucketed by 15-bit colour: one sort of a flat list, not a tree
-    // node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows, step 7b).
-    let mut samples: Vec<(u16, [u8; 4])> = Vec::with_capacity(640);
-    let mut sample_px = |x: usize, y: usize| {
-        let idx = y * stride + x * 4;
-        let (r, g, b, a) = if swap_rb {
-            (
-                slice[idx + 2],
-                slice[idx + 1],
-                slice[idx],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        } else {
-            (
-                slice[idx],
-                slice[idx + 1],
-                slice[idx + 2],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        };
-        if a < 16 {
-            return;
-        }
-        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
-        samples.push((key, [r, g, b, a]));
-    };
-
-    let y_step = (h / 48).max(1);
-    let x_step = (w / 48).max(1);
-
-    let rx_end = w.saturating_sub(inset);
-    let rx_start = rx_end.saturating_sub(strip).max(inset);
-    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
-        for x in rx_start..rx_end {
-            sample_px(x, y);
-        }
-    }
-
-    let by_end = h.saturating_sub(inset);
-    let by_start = by_end.saturating_sub(strip).max(inset);
-    for y in by_start..by_end {
-        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
-            sample_px(x, y);
-        }
-    }
-
-    // The fullest bucket; of equally full ones the one with the highest key, as before.
-    samples.sort_unstable_by_key(|&(key, _)| key);
-    let mut best: Option<(u32, u64, u64, u64, u64)> = None;
-    for run in samples.chunk_by(|a, b| a.0 == b.0) {
-        let mut sum = (run.len() as u32, 0u64, 0u64, 0u64, 0u64);
-        for &(_, [r, g, b, a]) in run {
-            sum.1 += u64::from(r);
-            sum.2 += u64::from(g);
-            sum.3 += u64::from(b);
-            sum.4 += u64::from(a);
-        }
-        if best.is_none_or(|b| sum.0 >= b.0) {
-            best = Some(sum);
-        }
-    }
-    let (count, sum_r, sum_g, sum_b, sum_a) = best?;
-    if count == 0 {
-        return None;
-    }
-    let c = u64::from(count);
-    let r = (sum_r / c).min(255) as u8;
-    let g = (sum_g / c).min(255) as u8;
-    let b = (sum_b / c).min(255) as u8;
-    let a = (sum_a / c).min(255) as u8;
-    Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear())
+    poise_scene::dominant_edge_color(width, height, |x, y| {
+        let i = y * stride + x * 4;
+        let [r, g, b, a] = [slice[i], slice[i + 1], slice[i + 2], slice[i + 3]];
+        let a = if opaque { 255 } else { a };
+        if swap_rb { [b, g, r, a] } else { [r, g, b, a] }
+    })
 }
 
 #[must_use]
@@ -5286,6 +5293,7 @@ impl PoiseState {
             kind,
             start_pointer: self.pointer_pos,
             start_rect,
+            grab: None,
         });
         // The WM's drag makes the window follow the pointer (`Motion::Follow`).
         if kind.is_resize() {

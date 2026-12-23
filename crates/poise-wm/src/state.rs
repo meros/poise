@@ -2443,25 +2443,6 @@ impl WmState {
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
         }
-        for top in changes.dirty_floating {
-            if let Some(ws) = self.workspace_of(top)
-                && let Some(rect) = self
-                    .containers
-                    .get(&top)
-                    .filter(|c| c.floating)
-                    .map(|c| c.floating_rect)
-            {
-                let (inner_gap, _) = self.effective_workspace_gaps(ws);
-                let spacing = Spacing {
-                    inner_gap,
-                    tab_bar_height: self.tab_bar_height.max(0.0),
-                    hide_lone_tab: self.hide_lone_tab,
-                };
-                layout_subtree(top, rect, spacing, &mut self.containers);
-                self.layout_rev = self.layout_rev.wrapping_add(1);
-                events.push(WmEvent::LayoutChanged { workspace: ws });
-            }
-        }
     }
 
     /// Run `cmd`; tree commands act on `selected`, or on what is focused.

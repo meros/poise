@@ -28,8 +28,6 @@ use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
 pub(crate) struct PendingChanges {
     /// Workspaces whose tiled/full layout must be recomputed.
     pub dirty_layout: BTreeSet<WorkspaceId>,
-    /// Floating toplevels whose geometry changed without affecting tiled layout.
-    pub dirty_floating: BTreeSet<NodeId>,
     /// Focus stack changed without requiring a tiled relayout.
     pub dirty_focus: bool,
     /// Windows that changed workspace, with the one they started on.
@@ -302,11 +300,6 @@ impl WmState {
 
     pub(crate) fn mark_dirty_focus(&mut self) {
         self.pending.dirty_focus = true;
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn mark_dirty_floating(&mut self, id: NodeId) {
-        self.pending.dirty_floating.insert(id);
     }
 
     fn mark_node_dirty(&mut self, id: NodeId) {

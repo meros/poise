@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod fence_time;
 pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
@@ -227,6 +228,7 @@ impl BackendLoopHooks for DrmHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
+        let state_dmabuf_imports = state.dmabuf_imports;
         let snapshot = || {
             // The primary GPU draws every output. Client textures are added by the IPC host,
             // which has the state. Computed only when a dump is asked for.
@@ -236,6 +238,7 @@ impl BackendLoopHooks for DrmHooks {
                 .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
                 "gpu_memory": gpu_memory,
+                "dmabuf_imports": state_dmabuf_imports,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
@@ -1873,20 +1876,6 @@ impl DrmRuntime {
                         presenter.stats.vblank_on_device();
                     }
                 }
-                let info = self
-                    .gpus
-                    .get_mut(&dev_id)
-                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
-                    .map(|presenter| {
-                        let was_direct = presenter.on_vblank();
-                        (presenter.output_id, was_direct, presenter.needs_work())
-                    });
-                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
-                    return;
-                };
-
-                self.try_confirm_lock(state);
-
                 // Real kernel VBlank timestamp + accurate per-output presentation flags.
                 let (timestamp, hw_seq, has_hw_clock) = match metadata {
                     Some(meta) => match meta.time {
@@ -1899,6 +1888,21 @@ impl DrmRuntime {
                     },
                     None => (crate::desktop_compat::monotonic_now(), None, false),
                 };
+                let kernel_flip = has_hw_clock.then_some(timestamp);
+                let info = self
+                    .gpus
+                    .get_mut(&dev_id)
+                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
+                    .map(|presenter| {
+                        let was_direct = presenter.on_vblank(kernel_flip);
+                        (presenter.output_id, was_direct, presenter.needs_work())
+                    });
+                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
+                    return;
+                };
+
+                self.try_confirm_lock(state);
+
                 let mut flags = wp_presentation_feedback::Kind::Vsync
                     | wp_presentation_feedback::Kind::HwCompletion;
                 if has_hw_clock {
@@ -1918,8 +1922,15 @@ impl DrmRuntime {
 
                 // Drive active animations directly from VBlank so springs run smoothly at exact
                 // monitor refresh rate with zero perpetual timer wakeups.
-                if self.session_active && state.scene.has_active_animations() {
-                    let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+                // While the pointer holds a window too: motion handled since the last pass moved the
+                // cursor, and the frame below must show the window at that same position.
+                let animating = state.scene.has_active_animations();
+                if self.session_active && (animating || state.floating_drag.is_some()) {
+                    let dt = if animating {
+                        self.last_tick.elapsed().as_secs_f32().min(0.05)
+                    } else {
+                        0.0
+                    };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
                     state.rebase_pointer();
@@ -2443,6 +2454,13 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                bind_ms = steps.draw.saturating_sub(gl_total(&steps.gl)).as_millis() as u64,
+                gl_start_ms = steps.gl.start.as_millis() as u64,
+                gl_setup_ms = steps.gl.setup.as_millis() as u64,
+                gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
+                gl_passes_ms = steps.gl.passes.as_millis() as u64,
+                gl_present_ms = steps.gl.present.as_millis() as u64,
+                gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
         }
@@ -2515,17 +2533,33 @@ impl DrmRuntime {
             return;
         }
         self.last_health_log = Instant::now();
-        for gpu in self.gpus.values() {
-            for p in gpu.outputs.values() {
+        for gpu in self.gpus.values_mut() {
+            for p in gpu.outputs.values_mut() {
+                // The interval part says what happened in the last 30 s; the totals since start
+                // follow. `missed` is judged by the kernel's flip timestamp; `late_events` are
+                // flips that landed on time but whose event the loop handled late.
+                let i = p.stats.take_interval();
                 let s = &p.stats;
                 let line = format!(
-                    "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
-                     busy={} avg_ms={:.2} max_ms={:.2}",
+                    "last 30 s: frames={} vblanks={} missed={} late_events={} first_ms={} \
+                     max_ms={:.2} | total: frames={} direct={} cursor_only={} vblanks={} \
+                     missed={} late_events={} kernel_timed={} gpu_timed={} timeouts={} errors={} busy={} \
+                     avg_ms={:.2} max_ms={:.2}",
+                    i.frames,
+                    i.vblanks,
+                    i.missed,
+                    i.late_events,
+                    i.first_frame_ms
+                        .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2}")),
+                    i.max_frame_ms,
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
                     s.vblanks,
                     s.missed_vblanks,
+                    s.late_flip_events,
+                    s.kernel_timed_flips,
+                    s.gpu_timed_flips,
                     s.flip_timeouts,
                     s.present_errors,
                     s.busy_commits,
@@ -2704,4 +2738,9 @@ fn describe_connector(
         },
         order: 0,
     }
+}
+
+/// The CPU time of a GL frame's steps together.
+fn gl_total(gl: &poise_render::FrameCpuTimes) -> Duration {
+    gl.start + gl.setup + gl.prepasses + gl.passes + gl.present + gl.finish
 }

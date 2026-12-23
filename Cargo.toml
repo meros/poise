@@ -94,6 +94,9 @@ smithay = { version = "0.7", default-features = false, features = [
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 unicode-script = "0.5"
+# Vulkan bindings, generated from the registry. The loader is opened at run time, only when Vulkan is
+# asked for.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
 calloop = "0.14"
 wayland-server = "0.31"
 # Only for Handle::set_client_max_buffer_size: the feature links nothing while the Rust

@@ -7,13 +7,13 @@ default:
 test-core:
     cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-look-fx -p poise-input -p poise-ipc -p poise-config
 
-# Tier 2: render graph DAG, recording backend, and offscreen llvmpipe golden-frame tests
+# Tier 2: render graph DAG, recording backend, and golden frames on llvmpipe and Lavapipe
 test-render:
-    cargo nextest run -p poise-render --features gles
+    cargo nextest run -p poise-render --features gles,vulkan
 
 # Regenerate checked-in golden PNG baselines from current Mesa llvmpipe output
 update-goldens:
-    POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles --test golden_frames
+    POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test golden_frames
 
 # Tier 3: real headless Wayland compositor integration tests
 test-harness:
