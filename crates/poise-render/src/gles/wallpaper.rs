@@ -39,10 +39,13 @@ impl Decode {
     }
 }
 
+/// The picture named last and its decode.
+type NamedDecode = Mutex<Option<(PathBuf, Arc<Decode>)>>;
+
 /// The picture named last and its decode. One only: a decoded picture is tens of megabytes,
 /// and it is dropped from here when a job takes it.
-fn decodes() -> &'static Mutex<Option<(PathBuf, Arc<Decode>)>> {
-    static DECODES: OnceLock<Mutex<Option<(PathBuf, Arc<Decode>)>>> = OnceLock::new();
+fn decodes() -> &'static NamedDecode {
+    static DECODES: OnceLock<NamedDecode> = OnceLock::new();
     DECODES.get_or_init(|| Mutex::new(None))
 }
 
