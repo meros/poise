@@ -88,7 +88,7 @@ Found while doing the warnings for #6; each is small.
 - **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator
   colour on a lone split child, every tab shows as focused when its parent is, no urgent events over
   IPC, and `seat xcursor_theme` cannot change at runtime through `swaymsg`.
-- **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
+- **Releases.** No git tags, only a first record of which hardware checks passed (DOGFOODING.md, "What is confirmed on the laptop"), and no soak
   test. sway, niri and Hyprland ship numbered releases with notes.
 
 ## Claims that were larger than the code
@@ -99,7 +99,7 @@ The documents were corrected together with this review. This is what they said b
 |---|---|
 | "DRM/KMS device reset resilience" (ROADMAP, `v0.6` M1); "Lost flips / GPU reset" (DOGFOODING) | Lost page flips are handled. A lost GL context is not (#8) |
 | "Vulkan / HDR Linear Compositor Backend", Shipped (ROADMAP, `v0.6` M2) | On the real screen Vulkan is only probed (`drm/mod.rs:235`); drawing is always GLES. HDR assumes a 1000-nit screen (`drm/mod.rs:1022`) |
-| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. Every health line from the 18–20 December sessions says `direct=0`. We do not know whether a fullscreen window was open |
+| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. It works on the external screen: 359 frames went direct on DP-3 in the 21–23 December sessions. The 18–20 December sessions say `direct=0`; we do not know whether a fullscreen window was open |
 | Frosted blur via `ext-background-effect-v1` (README, ARCHITECTURE) | Only `wlrfx-background-effect-shape-v1` exists. niri 26.04 and Hyprland have the `ext` one |
 | "Multi-output fractional scaling" (ROADMAP) | Wrong with two scales (#1) |
 | AI limits are "strictly" enforced (ROADMAP, `v0.3` M4) | True for a client that uses a token. One that connects without a token is full admin (`poise-ai/src/session.rs:319`). The roadmap says so, but a token then limits only programs that choose it |
@@ -175,7 +175,7 @@ Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks
 - Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Direct scanout, overlay planes, tearing and HDR on real hardware.
+- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen.
 - Memory growth over days.
 
 ## Versions compared
