@@ -86,7 +86,7 @@ else
     CTL="$ROOT/target/$PROFILE/poisectl"
 fi
 FADER="$(dirname "$BIN")/lock-fader"
-BUSY="$(dirname "$BIN")/busy-window"
+BUSY_WINDOW="$(dirname "$BIN")/busy-window"
 
 # 3. A private world: runtime dir, config, state, output dir.
 OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
@@ -484,10 +484,10 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     fi
     # A window that draws all the time behind the lock: no screen draws for it, a new frame of the
     # lock is drawn on its own screen only, and the unlock shows the window's newest content.
-    if [[ -x "$FADER" && -x "$BUSY" ]]; then
+    if [[ -x "$FADER" && -x "$BUSY_WINDOW" ]]; then
         frames() { dump | jq -c "[$outputs[].stats.frames_presented]"; }
         [[ -p "$OUT/busy.in" ]] || mkfifo "$OUT/busy.in"
-        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 90 "$BUSY" <"$OUT/busy.in" >"$OUT/busy.log" 2>&1 &
+        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 90 "$BUSY_WINDOW" <"$OUT/busy.in" >"$OUT/busy.log" 2>&1 &
         BUSY_PID=$!
         exec 8>"$OUT/busy.in"
         sleep 1
