@@ -41,15 +41,8 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
-use self::pool::{
-    EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
-    MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
-    RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
-    physical_damage_rects, rect_to_gl_scissor,
-};
-pub use self::pool::{
-    FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for, target_allocations,
-};
+pub use self::pool::target_allocations;
+use self::pool::{EdgeSampleFbos, FboTarget, MipmapPyramid, OutputFboPool, XrayKey, create_fbo};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -59,7 +52,15 @@ use self::programs::{
 };
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
+use crate::damage::{
+    band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
+    physical_damage_rects,
+};
 use crate::font::GlyphAtlas;
+use crate::geometry::{
+    clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units, quad_transform,
+    rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+};
 use crate::graph::{
     CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
     SceneSpace, ramp_texels,
@@ -76,6 +77,11 @@ use crate::shaders::{
     SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
     SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER,
     TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
+};
+pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
+use crate::targets::{
+    MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
+    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, idle_since,
 };
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
@@ -315,8 +321,7 @@ struct GlesPipeline {
 
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     scene_format: TargetFormat,
-    /// When an output (origin and size) last showed content that needs half floats.
-    float_used: HashMap<(i32, i32, i32, i32), Instant>,
+    scene_formats: SceneFormats,
     /// The colours of the scene being drawn.
     space: SceneSpace,
     /// The gamma-control ramp as a texture, and the ramp it was made from.
@@ -852,25 +857,9 @@ impl GlesRenderBackend {
             let frame_seq = pipe.frame_seq;
 
             let now = self.fixed_now.unwrap_or_else(Instant::now);
-            let place = (
-                graph.output_rect.x.round() as i32,
-                graph.output_rect.y.round() as i32,
-                out_w,
-                out_h,
-            );
-            let needs_float = graph.needs_float_scene();
-            if needs_float {
-                pipe.float_used.insert(place, now);
-            }
-            let scene_format = scene_format_for(
-                needs_float,
-                pipe.float_used.get(&place).copied(),
-                now,
-                self.scene_format,
-            );
-            if !needs_float && scene_format == self.scene_format {
-                pipe.float_used.remove(&place);
-            }
+            let scene_format =
+                pipe.scene_formats
+                    .choose(graph, (out_w, out_h), now, self.scene_format);
             pipe.space = graph.scene_space();
             pipe.scene_format = scene_format;
             let half_frost = self.half_frost;
@@ -1396,7 +1385,8 @@ impl GlesRenderBackend {
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
             let present_damage = {
                 let pool = pipe.output_pools.get(&pool_key).expect("pool");
-                pool.present_damage_for_age(&scene_damage, buffer_age, scene_full)
+                pool.damage_history
+                    .present_damage(&scene_damage, buffer_age, scene_full)
             };
             let present_full = match &present_damage {
                 None => true,
@@ -1477,7 +1467,7 @@ impl GlesRenderBackend {
                 pool.last_space = Some(space);
                 pool.last_direct_scanout = graph.direct_scanout;
                 pool.prev_sw_cursor_rect = cur_sw_cursor_rect;
-                pool.push_damage_history(if scene_full {
+                pool.damage_history.push(if scene_full {
                     vec![full_phys]
                 } else {
                     scene_damage
@@ -1747,7 +1737,7 @@ impl GlesPipeline {
             edge_sample_fbos: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
-            float_used: HashMap::new(),
+            scene_formats: SceneFormats::default(),
             space: SceneSpace {
                 primaries: ColorPrimaries::SRGB,
                 display_curve: false,
@@ -4049,232 +4039,6 @@ impl GlesPipeline {
     }
 }
 
-/// [`quad_transform`] for a quad that samples a texture (a surface, a crossfade, an offscreen
-/// group): a pure translation is snapped to whole physical pixels, as on wlroots, so a buffer
-/// drawn at the output's scale reaches the screen 1:1 at a fractional scale too (see
-/// `crate::graph::snap_span`). Solid quads keep their exact fractional coverage.
-fn texture_quad_transform(
-    local_rect: Rect,
-    world_bounds: Rect,
-    world_transform: Mat4,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> (Mat4, (f32, f32)) {
-    if world_transform.is_pure_2d_translation() {
-        let (px, pw) = crate::graph::snap_span(world_bounds.x - origin_x, world_bounds.w, scale);
-        let (py, ph) = crate::graph::snap_span(world_bounds.y - origin_y, world_bounds.h, scale);
-        return (Mat4::translation(px, py, 0.0), (pw, ph));
-    }
-    quad_transform(
-        local_rect,
-        world_bounds,
-        world_transform,
-        origin_x,
-        origin_y,
-        scale,
-    )
-}
-
-/// Build the GPU `(u_transform, u_quad_size)` mapping local quad pixel coords `[0..w, 0..h]` to
-/// output-relative physical screen pixels.
-///
-/// For pure 2D translation transforms, uses `world_bounds` directly so cropped surfaces keep
-/// exact 1:1 bounds; for general `Mat4` transforms (rotation, scale, skew, perspective), lifts
-/// `world_transform` natively into physical screen coordinates.
-fn quad_transform(
-    local_rect: Rect,
-    world_bounds: Rect,
-    world_transform: Mat4,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> (Mat4, (f32, f32)) {
-    if world_transform.is_pure_2d_translation() {
-        let px = (world_bounds.x - origin_x) * scale;
-        let py = (world_bounds.y - origin_y) * scale;
-        let pw = world_bounds.w * scale;
-        let ph = world_bounds.h * scale;
-        (Mat4::translation(px, py, 0.0), (pw, ph))
-    } else {
-        let inv_scale = 1.0 / scale.max(1e-4);
-        let qsize = (local_rect.w * scale, local_rect.h * scale);
-        let u_transform = Mat4::scale(scale, scale, 1.0)
-            * Mat4::translation(-origin_x, -origin_y, 0.0)
-            * world_transform
-            * Mat4::translation(local_rect.x, local_rect.y, 0.0)
-            * Mat4::scale(inv_scale, inv_scale, 1.0);
-        (u_transform, qsize)
-    }
-}
-
-/// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
-/// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
-/// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).
-fn quad_local_units(world_transform: &Mat4) -> f32 {
-    if world_transform.is_pure_2d_translation() {
-        return 1.0;
-    }
-    let (sx, sy) = world_transform.approx_2d_scale();
-    let s = sx.min(sy).max(1e-4);
-    if (s - 1.0).abs() <= 1e-4 {
-        1.0
-    } else {
-        1.0 / s
-    }
-}
-
-/// Compute the maximum scene peak luminance in reference-white units across the output and all
-/// color-managed surfaces in `graph`.
-fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
-    let mut peak = graph.output_color.peak_in_ref_white_units().max(1.0);
-    for pass in &graph.passes {
-        match &pass.kind {
-            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
-                for op in ops {
-                    match op {
-                        DrawOp::Surface {
-                            color_description, ..
-                        }
-                        | DrawOp::CrossfadeSurface {
-                            color_description, ..
-                        } => {
-                            peak = peak.max(color_description.peak_in_ref_white_units());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    peak
-}
-
-/// Round each edge of a physical rect to the nearest whole pixel.
-/// Each blur or glass of a frame that reads the scene around where it draws: its physical
-/// footprint and how far beyond it the read reaches, as `draw_backdrop_blur` and
-/// `draw_liquid_glass` grow their regions. The xray blur reads a cache made from a full frame.
-fn partial_backdrop_reads(
-    graph: &RenderGraph,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> Vec<(Rect, f32)> {
-    let mut reads = Vec::new();
-    for pass in &graph.passes {
-        let PassKind::MainComposite { ops } = &pass.kind else {
-            continue;
-        };
-        for op in ops {
-            let reach = match op {
-                DrawOp::BackdropBlurOverlay {
-                    blur,
-                    xray: false,
-                    opacity,
-                    ..
-                } if *opacity > 0.001 => blur.reach() + 16.0,
-                DrawOp::LiquidGlassOverlay { material, .. } => {
-                    material.backdrop_reach() * scale + 16.0
-                }
-                _ => continue,
-            };
-            if let Some(footprint) = op_physical_bounds(op, origin_x, origin_y, scale)
-                && !footprint.is_empty()
-            {
-                reads.push((footprint, reach));
-            }
-        }
-    }
-    reads
-}
-
-/// The damage `slice` snapped out to whole pixels, and that grown by the reach of every read
-/// that meets it, when any does. A read is counted once the grown rectangle meets it, and its
-/// reach adds to the others', since a blur above a blur reads what the lower one drew.
-fn blur_band(slice: Rect, reads: &[(Rect, f32)], out_w: i32, out_h: i32) -> Option<(Rect, Rect)> {
-    if reads.is_empty() {
-        return None;
-    }
-    let full = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
-    let snap_out = |r: Rect| -> Option<Rect> {
-        let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
-        let (x1, y1) = (r.right().ceil().min(full.w), r.bottom().ceil().min(full.h));
-        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
-    };
-    let inner = snap_out(slice)?;
-    let mut counted = vec![false; reads.len()];
-    let mut margin = 0.0f32;
-    loop {
-        let grown = inner.expand(margin);
-        let mut added = false;
-        for (i, (footprint, reach)) in reads.iter().enumerate() {
-            if !counted[i] && footprint.expand(*reach).intersects(grown) {
-                counted[i] = true;
-                margin += *reach;
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
-    if margin <= 0.0 {
-        return None;
-    }
-    let grown = snap_out(inner.expand(margin.ceil()))?;
-    (grown != inner).then_some((inner, grown))
-}
-
-/// `grown` without `inner` as at most four rectangles: the rows above and below, then the
-/// columns left and right of `inner`.
-fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
-    let top = Rect::new(grown.x, grown.y, grown.w, inner.y - grown.y);
-    let bottom = Rect::new(
-        grown.x,
-        inner.bottom(),
-        grown.w,
-        grown.bottom() - inner.bottom(),
-    );
-    let left = Rect::new(grown.x, inner.y, inner.x - grown.x, inner.h);
-    let right = Rect::new(
-        inner.right(),
-        inner.y,
-        grown.right() - inner.right(),
-        inner.h,
-    );
-    [top, bottom, left, right]
-        .into_iter()
-        .filter(|r| r.w > 0.0 && r.h > 0.0)
-}
-
-fn snap_to_pixels(r: Rect) -> Rect {
-    let (x0, y0) = (r.x.round(), r.y.round());
-    let (x1, y1) = (r.right().round(), r.bottom().round());
-    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-}
-
-/// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`
-/// (`None`: the whole output). `None` means no scissor at all; an empty intersection is a
-/// zero-sized scissor that draws nothing.
-fn clipped_scissor(
-    slice: Option<Rect>,
-    clip: Option<Rect>,
-    out_w: i32,
-    out_h: i32,
-) -> Option<(GLint, GLint, GLint, GLint)> {
-    let area = match (slice, clip) {
-        (None, None) => return None,
-        (Some(s), None) => s,
-        (None, Some(c)) => c,
-        (Some(s), Some(c)) => match s.intersection(c) {
-            Some(i) => i,
-            None => return Some((0, 0, 0, 0)),
-        },
-    };
-    Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
-}
-
 fn apply_scissor(gl: &CachedGl<'_>, scissor: Option<(GLint, GLint, GLint, GLint)>) {
     // SAFETY: called with the scene FBO's GL context current.
     unsafe {
@@ -4284,56 +4048,6 @@ fn apply_scissor(gl: &CachedGl<'_>, scissor: Option<(GLint, GLint, GLint, GLint)
         } else {
             gl.Disable(ffi::SCISSOR_TEST);
         }
-    }
-}
-
-/// Conservative output-relative physical bounding box of `op` for scissor-slice culling.
-fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> Option<Rect> {
-    let to_phys = |r: Rect| -> Rect {
-        Rect::new(
-            (r.x - origin_x) * scale,
-            (r.y - origin_y) * scale,
-            r.w * scale,
-            r.h * scale,
-        )
-    };
-    match op {
-        DrawOp::Clip { .. } => None,
-        DrawOp::Wallpaper { rect, .. }
-        | DrawOp::SolidRect { rect, .. }
-        | DrawOp::HaloOutline { rect, .. }
-        | DrawOp::Text { rect, .. }
-        | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),
-        DrawOp::Surface { world_bounds, .. } | DrawOp::CrossfadeSurface { world_bounds, .. } => {
-            Some(to_phys(*world_bounds))
-        }
-        DrawOp::OffscreenGroup { bounds, .. } => Some(to_phys(*bounds)),
-        DrawOp::WindowShadow {
-            window,
-            blur_radius,
-            offset,
-            ..
-        } => {
-            let expanded = window.expand(*blur_radius);
-            Some(to_phys(Rect::new(
-                expanded.x + offset[0],
-                expanded.y + offset[1],
-                expanded.w,
-                expanded.h,
-            )))
-        }
-        DrawOp::LiquidGlassOverlay { origin, shapes, .. } => {
-            let mut acc: Option<Rect> = None;
-            for s in shapes {
-                let r = Rect::new(origin.x + s.rect.x, origin.y + s.rect.y, s.rect.w, s.rect.h);
-                acc = Some(match acc {
-                    Some(prev) => prev.union(r),
-                    None => r,
-                });
-            }
-            acc.map(to_phys)
-        }
-        DrawOp::XrayBlur { .. } => None,
     }
 }
 
@@ -4377,41 +4091,8 @@ pub fn wallpaper_upload_size(
 }
 
 #[cfg(test)]
-mod band_tests {
-    use super::{Rect, band_strips, blur_band, wallpaper_upload_size};
-
-    #[test]
-    fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
-        let reads = [(Rect::new(500.0, 500.0, 100.0, 100.0), 40.0)];
-        assert_eq!(
-            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &reads, 1000, 800),
-            None
-        );
-        assert_eq!(
-            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &[], 1000, 800),
-            None
-        );
-    }
-
-    #[test]
-    fn a_slice_a_blur_reads_grows_by_its_reach_snapped_out_and_clamped() {
-        let reads = [(Rect::new(100.0, 30.0, 300.0, 300.0), 40.0)];
-        let (inner, grown) =
-            blur_band(Rect::new(110.5, 20.25, 20.0, 20.0), &reads, 1000, 800).unwrap();
-        assert_eq!(inner, Rect::new(110.0, 20.0, 21.0, 21.0));
-        assert_eq!(grown, Rect::new(70.0, 0.0, 101.0, 81.0));
-    }
-
-    #[test]
-    fn stacked_blurs_add_their_reach_once_the_grown_slice_meets_them() {
-        // The second read is out of reach of the slice, but within reach of it grown by the first.
-        let reads = [
-            (Rect::new(100.0, 100.0, 50.0, 50.0), 30.0),
-            (Rect::new(195.0, 100.0, 50.0, 50.0), 20.0),
-        ];
-        let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
-        assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
-    }
+mod tests {
+    use super::wallpaper_upload_size;
 
     #[test]
     fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
@@ -4442,22 +4123,5 @@ mod band_tests {
             wallpaper_upload_size((6240, 4160), std::iter::empty()),
             (6240, 4160)
         );
-    }
-
-    #[test]
-    fn strips_tile_the_band_exactly() {
-        let inner = Rect::new(50.0, 40.0, 20.0, 10.0);
-        let grown = Rect::new(30.0, 30.0, 60.0, 40.0);
-        let strips: Vec<Rect> = band_strips(inner, grown).collect();
-        let area: f32 = strips.iter().map(|r| r.w * r.h).sum();
-        assert_eq!(area, grown.w * grown.h - inner.w * inner.h);
-        for (i, a) in strips.iter().enumerate() {
-            assert!(a.intersection(inner).is_none(), "{a:?} overlaps the slice");
-            for b in &strips[i + 1..] {
-                assert!(a.intersection(*b).is_none(), "{a:?} overlaps {b:?}");
-            }
-        }
-        // A slice at the output's edge leaves no strip on that side.
-        assert_eq!(band_strips(grown, grown).count(), 0);
     }
 }
