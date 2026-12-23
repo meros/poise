@@ -123,6 +123,10 @@ when their part of the config changed. `poisectl debug dump` shows what is carri
 differently is left out by itself. The engine keeps its settings in `settings`, the i3 shell in
 `wm_settings`; a snapshot of a build before these keys reads as "nothing was set".
 
+**A slow end:** a Poise that ends closes its apps' sockets first and may take seconds until the
+process is gone. The host drops an app that Poise closed only when Poise answers a ping after that;
+otherwise the app goes to the next Poise. The clients of `SWAYSOCK` are treated the same.
+
 **Lock:** the host keeps a "locked" flag outside Poise. A new Poise starts locked when it is set and shows
 nothing but the lock surface or a solid colour. A deliberate switch is refused while locked; a crash while
 locked restarts locked.
