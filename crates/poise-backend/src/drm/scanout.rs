@@ -1516,7 +1516,7 @@ impl KmsOutputPresenter {
         };
 
         let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref());
+        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref(), state.wallpaper_output_sizes());
 
         let is_10bit_target = matches!(
             self.swapchain_format.0,

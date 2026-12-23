@@ -228,6 +228,7 @@ impl BackendLoopHooks for DrmHooks {
     fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
+        let state_dmabuf_imports = state.dmabuf_imports;
         let snapshot = || {
             // The primary GPU draws every output. Client textures are added by the IPC host,
             // which has the state. Computed only when a dump is asked for.
@@ -237,6 +238,7 @@ impl BackendLoopHooks for DrmHooks {
                 .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
                 "gpu_memory": gpu_memory,
+                "dmabuf_imports": state_dmabuf_imports,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
