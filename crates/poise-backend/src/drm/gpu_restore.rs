@@ -296,6 +296,14 @@ pub fn gl_job(context: EGLContext, vulkan: VulkanWaker) -> Result<Box<dyn Job>, 
     }))
 }
 
+/// The value of `key` in an fdinfo text.
+fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        (k == key).then(|| v.trim())
+    })
+}
+
 /// GPU memory of a DRM client as the kernel counts it, in KiB.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GpuMemory {
@@ -307,13 +315,50 @@ pub struct GpuMemory {
 }
 
 impl GpuMemory {
-    /// Read `/proc/self/fdinfo` of an open DRM file. `None` when the driver does not report it.
+    /// The memory of every DRM client this process has open on the GPU that the DRM file `fd` is
+    /// on: Mesa and Vulkan make their buffers through clients of their own (the render node, or a
+    /// file of their own), so the KMS file alone holds almost nothing. `None` when the driver
+    /// reports nothing.
     #[must_use]
-    pub fn of_fd(fd: i32) -> Option<Self> {
-        let text = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+    pub fn of_process(fd: i32) -> Option<Self> {
+        let own = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
             .map_err(|err| debug!("no fdinfo for the DRM device: {err}"))
             .ok()?;
-        Self::parse(&text)
+        let pdev = field(&own, "drm-pdev").map(str::to_owned);
+        let mut texts = Vec::new();
+        if let Ok(dir) = std::fs::read_dir("/proc/self/fdinfo") {
+            for entry in dir.flatten() {
+                if let Ok(text) = std::fs::read_to_string(entry.path()) {
+                    texts.push(text);
+                }
+            }
+        }
+        Self::sum_clients(pdev.as_deref(), texts.iter().map(String::as_str))
+            .or_else(|| Self::parse(&own))
+    }
+
+    /// The sum over distinct `drm-client-id`s of the fdinfo `texts` on `pdev` (any when `None`).
+    fn sum_clients<'a>(pdev: Option<&str>, texts: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut seen = std::collections::HashSet::new();
+        let mut total: Option<Self> = None;
+        for text in texts {
+            let Some(client) = field(text, "drm-client-id") else {
+                continue;
+            };
+            if pdev.is_some_and(|p| field(text, "drm-pdev") != Some(p)) {
+                continue;
+            }
+            if !seen.insert(client.to_owned()) {
+                continue;
+            }
+            if let Some(m) = Self::parse(text) {
+                let t = total.get_or_insert_default();
+                t.total_kib += m.total_kib;
+                t.resident_kib += m.resident_kib;
+                t.purgeable_kib += m.purgeable_kib;
+            }
+        }
+        total
     }
 
     /// Sum the memory regions. `xe` counts a buffer that was pushed out as `system` memory that is
@@ -576,5 +621,31 @@ mod tests {
         assert_eq!(memory.total_kib, 234_228);
         assert_eq!(memory.purgeable_kib, 133_248);
         assert_eq!(memory.evicted_kib(), 0);
+    }
+
+    #[test]
+    fn sums_each_client_of_the_gpu_once() {
+        let kms = "drm-driver:\txe\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\n\
+                   drm-total-system:\t0\ndrm-resident-system:\t0\n";
+        let mesa = "drm-driver:\txe\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t9\n\
+                    drm-total-system:\t400000 KiB\ndrm-resident-system:\t300000 KiB\n\
+                    drm-purgeable-system:\t1000 KiB\n";
+        // A dup of Mesa's file is the same client; another GPU's client does not count.
+        let other = "drm-driver:\ti915\ndrm-pdev:\t0000:01:00.0\ndrm-client-id:\t3\n\
+                     drm-total-system:\t5000 KiB\n";
+        let not_drm = "pos:\t0\nflags:\t02\n";
+        let memory = GpuMemory::sum_clients(
+            Some("0000:00:02.0"),
+            [kms, mesa, mesa, other, not_drm].into_iter(),
+        )
+        .expect("memory");
+        assert_eq!(
+            memory,
+            GpuMemory {
+                total_kib: 400_000,
+                resident_kib: 300_000,
+                purgeable_kib: 1000,
+            }
+        );
     }
 }
