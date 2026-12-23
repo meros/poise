@@ -115,9 +115,11 @@ pub struct SceneFormats {
 }
 
 impl SceneFormats {
+    /// `needs_float` is the graph's `needs_float_scene`.
     pub fn choose(
         &mut self,
         graph: &RenderGraph,
+        needs_float: bool,
         (out_w, out_h): (i32, i32),
         now: Instant,
         sdr: TargetFormat,
@@ -128,7 +130,6 @@ impl SceneFormats {
             out_w,
             out_h,
         );
-        let needs_float = graph.needs_float_scene();
         if needs_float {
             self.float_used.insert(place, now);
         }

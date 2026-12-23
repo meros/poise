@@ -13,7 +13,7 @@ use tracing::{debug, warn};
 use crate::backend::RenderError;
 use crate::damage::DamageHistory;
 use crate::graph::DrawOp;
-use crate::targets::{MAX_KAWASE_LEVELS, OutputPoolKey, TargetFormat, idle_since};
+use crate::targets::{MAX_KAWASE_LEVELS, TargetFormat, idle_since};
 
 pub(super) struct FboTarget {
     pub fbo: GLuint,

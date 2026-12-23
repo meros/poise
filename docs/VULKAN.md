@@ -29,13 +29,19 @@ barrier after each, and its own copies of the shaders. Those copies are why it f
 - **sRGB scene targets work.** G2's `sRGB8_A8` can be blended into as a colour attachment, but cannot be
   a storage image (probed on both drivers), so a compute renderer could not match G2 directly.
 
+- **One set of rules for what is drawn again.** `src/damage.rs`, `src/geometry.rs` and `src/targets.rs`
+  hold what decides a partial frame, where things land, and which target formats and budgets apply. Both
+  renderers use them, so they cannot drift apart. `vulkan/pool.rs` holds what each output keeps between
+  frames.
+
 What Vulkan cannot take over: `CustomPass` shaders arrive as GLSL text at run time, and Vulkan would need
 a compiler in the process. Nothing outside the tests registers one today. A frame with such a pass is
 reported as unsupported instead of being drawn wrong.
 
 ## Parity before V1
 
-V1 closed every row of the first table except the custom pass.
+V1 closed every row of the first table except the custom pass. V2 closed the rows for partial damage,
+several outputs and GPU memory in the second.
 
 "Missing" means the op is skipped or drawn wrong, not refused.
 
@@ -129,7 +135,8 @@ holds. Tests force each of these failures through an environment variable.
   Two cases have their own bound, with the reason in the test: blur grain, whose hash turns one float step in
   the coordinate into an unrelated value, and a linear scRGB signal, where the half-float scene rounds light
   far beyond white in steps of up to 12 of 255.
-- **Damage:** a partial frame equals a full redraw, on Vulkan alone.
+- **Damage:** a partial frame is within one step of a full redraw on Vulkan alone, and matches GLES at
+  buffer ages 0 to 3 under the pixel rule. The mirrored tests draw with the damage and age GLES gets.
 - **Correct use:** the tests run with the Khronos validation layer, synchronisation checks included, and
   fail on any message.
 - **Screen path:** `dev/run-vkms.sh` and `run-vkms-hosted.sh` with `--renderer vulkan`, and with each

@@ -65,7 +65,7 @@ fn graph_with_ramp(
 
 fn gpu() -> Mirror {
     let mut gpu = Mirror::new_software_sized(W, H).expect("llvmpipe");
-    gpu.backend_mut().set_scene_format(TargetFormat::Srgb8A8);
+    gpu.set_scene_format(TargetFormat::Srgb8A8);
     gpu
 }
 
@@ -265,8 +265,7 @@ fn a_change_of_scene_format_is_not_seen() {
     let out = oled(WHITE);
     let t0 = Instant::now();
     let at = |gpu: &mut Mirror, ms: u64| {
-        gpu.backend_mut()
-            .set_fixed_time(Some(t0 + Duration::from_millis(ms)));
+        gpu.set_fixed_time(Some(t0 + Duration::from_millis(ms)));
     };
     at(&mut gpu, 0);
     let before = draw(&mut gpu, &graph(&scene, &out, vec![screen()]));
@@ -278,7 +277,11 @@ fn a_change_of_scene_format_is_not_seen() {
         at(&mut gpu, ms);
         let f = draw(&mut gpu, &graph(&scene, &out, vec![HDR]));
         assert!(worst(&before, &f, Some(HDR)) <= 2, "{ms} ms: video starts");
-        assert!(f.pixel(224, 96)[1] > 200, "{ms} ms: the video is missing");
+        let video = f32::from(f.pixel(224, 96)[1]);
+        assert!(
+            video > nits_to_pq(WHITE) * 255.0 + 10.0,
+            "{ms} ms: the video is missing"
+        );
     }
     scene.remove_node(node);
     let hold = FLOAT_HOLD.as_millis() as u64;
@@ -307,8 +310,7 @@ fn what_changed_before_a_format_change_stays() {
     let mut ms = 0;
     let mut frame = |gpu: &mut Mirror, scene: &SceneGraph, wait: u64, damage: Vec<Rect>| {
         ms += wait;
-        gpu.backend_mut()
-            .set_fixed_time(Some(t0 + Duration::from_millis(ms)));
+        gpu.set_fixed_time(Some(t0 + Duration::from_millis(ms)));
         draw(gpu, &graph(scene, &out, damage))
     };
     frame(&mut gpu, &scene, 0, vec![screen()]);

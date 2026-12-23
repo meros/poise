@@ -627,9 +627,13 @@ impl VulkanRenderBackend {
     fn ensure_pool(&mut self, graph: &RenderGraph, now: Instant) -> Result<usize, RenderError> {
         let (width, height, _) = frame::output_size(graph);
         let (w, h) = (width as i32, height as i32);
-        let format = self
-            .scene_formats
-            .choose(graph, (w, h), now, self.scene_format);
+        let format = self.scene_formats.choose(
+            graph,
+            graph.needs_float_scene(),
+            (w, h),
+            now,
+            self.scene_format,
+        );
         let key = OutputPoolKey::from_output(graph.output_rect, w, h, format);
         let dev = &self.dev;
         let pools = &mut self.res.as_mut().expect("resources live until drop").pools;

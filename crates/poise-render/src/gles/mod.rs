@@ -857,9 +857,14 @@ impl GlesRenderBackend {
             let frame_seq = pipe.frame_seq;
 
             let now = self.fixed_now.unwrap_or_else(Instant::now);
-            let scene_format =
-                pipe.scene_formats
-                    .choose(graph, (out_w, out_h), now, self.scene_format);
+            let needs_float = graph.needs_float_scene();
+            let scene_format = pipe.scene_formats.choose(
+                graph,
+                needs_float,
+                (out_w, out_h),
+                now,
+                self.scene_format,
+            );
             pipe.space = graph.scene_space();
             pipe.scene_format = scene_format;
             let half_frost = self.half_frost;
