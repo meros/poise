@@ -97,6 +97,23 @@ pub struct HeadlessCompositor {
 
 impl HeadlessCompositor {
     pub fn start(width: u32, height: u32) -> Self {
+        Self::start_with_config(width, height, Self::plain_config())
+    }
+
+    /// Like [`Self::start`], with a drawing GLES renderer if `gles`. A fading lock may take a
+    /// minute to its first frame, not half a second, which a loaded machine can miss.
+    pub fn start_with_patient_lock(width: u32, height: u32, gles: bool) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(Self::plain_config(), None),
+            enable_offscreen_gles: gles,
+            lock_first_frame_limit: Some(Duration::from_secs(60)),
+            ..HeadlessConfig::default()
+        })
+    }
+
+    fn plain_config() -> PoiseConfig {
         let mut config = PoiseConfig::default();
         config.appearance.look = poise_config::LookKind::Fx;
         // Zero gaps so exact integer tile fractions (e.g. 1280/2 = 640) are effortless to assert.
@@ -106,7 +123,7 @@ impl HeadlessCompositor {
         config.appearance.animate_layout = false;
         // Plain harness tests do not need an X display; the XWayland test opts in.
         config.xwayland = poise_config::XwaylandMode::Disable;
-        Self::start_with_config(width, height, config)
+        config
     }
 
     pub fn start_with_config(width: u32, height: u32, config: PoiseConfig) -> Self {

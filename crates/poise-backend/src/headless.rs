@@ -63,6 +63,9 @@ pub struct HeadlessConfig {
     /// With `render_gles`: draw on the GPU's render node when there is one (the driver path DRM
     /// uses), not on llvmpipe, which does the GPU's work on the CPU.
     pub gles_hardware: bool,
+    /// How long a fading lock may take to its first frame, when a test must not depend on the
+    /// speed of the machine. `None`: as in a real session.
+    pub lock_first_frame_limit: Option<Duration>,
 }
 
 impl Default for HeadlessConfig {
@@ -88,6 +91,7 @@ impl Default for HeadlessConfig {
             syncobj_device: None,
             render_gles: false,
             gles_hardware: false,
+            lock_first_frame_limit: None,
         }
     }
 }
@@ -325,6 +329,7 @@ where
         cfg.width,
         cfg.height,
     );
+    state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,
