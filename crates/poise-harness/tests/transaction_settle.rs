@@ -293,3 +293,51 @@ fn the_win31_look_holds_then_jumps() {
     step(&p.comp, 16.0);
     p.assert_applied("win31, both answered");
 }
+
+/// A frozen client holds only the change it is part of: a resize on another workspace applies as
+/// soon as its own clients answer.
+#[test]
+fn a_frozen_client_never_holds_another_workspace() {
+    let comp = compositor();
+    let ok = |cmd: &str| {
+        let reply = comp.run_command(cmd);
+        assert!(!reply.contains("\"success\":false"), "{cmd}: {reply}");
+    };
+    ok("workspace 2");
+    let (mut c, idc) = open(&comp, "c", RED, &mut []);
+    let (mut d, idd) = open(&comp, "d", GREEN, &mut [&mut c]);
+    ok("workspace 1");
+    let (mut a, ida) = open(&comp, "a", RED, &mut []);
+    let (mut b, _) = open(&comp, "b", GREEN, &mut [&mut a]);
+
+    // Workspace 1: both resize, and the left client never answers.
+    ok("resize grow width 100 px");
+    answer(&mut b, GREEN);
+    receive(&mut a);
+    step(&comp, 16.0);
+    assert!(held(&inspect(&comp)).contains(&ida));
+
+    // Workspace 2: both resize and answer at once.
+    ok("workspace 2");
+    let state = inspect(&comp);
+    let before = (drawn(&state, idc).unwrap(), drawn(&state, idd).unwrap());
+    ok("resize grow width 100 px");
+    answer(&mut c, RED);
+    answer(&mut d, GREEN);
+    step(&comp, 16.0);
+    let state = inspect(&comp);
+    let h = held(&state);
+    assert!(
+        !h.contains(&idc) && !h.contains(&idd),
+        "workspace 2 applied: {state}"
+    );
+    assert!(
+        h.contains(&ida),
+        "workspace 1 still waits for its frozen client: {state}"
+    );
+    let after = (drawn(&state, idc).unwrap(), drawn(&state, idd).unwrap());
+    assert!(
+        (after.0[2] - before.0[2]).abs() > 50.0 && (after.1[2] - before.1[2]).abs() > 50.0,
+        "{before:?} -> {after:?}"
+    );
+}

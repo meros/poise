@@ -6,11 +6,13 @@
 //! the one sent to it and then committed, or when [`SETTLE_TIMEOUT_MS`] has passed. Until then the
 //! look keeps showing the members (and the tiled windows of their spaces) as it last drew them.
 //!
-//! One transaction is in flight at a time. A build that touches none of its windows joins it; a
-//! build that touches one of them waits as the next transaction, where a newer serial for a window
-//! replaces its older one. The next starts, with its own timeout, when the one in flight applies.
-//! The windows of the one that applies go to the newest layout in that frame, even those the next
-//! one holds again, so a drag moves at the client's pace and never stalls.
+//! Transactions with no window in common run side by side, each with its own timeout, so a slow
+//! client holds only the change it is part of: another workspace, another output or a drag of
+//! another window goes on. A build that touches a window of a transaction in flight waits as that
+//! transaction's next one (builds that touch several are merged with them), where a newer serial
+//! for a window replaces its older one. The next starts, with its own timeout, when the one in
+//! flight applies. The windows of the one that applies go to the newest layout in that frame,
+//! even those the next one holds again, so a drag moves at the client's pace and never stalls.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +30,29 @@ type Members = BTreeMap<WindowId, Option<Serial>>;
 struct Transaction {
     members: Members,
     deadline_ms: u64,
+    /// Builds that touched one of its members while it was in flight: they start when it applies.
+    next: Option<Members>,
+}
+
+impl Transaction {
+    fn touches(&self, w: &WindowId) -> bool {
+        self.members.contains_key(w) || self.next.as_ref().is_some_and(|n| n.contains_key(w))
+    }
+}
+
+/// Add `build` to `into`: a newer serial replaces an older one, and a window with nothing to
+/// answer keeps what it waits for.
+fn merge(into: &mut Members, build: Members) {
+    for (w, serial) in build {
+        match serial {
+            Some(s) => {
+                into.insert(w, Some(s));
+            }
+            None => {
+                into.entry(w).or_insert(None);
+            }
+        }
+    }
 }
 
 /// What a client answered: the newest serial it acked, and the newest acked serial a commit
@@ -44,8 +69,8 @@ pub struct Transactions {
     timeout_ms: u64,
     depth: u32,
     build: Members,
-    current: Option<Transaction>,
-    next: Option<Members>,
+    /// In flight, with no window in common (`members` and `next` together).
+    flight: Vec<Transaction>,
     answers: BTreeMap<WindowId, Answer>,
     /// Members of the transaction that applied in the last [`Self::tick`]: shown at the newest
     /// layout for one frame, even when the next transaction holds them again.
@@ -66,8 +91,7 @@ impl Transactions {
             timeout_ms,
             depth: 0,
             build: Members::new(),
-            current: None,
-            next: None,
+            flight: Vec::new(),
             answers: BTreeMap::new(),
             released: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -101,8 +125,9 @@ impl Transactions {
         }
     }
 
-    /// The build ends. If it sent a configure, its windows form a transaction: in flight if none
-    /// is, joined to the one in flight if it touches none of its windows, else the next one.
+    /// The build ends. If it sent a configure, its windows form a transaction: in flight beside
+    /// the others if it touches none of their windows, else the next one of the transaction it
+    /// touches (those it touches are merged into one first).
     pub fn finish(&mut self, now_ms: u64) {
         debug_assert!(self.depth > 0, "finish without begin");
         self.depth = self.depth.saturating_sub(1);
@@ -118,28 +143,29 @@ impl Transactions {
                 self.answers.entry(w).or_default();
             }
         }
-        match &mut self.current {
-            None => {
-                self.current = Some(Transaction {
-                    members: build,
-                    deadline_ms: now_ms.saturating_add(self.timeout_ms),
-                });
-            }
-            Some(current) if !build.keys().any(|w| current.members.contains_key(w)) => {
-                current.members.extend(build);
-            }
-            Some(_) => {
-                let next = self.next.get_or_insert_with(Members::new);
-                for (w, serial) in build {
-                    match serial {
-                        Some(s) => {
-                            next.insert(w, Some(s));
-                        }
-                        None => {
-                            next.entry(w).or_insert(None);
-                        }
+        let touched: Vec<usize> = (0..self.flight.len())
+            .filter(|&i| build.keys().any(|w| self.flight[i].touches(w)))
+            .collect();
+        match touched.split_first() {
+            None => self.flight.push(Transaction {
+                members: build,
+                deadline_ms: now_ms.saturating_add(self.timeout_ms),
+                next: None,
+            }),
+            Some((&first, rest)) => {
+                for &i in rest.iter().rev() {
+                    let t = self.flight.swap_remove(i);
+                    let into = &mut self.flight[first];
+                    into.deadline_ms = into.deadline_ms.min(t.deadline_ms);
+                    into.members.extend(t.members);
+                    if let Some(n) = t.next {
+                        merge(into.next.get_or_insert_with(Members::new), n);
                     }
                 }
+                merge(
+                    self.flight[first].next.get_or_insert_with(Members::new),
+                    build,
+                );
             }
         }
         self.refresh_held();
@@ -164,10 +190,11 @@ impl Transactions {
             return false;
         }
         a.committed = a.acked;
-        self.current.as_ref().is_some_and(|t| {
+        let committed = a.committed;
+        self.flight.iter().any(|t| {
             t.members
                 .get(&window)
-                .is_some_and(|&need| done(need, a.committed))
+                .is_some_and(|&need| done(need, committed))
         })
     }
 
@@ -175,57 +202,55 @@ impl Transactions {
     pub fn forget(&mut self, window: WindowId) {
         self.build.remove(&window);
         self.answers.remove(&window);
-        if let Some(t) = &mut self.current {
+        for t in &mut self.flight {
             t.members.remove(&window);
-        }
-        if let Some(next) = &mut self.next {
-            next.remove(&window);
+            if let Some(next) = &mut t.next {
+                next.remove(&window);
+            }
         }
         self.released.remove(&window);
         self.refresh_held();
     }
 
-    /// The loop's settle phase: apply the transaction in flight when every member is done or its
-    /// deadline passed, then start the next. Returns the windows that applied (empty, and no
-    /// allocation, when nothing did).
+    /// The loop's settle phase: apply each transaction in flight whose members are all done or
+    /// whose deadline passed, then start its next. Returns the windows that applied (empty, and
+    /// no allocation, when nothing did).
     pub fn tick(&mut self, now_ms: u64) -> Vec<WindowId> {
         let had_released = !self.released.is_empty();
         self.released.clear();
         let mut applied = Vec::new();
-        while let Some(t) = &self.current {
+        let mut i = 0;
+        while i < self.flight.len() {
+            let t = &self.flight[i];
             let all_done = t
                 .members
                 .iter()
                 .all(|(w, &need)| done(need, self.answers.get(w).and_then(|a| a.committed)));
             if !all_done && now_ms < t.deadline_ms {
-                break;
+                i += 1;
+                continue;
             }
-            let t = self.current.take().expect("checked");
+            let t = &mut self.flight[i];
             applied.extend(t.members.keys().copied());
-            self.current = self.next.take().map(|members| Transaction {
-                members,
-                deadline_ms: now_ms.saturating_add(self.timeout_ms),
-            });
+            match t.next.take() {
+                // The next is looked at again at once: its members may have answered already.
+                Some(members) => {
+                    t.members = members;
+                    t.deadline_ms = now_ms.saturating_add(self.timeout_ms);
+                }
+                None => {
+                    self.flight.swap_remove(i);
+                }
+            }
         }
         if !applied.is_empty() {
+            applied.sort_unstable();
+            applied.dedup();
             self.released.extend(applied.iter().copied());
-            let waiting = |w: &WindowId| {
-                self.build.contains_key(w)
-                    || self
-                        .current
-                        .as_ref()
-                        .is_some_and(|t| t.members.contains_key(w))
-                    || self.next.as_ref().is_some_and(|n| n.contains_key(w))
-            };
-            let stale: Vec<WindowId> = self
-                .answers
-                .keys()
-                .copied()
-                .filter(|w| !waiting(w))
-                .collect();
-            for w in stale {
-                self.answers.remove(&w);
-            }
+            let flight = &self.flight;
+            let build = &self.build;
+            self.answers
+                .retain(|w, _| build.contains_key(w) || flight.iter().any(|t| t.touches(w)));
         }
         if had_released || !applied.is_empty() {
             self.refresh_held();
@@ -242,30 +267,27 @@ impl Transactions {
     /// Whether a transaction (in flight or next) waits for `window`.
     #[must_use]
     pub fn waits_for(&self, window: WindowId) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|t| t.members.contains_key(&window))
-            || self.next.as_ref().is_some_and(|n| n.contains_key(&window))
+        self.flight.iter().any(|t| t.touches(&window))
     }
 
-    /// When the transaction in flight applies at the latest.
+    /// When the first transaction in flight applies at the latest.
     #[must_use]
     pub fn deadline(&self) -> Option<u64> {
-        self.current.as_ref().map(|t| t.deadline_ms)
+        self.flight.iter().map(|t| t.deadline_ms).min()
     }
 
     /// Whether a transaction is in flight: the loop must wake until it applies.
     #[must_use]
     pub fn is_settling(&self) -> bool {
-        self.current.is_some()
+        !self.flight.is_empty()
     }
 
     fn refresh_held(&mut self) {
-        let current = self.current.iter().flat_map(|t| t.members.keys());
-        let next = self.next.iter().flat_map(|n| n.keys());
         let released = &self.released;
-        let wanted: BTreeSet<WindowId> = current
-            .chain(next)
+        let wanted: BTreeSet<WindowId> = self
+            .flight
+            .iter()
+            .flat_map(|t| t.members.keys().chain(t.next.iter().flat_map(|n| n.keys())))
             .filter(|w| !released.contains(w))
             .copied()
             .collect();
@@ -384,14 +406,35 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_change_joins_the_one_in_flight() {
+    fn an_unrelated_change_runs_beside_the_one_in_flight() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10)], 1_000);
         build(&mut t, &[(B, 11)], 1_100);
         assert_eq!(t.deadline(), Some(1_200));
-        answer(&mut t, A, 10);
-        assert!(t.tick(1_150).is_empty(), "B joined and has not answered");
+        // B answers at once: the slow A does not hold it.
+        answer(&mut t, B, 11);
+        assert_eq!(t.tick(1_110), vec![B]);
+        assert!(t.held().contains(&A));
+        assert_eq!(t.tick(1_200), vec![A]);
+        assert!(!t.is_settling());
+    }
+
+    #[test]
+    fn a_build_that_touches_two_in_flight_merges_them() {
+        let mut t = Transactions::default();
+        build(&mut t, &[(A, 10)], 1_000);
+        build(&mut t, &[(B, 11)], 1_100);
+        build(&mut t, &[(A, 12), (B, 13), (C, 14)], 1_150);
+        answer(&mut t, B, 11);
+        assert!(t.tick(1_160).is_empty(), "merged with A, which waits");
+        // The merged one keeps the earlier deadline; then the next starts, held for C.
         assert_eq!(t.tick(1_200), vec![A, B]);
+        assert!(t.held().contains(&C));
+        answer(&mut t, A, 12);
+        answer(&mut t, B, 13);
+        answer(&mut t, C, 14);
+        assert_eq!(t.tick(1_210), vec![A, B, C]);
+        assert!(!t.is_settling());
     }
 
     #[test]
