@@ -357,6 +357,25 @@ landing F on, the headline number is GLES at 10 windows, with 40 as the stress c
 Allocations per open: 3.6 k → 3.0 k at 1 window, 9.4 k → 5.5 k at 10, 30.0 k → 13.4 k at 40. At
 1 window most of a GLES frame is the driver's fixed work per frame, which only landing R changes.
 
+### A step of a held window: what is left, from reading the code (not yet from a profile)
+
+`perf/drag-step` takes the desktop build, the plan build, the configures and the look's pass out of a drag step. What still runs each step, with N windows open and one held (its nodes: group, blur, shadow, ring, surface; more with a halo or a badge). The first profile decides the order; none of the costs below is measured.
+
+| Work in a step | Grows with | A held window needs | Cut |
+|---|---|---|---|
+| Paint order (`SceneGraph::paint_order_and_damage`): walks all nodes, clones every `ResolvedNode` out of the cache into a `Vec`, copies that into an `Arc<[_]>`; and for each group with a corner clip a `Vec` and an `Arc` for `ancestor_clips`, also for windows at rest | nodes; allocations grow with N | its own 5 entries, at the same places in the same list: order, visibility and what the others inherit do not change | Resolve only the touched nodes and write them into the kept list. Falls back to the walk when anything but a rect of a leaf or of its window group changed. `rebase_pointer` holds a `Weak` to the list, which would force a copy: let it compare `rebuilds` instead |
+| Damage diff (`commit_damage_diff`): a new `Vec` of all nodes, compared with the last | nodes | old and new bounds of its 5 entries | Follows from the row above: the same list of touched entries gives the damage, and the kept snapshot is written in place |
+| `sync_layer_visibility`: a `Vec` of all layer surfaces | layers | nothing | Compare first, collect only what differs |
+| `sync_subsurface_rects`: a `Vec` of all subsurfaces | subsurfaces | those of the held window | Compare first, as above; with `dt` above 0 it runs twice |
+| `sync_popup_rects`, `sync_ime_popup_rects`: an ordered `Vec` when there are popups | popups | those of the held window (usually none: a drag starts outside them) | Leave, unless the profile shows it |
+| `DesktopCache`: compares containers, workspaces, metrics and styles; no allocation | N | knowing that nothing else changed | A revision in `WmState` would replace the comparison, but its fields are public and every writer would have to count it. Last resort |
+| Plan: the shell and the engine each compare all windows; no allocation | N, small entries | one frame | Leave, unless the profile shows it |
+| `surface_facts`: three map lookups for each window, twice a step (the look, the foreign-toplevel key) | N | nothing | Keep it by `SurfaceStore::generation` and the look's bindings |
+| `hash_layer_effects` inside `cache_key`, once per question about the scene | layer materials | nothing | Hash when they are set |
+| `RenderGraph::compile`: culling, passes and ops for the output | nodes on the output | the ops that touch the damage | Belongs to the draw split of landing R/F (its own thread): ask first |
+
+Expected order: paint order and damage diff first, together, since they are the only two that allocate with N. Then the two `Vec`s in the engine, then the hashes.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against
