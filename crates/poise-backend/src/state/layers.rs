@@ -155,34 +155,53 @@ impl PoiseState {
         self.refresh_keyboard_focus();
     }
 
-    /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
-    /// covered, because it would show through translucent windows and the gaps of a fullscreen
-    /// group. What asks for the keyboard (a launcher) stays, and so does everything while a
-    /// workspace switcher shows the workspace smaller.
-    pub(super) fn is_layer_under_fullscreen(&self, layer: &TrackedLayerSurface) -> bool {
+    /// The output where something fullscreen can take the place of `layer`, as a bar: it is
+    /// hidden instead of covered, because it would show through translucent windows and the gaps
+    /// of a fullscreen group. `None` for what asks for the keyboard (a launcher), which stays.
+    fn output_of_panel(&self, layer: &TrackedLayerSurface) -> Option<OutputId> {
         if !matches!(layer.layer, LayerPlane::Bottom | LayerPlane::Top)
             || (layer.layer == LayerPlane::Top
                 && layer.keyboard_interactivity == LayerKeyboardInteractivity::Exclusive)
         {
-            return false;
+            return None;
         }
-        let Some(output) = layer.output_id.or(self.primary_output_id) else {
-            return false;
-        };
-        self.plan.hidden_panels.contains(&output)
+        layer.output_id.or(self.primary_output_id)
     }
 
-    pub(super) fn sync_layer_visibility(&mut self) {
-        let wanted: Vec<(SceneNodeId, bool)> = self
+    /// Whether something fullscreen takes the place of `layer`, or is on its way there: it takes
+    /// no input. Everything stays while a workspace switcher shows the workspace smaller.
+    pub(super) fn is_layer_under_fullscreen(&self, layer: &TrackedLayerSurface) -> bool {
+        self.output_of_panel(layer).is_some_and(|output| {
+            let under = self.plan.panels_under.get(&output);
+            self.plan.hidden_panels.contains(&output) || under.is_some_and(|u| !u.live)
+        })
+    }
+
+    /// Hide the panels that something fullscreen covers, and draw them below it while it comes
+    /// and goes.
+    pub(super) fn sync_panels(&mut self) {
+        let wanted: Vec<(SceneNodeId, bool, i32, f32)> = self
             .layer_surfaces
             .values()
-            .map(|l| (l.scene_node, !self.is_layer_under_fullscreen(l)))
+            .map(|l| {
+                let output = self.output_of_panel(l);
+                let hidden = output.is_some_and(|o| self.plan.hidden_panels.contains(&o));
+                let under = output.and_then(|o| self.plan.panels_under.get(&o));
+                let z = under.map_or(l.z_index, |u| l.z_index.min(u.z));
+                let opacity = under.map_or(1.0, |u| u.opacity);
+                (l.scene_node, !hidden, z, opacity)
+            })
             .collect();
-        for (id, visible) in wanted {
-            if self.scene.get(id).is_some_and(|n| n.visible != visible)
+        for (id, visible, z, opacity) in wanted {
+            let same = |n: &poise_scene::SceneNode| {
+                n.visible == visible && n.z_index == z && n.opacity == opacity
+            };
+            if self.scene.get(id).is_some_and(|n| !same(n))
                 && let Some(node) = self.scene.get_mut(id)
             {
                 node.visible = visible;
+                node.z_index = z;
+                node.opacity = opacity;
             }
         }
     }
