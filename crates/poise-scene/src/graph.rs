@@ -83,6 +83,9 @@ pub enum SceneNodeKind {
         surface: SurfaceId,
         blur: WindowBlur,
         /// Show only what lies below every window. Nodes that do share one blur of the output.
+        /// Unless `blur.xray` asks for that always, it lasts only while no other window's content
+        /// lies under this one (tiles that move across each other), see
+        /// [`ResolvedNode::content_below`].
         xray: bool,
     },
     /// Shadow of a window, outside the window only. The node is the window, moved by `offset` and
@@ -217,6 +220,9 @@ pub struct ResolvedNode {
     /// Surface-local logical input region (`wl_surface.set_input_region`).
     pub input_region: InputRegion,
     pub needs_offscreen_clip: bool,
+    /// For an x-ray `BackdropBlur`: how much of its backdrop is what really lies under it, not the
+    /// x-ray blur. 0 while no other window's content does, 1 once enough of it does.
+    pub content_below: f32,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
     /// Marker paint to take out of `buffer` because glass stands in for it.
@@ -1096,6 +1102,7 @@ impl SceneGraph {
                 src_rect: None,
                 input_region: InputRegion::Infinite,
                 needs_offscreen_clip: false,
+                content_below: 0.0,
                 glass: None,
                 fill_key: None,
                 only_output: None,
@@ -1177,6 +1184,7 @@ impl SceneGraph {
                     src_rect: resolved.src_rect,
                     input_region: resolved.input_region,
                     needs_offscreen_clip: resolved.needs_offscreen,
+                    content_below: 0.0,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(kind),
                     only_output: None,
@@ -1187,6 +1195,7 @@ impl SceneGraph {
             }
         }
 
+        mark_content_below(&mut out, &mut damage);
         (out, damage)
     }
 
@@ -1389,6 +1398,7 @@ impl SceneGraph {
                         SceneNodeKind::SurfaceInstance { .. }
                             | SceneNodeKind::CrossfadeSurface { .. }
                     )),
+            content_below: 0.0,
             glass: resolved.glass,
             fill_key: self.fill_key_for(&node.kind),
             only_output,
@@ -1988,6 +1998,76 @@ struct Inherited {
 }
 
 /// What the damage diff compares of `node`: its world AABB and visual fingerprint.
+/// How far another window's content reaches under an x-ray tile, in logical pixels, before the
+/// tile's backdrop is all real. Over that way it goes from one to the other, so that nothing
+/// jumps when windows start or stop to overlap: the real blur also shows the neighbour's colours
+/// beyond the neighbour's edge.
+const CONTENT_BELOW_FADE: f32 = 48.0;
+
+/// Whether `kind` shows the x-ray blur only while no other window's content lies under it.
+fn follows_content(kind: &SceneNodeKind) -> bool {
+    matches!(kind, SceneNodeKind::BackdropBlur { blur, xray: true, .. } if !blur.xray)
+}
+
+/// Set [`ResolvedNode::content_below`] on the x-ray backdrops of a paint order, and make the
+/// damage diff see it: the whole backdrop changes with it, also when only the other window moved.
+fn mark_content_below(nodes: &mut [ResolvedNode], damage: &mut [(Rect, u64)]) {
+    let tiles = nodes.iter().filter(|n| follows_content(&n.kind)).count();
+    if tiles == 0 {
+        return;
+    }
+    // The windows' content met so far, back to front.
+    let mut below: Vec<(SurfaceId, Rect, f32, Option<Rect>)> = Vec::with_capacity(tiles);
+    for (node, damage) in nodes.iter_mut().zip(damage) {
+        let visible = match node.clip_rect {
+            Some(clip) => node.world_bounds.intersection(clip),
+            None => Some(node.world_bounds),
+        };
+        let Some(rect) = visible else {
+            continue;
+        };
+        match node.kind {
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. }
+            | SceneNodeKind::CloneNode {
+                source: surface, ..
+            } => below.push((surface, rect, node.opacity, node.only_output)),
+            SceneNodeKind::BackdropBlur { surface, .. } if follows_content(&node.kind) => {
+                let share = below
+                    .iter()
+                    .filter(|(s, _, _, output)| {
+                        let same_output = output.is_none()
+                            || node.only_output.is_none()
+                            || *output == node.only_output;
+                        *s != surface && same_output
+                    })
+                    .filter_map(|(_, r, opacity, _)| {
+                        let hit = r.intersection(rect)?;
+                        // Edges that touch at rest may overlap by a rounding error.
+                        let depth = hit.w.min(hit.h) - 1.0;
+                        let smallest = r.w.min(r.h).min(rect.w).min(rect.h);
+                        let fade = CONTENT_BELOW_FADE.min(smallest * 0.5).max(1.0);
+                        let t = (depth / fade).clamp(0.0, 1.0);
+                        Some(t * t * (3.0 - 2.0 * t) * opacity)
+                    })
+                    .fold(0.0, f32::max);
+                // Less than a step of 8 bits is nothing, and nearly all is all: one blur, not two.
+                let share = match share {
+                    s if s < 1.0 / 255.0 => continue,
+                    s if s > 254.0 / 255.0 => 1.0,
+                    s => s,
+                };
+                node.content_below = share;
+                let mut h = Fingerprint::default();
+                damage.1.hash(&mut h);
+                hash_f32(&mut h, share);
+                damage.1 = h.finish();
+            }
+            _ => {}
+        }
+    }
+}
+
 fn damage_key(node: &ResolvedNode) -> (Rect, u64) {
     let state = build_node_damage_state(node, 0);
     (state.world_aabb, state.visual_fingerprint)

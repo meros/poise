@@ -4,6 +4,8 @@
 //! The desktop is flat colours only: wallpaper, rings and one see-through black for all clients.
 //! So every flat spot of every frame must have a colour that the desktop has at rest. The
 //! anti-aliased edge of a moving frame is one pixel wide and is no flat spot.
+//!
+//! And such a window shows the one it moves across.
 
 use poise_config::{PoiseConfig, WallpaperConfig};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
@@ -44,17 +46,20 @@ fn compositor(blur: bool) -> HeadlessCompositor {
 struct Terminal {
     client: WaylandTestClient,
     margin: i32,
+    /// Premultiplied.
+    argb: u32,
     drawn: Option<(i32, i32)>,
     waited: usize,
 }
 
 impl Terminal {
-    fn open(comp: &HeadlessCompositor, app_id: &str, margin: i32) -> Self {
+    fn open(comp: &HeadlessCompositor, app_id: &str, margin: i32, argb: u32) -> Self {
         let mut client = WaylandTestClient::connect(&comp.wayland_socket);
         client.open_toplevel(app_id, app_id);
         let mut t = Self {
             client,
             margin,
+            argb,
             drawn: None,
             waited: 0,
         };
@@ -70,14 +75,15 @@ impl Terminal {
     fn draw(&mut self) {
         let (w, h) = self.wanted();
         if self.margin == 0 {
-            let px = [0, 0, 0, (BLACK_80 >> 24) as u8];
+            let [a, r, g, b] = self.argb.to_be_bytes();
+            let px = [r, g, b, a];
             self.client
                 .commit_rgba_shm_buffer(w as u32, h as u32, &px.repeat((w * h) as usize));
         } else {
             let surface = self.client.state.surface.clone().expect("surface");
             let xdg = self.client.state.xdg_surface.clone().expect("xdg_surface");
             self.client
-                .commit_framed_buffer(&surface, &xdg, (w, h), self.margin, 1, BLACK_80);
+                .commit_framed_buffer(&surface, &xdg, (w, h), self.margin, 1, self.argb);
         }
         self.drawn = Some((w, h));
         self.waited = 0;
@@ -195,7 +201,7 @@ impl<'a> Film<'a> {
 fn run(margin: i32, blur: bool) {
     let comp = compositor(blur);
     let film = Film::new(&comp);
-    let mut a = Terminal::open(&comp, "a", margin);
+    let mut a = Terminal::open(&comp, "a", margin, BLACK_80);
     film.settle(&mut [&mut a]);
     // Alone on the desktop, so that no two see-through windows cross: one axis grows while the
     // other shrinks.
@@ -204,7 +210,7 @@ fn run(margin: i32, blur: bool) {
     film.check("mixed", "[app_id=a] resize set 260 280", &mut [&mut a]);
     film.settle(&mut [&mut a]);
     comp.run_command("[app_id=a] floating disable");
-    let mut b = Terminal::open(&comp, "b", margin);
+    let mut b = Terminal::open(&comp, "b", margin, BLACK_80);
     film.settle(&mut [&mut a, &mut b]);
     // Side by side, one grows while the other shrinks.
     for (label, cmd) in [
@@ -229,4 +235,37 @@ fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha() {
 #[test]
 fn a_see_through_window_over_blur_keeps_its_alpha() {
     run(0, true);
+}
+
+/// `Mod+arrow` on a see-through tile with blur: while it passes over its red neighbour, the red
+/// shows through it, as it does through a floating window. At rest neither is under the other.
+#[test]
+fn a_see_through_tile_shows_the_tile_it_moves_across() {
+    let comp = compositor(true);
+    let film = Film::new(&comp);
+    let mut red = Terminal::open(&comp, "red", 0, 0xFFFF_1010);
+    let mut black = Terminal::open(&comp, "black", 0, BLACK_80);
+    film.settle(&mut [&mut red, &mut black]);
+    // Black at 80 % over red: dark, and clearly red. Over the light blue desktop it is bluish.
+    let red_through_black = |f: &RgbaFrame| {
+        flat_spots(f)
+            .filter(|(_, [r, _, b, _])| (25..120).contains(r) && *r > b.saturating_add(20))
+            .count()
+    };
+    assert_eq!(red_through_black(&film.shot("before.png")), 0);
+    let reply = comp.run_command("[app_id=black] focus, move left");
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    let mut seen = Vec::new();
+    for i in 0..FRAMES {
+        seen.push(red_through_black(&film.shot(&format!("move-{i:03}.png"))));
+        red.step();
+        black.step();
+        comp.tick_ms(16.0);
+    }
+    assert!(
+        seen.iter().any(|&n| n > 10_000),
+        "the red tile never shows through the black one: {seen:?}"
+    );
+    film.settle(&mut [&mut red, &mut black]);
+    assert_eq!(red_through_black(&film.shot("after.png")), 0);
 }
