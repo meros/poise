@@ -18,7 +18,7 @@ pub use frame::{
     StyleOverrides,
 };
 pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
-pub use look::{Look, PartAt, Surroundings};
+pub use look::{Look, Panels, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");
 define_id!(GroupId, "group");
@@ -213,6 +213,8 @@ pub struct Placement {
     /// Where the client draws: `outer` without the frame. Not rounded; `plan.size` is.
     pub content: Rect,
     pub shown: Shown,
+    /// It, or a container around it, is fullscreen.
+    pub in_fullscreen: bool,
     /// An overview moves single windows with this.
     pub view: Option<View>,
     /// How a change of `outer` should feel.
@@ -248,8 +250,11 @@ pub enum Shown {
     #[default]
     Normal,
     Minimised,
-    /// Behind another tab, covered by something fullscreen, or in the scratchpad.
+    /// Behind another tab or in the scratchpad.
     Hidden,
+    /// Only something fullscreen is in front of it. It takes no input and is not drawn at rest,
+    /// but a look draws it as long as what covers it is on its way there.
+    Covered,
 }
 
 /// Windows, or containers of them, that share a place and one set of titles.
@@ -261,6 +266,8 @@ pub struct Group {
     /// `outer` without the slots.
     pub body: Rect,
     pub shown: Shown,
+    /// It, or a container around it, is fullscreen.
+    pub in_fullscreen: bool,
     /// How a change of `outer` should feel.
     pub motion: Motion,
     pub frame: Frame,

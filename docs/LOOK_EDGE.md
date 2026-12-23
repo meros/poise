@@ -24,7 +24,7 @@ Sizes are logical pixels.
 | Unfocused | 1 px hairline at the content's edge and a faint rim inside it |
 | On another output | The ring in `client.focused_inactive` child_border at 78 % |
 | Lone window | No ring, while it is the only window on screen |
-| Fullscreen | Nothing |
+| Fullscreen | Nothing at rest. On the way in and out, lines, corners and shadow go as far as the window has come |
 | Urgent | Ring in `client.urgent` child_border: two breaths of 1.1 s, then steady. Its tab has a red dot and semibold red text |
 | Next window | A 44×5 mark in `client.focused` indicator, only for a split the user chose |
 | `focus parent` | One ring round the container, its colour at 62 % in the gaps; the windows keep hairlines |

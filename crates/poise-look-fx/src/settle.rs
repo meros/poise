@@ -160,6 +160,11 @@ impl Settle {
         Some((held.target, held.content))
     }
 
+    /// `window` goes on whatever the engine waits for.
+    pub fn let_go(&mut self, window: WindowId) {
+        self.held.remove(&window);
+    }
+
     /// Whether `window` keeps its old rect this frame.
     #[must_use]
     pub fn is_held(&self, window: WindowId) -> bool {

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_desktop::{FrameKind, FrameMetrics, Item, LookMetrics, Motion, StyleOverrides};
+use poise_desktop::{FrameKind, FrameMetrics, Item, LookMetrics, Motion, Shown, StyleOverrides};
 use poise_math::Rect;
 use poise_types::{OutputId, WindowId};
 
@@ -589,4 +589,34 @@ fn a_held_group_is_built_in_full() {
         cache.desktop(&wm, &metrics, &styles);
         assert_eq!(cache.moved(), None);
     }
+}
+
+#[test]
+fn a_window_below_a_fullscreen_one_is_covered_and_one_behind_a_tab_is_hidden() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    let (c, _) = wm.open_window("c", "foot");
+    wm.run_commands("[title=c] focus; splith; layout tabbed");
+    let (d, _) = wm.open_window("d", "foot");
+    let mut cache = DesktopCache::default();
+    let m = metrics(&wm);
+    let mut shown = |wm: &WmState| {
+        let desktop = cache.desktop(wm, &m, &BTreeMap::new());
+        [a, b, c, d].map(|w| {
+            let p = desktop.placement(w).expect("placed");
+            (p.shown, p.in_fullscreen)
+        })
+    };
+    let normal = (Shown::Normal, false);
+    let hidden = (Shown::Hidden, false);
+    let covered = (Shown::Covered, false);
+    assert_eq!(shown(&wm), [normal, normal, hidden, normal]);
+    wm.run_commands("[title=a] fullscreen enable");
+    assert_eq!(
+        shown(&wm),
+        [(Shown::Normal, true), covered, hidden, covered]
+    );
+    wm.run_commands("[title=a] fullscreen disable");
+    assert_eq!(shown(&wm), [normal, normal, hidden, normal]);
 }

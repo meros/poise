@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Look, LookMetrics, PartAt, Surroundings};
+use poise_desktop::{Desktop, Look, LookMetrics, Panels, PartAt, Surroundings};
 use poise_math::Point;
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
@@ -65,6 +65,10 @@ impl Look for Win31Look {
 
     fn clear(&mut self, scene: &mut SceneGraph) {
         Self::clear(self, scene);
+    }
+
+    fn panels(&self, output: OutputId) -> Option<Panels> {
+        self.hold.panels(output)
     }
 
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {

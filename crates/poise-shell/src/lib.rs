@@ -52,6 +52,9 @@ pub struct Plan {
     /// switcher shows them smaller). Their `bottom` and `top` layers hide, but for what asks for
     /// the keyboard, and `adaptive_sync fullscreen` varies the refresh rate.
     pub hidden_panels: BTreeSet<OutputId>,
+    /// Outputs where something fullscreen comes or goes: their `bottom` and `top` layers (but
+    /// for what asks for the keyboard) are drawn below it.
+    pub panels_under: BTreeMap<OutputId, PanelsUnder>,
     /// Materials for layer surfaces, by namespace.
     pub layer_materials: BTreeMap<String, LayerEffects>,
     /// The output that new things without one of their own go to (layer surfaces, a drag icon).
@@ -73,6 +76,7 @@ impl Plan {
             windows,
             focus,
             hidden_panels,
+            panels_under,
             layer_materials,
             focused_output,
             outputs_off,
@@ -80,6 +84,7 @@ impl Plan {
         } = self;
         *focus == other.focus
             && *hidden_panels == other.hidden_panels
+            && *panels_under == other.panels_under
             && *layer_materials == other.layer_materials
             && *focused_output == other.focused_output
             && *outputs_off == other.outputs_off
@@ -94,6 +99,16 @@ impl Plan {
                         }
             })
     }
+}
+
+/// Panels below something fullscreen that comes or goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelsUnder {
+    /// Height in the scene, where it is below that of the layer.
+    pub z: i32,
+    pub opacity: f32,
+    /// What is fullscreen goes away: they take input again.
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

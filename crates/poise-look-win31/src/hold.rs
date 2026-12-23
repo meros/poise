@@ -3,20 +3,35 @@
 //! windows of their spaces, stay where they were last drawn, and a new window it holds is not
 //! drawn. When it lets them go they all jump to their new places in one frame: the 3.1 look does
 //! not animate.
+//!
+//! So it is with a window that becomes fullscreen: until it jumps, it keeps its frame, and what it
+//! will cover and the panels stay. One that stops being fullscreen covers them until it jumps.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, Item, Placement, Shown, SpaceId};
+use poise_desktop::{Desktop, Frame, Group, GroupId, Item, Panels, Placement, Shown, SpaceId};
 use poise_math::Rect;
 use poise_shell::Edges;
-use poise_types::WindowId;
+use poise_types::{OutputId, WindowId};
+
+/// How a window was last drawn.
+#[derive(Debug, Clone)]
+struct Drawn {
+    outer: Rect,
+    content: Rect,
+    frame: Frame,
+    in_fullscreen: bool,
+    visible: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Hold {
-    /// Where each window was last drawn: (outer, content).
-    last: BTreeMap<WindowId, (Rect, Rect)>,
-    /// The rects held windows keep until they are let go.
-    kept: BTreeMap<WindowId, (Rect, Rect)>,
+    last: BTreeMap<WindowId, Drawn>,
+    /// How held windows stay until they are let go.
+    kept: BTreeMap<WindowId, Drawn>,
+    last_groups: BTreeMap<GroupId, Group>,
+    /// Outputs where something fullscreen waits to come (`Above`) or to go (`Hidden`).
+    panels: BTreeMap<OutputId, Panels>,
 }
 
 fn tiled(p: &Placement) -> bool {
@@ -24,12 +39,17 @@ fn tiled(p: &Placement) -> bool {
 }
 
 impl Hold {
+    pub(crate) fn panels(&self, output: OutputId) -> Option<Panels> {
+        self.panels.get(&output).copied()
+    }
+
     /// `desktop` as it is shown while the engine holds `held`, or `None` when nothing waits.
     pub(crate) fn apply(
         &mut self,
         desktop: &Desktop,
         held: &BTreeSet<WindowId>,
     ) -> Option<Desktop> {
+        self.panels.clear();
         if held.is_empty() {
             self.kept.clear();
             return None;
@@ -41,6 +61,7 @@ impl Hold {
             .collect();
         let mut shown = desktop.clone();
         let mut waiting = BTreeSet::new();
+        let mut leaving = BTreeSet::new();
         for item in &mut shown.items {
             let Item::Window(p) = item else {
                 continue;
@@ -50,29 +71,108 @@ impl Hold {
             }
             waiting.insert(p.window);
             let kept = match self.kept.get(&p.window) {
-                Some(&k) => Some(k),
-                None => self.last.get(&p.window).copied(),
+                Some(k) => Some(k.clone()),
+                None => self.last.get(&p.window).cloned(),
             };
+            let output = p
+                .space
+                .and_then(|s| desktop.space(s)?.output)
+                .filter(|_| desktop.is_visible(&Item::Window(p.clone())));
             match kept {
-                Some((outer, content)) => {
-                    self.kept.insert(p.window, (outer, content));
-                    p.outer = outer;
-                    p.content = content;
+                Some(kept) => {
+                    p.outer = kept.outer;
+                    p.content = kept.content;
+                    if kept.visible
+                        && kept.in_fullscreen != p.in_fullscreen
+                        && let Some(output) = output
+                    {
+                        p.frame = kept.frame.clone();
+                        self.panels.insert(
+                            output,
+                            if kept.in_fullscreen {
+                                leaving.insert(p.window);
+                                Panels::Hidden
+                            } else {
+                                Panels::Above
+                            },
+                        );
+                    }
+                    self.kept.insert(p.window, kept);
                 }
                 // Never drawn: a new window shows when its layout applies.
-                None => p.shown = Shown::Hidden,
+                None => {
+                    p.shown = Shown::Hidden;
+                    if let Some(output) = output.filter(|_| p.in_fullscreen) {
+                        self.panels.insert(output, Panels::Above);
+                    }
+                }
             }
         }
         self.kept.retain(|w, _| waiting.contains(w));
+        self.keep_around(&mut shown, &leaving);
         Some(shown)
     }
 
-    /// Note where `desktop` put each window, as drawn.
+    /// Leave what is around the windows that wait to become fullscreen, or to stop being it, as
+    /// it was.
+    fn keep_around(&self, shown: &mut Desktop, leaving: &BTreeSet<WindowId>) {
+        if self.panels.is_empty() {
+            return;
+        }
+        let spaces: Vec<(SpaceId, Panels)> = shown
+            .spaces
+            .iter()
+            .filter_map(|s| Some((s.id, self.panels(s.output?)?)))
+            .collect();
+        for item in &mut shown.items {
+            let waits = |space: Option<SpaceId>| {
+                let at = spaces.iter().find(|(id, _)| Some(*id) == space);
+                at.map(|(_, panels)| *panels)
+            };
+            match item {
+                Item::Window(p) => {
+                    if p.shown == Shown::Covered && waits(p.space) == Some(Panels::Above) {
+                        p.shown = Shown::Normal;
+                    }
+                }
+                Item::Group(g) => {
+                    if waits(g.space).is_none() {
+                        continue;
+                    }
+                    if let Some(last) = self.last_groups.get(&g.id)
+                        && last.in_fullscreen != g.in_fullscreen
+                    {
+                        *g = last.clone();
+                    } else if g.shown == Shown::Covered && waits(g.space) == Some(Panels::Above) {
+                        g.shown = Shown::Normal;
+                    }
+                }
+            }
+        }
+        // What still fills the output is above the rest.
+        shown.items.sort_by_key(|item| match item {
+            Item::Window(p) => leaving.contains(&p.window),
+            Item::Group(g) => g.in_fullscreen && waits_to_go(&spaces, g.space),
+        });
+    }
+
+    /// Note how `desktop` showed each window, as drawn.
     pub(crate) fn drawn(&mut self, desktop: &Desktop) {
         let mut seen = 0;
-        for p in desktop.placements() {
-            if p.shown != Shown::Hidden || self.last.contains_key(&p.window) {
-                self.last.insert(p.window, (p.outer, p.content));
+        for item in &desktop.items {
+            let Item::Window(p) = item else { continue };
+            let hidden = matches!(p.shown, Shown::Hidden | Shown::Covered);
+            if !hidden || self.last.contains_key(&p.window) {
+                self.last.insert(
+                    p.window,
+                    Drawn {
+                        outer: p.outer,
+                        content: p.content,
+                        frame: p.frame.clone(),
+                        in_fullscreen: p.in_fullscreen,
+                        visible: desktop.is_visible(item),
+                    },
+                );
             }
             seen += 1;
         }
@@ -80,5 +180,11 @@ impl Hold {
             let live: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
             self.last.retain(|w, _| live.contains(w));
         }
+        self.last_groups = desktop.groups().map(|g| (g.id, g.clone())).collect();
     }
+}
+
+fn waits_to_go(spaces: &[(SpaceId, Panels)], space: Option<SpaceId>) -> bool {
+    let at = spaces.iter().find(|(id, _)| Some(*id) == space);
+    at.is_some_and(|(_, panels)| *panels == Panels::Hidden)
 }

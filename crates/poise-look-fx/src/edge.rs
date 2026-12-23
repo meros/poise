@@ -658,6 +658,8 @@ pub(crate) struct Place {
     pub(crate) border_w: f32,
     /// Radius of the outer corners, 0 for sharp ones.
     pub(crate) radius: f32,
+    /// How much shows of the lines around the window.
+    pub(crate) parts: f32,
     pub(crate) animate: bool,
     pub(crate) spring: SpringConfig,
 }
@@ -1080,7 +1082,7 @@ impl SceneReconciler {
         let palette = Palette::of(&self.config);
         let tone = palette.tone;
         let spring = at.animate.then_some(at.spring);
-        let framed = at.visible && p.frame.kind != FrameKind::Fullscreen && at.border_w > 0.0;
+        let framed = at.visible && at.parts > 0.001 && at.border_w > 0.0;
         let config = &self.config;
         let shape = |radius: f32| (radius > 0.0).then(|| config.window_corner(radius));
         // A sharp corner stays sharp on the lines around it.
@@ -1090,14 +1092,15 @@ impl SceneReconciler {
         // The line outside the ring takes no room: it lies in the gap.
         let (color, strength) = outside_line(frame.ring);
         Draw::line(
-            (color, strength * frame.ring_opacity),
+            (color, strength * frame.ring_opacity * at.parts),
             at.outer.expand(1.0),
             0,
         )
         .clip(around(at.radius))
         .put(scene, at.group, &mut w.line, framed, spring);
         // The hairline lies under the ring, on the inside of the room that the ring has.
-        Draw::line(tone.hairline, at.content.expand(1.0), 0)
+        let (color, strength) = tone.hairline;
+        Draw::line((color, strength * at.parts), at.content.expand(1.0), 0)
             .clip(around(inner))
             .put(
                 scene,
@@ -1108,7 +1111,7 @@ impl SceneReconciler {
             );
         // Beside the ring it would be a second line.
         let (rim, strength) = tone.rim;
-        let rim = (rim, strength * (1.0 - frame.ring_opacity));
+        let rim = (rim, strength * (1.0 - frame.ring_opacity) * at.parts);
         Draw::line(rim, at.content, 2)
             .clip(shape(inner))
             .put(scene, at.group, &mut w.rim, framed, spring);
@@ -1222,10 +1225,8 @@ impl SceneReconciler {
         };
         for (index, item) in desktop.items.iter().enumerate() {
             let Item::Group(g) = item else { continue };
-            if g.slots.is_empty()
-                || g.shown != Shown::Normal
-                || !self.space_visible(desktop, g.space, scene)
-            {
+            let shows = self.shows(desktop, g.shown, g.space);
+            if g.slots.is_empty() || shows <= 0.0 || !self.space_visible(desktop, g.space, scene) {
                 continue;
             }
             let parent = self.space_parent(g.space, scene);
@@ -1372,6 +1373,13 @@ impl SceneReconciler {
             for pill in &old {
                 for id in pill.nodes() {
                     scene.remove_node(id);
+                }
+            }
+            if shows < 1.0 {
+                for id in strip.nodes() {
+                    if let Some(n) = scene.get_mut(id) {
+                        n.opacity *= shows;
+                    }
                 }
             }
         }
