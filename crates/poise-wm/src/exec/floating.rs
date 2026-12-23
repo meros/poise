@@ -205,7 +205,6 @@ impl WmState {
             }
         }
         self.pending.dirty_layout.remove(&final_ws);
-        self.pending.dirty_floating.remove(&top);
         self.refresh_focus(&mut events);
         self.reap_empty_workspaces(&mut events);
         events.push(WmEvent::LayoutChanged {
