@@ -79,7 +79,8 @@ wait_for "a screen without HDR stays SDR" "$sdr and all(.[]; .hdr.supported | no
 ipc 'output * hdr on'
 draws "'hdr on' there changes nothing"
 wait_for "still SDR, nothing refused" "$sdr and all(.[]; .hdr.refused == null)"
-if grep -iE '(WARN|ERROR).*hdr' "$OUT/plain/poise.log"; then
+# Only the level column counts, and not a log path that has "hdr" in it.
+if sed -e 's/\x1b\[[0-9;]*m//g' -e "s|$OUT||g" "$OUT/plain/poise.log" | grep -iE '^[^ ]+ +(WARN|ERROR) .*hdr'; then
     say "FAIL plain: a warning about HDR"; FAILS=$((FAILS + 1))
 else
     say "ok   plain: no warning about HDR"
@@ -87,7 +88,9 @@ fi
 stop
 
 start accept accept
-wait_for "HDR is on without any setting" "$on"
+wait_for "a screen with HDR starts in SDR without a setting" "$sdr and all(.[]; .hdr.supported)"
+ipc 'output * hdr on'
+wait_for "'hdr on' at runtime" "$on"
 draws "it draws"
 ipc 'output * hdr off'
 wait_for "'hdr off' at runtime" "$sdr"
@@ -117,6 +120,7 @@ stop
 
 for how in refuse-test refuse-frame; do
     start "$how" "$how"
+    ipc 'output * hdr on'
     wait_for "HDR is refused, the screen is SDR" "$refused"
     draws "it draws in SDR"
     ipc 'output * hdr off'

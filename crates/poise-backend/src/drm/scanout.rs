@@ -22,7 +22,7 @@ use poise_render::{
     RenderGraph, ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
-use poise_wm::{AdaptiveSync, OutputId, OutputTransform};
+use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
@@ -49,7 +49,8 @@ use tracing::{debug, trace, warn};
 
 use crate::desktop_compat::monotonic_now;
 use crate::drm::hdr::ConnectorHdrState;
-use crate::drm::health::OutputStats;
+use crate::drm::health::{OutputStats, refresh_period};
+use crate::drm::late_draw::LateDraw;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
 use crate::drm::vrr::Vrr;
@@ -408,6 +409,14 @@ pub struct KmsOutputPresenter {
     pending_frame: Option<PresentedFrame>,
     pending_was_direct_scanout: bool,
     pub vblank_pending: bool,
+    /// The next frame waits until then, for the newest place of the pointer that holds something.
+    pub draw_at: Option<Instant>,
+    /// The refresh that the next such frame comes after, when it is known.
+    pub last_refresh: Option<Duration>,
+    /// Filled only where session switches are tested (`dev/run-vkms.sh`).
+    pub held_check: HeldCheck,
+    /// How long such a frame may wait, from how the ones before went.
+    pub late_draw: LateDraw,
     /// Primary plane / scene content needs a render or scanout update.
     pub needs_redraw: bool,
     /// Cursor position, visibility, or image changed on this output (handled via cursor fast-path
@@ -460,6 +469,41 @@ const fn is_10bit(code: Fourcc) -> bool {
         code,
         Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
     )
+}
+
+/// Checks each committed frame of a drag: the cursor plane and the window must come from the same
+/// pointer position, so the cursor is over the same point of the window in all of them.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct HeldCheck {
+    /// The first point of this drag.
+    #[serde(skip)]
+    first: Option<(poise_scene::SurfaceId, Point)>,
+    pub frames: u64,
+    /// Frames where the cursor was more than a pixel from that point, or over another surface.
+    pub apart: u64,
+}
+
+impl HeldCheck {
+    /// A frame went out with the cursor and the scene as they are in `state`.
+    fn seen(&mut self, over: Option<(poise_scene::SurfaceId, Point)>, scale: f32) {
+        self.frames += 1;
+        let pixel = 1.0 / scale.max(0.25) + 0.01;
+        match (self.first, over) {
+            (None, over) => self.first = over,
+            (Some((a, p)), Some((b, q)))
+                if a == b && (p.x - q.x).abs() <= pixel && (p.y - q.y).abs() <= pixel => {}
+            _ => self.apart += 1,
+        }
+    }
+
+    pub const fn let_go(&mut self) {
+        self.first = None;
+    }
+
+    pub fn committed(&mut self, state: &PoiseState, scale: f32) {
+        let hit = poise_input::hit_test(&state.scene, state.pointer_pos);
+        self.seen(hit.map(|h| (h.surface_id, h.local_pos)), scale);
+    }
 }
 
 /// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
@@ -588,6 +632,10 @@ impl KmsOutputPresenter {
             pending_frame: None,
             pending_was_direct_scanout: false,
             vblank_pending: false,
+            draw_at: None,
+            last_refresh: None,
+            held_check: HeldCheck::default(),
+            late_draw: LateDraw::new(refresh_period(mode_refresh_mhz(&mode))),
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
@@ -751,9 +799,10 @@ impl KmsOutputPresenter {
     #[must_use]
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
-        (self.needs_redraw
-            || self.pending_damage.is_dirty()
-            || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
+        self.draw_at.is_none()
+            && (self.needs_redraw
+                || self.pending_damage.is_dirty()
+                || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
     }
@@ -774,8 +823,8 @@ impl KmsOutputPresenter {
         if !self.power.lit() {
             return Some(dark);
         }
-        (!self.vblank_pending && !self.needs_work())
-            .then(|| crate::drm::health::refresh_period(mode_refresh_mhz(&self.mode)))
+        (!self.vblank_pending && self.draw_at.is_none() && !self.needs_work())
+            .then(|| refresh_period(mode_refresh_mhz(&self.mode)))
     }
 
     /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
@@ -919,6 +968,10 @@ impl KmsOutputPresenter {
         if self.hdr.frame_shown() {
             tracing::info!(output = %self.name, "first HDR frame on the screen");
         }
+        if let Some(flip) = kernel_flip {
+            let period = refresh_period(mode_refresh_mhz(&self.mode));
+            self.late_draw.flipped(flip, period);
+        }
         if self.stats.record_vblank(
             Instant::now(),
             kernel_flip,
@@ -998,6 +1051,8 @@ impl KmsOutputPresenter {
             "vrr_active": self.vrr.active(),
             "vrr_refused": self.vrr.refused(),
             "stats": self.stats,
+            "drag": self.late_draw.totals,
+            "held_check": self.held_check,
         })
     }
 
@@ -1012,6 +1067,7 @@ impl KmsOutputPresenter {
         self.vblank_pending = false;
         self.pending_frame = None;
         self.active_frame = None;
+        self.draw_at = None;
         self.stats.clear_pending_flip(false);
         self.pending_damage.mark_full();
         self.needs_redraw = true;

@@ -159,6 +159,8 @@ pub struct Host {
     last_id: u64,
     poise: Option<Poise>,
     generation: u32,
+    /// The last Poise ended because it was asked to ([`Welcome::after_switch`]).
+    after_switch: bool,
     /// A Poise of this session got as far as running the startup commands.
     was_ready: bool,
     /// A Poise of this session has run for as long as the probation.
@@ -262,6 +264,7 @@ impl Host {
             last_id: 0,
             poise: None,
             generation: 0,
+            after_switch: false,
             was_ready: false,
             was_good: false,
             restart_at: Some(Instant::now()),
@@ -963,6 +966,7 @@ impl Host {
             protocol: PROTOCOL,
             generation: self.generation,
             first: !self.was_ready,
+            after_switch: self.after_switch,
             wayland_display: self.display_name.clone(),
             serial: self.serial.wrapping_add(SERIAL_MARGIN),
             uptime_ms: self.now_ms(),
@@ -1013,6 +1017,7 @@ impl Host {
         }
         self.kill_poise();
         let Some(p) = self.poise.take() else { return };
+        self.after_switch = p.stopping.is_some();
         // Before the seat lets go: while it is pausing the host still holds the cards.
         self.blank_for_lock(p.pid);
         if let Some(seat) = &mut self.seat {
@@ -1093,6 +1098,7 @@ impl Host {
 
     /// The current build did not get as far as running well.
     fn poise_failed(&mut self) {
+        self.after_switch = false;
         if let Some(switch) = self.switch.take() {
             log("the new build failed; going back to the old one");
             let failed = std::mem::replace(&mut self.current, switch.from);

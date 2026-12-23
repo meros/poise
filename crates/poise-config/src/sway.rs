@@ -1975,7 +1975,7 @@ bindswitch --reload --locked lid:off output eDP-1 enable
         assert_eq!(dp.transform, Some(poise_wm::OutputTransform::Rotate90));
         assert_eq!(dp.adaptive_sync, Some(poise_wm::AdaptiveSync::Always));
         assert_eq!((dp.hdr, dp.sdr_brightness), (Some(false), Some(250.0)));
-        assert_eq!(edp.hdr, None, "unset: on where the screen supports it");
+        assert_eq!(edp.hdr, None, "unset: the backend decides");
         assert_eq!(dp.scale, Some(1.0));
         assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
         assert_eq!(

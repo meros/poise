@@ -1,5 +1,5 @@
 //! Process-wide work counters, written through [`crate::TelemetryBridge`] and read in-process by the
-//! baseline benchmark (`crates/poise-harness/benches/baseline/`). They do not influence anything.
+//! baseline benchmark (`crates/poise-bench/benches/baseline/`). They do not influence anything.
 
 use std::sync::atomic::AtomicU64;
 
@@ -9,3 +9,8 @@ pub static FRAMES: AtomicU64 = AtomicU64::new(0);
 /// (`SceneReconciler::reconcile`). Since step 7a, `PoiseState::sync_scene` calls that only when
 /// something it reads changed, so a call that changes nothing does not count.
 pub static SCENE_SYNCS: AtomicU64 = AtomicU64::new(0);
+/// Key events the shell got (`Event::Key`). None while the session is locked.
+pub static SHELL_KEYS: AtomicU64 = AtomicU64::new(0);
+/// Pointer motions the shell got while it holds the pointer: one a frame at most, however often
+/// the mouse reports.
+pub static HELD_MOTIONS: AtomicU64 = AtomicU64::new(0);

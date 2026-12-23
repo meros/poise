@@ -3,7 +3,7 @@
 //! The backend calls [`WmState::event`] inline in the protocol handler, after `World` shows the
 //! change. Ids come from the engine; the WM only keeps them.
 
-use poise_shell::{Event, Request, WindowChanges, World};
+use poise_shell::{Event, OutputInfo, Request, WindowChanges, World};
 
 use crate::id::{OutputId, WindowId};
 use crate::placement::{WindowHints, initial_placement};
@@ -25,10 +25,46 @@ impl WmState {
             Event::OutputAdded { output } => self.output_added(world, *output),
             Event::OutputChanged { output } => world
                 .output(*output)
-                .map(|o| self.configure_output(*output, o.rect, o.scale, o.refresh_mhz))
+                .map(|o| self.output_changed(*output, o))
                 .unwrap_or_default(),
-            Event::OutputRemoved { output, .. } => self.remove_output(*output),
+            Event::OutputRemoved {
+                output,
+                last,
+                disabled,
+            } => {
+                let events = self.remove_output(*output);
+                if *disabled {
+                    // Enabling it again lights it (a lid that opens must show the panel).
+                    self.output_powered_off.remove(&last.name);
+                }
+                events
+            }
+            Event::OutputHeadsChanged => {
+                self.output_heads_changed(world);
+                Vec::new()
+            }
+            // Input, timers, frames and the lock are the shell's: it turns them into commands.
+            _ => Vec::new(),
         }
+    }
+
+    /// Take what the displays offer from `World`, for IPC `get_outputs`.
+    pub fn output_heads_changed(&mut self, world: &World) {
+        for (&id, out) in &mut self.outputs {
+            let Some(head) = world.output_head(id) else {
+                continue;
+            };
+            out.make.clone_from(&head.make);
+            out.model.clone_from(&head.model);
+            out.serial.clone_from(&head.serial);
+            out.modes.clone_from(&head.modes);
+            out.transform = head.transform;
+            out.adaptive_sync = head.adaptive_sync;
+            if let Some(size) = head.mode_size {
+                out.mode_size = size;
+            }
+        }
+        self.disabled_outputs = world.disabled_outputs().to_vec();
     }
 
     /// Put a window that the engine has just opened into the tree, with `options` from rules
@@ -107,6 +143,10 @@ impl WmState {
             }
             events.extend(self.set_transient_for(window, info.parent));
         }
+        // Sway floats dialogs: a modal dialog floats if it has the focus (it never takes it).
+        if changes.modal && info.modal && self.focused_window() == Some(window) {
+            events.extend(self.apply(crate::WmCommand::SetFloating(true)));
+        }
         events
     }
 
@@ -127,6 +167,7 @@ impl WmState {
                 }
             }
             Request::Unfullscreen => self.set_window_fullscreen(window, false),
+            Request::Focus => self.apply(crate::WmCommand::FocusWindow(window)),
             Request::Maximise
             | Request::Unmaximise
             | Request::Minimise
@@ -135,6 +176,28 @@ impl WmState {
             | Request::Activate
             | Request::WindowMenu { .. } => Vec::new(),
         }
+    }
+
+    /// An output moved, was resized or scaled (laid out again also when nothing in that
+    /// changed, as it always was), or its usable area changed (laid out where that changed).
+    fn output_changed(&mut self, output: OutputId, info: &OutputInfo) -> Vec<WmEvent> {
+        let moved = self.outputs.get(&output).is_none_or(|o| {
+            o.rect != info.rect
+                || o.scale != info.scale.clamp(0.25, 8.0)
+                || o.refresh_mhz != info.refresh_mhz
+        });
+        let usable_only = !moved
+            && self
+                .outputs
+                .get(&output)
+                .is_some_and(|o| o.usable_area != info.usable);
+        let mut events = if usable_only {
+            Vec::new()
+        } else {
+            self.configure_output(output, info.rect, info.scale, info.refresh_mhz)
+        };
+        events.extend(self.set_output_usable_area(output, info.usable));
+        events
     }
 
     fn output_added(&mut self, world: &World, output: OutputId) -> Vec<WmEvent> {

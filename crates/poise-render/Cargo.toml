@@ -64,3 +64,7 @@ required-features = ["gles", "vulkan"]
 [[test]]
 name = "crossfade_alpha"
 required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "tile_backdrop"
+required-features = ["gles", "vulkan"]

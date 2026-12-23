@@ -32,7 +32,7 @@ Compiles visible `poise-scene` subtrees per output into an explicit DAG of passe
 2. **Damage-aware scheduler & blur caching:** Expands damage rectangles by blur radius for blurred surfaces and caches static backdrop Kawase blur pyramids (with optional `blur_xray` mode).
 3. **Mipmapped thumbnail pre-pass:** Downscales high-DPI textures when rendered as tiny Exposé/switcher clones to avoid aliasing shimmer.
 4. **Linear `F16` color pipeline & `wp-color-management-v1` (v2):** Surfaces decode via exact per-surface EOTF (sRGB, Gamma 2.2/2.8, BT.1886, ST 2084 PQ, HLG, ExtendedLinear/scRGB, Power) anchored to reference white (`1.0 = reference_white_nits`) and convert via 3×3 Bradford-adapted gamut matrices into linear half-float (`RGBA16F`) working space where Oklch halos, Dual-Kawase blurs, shadows, and Liquid Glass optics execute. The presentation pass applies ITU-R BT.2408 Hermite knee tone-mapping and encodes to SDR sRGB, wide-gamut Display-P3, HDR10 BT.2020/PQ (including 10-bit `A2B10G10R10` + DRM `HDR_OUTPUT_METADATA` / `Colorspace=BT2020_RGB`), HLG, or scRGB. Direct scanout automatically demotes on `ColorSpaceMismatch` and promotes when surface and output color descriptions match.
-   - **HDR10 outputs** (`output <name> hdr on|off`; unset: on where the connector has `HDR_OUTPUT_METADATA` and `BT2020_RGB`, the EDID says PQ and 10 bits, and there is a 10-bit scanout format). Peak, frame average, black and primaries come from the EDID.
+   - **HDR10 outputs** (`output <name> hdr on|off`; unset: off until the owner's trial, `HDR_BY_DEFAULT` in `drm/hdr.rs`). `on` needs a connector with `HDR_OUTPUT_METADATA` and `BT2020_RGB`, an EDID that says PQ and 10 bits, and a 10-bit scanout format; else the output stays SDR. Peak, frame average, black and primaries come from the EDID.
      - *Same scene as on an SDR output*: the scene is linear sRGB, and only the last pass differs. It gives SDR light the gamma 2.2 of an SDR panel, applies the gamma-control ramp, and encodes to BT.2020 PQ. The scene target is `RGBA16F` only while HDR or wide-gamut content is shown and for 10 s after it (`RenderGraph::needs_float_scene`, `scene_format_for`). Captures use the SDR encoding.
      - *SDR white*: `sdr_brightness <nits>|auto`. `auto` follows a backlight that counts in cd/m² (its maximum is the EDID's frame average), else 203. Whether such a panel also dims a PQ picture itself is not documented: `poise_hdr_dimming panel|poise` over IPC switches between the two assumptions.
      - *Switching*: the connector is switched only while its CRTC is dark, after a test commit, so no frame is shown with the wrong encoding. A refusal at the test, the switch or the first frame goes back to SDR and stands until the `hdr` setting changes. Poise's own VT switch turns HDR off first. After a crash the connector keeps PQ until the next compositor sets it.
@@ -182,7 +182,8 @@ crates/
 ├── poisectl/          # Fast thin CLI client (`poisectl`, Sway-compatible commands)
 ├── poise-host/        # Optional process in front of Poise: owns app connections, ledger + replay, X11 sockets (`poise-host`) — no Smithay, no GPU
 ├── poise-testkit/     # For tests only: the glue between WM, agent presence and look that the backend has (Fx)
-└── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
+├── poise-harness/     # Test & dev harness: headless compositor runner, mock/real Wayland test clients, golden frame checks
+└── poise-bench/       # The performance baseline bench (docs/PERFORMANCE.md)
 ```
 
 ### Fast-Recompilation Guardrails

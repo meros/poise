@@ -7,7 +7,7 @@
 //! cursor, switching workspaces, or modifying `Seat` focus or selection state.
 
 use poise_shell::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_keyboard::{
     KeyState as WlKeyState, WlKeyboard,

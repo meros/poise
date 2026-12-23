@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
-use poise_types::{OutputId, WindowId};
+use poise_types::{DisabledOutput, OutputId, OutputModeInfo, OutputTransform, WindowId};
 
 use crate::Decoration;
 
@@ -19,11 +19,14 @@ use crate::Decoration;
 pub struct World {
     windows: BTreeMap<WindowId, WindowInfo>,
     outputs: BTreeMap<OutputId, OutputInfo>,
+    heads: BTreeMap<OutputId, OutputHead>,
+    disabled_outputs: Vec<DisabledOutput>,
     devices: Vec<InputDevice>,
     seat: Seat,
     now_ms: u64,
     next_window_id: u64,
     next_output_id: u64,
+    names_rev: u64,
 }
 
 /// A window as its client describes it.
@@ -90,6 +93,8 @@ pub struct WindowChanges {
     pub size: bool,
     pub has_content: bool,
     pub wished_decoration: bool,
+    /// The client made the window a modal dialog or a plain one again (`xdg_dialog_v1`).
+    pub modal: bool,
 }
 
 impl WindowChanges {
@@ -102,6 +107,7 @@ impl WindowChanges {
             || self.size
             || self.has_content
             || self.wished_decoration
+            || self.modal
     }
 }
 
@@ -114,8 +120,25 @@ pub struct OutputInfo {
     pub serial: String,
     /// Position and size in the global logical space.
     pub rect: Rect,
+    /// What layer surfaces (panels, docks) leave of `rect` for windows; `rect` until the
+    /// engine arranges them.
+    pub usable: Rect,
     pub scale: f32,
     pub refresh_mhz: i32,
+}
+
+/// What the display behind an output offers, beside where it is: for the shell's IPC.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutputHead {
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub modes: Vec<OutputModeInfo>,
+    pub transform: OutputTransform,
+    /// The refresh rate varies now, not only when something asks for it.
+    pub adaptive_sync: bool,
+    /// The current mode, in pixels, when the display has one.
+    pub mode_size: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +167,9 @@ pub struct Seat {
     /// The output that has the focus, as the last settle left it.
     pub focused_output: Option<OutputId>,
     pub pointer: Point,
+    /// A layer surface has the keyboard (a launcher, a panel the user clicked): focus does not
+    /// follow the mouse away from it.
+    pub layer_focus: bool,
 }
 
 /// Read access, for everybody.
@@ -218,6 +244,7 @@ impl World {
         let id = WindowId(self.next_window_id.max(1));
         self.next_window_id = id.0 + 1;
         self.windows.insert(id, info);
+        self.names_rev += 1;
         id
     }
 
@@ -226,6 +253,7 @@ impl World {
     pub fn return_window(&mut self, id: WindowId, info: WindowInfo) {
         self.raise_window_ids(id.0 + 1);
         self.windows.insert(id, info);
+        self.names_rev += 1;
     }
 
     /// No window gets an id below `next` from now on: a restored session named them.
@@ -244,6 +272,9 @@ impl World {
         };
         let before = window.clone();
         change(window);
+        if before.title != window.title || before.app_id != window.app_id {
+            self.names_rev += 1;
+        }
         WindowChanges {
             title: before.title != window.title,
             app_id: before.app_id != window.app_id,
@@ -252,6 +283,7 @@ impl World {
             size: before.size != window.size,
             has_content: before.has_content != window.has_content,
             wished_decoration: before.wished_decoration != window.wished_decoration,
+            modal: before.modal != window.modal,
         }
     }
 
@@ -283,12 +315,23 @@ impl World {
             w.has_content = commit.has_content;
             changes.has_content = true;
         }
+        if changes.title || changes.app_id {
+            self.names_rev += 1;
+        }
         changes
     }
 
     /// The window is gone; its last state goes with [`crate::Event::WindowClosed`].
     pub fn close_window(&mut self, id: WindowId) -> Option<WindowInfo> {
-        self.windows.remove(&id)
+        let gone = self.windows.remove(&id);
+        self.names_rev += u64::from(gone.is_some());
+        gone
+    }
+
+    /// A number that changes when a window opens or closes, or its title or app id changes.
+    #[must_use]
+    pub const fn names_rev(&self) -> u64 {
+        self.names_rev
     }
 
     pub fn add_output(&mut self, info: OutputInfo) -> OutputId {
@@ -316,7 +359,32 @@ impl World {
     }
 
     pub fn remove_output(&mut self, id: OutputId) -> Option<OutputInfo> {
+        self.heads.remove(&id);
         self.outputs.remove(&id)
+    }
+
+    /// What the display behind `id` offers, once the engine told.
+    #[must_use]
+    pub fn output_head(&self, id: OutputId) -> Option<&OutputHead> {
+        self.heads.get(&id)
+    }
+
+    /// The displays that are connected but not enabled.
+    #[must_use]
+    pub fn disabled_outputs(&self) -> &[DisabledOutput] {
+        &self.disabled_outputs
+    }
+
+    /// The engine's whole picture of displays: what each enabled output offers, and the
+    /// connected displays that are off (followed by [`crate::Event::OutputHeadsChanged`]).
+    pub fn set_output_heads(
+        &mut self,
+        heads: BTreeMap<OutputId, OutputHead>,
+        disabled: Vec<DisabledOutput>,
+    ) {
+        self.heads = heads;
+        self.heads.retain(|id, _| self.outputs.contains_key(id));
+        self.disabled_outputs = disabled;
     }
 
     pub fn add_device(&mut self, device: InputDevice) {
@@ -341,6 +409,10 @@ impl World {
         self.seat.pointer = at;
     }
 
+    pub fn set_layer_focus(&mut self, on: bool) {
+        self.seat.layer_focus = on;
+    }
+
     pub fn set_now_ms(&mut self, now_ms: u64) {
         self.now_ms = now_ms;
     }
@@ -357,6 +429,7 @@ mod tests {
             model: String::new(),
             serial: String::new(),
             rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+            usable: Rect::new(0.0, 0.0, 100.0, 100.0),
             scale: 1.0,
             refresh_mhz: 60_000,
         }

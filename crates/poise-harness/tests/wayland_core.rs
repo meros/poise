@@ -129,6 +129,75 @@ fn swaypplet_glass_surface_extensions_work_end_to_end() {
     assert_eq!(after_clear["resolved_glass"].as_array().unwrap().len(), 0);
 }
 
+/// The x of every glass shape Poise draws now.
+fn glass_xs(comp: &HeadlessCompositor) -> Vec<f64> {
+    let json = comp.run_command("poise_inspect_glass");
+    let inspect: serde_json::Value = serde_json::from_str(&json).expect("valid inspect json");
+    inspect["resolved_glass"]
+        .as_array()
+        .expect("resolved_glass array")
+        .iter()
+        .flat_map(|g| g["shapes"].as_array().expect("shapes").clone())
+        .map(|s| s["rect"]["x"].as_f64().expect("shape x"))
+        .collect()
+}
+
+/// A client with one card at `x` on a 400 px wide layer surface, hidden again.
+fn hidden_card_at(x: f32) -> (HeadlessCompositor, WaylandTestClient) {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let reply = comp.run_command(r#"layer_effects "panel" "liquid_glass enable""#);
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+    client.open_layer_surface("panel");
+    client.set_feathered_effect_shapes(&[card_at(x)]);
+    client.set_alpha_multiplier(1.0);
+    client.commit_solid_shm_buffer(0x8032_302F);
+    assert_eq!(glass_xs(&comp), vec![f64::from(x)]);
+    client.set_alpha_multiplier(0.0);
+    client.commit_surface();
+    client.hide_layer_surface();
+    assert!(glass_xs(&comp).is_empty());
+    (comp, client)
+}
+
+fn card_at(x: f32) -> EffectShape {
+    EffectShape {
+        rect: Rect::new(x, 4.0, 100.0, 40.0),
+        radii: [16.0; 4],
+        feather: 1.0,
+    }
+}
+
+/// swaypplet's Helm, closed on a big screen and opened on a small one: its fade had begun before
+/// the first buffer, and Poise drew the glass where the card was on the big screen.
+#[test]
+fn a_surface_shown_again_elsewhere_has_no_glass_at_the_old_place() {
+    let (comp, mut client) = hidden_card_at(240.0);
+
+    client.show_layer_surface_again("panel", (200, 48));
+    client.set_alpha_multiplier(0.8);
+    client.commit_surface();
+    assert!(glass_xs(&comp).is_empty(), "glass before the first buffer");
+
+    client.set_feathered_effect_shapes(&[card_at(50.0)]);
+    client.commit_solid_shm_buffer(0x8032_302F);
+    assert_eq!(glass_xs(&comp), vec![50.0]);
+}
+
+/// A client sends its shapes when they change only: opened again where it was, it sends none.
+#[test]
+fn a_surface_shown_again_at_the_same_place_keeps_its_glass() {
+    let (comp, mut client) = hidden_card_at(240.0);
+
+    client.show_layer_surface_again("panel", (400, 48));
+    client.set_alpha_multiplier(0.8);
+    client.commit_surface();
+    assert!(glass_xs(&comp).is_empty(), "glass before the first buffer");
+
+    client.commit_solid_shm_buffer(0x8032_302F);
+    assert_eq!(glass_xs(&comp), vec![240.0]);
+}
+
 #[test]
 fn swaysock_subscribe_receives_workspace_events() {
     let comp = HeadlessCompositor::start(1280, 720);

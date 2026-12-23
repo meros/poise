@@ -1,14 +1,14 @@
 # Performance baselines
 
-Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor costs today, so that later steps can show that they stay within 10%. The numbers are in [baselines/v0.9.json](baselines/v0.9.json) (since landing M, section "v0.9" below; [v0.8.json](baselines/v0.8.json) is the step-0 history). The tool is `crates/poise-harness/benches/baseline/`.
+Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor costs today, so that later steps can show that they stay within 10%. The numbers are in [baselines/v0.9.json](baselines/v0.9.json) (since landing M, section "v0.9" below; [v0.8.json](baselines/v0.8.json) is the step-0 history). The tool is `crates/poise-bench/benches/baseline/`.
 
 ## Running it
 
 ```sh
 just baseline                 # 5 runs, about 20 minutes on a loaded laptop; fails when a gated metric is more than 10% worse
 just baseline --runs 3        # the smallest run that still gates
-cargo bench -p poise-harness --bench baseline -- --quick                 # one short run, a look and not a gate
-cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.9.json   # record new baselines
+cargo bench -p poise-bench --bench baseline -- --quick                 # one short run, a look and not a gate
+cargo bench -p poise-bench --bench baseline -- --save docs/baselines/v0.9.json   # record new baselines
 ```
 
 Other options: `--windows 1|10|40` measures one scene size; `--renderer recording|gles|both` (default `both`) picks who draws the frames, see below; `--soak MINUTES` runs the soak instead of the scenes; `--scene NAME` runs only the scenes whose name starts with NAME, ungated, for profiling one scene. The bench stops with an error when the kernel refuses an instruction counter (`perf_event_paranoid` above 2); `--without-instructions` runs it anyway, gating on the other counts. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.

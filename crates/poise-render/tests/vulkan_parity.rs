@@ -319,6 +319,31 @@ fn crossfades_with_and_without_an_edge_colour() {
 }
 
 #[test]
+fn outlines_whole_and_faded() {
+    let mut gpu = gpu();
+    let rect = Rect::new(150.0, 90.0, 200.0, 150.0);
+    for scale in SCALES {
+        for (opacity, clip) in [
+            (1.0, None),
+            (0.35, None),
+            (0.35, Some(Squircle::smooth(14.0))),
+        ] {
+            let op = DrawOp::HaloOutline {
+                rect,
+                local_rect: local(rect),
+                world_transform: at(rect),
+                color: LinearRgba::new(0.14, 0.34, 0.15, 1.0),
+                thickness: 3.0,
+                opacity,
+                clip,
+                rim_highlight: 0.06,
+            };
+            draw(&mut gpu, &graph(scale, vec![over_backdrop([op])]));
+        }
+    }
+}
+
+#[test]
 fn a_group_is_clipped_once() {
     let mut gpu = gpu();
     // Off the pixel grid on purpose.

@@ -46,6 +46,18 @@ impl Look for SceneReconciler {
         self.reconcile_if_changed(desktop_rev, desktop, world, around, scene, now_ms)
     }
 
+    fn move_held_window(
+        &mut self,
+        window: WindowId,
+        revs: (u64, u64),
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        Self::move_held_window(self, window, revs, desktop, around, scene, now_ms)
+    }
+
     fn invalidate(&mut self) {
         Self::invalidate(self);
     }

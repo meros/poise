@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use smithay::utils::Serial;
 
 /// How long a client may owe an answer, with no answer at all, before it is behind: sway's

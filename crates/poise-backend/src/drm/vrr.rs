@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use poise_wm::AdaptiveSync;
+use poise_types::AdaptiveSync;
 use smithay::backend::drm::DrmSurface;
 use tracing::{debug, info, warn};
 

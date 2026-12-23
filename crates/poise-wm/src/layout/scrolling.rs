@@ -2,7 +2,8 @@
 //! and a viewport that shows part of it (niri, PaperWM).
 //!
 //! Windows keep their size when others open: a new window becomes a new column next to the focused
-//! one instead of squeezing everything. Container rects are in strip coordinates, so scrolling
+//! one instead of squeezing everything. Only a column that is alone fills the output, until a second
+//! one opens, unless its width was set by hand. Container rects are in strip coordinates, so scrolling
 //! changes no rect and sends no configure. The viewport reaches the look as `Space.view` of the
 //! workspace (`crate::desktop`); a window off to the side stays in `Desktop.items` with its real
 //! rect, so the engine works out output enter and frame callbacks from where it is drawn.
@@ -92,7 +93,12 @@ impl ColumnWidth {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     pub windows: Vec<WindowId>,
+    /// The width beside other columns. An only column fills the area instead, unless this was set
+    /// by hand.
     pub width: ColumnWidth,
+    /// `width` came from a command, not from the default for new columns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     /// The window of this column that focus goes to when it enters the column.
     #[serde(default)]
     pub active: usize,
@@ -103,6 +109,7 @@ impl Column {
         Self {
             windows: vec![window],
             width,
+            by_hand: false,
             active: 0,
         }
     }
@@ -160,12 +167,33 @@ impl ScrollingLayout {
         })
     }
 
+    /// The width that `col` has on the strip now: all of the area when it is the only column and
+    /// nobody set its width.
+    fn shown_width(&self, col: &Column) -> ColumnWidth {
+        if self.columns.len() == 1 && !col.by_hand {
+            ColumnWidth::Proportion(1.0)
+        } else {
+            col.width
+        }
+    }
+
+    /// Set the width of column `c` by hand, starting from the one it is shown with. A change that
+    /// does nothing, such as growing a column that fills the area, sets nothing.
+    fn change_width(&mut self, c: usize, change: impl FnOnce(ColumnWidth) -> ColumnWidth) {
+        let shown = self.shown_width(&self.columns[c]);
+        let width = change(shown);
+        if width != shown {
+            self.columns[c].width = width;
+            self.columns[c].by_hand = true;
+        }
+    }
+
     /// Left edge and width of column `c`, from the start of the strip.
     #[must_use]
     pub fn column_span(&self, c: usize) -> (f32, f32) {
         let mut x = 0.0;
         for (i, col) in self.columns.iter().enumerate() {
-            let w = col.width.resolve(self.area.w);
+            let w = self.shown_width(col).resolve(self.area.w);
             if i == c {
                 return (x, w);
             }
@@ -432,8 +460,8 @@ impl LayoutEngine for ScrollingLayout {
         };
         match edge {
             ResizeEdge::Width | ResizeEdge::Left | ResizeEdge::Right => {
-                let col = &mut self.columns[c];
-                col.width = col.width.grow(ppt, self.area.w);
+                let area_w = self.area.w;
+                self.change_width(c, |width| width.grow(ppt, area_w));
                 ResizeStep::Done
             }
             ResizeEdge::Height | ResizeEdge::Up | ResizeEdge::Down => {
@@ -470,12 +498,15 @@ impl LayoutEngine for ScrollingLayout {
             EngineCommand::ColumnWidth(change) => {
                 let (c, _) = column.ok_or("No column is focused")?;
                 let area_w = self.area.w;
-                let col = &mut self.columns[c];
-                col.width = match *change {
-                    WidthChange::Cycle => col.width.cycle(area_w),
-                    WidthChange::Set(width) => width,
-                    WidthChange::Grow(ppt) => col.width.grow(ppt, area_w),
-                };
+                match *change {
+                    WidthChange::Cycle => self.change_width(c, |width| width.cycle(area_w)),
+                    WidthChange::Grow(ppt) => self.change_width(c, |width| width.grow(ppt, area_w)),
+                    // Asked for by value, so it is kept also when it is what is shown.
+                    WidthChange::Set(width) => {
+                        self.columns[c].width = width;
+                        self.columns[c].by_hand = true;
+                    }
+                }
                 Ok(EngineOutcome::relayout())
             }
             EngineCommand::Consume(dir) => {
@@ -509,8 +540,11 @@ impl LayoutEngine for ScrollingLayout {
                 let window = self.columns[c].windows.remove(row);
                 let col = &mut self.columns[c];
                 col.active = col.active.min(col.windows.len() - 1);
-                let width = col.width;
-                self.columns.insert(c + 1, Column::new(window, width));
+                let expelled = Column {
+                    by_hand: col.by_hand,
+                    ..Column::new(window, col.width)
+                };
+                self.columns.insert(c + 1, expelled);
                 Ok(EngineOutcome::relayout())
             }
             EngineCommand::MasterCount(_) | EngineCommand::MasterRatio(_) => {

@@ -15,7 +15,10 @@ use poise_math::{
 use poise_render::gles::{FLOAT_HOLD, TargetFormat};
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_scene::{
+    BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind,
+    sample_dominant_edge_color,
+};
 use poise_wm::WindowBlur;
 
 const W: u32 = 256;
@@ -339,6 +342,67 @@ fn what_changed_before_a_format_change_stays() {
             "round {round}: ended"
         );
         assert!(worst(&last, &whole, None) <= 2, "round {round}: after");
+    }
+}
+
+/// A resize fade between two frames of one colour is not seen on an HDR output either, for a
+/// translucent SDR window and an HDR one: the frames and the fill beside them are decoded alike.
+/// `crossfade_alpha.rs` checks SDR outputs.
+#[test]
+fn a_resize_fade_keeps_the_windows_colour_and_alpha() {
+    let hdr = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+    let rect = Rect::new(60.0, 40.0, 100.0, 60.0);
+    for (name, px, color) in [
+        ("black at 80 %", [0, 0, 0, 204], None),
+        ("blue at 50 %", [10, 30, 110, 128], None),
+        ("HDR", [150, 120, 100, 255], Some(hdr)),
+    ] {
+        let mut gpu = gpu();
+        let mut scene = desktop(&mut gpu);
+        let node = window(&mut gpu, &mut scene, 3, rect, &solid(rect, px), color, 40);
+        let out = oled(WHITE);
+        let plain = draw(&mut gpu, &graph(&scene, &out, vec![screen()]));
+
+        // The old frame covers the left part only, the new one the top only: all four areas.
+        let SceneNodeKind::SurfaceInstance { surface, .. } = scene.get_mut(node).unwrap().kind
+        else {
+            unreachable!()
+        };
+        let mut frame = |id: u64, w: u32, h: u32| {
+            let pixels = px.repeat((w * h) as usize);
+            gpu.import_rgba(id, w, h, &pixels).expect("upload");
+            let edge = sample_dominant_edge_color(&pixels, w, h);
+            let buffer = BufferHandle {
+                id,
+                generation: 1,
+                width: w,
+                height: h,
+                opaque: px[3] == 255,
+            };
+            (buffer, edge)
+        };
+        let (old_buffer, edge_fill_color) = frame(4, 50, 60);
+        let (new_buffer, _) = frame(5, 100, 30);
+        scene
+            .surfaces
+            .commit_buffer(surface, Some(new_buffer), vec![]);
+        for blend in [0.0, 0.5, 1.0] {
+            scene.get_mut(node).unwrap().kind = SceneNodeKind::CrossfadeSurface {
+                surface,
+                window: None,
+                params: Box::new(CrossfadeParams {
+                    old_buffer,
+                    old_src_rect: None,
+                    old_logical_size: (50.0, 60.0),
+                    blend,
+                    edge_fill_color,
+                    edge_fill_alpha: 1.0,
+                }),
+            };
+            let f = draw(&mut gpu, &graph(&scene, &out, vec![screen()]));
+            let off = worst(&plain, &f, None);
+            assert!(off <= 3, "{name} at {blend}: {off} codes off");
+        }
     }
 }
 

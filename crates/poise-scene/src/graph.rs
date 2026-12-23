@@ -83,6 +83,9 @@ pub enum SceneNodeKind {
         surface: SurfaceId,
         blur: WindowBlur,
         /// Show only what lies below every window. Nodes that do share one blur of the output.
+        /// Unless `blur.xray` asks for that always, it lasts only while no other window's content
+        /// lies under this one (tiles that move across each other), see
+        /// [`ResolvedNode::content_below`].
         xray: bool,
     },
     /// Shadow of a window, outside the window only. The node is the window, moved by `offset` and
@@ -146,6 +149,26 @@ pub struct SceneNode {
     pub only_output: Option<Rect>,
     pub anim_rect: Option<SpringRect>,
     pub anim_opacity: Option<Spring>,
+    /// Who a pointer hit on this node belongs to (contract 1). Not drawn, so it damages nothing.
+    pub hit: HitTag,
+}
+
+/// Who a pointer hit on a scene node belongs to (contract 1, `docs/ENGINE_AND_SHELL.md` Step 8).
+/// The engine hit-tests the scene as last drawn and gives the shell the tag; a client gets the
+/// event only for client content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum HitTag {
+    /// By kind: surface, cross-fade, clone and layer nodes are client content, every other node
+    /// takes no hit.
+    #[default]
+    Auto,
+    /// Client content, whatever the kind.
+    Client,
+    /// The shell's: the hit goes to the shell with this number, never to a client (a title bar,
+    /// a window drawn in an overview).
+    Shell(u64),
+    /// Takes no hit; what is below gets it (a ghost of a closed window).
+    Inert,
 }
 
 /// Non-destructive presentation override produced by the Composition Mode Stack
@@ -217,6 +240,11 @@ pub struct ResolvedNode {
     /// Surface-local logical input region (`wl_surface.set_input_region`).
     pub input_region: InputRegion,
     pub needs_offscreen_clip: bool,
+    /// The node's [`HitTag`]; `Auto` for nodes a composition mode injected.
+    pub hit: HitTag,
+    /// For an x-ray `BackdropBlur`: how much of its backdrop is what really lies under it, not the
+    /// x-ray blur. 0 while no other window's content does, 1 once enough of it does.
+    pub content_below: f32,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
     /// Marker paint to take out of `buffer` because glass stands in for it.
@@ -646,6 +674,7 @@ impl SceneGraph {
                 only_output: None,
                 anim_rect: None,
                 anim_opacity: None,
+                hit: HitTag::Auto,
             },
         );
         Self {
@@ -692,6 +721,7 @@ impl SceneGraph {
             only_output: None,
             anim_rect: None,
             anim_opacity: None,
+            hit: HitTag::Auto,
         };
         self.nodes.insert(id, node);
         if let Some(p) = self.nodes.get_mut(&parent) {
@@ -1096,6 +1126,8 @@ impl SceneGraph {
                 src_rect: None,
                 input_region: InputRegion::Infinite,
                 needs_offscreen_clip: false,
+                hit: HitTag::Auto,
+                content_below: 0.0,
                 glass: None,
                 fill_key: None,
                 only_output: None,
@@ -1177,6 +1209,8 @@ impl SceneGraph {
                     src_rect: resolved.src_rect,
                     input_region: resolved.input_region,
                     needs_offscreen_clip: resolved.needs_offscreen,
+                    hit: HitTag::Auto,
+                    content_below: 0.0,
                     glass: resolved.glass,
                     fill_key: self.fill_key_for(kind),
                     only_output: None,
@@ -1187,6 +1221,7 @@ impl SceneGraph {
             }
         }
 
+        mark_content_below(&mut out, &mut damage);
         (out, damage)
     }
 
@@ -1389,6 +1424,8 @@ impl SceneGraph {
                         SceneNodeKind::SurfaceInstance { .. }
                             | SceneNodeKind::CrossfadeSurface { .. }
                     )),
+            hit: node.hit,
+            content_below: 0.0,
             glass: resolved.glass,
             fill_key: self.fill_key_for(&node.kind),
             only_output,
@@ -1423,7 +1460,8 @@ impl SceneGraph {
                     _ => (None, local_rect),
                 };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
-                let glass = src.and_then(|s| {
+                // No buffer, nothing on screen: see `resolve_surface_glass`.
+                let glass = buffer.and(src).and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
                 });
                 let color_description = src.map_or_else(
@@ -1503,7 +1541,7 @@ impl SceneGraph {
                     _ => (None, local_rect),
                 };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
-                let glass = src.and_then(|s| {
+                let glass = buffer.and(src).and_then(|s| {
                     self.resolve_surface_glass(
                         s,
                         Some(namespace.as_str()),
@@ -1624,6 +1662,13 @@ impl SceneGraph {
         self.layer_effects.get(ns)?.active_fill_key()
     }
 
+    /// The glass of a client's surface that has something to show.
+    ///
+    /// Only for a surface with a buffer. A client that hides a layer surface and opens it again
+    /// keeps the `wl_surface`, and with it the shapes of the last time: glass drawn before the
+    /// first new buffer stood where the card was then, which may be on a larger output, and jumped
+    /// when the buffer came. The shapes stay, because a client that opens at the same place does
+    /// not send them again.
     fn resolve_surface_glass(
         &self,
         src: &crate::surface::SurfaceSource,
@@ -1988,6 +2033,76 @@ struct Inherited {
 }
 
 /// What the damage diff compares of `node`: its world AABB and visual fingerprint.
+/// How far another window's content reaches under an x-ray tile, in logical pixels, before the
+/// tile's backdrop is all real. Over that way it goes from one to the other, so that nothing
+/// jumps when windows start or stop to overlap: the real blur also shows the neighbour's colours
+/// beyond the neighbour's edge.
+const CONTENT_BELOW_FADE: f32 = 48.0;
+
+/// Whether `kind` shows the x-ray blur only while no other window's content lies under it.
+fn follows_content(kind: &SceneNodeKind) -> bool {
+    matches!(kind, SceneNodeKind::BackdropBlur { blur, xray: true, .. } if !blur.xray)
+}
+
+/// Set [`ResolvedNode::content_below`] on the x-ray backdrops of a paint order, and make the
+/// damage diff see it: the whole backdrop changes with it, also when only the other window moved.
+fn mark_content_below(nodes: &mut [ResolvedNode], damage: &mut [(Rect, u64)]) {
+    let tiles = nodes.iter().filter(|n| follows_content(&n.kind)).count();
+    if tiles == 0 {
+        return;
+    }
+    // The windows' content met so far, back to front.
+    let mut below: Vec<(SurfaceId, Rect, f32, Option<Rect>)> = Vec::with_capacity(tiles);
+    for (node, damage) in nodes.iter_mut().zip(damage) {
+        let visible = match node.clip_rect {
+            Some(clip) => node.world_bounds.intersection(clip),
+            None => Some(node.world_bounds),
+        };
+        let Some(rect) = visible else {
+            continue;
+        };
+        match node.kind {
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::CrossfadeSurface { surface, .. }
+            | SceneNodeKind::CloneNode {
+                source: surface, ..
+            } => below.push((surface, rect, node.opacity, node.only_output)),
+            SceneNodeKind::BackdropBlur { surface, .. } if follows_content(&node.kind) => {
+                let share = below
+                    .iter()
+                    .filter(|(s, _, _, output)| {
+                        let same_output = output.is_none()
+                            || node.only_output.is_none()
+                            || *output == node.only_output;
+                        *s != surface && same_output
+                    })
+                    .filter_map(|(_, r, opacity, _)| {
+                        let hit = r.intersection(rect)?;
+                        // Edges that touch at rest may overlap by a rounding error.
+                        let depth = hit.w.min(hit.h) - 1.0;
+                        let smallest = r.w.min(r.h).min(rect.w).min(rect.h);
+                        let fade = CONTENT_BELOW_FADE.min(smallest * 0.5).max(1.0);
+                        let t = (depth / fade).clamp(0.0, 1.0);
+                        Some(t * t * (3.0 - 2.0 * t) * opacity)
+                    })
+                    .fold(0.0, f32::max);
+                // Less than a step of 8 bits is nothing, and nearly all is all: one blur, not two.
+                let share = match share {
+                    s if s < 1.0 / 255.0 => continue,
+                    s if s > 254.0 / 255.0 => 1.0,
+                    s => s,
+                };
+                node.content_below = share;
+                let mut h = Fingerprint::default();
+                damage.1.hash(&mut h);
+                hash_f32(&mut h, share);
+                damage.1 = h.finish();
+            }
+            _ => {}
+        }
+    }
+}
+
 fn damage_key(node: &ResolvedNode) -> (Rect, u64) {
     let state = build_node_damage_state(node, 0);
     (state.world_aabb, state.visual_fingerprint)
@@ -2506,5 +2621,82 @@ mod tests {
             .surfaces
             .commit_buffer(surf, Some(buf3), vec![Rect::new(0.0, 0.0, 440.0, 10.0)]);
         assert!(graph.commit_damage_diff().is_empty());
+    }
+
+    /// A layer or window surface with liquid glass at `shape`, and no buffer yet.
+    fn glass_surface(layer: bool, shape: Rect) -> (SceneGraph, SurfaceId) {
+        let mut graph = SceneGraph::new();
+        let mut fx = LayerEffects::default();
+        fx.apply_directives("liquid_glass enable").unwrap();
+        graph.set_layer_effects(BTreeMap::from([("panel".to_string(), fx)]));
+        let surface = graph.surfaces.create_surface();
+        graph
+            .surfaces
+            .set_layer_namespace(surface, Some("panel".to_string()));
+        set_shape(&mut graph, surface, shape);
+        let kind = if layer {
+            SceneNodeKind::LayerSurface {
+                surface,
+                namespace: "panel".to_string(),
+            }
+        } else {
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                window: None,
+                use_frozen_snapshot: false,
+            }
+        };
+        graph.add_node(graph.root, kind, Rect::new(0.0, 0.0, 1440.0, 900.0));
+        (graph, surface)
+    }
+
+    fn set_shape(graph: &mut SceneGraph, surface: SurfaceId, rect: Rect) {
+        graph.surfaces.set_effect_shape(
+            surface,
+            SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                rect,
+                radii: [16.0; 4],
+                feather: 0.0,
+            }]),
+        );
+    }
+
+    /// Where the glass of the scene is drawn, one rect per shape.
+    fn glass_rects(graph: &SceneGraph) -> Vec<Rect> {
+        graph
+            .collect_paint_order()
+            .iter()
+            .filter_map(|n| n.glass.as_ref())
+            .flat_map(|g| g.shapes.iter().map(|s| s.rect))
+            .collect()
+    }
+
+    #[test]
+    fn a_surface_has_glass_only_while_it_has_a_buffer() {
+        let old = Rect::new(940.0, 300.0, 680.0, 66.0);
+        let new = Rect::new(380.0, 216.0, 680.0, 66.0);
+        let buffer = BufferHandle {
+            id: 7,
+            width: 1440,
+            height: 900,
+            opaque: false,
+            generation: 1,
+        };
+        for layer in [true, false] {
+            let (mut graph, surface) = glass_surface(layer, old);
+            graph.surfaces.set_alpha_multiplier(surface, 0.8);
+            assert!(glass_rects(&graph).is_empty(), "layer: {layer}");
+
+            set_shape(&mut graph, surface, new);
+            graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+            assert_eq!(glass_rects(&graph), vec![new], "layer: {layer}");
+
+            graph.surfaces.clear_buffers(surface);
+            assert!(glass_rects(&graph).is_empty(), "layer: {layer}");
+
+            // Shown again without new shapes: the ones it had.
+            graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+            assert_eq!(glass_rects(&graph), vec![new], "layer: {layer}");
+        }
     }
 }

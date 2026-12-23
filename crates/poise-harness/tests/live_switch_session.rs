@@ -15,6 +15,7 @@ const RUN_COMMAND: u32 = 0;
 const SUBSCRIBE: u32 = 2;
 const GET_VERSION: u32 = 7;
 const EVENT: u32 = 1 << 31;
+const MODE: u32 = EVENT | 2;
 const SHUTDOWN: u32 = EVENT | 6;
 
 /// A raw i3 IPC connection, which never connects again by itself.
@@ -113,6 +114,36 @@ fn a_subscriber_stays_connected_over_kill_switch_and_back() {
         ty, GET_VERSION,
         "a subscriber to nothing hears only replies"
     );
+}
+
+/// The binding mode outlives a switch, so a bar must hear the mode that is active, not `default`.
+#[test]
+fn a_mode_subscriber_hears_the_mode_that_is_active() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--binding-mode", "resize"]);
+    let mut bar = Ipc::connect(&desk.ipc_socket);
+    bar.send(SUBSCRIBE, r#"["mode"]"#);
+    assert_eq!(bar.reply(SUBSCRIBE)["success"], true);
+    let mut hears = |mode: &str| {
+        let (ty, event) = bar.next().expect("the bar was disconnected");
+        assert_eq!((ty, &event["change"]), (MODE, &json!(mode)), "{event}");
+        // Nothing else came with it, such as the answer to the host's own question.
+        bar.send(GET_VERSION, "");
+        let (ty, message) = bar.next().expect("the bar was disconnected");
+        assert_eq!(ty, GET_VERSION, "{message}");
+    };
+    let _ = desk.command("mode resize");
+    hears("resize");
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+    desk.kill_and_wait();
+    hears("resize");
+    assert!(desk.ctl(&["switch"]).0);
+    hears("resize");
+    let _ = desk.command("mode default");
+    hears("default");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(desk.ctl(&["switch"]).0);
+    hears("default");
 }
 
 /// Who connects while no Poise runs waits for the next one instead of failing.

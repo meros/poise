@@ -5,7 +5,7 @@
 //! session. Poise tells the host the protocols it speaks, and what the next Poise needs.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use poise_config::{FocusFollowsMouse, PoiseConfig, XwaylandMode};
 use poise_host::control::{
     ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Welcome, Xwayland,
 };
 use poise_host::wire::{Conn, FdCount, Link};
 use poise_math::Point;
-use poise_wm::{LayerEffects, SESSION_FORMAT, WindowId, WmSession};
+use poise_shell::config::XwaylandMode;
+use poise_types::WindowId;
 use serde::{Deserialize, Serialize};
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -30,6 +30,7 @@ use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, error, info, warn};
 
+use crate::runtime_settings::EngineSettings;
 use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
 use crate::xwayland::find_satellite;
 
@@ -50,23 +51,42 @@ const SERIAL_STEP: u32 = 1000;
 /// that reads too little; the default 4 KiB had Poise close apps that did nothing wrong.
 const HOST_CLIENT_BUFFER: usize = 16 * 1024 * 1024;
 
+/// The keys of the engine's part of [`Snapshot`], which a shell's part must not have.
+const ENGINE_KEYS: &[&str] = &[
+    "windows",
+    "next_window_id",
+    "xkb_layout",
+    "pointer",
+    "outputs_off",
+    "settings",
+];
+
 /// What the next Poise gets. The host keeps it without looking inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Snapshot {
-    wm: WmSession,
     /// Each window with its app and the id of its surface.
     windows: Vec<(WindowId, u64, u32)>,
-    /// What `layer_effects` commands changed since the config was read.
-    #[serde(default)]
-    layer_effects: Vec<(String, LayerEffects)>,
+    /// Where the engine's window ids go on from. Older snapshots have it in the i3 shell's
+    /// `wm` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_window_id: Option<u64>,
+    /// The shell's part (`Shell::snapshot`, a JSON object), its keys beside the engine's: for
+    /// the i3 shell `wm` and `layer_effects`, as before step 8, so that a live switch to and
+    /// from an older Poise keeps the session.
+    #[serde(flatten)]
+    shell: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     xkb_layout: u32,
     #[serde(default)]
     pointer: (f32, f32),
-    /// Outputs that were powered off (`output X power off`, idle), by connector name. On DRM a
-    /// powered-off CRTC looks like an unused one, so the next Poise learns it from here.
+    /// Outputs that were powered off (`output X power off`, idle), by connector name, also those
+    /// that are unplugged now. On DRM a powered-off CRTC looks like an unused one, so the next
+    /// Poise learns it from here.
     #[serde(default)]
     outputs_off: Vec<String>,
+    /// What else commands and clients changed since the config was read.
+    #[serde(default, deserialize_with = "poise_shell::config::or_default")]
+    settings: EngineSettings,
 }
 
 /// Outputs powered off in the last Poise, from the snapshot in the welcome. Read before the
@@ -246,7 +266,7 @@ impl HostConnection {
     /// The host is gone, or cannot work with this build.
     pub fn connect(
         fd: &OwnedFd,
-        config: &PoiseConfig,
+        config: &poise_shell::EngineConfig,
         pretend: &Pretend,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let sock = UnixStream::from(fd.try_clone()?);
@@ -265,7 +285,7 @@ impl HostConnection {
                 satellite,
                 force: config.xwayland == XwaylandMode::Force,
             },
-            snapshot_format: pretend.snapshot_format.unwrap_or(SESSION_FORMAT),
+            snapshot_format: pretend.snapshot_format.unwrap_or(config.snapshot_format),
         };
         send(&mut conn, &FromPoise::Hello(hello));
         let until = Instant::now() + WELCOME_LIMIT;
@@ -348,8 +368,6 @@ pub struct HostLink {
     looked: Instant,
     moved: Instant,
     look_again: bool,
-    /// `animate_layout` of the config; off while windows return to their places.
-    animate: bool,
     gone: bool,
 }
 
@@ -370,6 +388,43 @@ impl PoiseState {
     /// `DISPLAY` for apps when the host runs XWayland.
     pub(crate) fn host_x_display(&self) -> Option<String> {
         self.host.as_ref()?.x_display.clone()
+    }
+
+    /// Take the mode, scale, position and power of the outputs from the last Poise. Call this
+    /// before the outputs light up: they must not first show what the config says. HDR stays off
+    /// unless the last Poise ended for a switch. Whether there was a last Poise.
+    pub(crate) fn restore_outputs(&mut self, welcome: &Welcome) -> bool {
+        // The first Poise of a session has nobody before it.
+        let failed = welcome.generation > 1 && !welcome.after_switch;
+        if welcome.snapshot.is_none() && !failed {
+            return false;
+        }
+        let settings = welcome
+            .snapshot
+            .as_ref()
+            .map(EngineSettings::of_snapshot)
+            .unwrap_or_default();
+        self.output_mgmt.hdr_dimming = settings.hdr_dimming;
+        let mut overrides = settings.outputs;
+        if failed && crate::outputs::hold_hdr_off(&self.engine_config, &mut overrides) {
+            warn!(
+                "HDR starts off: the last Poise crashed or hung, or the host does not say how it \
+                 ended, and HDR may be why; `output <name> hdr on` or a reload that changes \
+                 outputs turns it on again"
+            );
+        }
+        // A backend with virtual outputs has asked for the config's settings already.
+        for request in &mut self.output_mgmt.pending {
+            request.candidate.clone_from(&overrides);
+        }
+        self.output_mgmt.overrides = overrides;
+        // On DRM no output is there yet: each stays dark when it is enabled.
+        for name in outputs_off(welcome) {
+            if let Some(output) = self.world.output_named(&name) {
+                self.report_output_power(output, false);
+            }
+        }
+        true
     }
 
     /// Go on where the last Poise ended. Call this when the outputs are known.
@@ -416,17 +471,15 @@ impl PoiseState {
             looked: now,
             moved: now,
             look_again: false,
-            animate: self.shell.animates_layout(),
             gone: false,
             channel,
         };
-        self.shell.set_animate_layout(false);
-        if let Some(data) = welcome.snapshot {
-            match serde_json::from_value::<Snapshot>(data) {
-                Ok(snapshot) => link.windows = self.restore(snapshot),
-                Err(err) => warn!("cannot read the last session, laying it out anew: {err}"),
-            }
-        }
+        let snapshot = welcome.snapshot.and_then(|data| {
+            serde_json::from_value::<Snapshot>(data)
+                .inspect_err(|err| warn!("cannot read the last session, laying it out anew: {err}"))
+                .ok()
+        });
+        link.windows = self.restore(snapshot);
         // SAFETY: the connection is open.
         let fd = unsafe { BorrowedFd::borrow_raw(link.channel.borrow().conn.raw_fd()) }
             .try_clone_to_owned();
@@ -450,20 +503,24 @@ impl PoiseState {
         self.host_frames();
     }
 
-    fn restore(&mut self, snapshot: Snapshot) -> HashMap<(u64, u32), WindowId> {
-        // Ids of the last Poise are never given to a new window, also when the tree is lost.
-        self.world.raise_window_ids(snapshot.wm.next_window_id);
-        let events = match self.wm.restore_session(snapshot.wm) {
-            Ok(events) => events,
-            Err(err) => {
-                warn!("cannot restore the last session, laying it out anew: {err}");
-                return HashMap::new();
-            }
+    /// Carry on from the last Poise's snapshot. The shell restores its part (with nothing when
+    /// there is none) and holds back what would animate until the apps are back.
+    fn restore(&mut self, snapshot: Option<Snapshot>) -> HashMap<(u64, u32), WindowId> {
+        let Some(snapshot) = snapshot else {
+            self.call_shell(|shell, me, fx| shell.restore(me, &[], fx));
+            return HashMap::new();
         };
-        self.process_wm_events(events);
-        for (namespace, effects) in snapshot.layer_effects {
-            self.wm.layer_effects.insert(namespace, effects);
+        // Ids of the last Poise are never given to a new window, also when the tree is lost.
+        let next = snapshot.next_window_id.or_else(|| {
+            let wm = snapshot.shell.get("wm")?;
+            wm.get("next_window_id")?.as_u64()
+        });
+        if let Some(next) = next {
+            self.world.raise_window_ids(next);
         }
+        let bytes = serde_json::to_vec(&snapshot.shell).unwrap_or_default();
+        self.call_shell(|shell, me, fx| shell.restore(me, &bytes, fx));
+        self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
         {
@@ -472,7 +529,7 @@ impl PoiseState {
             });
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
-        if self.wm.output_at(pointer).is_some() {
+        if self.output_at(pointer).is_some() {
             self.pointer_pos = pointer;
         }
         snapshot
@@ -613,12 +670,9 @@ impl PoiseState {
             let app = host.apps.get(&id)?;
             if app.known {
                 let old = app.surfaces.get(&surface.id().protocol_id())?;
-                let window = host.windows.remove(&(id, *old))?;
-                return self
-                    .wm
-                    .window_to_node
-                    .contains_key(&window)
-                    .then_some(window);
+                // A window the shell's session lost opens anew, with the id it had
+                // (`Event::WindowReturned`).
+                return host.windows.remove(&(id, *old));
             }
             // The host wrote the ids before the surfaces, but on another socket.
             let waited = wait(&mut host.channel.borrow_mut().conn, until);
@@ -635,28 +689,14 @@ impl PoiseState {
         host.settled = true;
         host.returning.clear();
         self.primary_offers.clear();
-        let lost: Vec<WindowId> = host.windows.drain().map(|(_, w)| w).collect();
+        let lost = host.windows.drain().count();
         let pending = std::mem::take(&mut host.lock_pending);
-        let animate = host.animate;
         let took = host.since.elapsed();
-        // Also windows that the snapshot had without an app. They were never in `World`, so the WM
-        // hears of them directly.
-        let mut lost: HashSet<WindowId> = lost.into_iter().collect();
-        lost.extend(
-            self.wm
-                .window_to_node
-                .keys()
-                .filter(|w| !self.window_toplevels.contains_key(w)),
-        );
         info!(
-            lost_windows = lost.len(),
+            lost_windows = lost,
             took_ms = took.as_millis(),
             "apps are back"
         );
-        for window in lost {
-            let events = self.wm.close_window(window);
-            self.process_wm_events(events);
-        }
         // A window that came back without content (it unmapped while Poise was gone) gives its
         // place back, as any toplevel that is not mapped: it opens again when it draws.
         let blank: Vec<(WindowId, WlSurface)> = self
@@ -688,15 +728,11 @@ impl PoiseState {
             self.refresh_keyboard_focus();
         }
         self.sync_scene(0.0);
-        self.shell.set_animate_layout(animate);
+        // Windows of the session that never came back (they were never in `World`) go; the
+        // shell animates again, and the pointer entering what is under it moves no focus.
+        self.deliver(&poise_shell::Event::Restored);
         let now = self.now_ms() as u32;
-        // The pointer enters what is under it, but the focus stays where it was.
-        let follows = std::mem::replace(
-            &mut self.shell.config.focus_follows_mouse,
-            FocusFollowsMouse::No,
-        );
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
-        self.shell.config.focus_follows_mouse = follows;
         self.refresh_pointer_constraint();
         self.scene.damage.mark_full();
     }
@@ -775,12 +811,17 @@ impl PoiseState {
         if !self.host.as_ref().is_some_and(|h| h.settled) {
             return;
         }
-        let config = &self.shell.config.layer_effects;
-        let mut wm = self.wm.session();
-        // The engine gives the window ids out; the next Poise goes on from its counter.
-        wm.next_window_id = wm.next_window_id.max(self.world.next_window_id());
+        let shell = self.shell.get().snapshot();
+        let mut shell = match serde_json::from_slice::<serde_json::Value>(&shell) {
+            Ok(serde_json::Value::Object(shell)) => shell,
+            Ok(_) | Err(_) => serde_json::Map::new(),
+        };
+        for key in ENGINE_KEYS {
+            if shell.remove(*key).is_some() {
+                warn!("the shell's snapshot has the engine's key {key:?}; it is left out");
+            }
+        }
         let mut snapshot = Snapshot {
-            wm,
             windows: self
                 .window_toplevels
                 .iter()
@@ -790,22 +831,18 @@ impl PoiseState {
                     Some((*window, app, surface.id().protocol_id()))
                 })
                 .collect(),
-            layer_effects: self
-                .wm
-                .layer_effects
-                .iter()
-                .filter(|(name, fx)| !config.iter().any(|(n, f)| n == *name && f == *fx))
-                .map(|(name, fx)| (name.clone(), fx.clone()))
-                .collect(),
+            // The engine gives the window ids out; the next Poise goes on from its counter.
+            next_window_id: Some(self.world.next_window_id()),
+            shell,
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
             outputs_off: self
-                .wm
-                .outputs
-                .values()
-                .filter(|o| !o.power)
-                .map(|o| o.name.clone())
+                .world
+                .outputs()
+                .filter(|(id, _)| self.plan.outputs_off.contains(id))
+                .map(|(_, o)| o.name.clone())
                 .collect(),
+            settings: self.engine_settings(),
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();
@@ -984,5 +1021,17 @@ mod tests {
         let (mut channel, host) = pair();
         drop(host);
         assert!(channel.open_device(Path::new("/dev/dri/card0")).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_of_a_build_before_the_settings_reads() {
+        let old = serde_json::json!({
+            "windows": [], "wm": {}, "layer_effects": [], "xkb_layout": 1,
+            "pointer": [3.0, 4.0], "outputs_off": ["DP-1"],
+        });
+        let read: Snapshot = serde_json::from_value(old).unwrap();
+        assert_eq!(read.settings, EngineSettings::default());
+        assert_eq!(read.outputs_off, ["DP-1"]);
+        assert!(read.shell.contains_key("wm"));
     }
 }

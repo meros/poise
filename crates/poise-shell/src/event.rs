@@ -1,12 +1,15 @@
 //! What the engine tells the shell, inline in the protocol handler that saw it, after
 //! [`crate::World`] already shows the change.
 //!
-//! Only the events that Poise has today are here: windows, client requests and outputs. Keys,
-//! pointer, devices, timers and frames come with `trait Shell` (step 8).
+//! Windows, client requests and outputs since step 5; keys, the pointer, gestures, switches,
+//! devices, timers, frames and the lock since step 8. While the session is locked no key and no
+//! pointer event on the lock surface reaches the shell: the engine matches the locked bindings
+//! itself and sends only [`Event::LockedBinding`].
 
 use poise_math::Point;
 use poise_types::{OutputId, WindowId};
 
+use crate::input::{Axis, HitTarget, KeyId, KeyReadings, Modifiers, Switch};
 use crate::{Edges, OutputInfo, WindowChanges, WindowInfo};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,6 +17,11 @@ pub enum Event {
     /// At the window's initial commit, so its title, app id and parent are known. The window has
     /// its id already.
     WindowOpened {
+        window: WindowId,
+    },
+    /// A window the last Poise had came back after a live switch: it goes where the restored
+    /// session ([`crate::Shell::restore`]) put it. A shell that kept nothing opens it.
+    WindowReturned {
         window: WindowId,
     },
     WindowChanged {
@@ -40,7 +48,121 @@ pub enum Event {
     OutputRemoved {
         output: OutputId,
         last: Box<OutputInfo>,
+        /// Turned off (config or output management), not unplugged: it lights again when it
+        /// comes back.
+        disabled: bool,
     },
+    /// What displays offer, or which are connected but off, changed in `World`
+    /// ([`crate::World::output_head`], [`crate::World::disabled_outputs`]).
+    OutputHeadsChanged,
+    /// A key went down or up. Never sent while the session is locked. `Handled::Yes` keeps it
+    /// (and its release) from the client.
+    Key {
+        key: KeyId,
+        readings: KeyReadings,
+        pressed: bool,
+        time_ms: u32,
+        /// The shortcuts inhibitor of the surface with keyboard focus. The shell toggles it with
+        /// `Effect::ToggleShortcutsInhibitor`.
+        inhibitor: crate::Inhibitor,
+        /// The session has gone away (a VT switch, suspend) and nobody sees where input goes:
+        /// the client never gets the key, and only a VT switch should run.
+        held: bool,
+    },
+    /// The pointer moved. `hit` is what is under it in the scene as last drawn.
+    ///
+    /// While the shell holds the pointer (`Effect::CapturePointer`) this comes once a frame at
+    /// most, right before the frame is drawn, with the newest place and no `hit`: what follows
+    /// the pointer is then shown exactly where the cursor of that frame is, and a mouse that
+    /// reports 1000 times a second costs one step per frame. Any other event of the shell is
+    /// preceded by the motion that came before it.
+    PointerMotion {
+        at: Point,
+        hit: Option<HitTarget>,
+        time_ms: u32,
+    },
+    /// A button (evdev code) went down or up. `Handled::Yes` on the press keeps the press and its
+    /// release from clients.
+    PointerButton {
+        button: u32,
+        pressed: bool,
+        at: Point,
+        hit: Option<HitTarget>,
+        modifiers: Modifiers,
+        time_ms: u32,
+    },
+    /// A scroll. `Handled::Yes` keeps it from the client.
+    PointerAxis {
+        axis: Axis,
+        at: Point,
+        hit: Option<HitTarget>,
+        modifiers: Modifiers,
+        time_ms: u32,
+    },
+    /// A touchpad gesture. `Handled::Yes` at its begin claims the whole gesture; the engine ends
+    /// a claimed gesture with `cancelled` on a lock or VT switch.
+    Gesture(crate::gesture::Gesture),
+    /// A hardware switch changed. Also sent while locked: lid bindings work behind the lock.
+    Switch {
+        switch: Switch,
+        on: bool,
+    },
+    /// An input device came or went; [`crate::World::devices`] already shows it.
+    DeviceAdded {
+        name: String,
+    },
+    DeviceRemoved {
+        name: String,
+    },
+    /// A timer the shell set with `Effect::Timer` is due.
+    Timer(u64),
+    /// An output showed a frame.
+    Frame {
+        output: OutputId,
+        time_ms: u32,
+    },
+    /// The session was locked or unlocked; [`crate::World::locked`] says which.
+    LockChanged,
+    /// A binding of `EngineConfig::locked_bindings` (by index) was used while locked.
+    /// On release it comes for the binding the press used and, if one is bound to the release,
+    /// for that one. While `held` (see [`Event::Key`]) only a VT switch should run.
+    LockedBinding {
+        binding: usize,
+        pressed: bool,
+        held: bool,
+    },
+    /// A layer surface (a panel, a launcher, a lock screen's background) appeared. `layer` is
+    /// `background`, `bottom`, `top` or `overlay`.
+    LayerOpened {
+        id: u64,
+        namespace: String,
+        layer: String,
+    },
+    LayerClosed {
+        id: u64,
+        namespace: String,
+    },
+    /// Windows that showed new content since the last time, for automation that waits for it.
+    /// Comes before [`crate::Shell::poll`].
+    ContentChanged(Vec<WindowId>),
+    /// The engine presented a frame that took `frame_us` to draw, scanning a client buffer out
+    /// directly or not.
+    Presented {
+        frame_us: u64,
+        direct_scanout: bool,
+    },
+    /// The display of `output` took a power change or refused it (`power`: it is lit): what
+    /// the shell reports may need correcting.
+    OutputPowered {
+        output: OutputId,
+        power: bool,
+    },
+    /// After a live switch, the apps of the last session are back or have gone: what the
+    /// restored session ([`crate::Shell::restore`]) holds that did not come back is gone.
+    Restored,
+    /// The engine's reply to the oldest [`crate::Effect::EngineCommand`] not yet answered:
+    /// `None` when the command is not the engine's.
+    EngineReply(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +183,9 @@ pub enum Request {
         edges: Edges,
     },
     Activate,
+    /// Another program (a taskbar, through foreign toplevel management) asks that the window get
+    /// the focus.
+    Focus,
     WindowMenu {
         at: Point,
     },

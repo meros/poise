@@ -94,11 +94,34 @@ Tested in phase 1 (nested and offscreen; real screens are phase 2).
 | X11 apps | yes: the host owns the X11 sockets and starts xwayland-satellite |
 | swaypplet bar, launcher | yes; its IPC reconnects to the same socket path |
 | Workspaces, tree, focus, marks, scratchpad | yes, by the WM snapshot |
+| What commands and clients set since the config was read | yes, see below |
 | Clipboard | yes: the owning app stays, the host replays the selection |
 | Undo history, timeline, AI sessions | lost |
 | Open menus, drags, held keys | cancelled |
 | Screen recording and sharing | interrupted; the app must start it again |
 | Animations | jump to their end |
+
+**Settings:** the snapshot carries what differs from the config, and nothing else, so an edited config
+still counts after an upgrade. The same goes for a switch, a crash and a fallback.
+
+| Set at run time | Kept |
+| --- | --- |
+| `output`: bg, mode, scale, position, transform, adaptive_sync, sdr_brightness, hdr off, enable/disable, power (also by `wlr-output-management` and switch bindings) | yes; set before the screens light up |
+| `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
+| `poise_hdr_dimming` | yes |
+| `output ... hdr on` | over a switch only. After a crash, a hang or a fallback HDR starts off, also when the config asks for it, and the log says why; a command or a reload that changes outputs turns it on. A host from before `after_switch` cannot tell, so HDR then starts off after a switch too |
+| Binding mode | yes, if the config still has a binding for it; `mode` subscribers hear the active one |
+| Keyboard layout, Caps Lock, Num Lock | yes |
+| Layout engine and its state, `workspace_transform` | yes, with the workspace |
+| `blur`, `shadows`, `poise_window_scale`, `border`, `title_format`, marks | yes, with the window |
+| `input`, `corner_radius`, `blur_*`, `shadow_*`, `default_border`, `client.*` over IPC | these do nothing at run time, only in the config |
+| Night light (`wlr-gamma-control`) | no: the client hears `failed` and must ask again |
+
+A config reload does what it does without a switch: the output settings go back to the config, others
+when their part of the config changed. `poisectl debug dump` shows what is carried
+(`set_at_runtime`, `layer_effects` in `poise_inspect_glass`). A value that another build wrote
+differently is left out by itself. The engine keeps its settings in `settings`, the i3 shell in
+`wm_settings`; a snapshot of a build before these keys reads as "nothing was set".
 
 **Lock:** the host keeps a "locked" flag outside Poise. A new Poise starts locked when it is set and shows
 nothing but the lock surface or a solid colour. A deliberate switch is refused while locked; a crash while
@@ -268,8 +291,7 @@ does not change).
 
 ### Does not survive a switch
 
-Runtime-only changes are lost: `gaps` commands, `output * bg`, the binding mode, WM undo history,
-AI bridge state, workspace transforms, caps lock state, DPMS state. Open menus and popups are closed,
+WM undo history and AI bridge state are lost (settings are kept, see "What survives"). Open menus and popups are closed,
 drags are cancelled, held keys are released. The pointer position of the last 250 ms and WM changes
 of the last 16 ms before a crash are lost. A `zwp_linux_dmabuf_v1` v1 buffer (no `create_immed`)
 shows only from the app's next frame. Screen recording and sharing stop. Animations jump to their
@@ -368,8 +390,8 @@ by number (cannot reach the driver's contexts).
   sets it as usual. A `modesets` count per output is in the debug dump.
 - **Screens that are off stay off**: power-off disables the CRTC fully, so the kernel cannot tell
   it from an unused one. The WM snapshot carries the connector names that are off
-  (`outputs_off`); the next Poise takes those outputs over with power off, until `power on` (or
-  input wakes them).
+  (`outputs_off`, unplugged ones too); the next Poise takes those outputs over with power off, until
+  `power on` (or input wakes them).
 
 ### Measured on vkms (`dev/run-vkms-hosted.sh`)
 

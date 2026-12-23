@@ -7,8 +7,8 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
-    BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
-    SceneNodeKind, SurfaceId, TextFont, Transition,
+    BufferHandle, CrossfadeParams, HitTag, NodeView, OverlayState, ResizeSnapshot, SceneGraph,
+    SceneNodeId, SceneNodeKind, SurfaceId, TextFont, Transition,
 };
 use poise_shell::{Edges, World};
 use poise_types::{
@@ -477,6 +477,9 @@ struct WindowVisualState {
     last_open_alpha: f32,
 }
 
+/// Marks the hit tags of tab slots ([`SceneReconciler::tab_tag`]).
+const TAB_TAG: u64 = 1 << 63;
+
 /// Draws a [`Desktop`] into `poise-scene`: frames, borders, shadows, blur, titles, halos, badges,
 /// pulses, the spotlight, callouts and the walkthrough HUD, and how all of them move.
 #[derive(Debug, Clone)]
@@ -654,6 +657,33 @@ impl SceneReconciler {
         (GroupId(container), item)
     }
 
+    /// The hit tag of a tab slot (contract 1, `HitTag::Shell`): the engine hands it to the shell,
+    /// which turns it back with [`Self::slot_of_tag`]. Bit 63 marks a tab slot of this look,
+    /// bit 62 a window, bits 31 to 61 the group and bits 0 to 30 the window or inner group. Ids
+    /// are counters that never come near 2^31 in one session.
+    #[must_use]
+    pub const fn tab_tag(group: GroupId, item: ItemKey) -> u64 {
+        const MASK: u64 = (1 << 31) - 1;
+        let (leaf, child) = match item {
+            ItemKey::Window(w) => (1, w.raw()),
+            ItemKey::Group(g) => (0, g.raw()),
+        };
+        debug_assert!(group.raw() <= MASK && child <= MASK);
+        TAB_TAG | (leaf << 62) | ((group.raw() & MASK) << 31) | (child & MASK)
+    }
+
+    /// The group and the slot a [`Self::tab_tag`] stands for; `None` for any other tag.
+    #[must_use]
+    pub const fn slot_of_tag(tag: u64) -> Option<(GroupId, ItemKey)> {
+        const MASK: u64 = (1 << 31) - 1;
+        if tag & TAB_TAG == 0 {
+            return None;
+        }
+        let child = tag & MASK;
+        let group = (tag >> 31) & MASK;
+        Some(Self::slot_of(group, child, tag & (1 << 62) != 0))
+    }
+
     /// Return all scene node IDs currently projected for `Tabbed` / `Stacked` header bars.
     #[must_use]
     pub fn tab_bar_node_ids(&self) -> &[SceneNodeId] {
@@ -801,6 +831,7 @@ impl SceneReconciler {
     pub fn has_active_visual_effects(&self, desktop: &Desktop, now_ms: u64) -> bool {
         if !self.open_anims.is_empty()
             || self.settle.is_settling()
+            || self.settle.has_below()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
         {
@@ -817,10 +848,11 @@ impl SceneReconciler {
 
     /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
     /// before, and no open or show animation, crossfade, WM view or hiding ghost of it runs on
-    /// time, and it is not waiting to be revealed. Its springs run in the scene on their own.
+    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
         self.window_visuals.contains_key(&window)
             && !self.settle.is_opening(window)
+            && !self.settle.is_below(window)
             && self
                 .window_nodes
                 .get(&window)
@@ -1466,17 +1498,13 @@ impl SceneReconciler {
         let close_duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
         let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
-        let focused_color = self.config.focused_border.to_linear_rgba();
-        let unfocused_color = self.config.unfocused_border.to_linear_rgba();
-
         // A settle can end on its timeout with nothing else changed: then every window may move.
         let skip_at_rest = only_time_moved && !self.settle.is_settling();
 
-        // Windows that open come last, so they see where the others are drawn this frame.
+        // New windows come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);
         order.clear();
-        let opening =
-            |item: &Item| matches!(item, Item::Window(p) if self.settle.is_opening(p.window));
+        let opening = |item: &Item| matches!(item, Item::Window(p) if self.settle.is_opening(p.window) || self.settle.is_below(p.window));
         order.extend((0..desktop.items.len()).filter(|&i| !opening(&desktop.items[i])));
         order.extend((0..desktop.items.len()).filter(|&i| opening(&desktop.items[i])));
         for &index in &order {
@@ -1495,7 +1523,6 @@ impl SceneReconciler {
             {
                 continue;
             }
-            let base_z = self.heights[index];
             let parent = p
                 .space
                 .and_then(|s| self.space_groups.get(&s).copied())
@@ -1541,13 +1568,19 @@ impl SceneReconciler {
                 .get(surface_id)
                 .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
             // A new window is drawn, frame and ring with it, once its client committed (or the
-            // settle timeout passed) and nothing shown still covers its rect.
-            // Decided also while hidden, so a window that opens on a hidden space stops settling.
-            let covered = self.settle.is_opening(win)
+            // settle timeout passed): below the windows that still cover its rect, until they are
+            // gone. Decided also while hidden, so a window that opens on a hidden space stops
+            // settling.
+            let visible = self.settle.reveal(win) && visible;
+            let covered = self.settle.is_below(win)
+                && !is_floating
+                && !is_fullscreen
                 && self.covers_shown_tiled(win, parent, target_rect, scene);
-            let visible = self.settle.reveal(win, covered) && visible;
+            let base_z = self
+                .settle
+                .height_below(win, covered)
+                .unwrap_or(self.heights[index]);
             let use_frozen = around.held.contains(&win);
-            let is_focused = p.in_focus;
             let style = &p.frame.style;
 
             let border_w = self.metrics.1.border_width(p.frame.kind, style);
@@ -1564,25 +1597,7 @@ impl SceneReconciler {
                 None
             };
 
-            // A colour of its own is a little brighter while the window is in focus.
-            let lit = |color: Oklch| {
-                let mut color = color;
-                if is_focused {
-                    color.l = (color.l + 0.04).min(0.92);
-                }
-                color.to_linear_rgba()
-            };
-            let border_color = if let Some(accent) = style.accent {
-                lit(accent)
-            } else if let Some(titles) = &self.config.titles {
-                // Sway's `child_border` of the window's class.
-                let class = TitleClass::of(p.urgent, p.in_focus, p.focused_inactive);
-                titles.colors(class).child_border.to_linear()
-            } else if is_focused {
-                focused_color
-            } else {
-                unfocused_color
-            };
+            let border_color = self.border_color(p);
 
             // A ring, not a filled rectangle: nothing may sit behind a translucent window but
             // the desktop.
@@ -1599,20 +1614,19 @@ impl SceneReconciler {
             let blur_kind = SceneNodeKind::BackdropBlur {
                 surface: surface_id,
                 blur,
-                // Tiled windows have nothing but the desktop behind them.
+                // A tiled window has nothing but the desktop behind it, except while tiles move
+                // across each other: the scene shows what is under it then.
                 xray: blur.xray || !is_floating,
             };
             let mut shadow = self.config.shadow;
             if let Some(override_shadows) = style.shadow {
                 shadow.enabled = override_shadows;
             }
-            let shadow_color = shadow.color_for(is_focused);
-            let shadow_blur_radius = shadow.blur_radius;
-            let shadow_offset = shadow.offset;
+            let shadow_color = shadow.color_for(p.in_focus);
             let shadow_kind = SceneNodeKind::WindowShadow {
                 color: shadow_color,
-                blur_radius: shadow_blur_radius,
-                offset: shadow_offset,
+                blur_radius: shadow.blur_radius,
+                offset: shadow.offset,
             };
             // Tiles without gaps get `shadow: Some(false)` from the WM, as in SwayFX.
             let has_shadow = shadow.enabled && shadow_color.a > 0.0;
@@ -1621,13 +1635,7 @@ impl SceneReconciler {
                 .group
                 .and_then(|g| desktop.groups().find(|o| o.id == g))
                 .map_or(target_rect, |g| g.outer);
-            let shadow_rect = shadow_base.expand(shadow_blur_radius);
-            let shadow_rect = Rect::new(
-                shadow_rect.x + shadow_offset[0],
-                shadow_rect.y + shadow_offset[1],
-                shadow_rect.w,
-                shadow_rect.h,
-            );
+            let shadow_rect = shadow_rect(shadow_base, &self.config.shadow);
 
             let group_kind = SceneNodeKind::Group {
                 offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp()) && has_subsurfaces,
@@ -1785,6 +1793,7 @@ impl SceneReconciler {
                     self.try_spawn_hiding_ghost(
                         scene,
                         win,
+                        entry,
                         surface_id,
                         pv,
                         prev_open,
@@ -2027,7 +2036,7 @@ impl SceneReconciler {
                 content_rect,
                 outer_clip,
                 border_color,
-                lit_halo: style.halo.map(|h| lit(h.color)),
+                lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
             };
             self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
             self.window_nodes.insert(win, entry);
@@ -2062,6 +2071,102 @@ impl SceneReconciler {
             output_rect,
             now_ms,
         );
+    }
+
+    /// The colour of a window's ring.
+    fn border_color(&self, p: &Placement) -> LinearRgba {
+        if let Some(accent) = p.frame.style.accent {
+            lit(accent, p.in_focus)
+        } else if let Some(titles) = &self.config.titles {
+            // Sway's `child_border` of the window's class.
+            let class = TitleClass::of(p.urgent, p.in_focus, p.focused_inactive);
+            titles.colors(class).child_border.to_linear()
+        } else if p.in_focus {
+            self.config.focused_border.to_linear_rgba()
+        } else {
+            self.config.unfocused_border.to_linear_rgba()
+        }
+    }
+
+    /// Draw a window that the pointer holds at its new place, when that is all that differs
+    /// between the desktop drawn last (`from`) and `desktop` (`to`): only its own nodes are
+    /// written, and nothing is allocated. Then [`Self::reconcile_if_changed`] has nothing left to
+    /// do, unless something else changed as well. Returns `false`, with nothing written, when
+    /// the window needs a full pass.
+    pub fn move_held_window(
+        &mut self,
+        window: WindowId,
+        (from, to): (u64, u64),
+        desktop: &Desktop,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        let drawn = self
+            .last_inputs
+            .as_ref()
+            .is_some_and(|l| l.desktop_rev == from && l.revision == self.revision);
+        if !drawn
+            || !self.at_rest(window)
+            || around.held.contains(&window)
+            || self.settle.is_held(window)
+            || self.overlay_nodes.count() > 0
+            || self.overlays.has_active_overlays(now_ms)
+        {
+            return false;
+        }
+        let (Some(p), Some(mut entry), Some(seen)) = (
+            desktop.placement(window),
+            self.window_nodes.get(&window).copied(),
+            self.window_visuals.get(&window).copied(),
+        ) else {
+            return false;
+        };
+        let same_size = |a: Rect, b: Rect| (a.w - b.w).abs() < 0.01 && (a.h - b.h).abs() < 0.01;
+        if p.motion != Motion::Follow
+            || p.group.is_some()
+            || !seen.last_visible
+            || !self.placement_visible(desktop, p, scene)
+            || !same_size(seen.last_target_rect, p.outer)
+            || !same_size(seen.last_content_rect, p.content)
+        {
+            return false;
+        }
+
+        for (id, rect) in [
+            (entry.group_node, p.outer),
+            (entry.blur_node, p.content),
+            (entry.shadow_node, shadow_rect(p.outer, &self.config.shadow)),
+            (entry.border_node, p.outer),
+            (entry.surface_node, p.content),
+        ] {
+            set_node_rect(scene, id, rect, false, self.config.spring);
+        }
+        let style = &p.frame.style;
+        let decorated = WindowDecor {
+            visible: true,
+            animate: false,
+            target_rect: p.outer,
+            content_rect: p.content,
+            outer_clip: seen.last_outer_clip,
+            border_color: self.border_color(p),
+            lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
+        };
+        let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
+        self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
+        self.window_nodes.insert(window, entry);
+        self.window_visuals.insert(
+            window,
+            WindowVisualState {
+                last_target_rect: p.outer,
+                last_content_rect: p.content,
+                ..seen
+            },
+        );
+        if let Some(last) = &mut self.last_inputs {
+            last.desktop_rev = to;
+        }
+        true
     }
 
     /// Halo, badge and pulse inside a window's group, from what the shell set on it.
@@ -2472,6 +2577,7 @@ impl SceneReconciler {
         &mut self,
         scene: &mut SceneGraph,
         win: WindowId,
+        nodes: WindowNodes,
         surface_id: SurfaceId,
         prev_vis: WindowVisualState,
         prev_open: Option<OpenAnim>,
@@ -2518,6 +2624,18 @@ impl SceneReconciler {
             } else {
                 Mat4::scale_around(scale_start, scale_start, center_rect.center())
             };
+        }
+        // Its shadow and ring go with it, as they were last drawn.
+        for id in [nodes.shadow_node, nodes.border_node] {
+            let Some(n) = scene.get(id).filter(|n| n.visible) else {
+                continue;
+            };
+            let rect = n.anim_rect.as_ref().map_or(n.local_rect, |s| s.target());
+            let (kind, clip) = (n.kind.clone(), n.clip);
+            let copy = scene.add_node(ghost_group, kind, rect);
+            if let Some(n) = scene.get_mut(copy) {
+                n.clip = clip;
+            }
         }
         let ghost_surface = scene.add_node(
             ghost_group,
@@ -2752,8 +2870,8 @@ impl SceneReconciler {
                     inactive_fill
                 };
 
-                // Interactive TabSlot node (`z + 1`): rendered, and hit-tested by `poise-input`,
-                // which turns it back into a slot with [`SceneReconciler::slot_of`].
+                // Interactive TabSlot node (`z + 1`): rendered, and tagged for the shell, which
+                // turns the tag back into a slot with [`SceneReconciler::slot_of_tag`].
                 let (child, is_leaf) = match tab.item {
                     ItemKey::Window(w) => (w.raw(), true),
                     ItemKey::Group(g) => (g.raw(), false),
@@ -2774,6 +2892,7 @@ impl SceneReconciler {
                 if let Some(sn) = scene.get_mut(slot_id) {
                     sn.z_index = z + 1;
                     sn.clip = Some(Squircle::smooth(tab_radius));
+                    sn.hit = HitTag::Shell(Self::tab_tag(bar.group, tab.item));
                 }
 
                 // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z + 2`).
@@ -2902,6 +3021,7 @@ fn sway_title_bars(
                 node.z_index = z;
             }
             added.push(id);
+            id
         };
         for slot in &bar.slots {
             let class = TitleClass::of(slot.urgent, slot.focused, slot.active);
@@ -2930,12 +3050,12 @@ fn sway_title_bars(
                     );
                 }
             }
-            // The slot itself is what `poise-input` hit-tests and turns back into a slot.
+            // The slot itself carries the hit tag the shell turns back into a slot.
             let (child, is_leaf) = match slot.item {
                 ItemKey::Window(w) => (w.raw(), true),
                 ItemKey::Group(g) => (g.raw(), false),
             };
-            add(
+            let slot_id = add(
                 scene,
                 SceneNodeKind::TabSlot {
                     container: bar.group.raw(),
@@ -2949,6 +3069,9 @@ fn sway_title_bars(
                 inside,
                 bar.z + 1,
             );
+            if let Some(node) = scene.get_mut(slot_id) {
+                node.hit = HitTag::Shell(SceneReconciler::tab_tag(bar.group, slot.item));
+            }
             let text_w = measure.map_or(r.w, |m| m.text_width(&slot.label, font, font_px));
             let (x, width) = titles.title_place(r.w, text_w.ceil());
             // The label may take all the room up to the far padding: the renderer starts the
@@ -3075,6 +3198,20 @@ fn update_node_if_changed(
     }
 }
 
+/// A colour of its own is a little brighter while the window is in focus.
+fn lit(mut color: Oklch, in_focus: bool) -> LinearRgba {
+    if in_focus {
+        color.l = (color.l + 0.04).min(0.92);
+    }
+    color.to_linear_rgba()
+}
+
+/// Where the shadow of a frame at `frame` is drawn.
+fn shadow_rect(frame: Rect, shadow: &WindowShadow) -> Rect {
+    let r = frame.expand(shadow.blur_radius);
+    Rect::new(r.x + shadow.offset[0], r.y + shadow.offset[1], r.w, r.h)
+}
+
 fn set_node_rect(
     scene: &mut SceneGraph,
     id: SceneNodeId,
@@ -3112,6 +3249,23 @@ mod tests {
     use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
 
     use super::*;
+
+    /// A tab slot's hit tag turns back into its group and slot, and no other tag does.
+    #[test]
+    fn tab_tags_round_trip() {
+        for (group, item) in [
+            (GroupId(7), ItemKey::Window(WindowId(42))),
+            (GroupId(1), ItemKey::Group(GroupId(3))),
+            (
+                GroupId((1 << 31) - 1),
+                ItemKey::Window(WindowId((1 << 31) - 1)),
+            ),
+        ] {
+            let tag = SceneReconciler::tab_tag(group, item);
+            assert_eq!(SceneReconciler::slot_of_tag(tag), Some((group, item)));
+        }
+        assert_eq!(SceneReconciler::slot_of_tag(5), None, "not a tab slot");
+    }
 
     /// What the backend keeps beside the look (a copy of `poise_testkit::Fx`, which unit tests
     /// cannot use: it links its own copy of this crate).
@@ -3170,6 +3324,40 @@ mod tests {
                 .reconcile_if_changed(builds, desktop, &world, &around, scene, now_ms);
             scene.tick(dt_secs);
             scene.commit_damage_diff()
+        }
+
+        /// Draw the held window's new place alone, as the shell does before
+        /// `reconcile_if_changed`. `from` is the build drawn last.
+        fn move_held(
+            &mut self,
+            wm: &WmState,
+            scene: &mut SceneGraph,
+            from: u64,
+            now_ms: u64,
+        ) -> bool {
+            let styles = self
+                .presence
+                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let metrics = self.look.output_metrics(wm.outputs.keys().copied());
+            self.cache.desktop(wm, metrics, &styles);
+            let now = self.cache.builds();
+            let new_step = |m: &poise_wm::desktop::Moved| (m.since..now).contains(&from);
+            let Some(moved) = self.cache.moved().filter(new_step) else {
+                return false;
+            };
+            let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
+            let around = Surroundings {
+                held: &self.held,
+                layer_effects: &wm.layer_effects,
+            };
+            self.look.move_held_window(
+                moved.window,
+                (from, builds),
+                desktop,
+                &around,
+                scene,
+                now_ms,
+            )
         }
 
         /// One frame as main drew it before step 7b: the whole look, a diff, the springs, a diff.
@@ -5098,7 +5286,7 @@ mod tests {
     }
 
     /// Reconcile and step springs a frame at a time from `t`, `frames` times, checking every frame
-    /// that `new`'s ring is not drawn over `old`. Returns the time after.
+    /// that where `new` and `old` overlap, `new` is below. Returns the time after.
     fn run_frames(
         scene: &mut SceneGraph,
         reconciler: &mut Fx,
@@ -5114,9 +5302,14 @@ mod tests {
                 .get(reconciler.border_node_for_window(new).unwrap())
                 .is_some_and(|b| b.visible);
             let (_, old_rect) = group_of(scene, reconciler, old);
+            let z = |w| {
+                scene
+                    .get(reconciler.window_nodes[&w].group_node)
+                    .map(|n| n.z_index)
+            };
             if old != new && new_shown && border_shown {
                 assert!(
-                    old_rect.intersection(new_rect).is_none_or(|i| i.w <= 1.0),
+                    z(new) < z(old) || old_rect.intersection(new_rect).is_none_or(|i| i.w <= 1.0),
                     "t={t}: new ring at {new_rect:?} drawn over the old window at {old_rect:?}"
                 );
             }
@@ -5127,7 +5320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_window_holds_the_layout_until_it_commits_and_shows_once_clear() {
+    fn a_new_window_holds_the_layout_until_it_commits_and_opens_below_the_old_one() {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
@@ -5155,14 +5348,72 @@ mod tests {
         assert!(reconciler.is_settling());
 
         commit(&mut scene, &reconciler, w2, 2, 640);
-        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 2);
+        let z = |scene: &SceneGraph, reconciler: &Fx, w: WindowId| {
+            let group = reconciler.window_nodes[&w].group_node;
+            scene.get(group).unwrap().z_index
+        };
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 1);
+        assert!(
+            group_of(&scene, &reconciler, w2).0 && reconciler.has_active_open_anim(w2),
+            "it opens in the first frame that has its buffer"
+        );
+        assert!(!reconciler.settle.is_settling());
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 1);
         assert!(
             group_of(&scene, &reconciler, w1).1.w < 1280.0,
             "the layout applies once the new window committed"
         );
-        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 60);
-        assert!(group_of(&scene, &reconciler, w2).0, "shown once clear");
-        assert!(!reconciler.is_settling());
+        assert!(
+            z(&scene, &reconciler, w2) < z(&scene, &reconciler, w1),
+            "below the old window while that moves away"
+        );
+        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 90);
+        assert_eq!(
+            z(&scene, &reconciler, w2),
+            z(&scene, &reconciler, w1),
+            "its normal height once the old window arrived"
+        );
+        assert!(!reconciler.settle.has_below());
+    }
+
+    /// A window that is hidden (a tab, the scratchpad) fades out with its ring, not without it.
+    #[test]
+    fn a_hidden_window_fades_out_with_its_ring() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+        let border = reconciler.border_node_for_window(w1).unwrap();
+        let ring = scene.get(border).unwrap().local_rect;
+
+        let (w2, _) = wm.open_window("two", "app");
+        reconciler.reconcile(&wm, &mut scene, t);
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        reconciler.reconcile(&wm, &mut scene, t + 60);
+        let ghost = &reconciler.closing_windows[0];
+        assert_eq!(ghost.source_window, Some(w1));
+        let group = scene.get(ghost.group_node).unwrap();
+        assert!(group.opacity > 0.05 && group.opacity < 0.95);
+        let shown = scene.collect_paint_order();
+        let of_ghost = |outline: bool| {
+            shown.iter().find(|n| {
+                group.children.contains(&n.id)
+                    && matches!(n.kind, SceneNodeKind::HaloOutline { .. }) == outline
+                    && matches!(
+                        n.kind,
+                        SceneNodeKind::HaloOutline { .. } | SceneNodeKind::SurfaceInstance { .. }
+                    )
+            })
+        };
+        let (drawn, content) = (of_ghost(true).expect("a ring"), of_ghost(false).unwrap());
+        assert_eq!(drawn.opacity, content.opacity);
+        assert_eq!(drawn.local_rect, ring);
     }
 
     #[test]
@@ -5225,5 +5476,90 @@ mod tests {
         reconciler.reconcile(&wm, &mut scene, 0);
         assert!(group_of(&scene, &reconciler, w1).0);
         assert!(!reconciler.is_settling());
+    }
+
+    /// A drag step that writes one window alone leaves the scene as a full pass does, node for
+    /// node, also with a halo, a badge and a glow on the window.
+    #[test]
+    fn moving_the_held_window_alone_draws_what_a_full_pass_draws() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut windows = Vec::new();
+        for _ in 0..3 {
+            let (w, _) = wm.open_window("w", "app");
+            wm.run_commands("floating enable");
+            windows.push(w);
+        }
+        let held = windows[2];
+        wm.annotate_window(
+            held,
+            AgentAnnotation {
+                badge: Some("AI".into()),
+                status: Some("done".into()),
+                owner: Some("claude".into()),
+                ..AgentAnnotation::default()
+            },
+        );
+        let config = ReconcilerConfig {
+            border_width: 3.0,
+            corner_radius: 10.0,
+            shadow: WindowShadow {
+                enabled: true,
+                offset: [2.0, 5.0],
+                ..WindowShadow::default()
+            },
+            ..ReconcilerConfig::default()
+        };
+        let (mut cheap, mut full) = (Fx::new(config.clone()), Fx::new(config));
+        let (mut scene, mut whole) = (SceneGraph::new(), SceneGraph::new());
+        let mut now = 0;
+        let mut both = |wm: &WmState, cheap: &mut Fx, scene: &mut SceneGraph, frames: u32| {
+            for _ in 0..frames {
+                now += 16;
+                cheap.draw(wm, scene, now, 1.0 / 60.0);
+                full.draw_full(wm, &mut whole, now, 1.0 / 60.0);
+            }
+            let rects = |look: &SceneReconciler, scene: &SceneGraph| {
+                let mut all = Vec::new();
+                for nodes in look.window_nodes.values() {
+                    let mut stack = vec![nodes.group_node];
+                    while let Some(id) = stack.pop() {
+                        let n = scene.get(id).expect("node");
+                        all.push((n.local_rect, n.visible, n.z_index, n.anim_rect.is_some()));
+                        stack.extend(n.children.iter().copied());
+                    }
+                }
+                all
+            };
+            assert_eq!(rects(cheap, scene), rects(&full, &whole));
+        };
+        // Everything opened, and at rest.
+        both(&wm, &mut cheap, &mut scene, 120);
+
+        let start = wm.begin_floating_drag(held).expect("floats");
+        let at = |x: f32, y: f32| Rect::new(start.x + x, start.y + y, start.w, start.h);
+        wm.update_floating_drag(held, at(1.0, 0.0));
+        both(&wm, &mut cheap, &mut scene, 1);
+        for step in 1_u8..30 {
+            let from = cheap.cache.builds();
+            // Two motions before the frame count as one move.
+            wm.update_floating_drag(held, at(f32::from(step) * 3.0, 0.0));
+            wm.update_floating_drag(held, at(f32::from(step) * 5.0, f32::from(step) * 2.0));
+            assert!(
+                cheap.move_held(&wm, &mut scene, from, u64::from(step)),
+                "step {step} moves one window"
+            );
+            both(&wm, &mut cheap, &mut scene, 1);
+        }
+
+        // A new size, and another build than the one drawn, need the full pass.
+        let from = cheap.cache.builds();
+        assert!(!cheap.move_held(&wm, &mut scene, from, 0), "nothing moved");
+        wm.update_floating_drag(held, at(200.0, 60.0));
+        assert!(!cheap.move_held(&wm, &mut scene, from - 1, 0), "not drawn");
+        let grown = Rect::new(start.x, start.y, start.w + 40.0, start.h);
+        wm.update_floating_drag(held, grown);
+        assert!(!cheap.move_held(&wm, &mut scene, from, 0), "a resize");
+        both(&wm, &mut cheap, &mut scene, 60);
     }
 }

@@ -38,10 +38,13 @@ OTHER = {
     "poise-config",
     "poise-ipc",
     "poise-shell-i3",
+    # The fixture shell of step 8: a floating WM with its own look, on contract 1 alone.
+    "poise-shell-float",
     "poise-compositor",
     "poisectl",
     "poise-compare",
     "poise-harness",
+    "poise-bench",
     "poise-testkit",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
