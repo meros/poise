@@ -266,6 +266,14 @@ impl SharedRuntime {
         })
     }
 
+    /// Give `state` the output settings of the Poise before this one under `poise-host`. Call this
+    /// before the outputs light up. Whether there was one.
+    pub fn restore_outputs(&self, state: &mut PoiseState) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| state.restore_outputs(&host.welcome))
+    }
+
     /// Connect the session to `state`: X11 support, and the apps when `poise-host` has them. Call
     /// this when the outputs are known, before startup commands run.
     pub fn start_session(&mut self, state: &mut PoiseState) {

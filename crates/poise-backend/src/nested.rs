@@ -536,6 +536,9 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         };
         state.register_virtual_head(id, caps);
     }
+    if runtime.restore_outputs(&mut state) {
+        state.process_virtual_output_requests();
+    }
     runtime.start_session(&mut state);
 
     // Register winit directly on the single main `calloop::EventLoop` (zero polling!).
@@ -788,6 +791,9 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
     );
     state.init_dmabuf_from_renderer(&offscreen.renderer);
+    if runtime.restore_outputs(&mut state) {
+        state.process_virtual_output_requests();
+    }
     runtime.start_session(&mut state);
 
     info!(

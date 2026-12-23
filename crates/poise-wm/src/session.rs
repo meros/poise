@@ -1,6 +1,7 @@
 //! The state that a new Poise takes over from the one before it (see `docs/LIVE_SWITCH.md`).
 //!
-//! It holds the tree, not the settings: those come from the config that the new Poise read. Outputs
+//! It holds the tree with what was set on its workspaces and windows. Other settings come from the
+//! config that the new Poise read, and from the backend for what commands changed since. Outputs
 //! are matched by name, because their ids belong to one process. Windows keep their ids; their
 //! containers stay empty until the apps are connected again ([`WmState::return_window`]).
 
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 use crate::tree::{Container, ContainerKind, Workspace};
+use crate::workspace_transform::WorkspaceTransform;
 
 /// Raise this when an older Poise could misread a session of this one. Poise ignores sessions with
 /// another number and lays the windows out as if they were new.
@@ -41,6 +43,9 @@ pub struct WmSession {
     pub workspace_home: BTreeMap<WorkspaceId, String>,
     #[serde(default)]
     pub output_last_active: BTreeMap<String, WorkspaceId>,
+    /// The client that set them (`workspace_transform`) lives on and may take them back later.
+    #[serde(default)]
+    pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
 }
 
 impl WmState {
@@ -69,6 +74,12 @@ impl WmState {
             previous_workspace: self.previous_workspace.clone(),
             workspace_home: self.workspace_home.clone(),
             output_last_active: self.output_last_active.clone(),
+            workspace_transforms: self
+                .workspace_transforms
+                .iter()
+                .filter(|(_, t)| t.active || t.staged.is_some())
+                .map(|(id, t)| (*id, *t))
+                .collect(),
         }
     }
 
@@ -136,7 +147,7 @@ impl WmState {
         self.output_last_active = session.output_last_active;
         self.previous_workspace = session.previous_workspace;
         self.previous_workspace_id = None;
-        self.workspace_transforms.clear();
+        self.take_transforms(session.workspace_transforms);
 
         for old in &session.outputs {
             if let Some(output) = now.get(&old.id).and_then(|id| self.outputs.get_mut(id)) {

@@ -30,6 +30,7 @@ use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, error, info, warn};
 
+use crate::runtime_settings::EngineSettings;
 use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
 use crate::xwayland::find_satellite;
 
@@ -57,6 +58,7 @@ const ENGINE_KEYS: &[&str] = &[
     "xkb_layout",
     "pointer",
     "outputs_off",
+    "settings",
 ];
 
 /// What the next Poise gets. The host keeps it without looking inside.
@@ -77,10 +79,14 @@ struct Snapshot {
     xkb_layout: u32,
     #[serde(default)]
     pointer: (f32, f32),
-    /// Outputs that were powered off (`output X power off`, idle), by connector name. On DRM a
-    /// powered-off CRTC looks like an unused one, so the next Poise learns it from here.
+    /// Outputs that were powered off (`output X power off`, idle), by connector name, also those
+    /// that are unplugged now. On DRM a powered-off CRTC looks like an unused one, so the next
+    /// Poise learns it from here.
     #[serde(default)]
     outputs_off: Vec<String>,
+    /// What else commands and clients changed since the config was read.
+    #[serde(default, deserialize_with = "poise_shell::config::or_default")]
+    settings: EngineSettings,
 }
 
 /// Outputs powered off in the last Poise, from the snapshot in the welcome. Read before the
@@ -384,6 +390,28 @@ impl PoiseState {
         self.host.as_ref()?.x_display.clone()
     }
 
+    /// Take the mode, scale, position and power of the outputs from the last Poise. Call this
+    /// before the outputs light up: they must not first show what the config says. Whether there
+    /// was a last Poise.
+    pub(crate) fn restore_outputs(&mut self, welcome: &Welcome) -> bool {
+        let Some(snapshot) = &welcome.snapshot else {
+            return false;
+        };
+        let overrides = EngineSettings::outputs_in(snapshot);
+        // A backend with virtual outputs has asked for the config's settings already.
+        for request in &mut self.output_mgmt.pending {
+            request.candidate.clone_from(&overrides);
+        }
+        self.output_mgmt.overrides = overrides;
+        // On DRM no output is there yet: each stays dark when it is enabled.
+        for name in outputs_off(welcome) {
+            if let Some(output) = self.world.output_named(&name) {
+                self.report_output_power(output, false);
+            }
+        }
+        true
+    }
+
     /// Go on where the last Poise ended. Call this when the outputs are known.
     pub fn join_host(&mut self, host: HostConnection, handle: &LoopHandle<'static, Self>) {
         let HostConnection { channel, welcome } = host;
@@ -477,6 +505,7 @@ impl PoiseState {
         }
         let bytes = serde_json::to_vec(&snapshot.shell).unwrap_or_default();
         self.call_shell(|shell, me, fx| shell.restore(me, &bytes, fx));
+        self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
         {
@@ -798,6 +827,7 @@ impl PoiseState {
                 .filter(|(id, _)| self.plan.outputs_off.contains(id))
                 .map(|(_, o)| o.name.clone())
                 .collect(),
+            settings: self.engine_settings(),
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();
@@ -976,5 +1006,17 @@ mod tests {
         let (mut channel, host) = pair();
         drop(host);
         assert!(channel.open_device(Path::new("/dev/dri/card0")).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_of_a_build_before_the_settings_reads() {
+        let old = serde_json::json!({
+            "windows": [], "wm": {}, "layer_effects": [], "xkb_layout": 1,
+            "pointer": [3.0, 4.0], "outputs_off": ["DP-1"],
+        });
+        let read: Snapshot = serde_json::from_value(old).unwrap();
+        assert_eq!(read.settings, EngineSettings::default());
+        assert_eq!(read.outputs_off, ["DP-1"]);
+        assert!(read.shell.contains_key("wm"));
     }
 }

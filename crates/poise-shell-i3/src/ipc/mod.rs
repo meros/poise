@@ -114,6 +114,8 @@ pub struct SessionFacts {
 pub trait IpcHost {
     fn wm(&mut self) -> &mut WmState;
     fn session_facts(&mut self) -> SessionFacts;
+    /// What commands changed in the shell since the config was read.
+    fn set_at_runtime(&mut self) -> Value;
     /// What the look draws now, for windows that `events` closes too
     /// ([`ShellIpc::remember_drawn`] over [`drawn_frames`]).
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames;
@@ -179,6 +181,12 @@ pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
     let engine = engine.and_then(|e| serde_json::from_str::<Value>(e).ok());
     if let (Some(dump), Some(Value::Object(engine))) = (dump.as_object_mut(), engine) {
         dump.extend(engine);
+    }
+    // The engine's settings are there by now, under the same key.
+    if let Value::Object(set) = host.set_at_runtime() {
+        for (name, value) in set {
+            dump["set_at_runtime"][name] = value;
+        }
     }
     dump
 }

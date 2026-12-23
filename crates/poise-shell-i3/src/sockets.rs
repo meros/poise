@@ -149,6 +149,10 @@ impl IpcHost for ShellCall<'_> {
         }
     }
 
+    fn set_at_runtime(&mut self) -> serde_json::Value {
+        serde_json::to_value(self.shell.runtime_settings()).unwrap_or_default()
+    }
+
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames {
         let now = self.eng.now_ms();
         self.shell.drawn_frames(self.eng.world(), events, now)

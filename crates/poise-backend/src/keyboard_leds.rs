@@ -120,6 +120,20 @@ impl PoiseState {
         }
     }
 
+    /// Turn on the locks that the last Poise under `poise-host` had. `num` is `None` when it was
+    /// as the config says.
+    pub(crate) fn restore_keyboard_locks(&mut self, caps: bool, num: Option<bool>) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let mut mods = keyboard.modifier_state();
+        mods.caps_lock = caps;
+        mods.num_lock = num.unwrap_or(mods.num_lock);
+        if keyboard.set_modifier_state(mods) != 0 {
+            self.keyboard_leds.set(keyboard.led_state());
+        }
+    }
+
     /// The lights for `poisectl debug dump`.
     pub(crate) fn keyboard_leds_json(&self) -> Value {
         let s = self.keyboard_leds.state;

@@ -98,6 +98,7 @@ impl EngineCommands<'_> {
             "idle_inhibit": state.idle_inhibit_json(),
             "keys_to_shell": state.keys.to_shell,
             "locked_bindings_matched": state.keys.locked_bindings,
+            "set_at_runtime": state.engine_settings(),
             "backend": self.backend_json(),
         })
     }

@@ -396,6 +396,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
+    // Before the screens light up below, so that a takeover needs no modeset.
+    runtime.restore_outputs(&mut poise);
 
     let initial_devices: Vec<(libc::dev_t, PathBuf)> = udev_backend
         .device_list()

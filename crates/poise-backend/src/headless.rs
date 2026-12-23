@@ -334,7 +334,7 @@ where
     }
     let mut x = cfg.width as i32;
     for (name, w, h) in &cfg.more_outputs {
-        state.add_managed_output(
+        let id = state.add_managed_output(
             name,
             *w,
             *h,
@@ -345,7 +345,11 @@ where
             (x, 0),
             1.0,
         );
+        state.register_virtual_head(id, PoiseState::virtual_head_caps());
         x += *w as i32;
+    }
+    if runtime.restore_outputs(&mut state) {
+        state.process_virtual_output_requests();
     }
     runtime.start_session(&mut state);
 
