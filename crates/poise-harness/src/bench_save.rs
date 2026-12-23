@@ -50,8 +50,21 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
 }
 
 /// Gated metrics that may vary between runs even on a calm machine, by name prefix: they are
-/// shown but never decide, so their spread does not stop a save.
-pub const KNOWN_NOISY: &[&str] = &["gles_tiled_resize_40hz/10/"];
+/// shown but never decide, so their spread does not stop a save and they do not gate.
+///
+/// `gles_client_commit_60hz/10/instructions`: on main (226b118f) at load 1 to 3, two runs of
+/// three gave 1.93 M (spread 20 %) and 1.54 M (39 %); step 7c's gave 1.87 M (17 %) and 2.00 M
+/// (0.3 %). Its frames and allocations stay gated.
+pub const KNOWN_NOISY: &[&str] = &[
+    "gles_tiled_resize_40hz/10/",
+    "gles_client_commit_60hz/10/instructions",
+];
+
+/// Whether `name` is one of [`KNOWN_NOISY`].
+#[must_use]
+pub fn known_noisy(name: &str) -> bool {
+    KNOWN_NOISY.iter().any(|k| name.starts_with(k))
+}
 
 /// The gated metrics of `results` (name, spread as a fraction) whose spread is over `steady`,
 /// leaving out [`KNOWN_NOISY`] ones, sorted.
@@ -62,9 +75,7 @@ pub fn noisy<'a>(
 ) -> Vec<String> {
     let mut out: Vec<String> = results
         .into_iter()
-        .filter(|&(name, spread)| {
-            gated(name) && spread > steady && !KNOWN_NOISY.iter().any(|k| name.starts_with(k))
-        })
+        .filter(|&(name, spread)| gated(name) && spread > steady && !known_noisy(name))
         .map(|(name, _)| name.to_string())
         .collect();
     out.sort_unstable();
@@ -109,15 +120,16 @@ mod tests {
         let results = [
             ("open_close/1/frames", 0.02),
             ("tiled_resize_40hz/40/frames", 1.20),
-            ("gles_client_commit_60hz/10/instructions", 0.06),
             ("gles_tiled_resize_40hz/10/frames", 0.95),
+            ("gles_client_commit_60hz/10/instructions", 0.39),
+            ("gles_client_commit_60hz/10/frames", 0.42),
             ("open_close/1/cpu_us_median", 0.60),
             ("pointer_1000hz/40/allocations", 0.05),
         ];
         assert_eq!(
             noisy(results, gated, 0.05),
             vec![
-                "gles_client_commit_60hz/10/instructions".to_string(),
+                "gles_client_commit_60hz/10/frames".to_string(),
                 "tiled_resize_40hz/40/frames".to_string(),
             ],
             "over 5 % and gated; 5 % itself, timings and the known noisy scene do not count"

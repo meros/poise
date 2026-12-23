@@ -725,7 +725,9 @@ fn report(
     let steady = |name: &str| {
         let spread = baseline.and_then(|b| b["metrics"][name]["spread"].as_f64());
         let comparable = same_gl || !name.starts_with(Renderer::Gles.prefix());
-        gate_slack(name).filter(|_| comparable && spread.is_some_and(|s| s <= STEADY))
+        gate_slack(name).filter(|_| {
+            comparable && spread.is_some_and(|s| s <= STEADY) && !bench_save::known_noisy(name)
+        })
     };
     let mut failed = Vec::new();
     println!(
