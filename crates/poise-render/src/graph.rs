@@ -423,7 +423,7 @@ impl SceneSpace {
     /// Whether `color` is SDR light, which the display curve is for. Other content undoes the
     /// curve, and cannot use the thumbnail pyramid, which is decoded as sRGB.
     #[must_use]
-    pub const fn is_sdr_light(color: &ColorDescription) -> bool {
+    pub fn is_sdr_light(color: &ColorDescription) -> bool {
         !color.is_hdr()
     }
 
