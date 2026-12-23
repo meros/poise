@@ -46,6 +46,7 @@ animation_duration_ms 250
 blur enable
 shadows enable
 focus_follows_mouse yes
+floating_modifier Mod4 normal
 bindsym Mod4+1 workspace number 1
 bindsym Mod4+2 workspace number 2
 bindsym Mod4+g resize grow width 10 px
@@ -62,6 +63,9 @@ const KEY_G: u32 = 34;
 const KEY_X: u32 = 45;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
+const KEY_SUPER: u32 = 125;
+
+const BTN_LEFT: u32 = 0x110;
 
 /// Windows on workspace 1, all visible, as columns x rows.
 const GRIDS: [(usize, usize); 3] = [(1, 1), (5, 2), (8, 5)];
@@ -344,6 +348,48 @@ impl Scene<'_> {
         );
     }
 
+    /// Float the first window over the others and drag it round and round with the pointer:
+    /// `floating_drag` moves the mouse once a frame, `floating_drag_1000hz` as a fast mouse does.
+    /// Runs last: the window that floated does not go back to its old column.
+    fn floating_drag(&mut self, quick: bool) {
+        const CENTER: (f64, f64) = (960.0, 540.0);
+        if !wanted("floating_drag") {
+            return;
+        }
+        let scale = if quick { 1 } else { 2 };
+        // Far from the edges, so that nothing snaps.
+        let at = |i: usize, turn: f64| {
+            let (sin, cos) = (i as f64 / turn * std::f64::consts::TAU).sin_cos();
+            (
+                (CENTER.0 + 250.0 * cos) as u32,
+                (CENTER.1 + 150.0 * sin) as u32,
+            )
+        };
+        self.comp.command("[title=\"^w0$\"] focus");
+        self.comp
+            .command("floating enable, resize set 800 500, move position 810 290");
+        settle(self.app);
+        let (x, y) = at(0, 1.0);
+        self.input.motion(x, y);
+        self.input.sync();
+        self.comp.command(&format!("poise_key {KEY_SUPER} 1"));
+        self.comp.command(&format!("poise_button {BTN_LEFT} 1"));
+        self.comp.command(&format!("poise_key {KEY_SUPER} 0"));
+        let turn = 120.0;
+        self.cost("floating_drag", 120 * scale, FRAME, |_, input, i| {
+            let (x, y) = at(i + 1, turn);
+            input.motion(x, y);
+        });
+        let turn = 1000.0;
+        let ms = Duration::from_millis(1);
+        self.cost("floating_drag_1000hz", 1000 * scale, ms, |_, input, i| {
+            let (x, y) = at(i + 1, turn);
+            input.motion(x, y);
+        });
+        self.input.sync();
+        self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
+    }
+
     /// Heap and GPU memory of the compositor with its windows open. `heap_base` is the heap
     /// before the compositor started.
     fn memory(&mut self, metric: &str, heap_base: i64) {
@@ -610,6 +656,7 @@ fn measure_once(options: Options) -> Metrics {
             scene.memory("heap_end_bytes", heap_base);
             let peak = (probe::heap_peak() - heap_base) as f64;
             scene.put("memory", "heap_peak_bytes", peak);
+            scene.floating_drag(options.quick);
             drop((app, input));
             comp.stop();
         }
