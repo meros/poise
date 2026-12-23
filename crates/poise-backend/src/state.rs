@@ -461,8 +461,6 @@ pub struct PoiseState {
     /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
     /// and the look read it; only the protocol handlers change it (`world.rs`).
     pub world: poise_shell::World,
-    /// The scale of each output in `world`, for the look's metrics.
-    pub(crate) look_scales: BTreeMap<OutputId, f32>,
 
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
@@ -666,19 +664,11 @@ impl PoiseState {
 
         let mut scene = SceneGraph::new();
         let world = poise_shell::World::new();
-        let look_scales: BTreeMap<OutputId, f32> =
-            world.outputs().map(|(id, o)| (id, o.scale)).collect();
         // Layout takes the height of titles from the look.
-        shell.look.output_metrics(&look_scales);
+        shell.look.output_metrics(&BTreeMap::new());
         let metrics = shell.look.metrics_of(None);
         shell.wm.take_look_metrics(metrics);
-        shell.draw_desktop(
-            &world,
-            &look_scales,
-            &std::collections::BTreeSet::new(),
-            &mut scene,
-            0,
-        );
+        shell.draw_desktop(&world, &std::collections::BTreeSet::new(), &mut scene, 0);
 
         shell.ai_socket_path = poise_shell_i3::ai::default_ai_socket_for_ipc(&ipc_socket_path);
 
@@ -735,7 +725,6 @@ impl PoiseState {
             scene,
             shell,
             world,
-            look_scales,
             pointer_pos: Point::new(0.0, 0.0),
             pointer_over: (None, None),
             pointer_rebase: PointerRebase::default(),
@@ -2078,25 +2067,12 @@ impl PoiseState {
     /// fades, and only then.
     fn draw_desktop(&mut self, now: u64) {
         self.sync_world_seat();
-        self.refresh_look_scales();
         // The look runs only when what it reads changed, or something moves (step 7a).
-        if self.shell.draw_desktop(
-            &self.world,
-            &self.look_scales,
-            self.transactions.held(),
-            &mut self.scene,
-            now,
-        ) {
+        if self
+            .shell
+            .draw_desktop(&self.world, self.transactions.held(), &mut self.scene, now)
+        {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
-    /// same.
-    pub(crate) fn refresh_look_scales(&mut self) {
-        let scales = || self.world.outputs().map(|(id, o)| (id, o.scale));
-        if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
-            self.look_scales = scales().collect();
         }
     }
 
@@ -2112,8 +2088,7 @@ impl PoiseState {
         frames: impl IntoIterator<Item = (WindowId, Rect)>,
     ) -> Vec<(WindowId, (i32, i32))> {
         let now = self.now_ms();
-        self.refresh_look_scales();
-        self.shell.configure_sizes(&self.look_scales, frames, now)
+        self.shell.configure_sizes(&self.world, frames, now)
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of

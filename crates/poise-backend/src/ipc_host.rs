@@ -192,18 +192,7 @@ impl PoiseState {
     /// for the windows that `events` closes.
     pub(crate) fn drawn_frames(&mut self, events: &[WmEvent]) -> DrawnFrames {
         let now = self.now_ms();
-        self.refresh_look_scales();
-        let styles =
-            self.shell
-                .presence
-                .styles(&self.shell.wm, &self.shell.overlays().spotlight, now);
-        let metrics = self.shell.look.output_metrics(&self.look_scales);
-        let desktop = self
-            .shell
-            .desktop_cache
-            .desktop(&self.shell.wm, metrics, &styles);
-        let drawn = ipc::drawn_frames(self.shell.look.as_ref(), desktop);
-        self.shell.ipc.remember_drawn(drawn, events)
+        self.shell.drawn_frames(&self.world, events, now)
     }
 
     /// Send the WM events queued since the last call to IPC subscribers.

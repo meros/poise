@@ -117,6 +117,8 @@ pub struct ShellI3 {
     pub wm: WmState,
     /// What the WM shows the look, kept while nothing in it changes.
     pub desktop_cache: poise_wm::desktop::DesktopCache,
+    /// The scale of each output in `World`, for the look's metrics.
+    look_scales: BTreeMap<OutputId, f32>,
 }
 
 /// What the drawn desktop is made of: the WM's build, the overview and the swipe.
@@ -206,6 +208,7 @@ impl ShellI3 {
             locked_binding_index: Vec::new(),
             wm: WmState::new(),
             desktop_cache: poise_wm::desktop::DesktopCache::default(),
+            look_scales: BTreeMap::new(),
         };
         shell.refresh_engine_config();
         let mut wm = WmState::new();
@@ -310,31 +313,7 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
-    /// Let the look draw `desktop`, with the shell's overlays that the look styles. `held` (the
-    /// engine's transactions) and `layer_effects` (config) are what the look reads beside them.
-    pub fn draw(
-        &mut self,
-        desktop: &Desktop,
-        world: &World,
-        held: &BTreeSet<WindowId>,
-        layer_effects: &BTreeMap<String, LayerEffects>,
-        scene: &mut SceneGraph,
-        now_ms: u64,
-    ) {
-        // The menu belongs to an active window; it closes when the window goes or loses focus.
-        self.prepare_menu(desktop);
-        let around = Surroundings {
-            held,
-            layer_effects,
-        };
-        self.end_settled_swipe(desktop, scene);
-        let (desktop, _) =
-            self.shown
-                .shown(&mut self.mode_stack, &mut self.swipe, desktop, None, world);
-        self.look.draw(desktop, world, &around, scene, now_ms);
-    }
-
-    /// Like [`Self::draw`], but the look runs only when the desktop (its build count `builds`),
+    /// The look draws `desktop`, but only when the desktop (its build count `builds`),
     /// the world, the surroundings, its own state or a window's buffer presence changed, or
     /// something moves (step 7a). `true` when it drew. The 3.1 look, which has the system menu,
     /// always draws.
@@ -372,11 +351,11 @@ impl ShellI3 {
     pub fn draw_desktop(
         &mut self,
         world: &World,
-        scales: &BTreeMap<OutputId, f32>,
         held: &BTreeSet<WindowId>,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) -> bool {
+        self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
         let styles = self
             .presence
@@ -385,7 +364,7 @@ impl ShellI3 {
         // are out for the call (moving them allocates nothing).
         let mut cache = std::mem::take(&mut self.desktop_cache);
         let layer_effects = std::mem::take(&mut self.wm.layer_effects);
-        let metrics = self.look.output_metrics(scales);
+        let metrics = self.look.output_metrics(&self.look_scales);
         let (desktop, builds) = cache.desktop_with_builds(&self.wm, metrics, &styles);
         let drew =
             self.draw_if_changed(builds, desktop, world, held, &layer_effects, scene, now_ms);
@@ -398,14 +377,15 @@ impl ShellI3 {
     /// it leaves. The same rule as the content that is drawn (`LookMetrics::content_rect`).
     pub fn configure_sizes(
         &mut self,
-        scales: &BTreeMap<OutputId, f32>,
+        world: &World,
         frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
         now_ms: u64,
     ) -> Vec<(WindowId, (i32, i32))> {
+        self.refresh_look_scales(world);
         let styles = self
             .presence
             .styles(&self.wm, &self.overlays().spotlight, now_ms);
-        let metrics = self.look.output_metrics(scales);
+        let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
             .into_iter()
@@ -421,6 +401,33 @@ impl ShellI3 {
                 (window, (w.max(1), h.max(1)))
             })
             .collect()
+    }
+
+    /// What the look draws for each window now, for the shell's IPC, with what was drawn last
+    /// for the windows that `events` closes.
+    pub fn drawn_frames(
+        &mut self,
+        world: &World,
+        events: &[WmEvent],
+        now_ms: u64,
+    ) -> ipc::DrawnFrames {
+        self.refresh_look_scales(world);
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let metrics = self.look.output_metrics(&self.look_scales);
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let drawn = ipc::drawn_frames(self.look.as_ref(), desktop);
+        self.ipc.remember_drawn(drawn, events)
+    }
+
+    /// The scales of the outputs in `World`, for the look's metrics, kept while they stay the
+    /// same.
+    fn refresh_look_scales(&mut self, world: &World) {
+        let scales = || world.outputs().map(|(id, o)| (id, o.scale));
+        if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
+            self.look_scales = scales().collect();
+        }
     }
 
     /// A swipe whose release has been drawn ends once the look has its spaces at rest: from
@@ -466,7 +473,7 @@ impl ShellI3 {
 
     /// One event, after `World` shows it: the semantic rules, then the WM.
     #[cfg(feature = "ai")]
-    pub fn event(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
+    pub fn deliver(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
         let wm = &mut self.wm;
         match event {
             Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
@@ -523,7 +530,7 @@ impl ShellI3 {
     /// One event, after `World` shows it. Without the `ai` feature there are no semantic rules.
     #[cfg(not(feature = "ai"))]
     #[inline]
-    pub fn event(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
+    pub fn deliver(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
         self.wm.event(world, event)
     }
 }

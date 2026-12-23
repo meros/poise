@@ -67,7 +67,7 @@ impl PoiseState {
         if let Event::WindowClosed { window, .. } = event {
             self.shell.ai.on_window_closed(*window);
         }
-        let events = self.shell.event(&self.world, event);
+        let events = self.shell.deliver(&self.world, event);
         self.adopt_stand_in_outputs(&events);
         events
     }
