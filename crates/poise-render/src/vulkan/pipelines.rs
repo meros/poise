@@ -1,12 +1,15 @@
-//! The graphics pipelines. All of them are made when the renderer starts, never on a frame.
+//! The graphics pipelines. They are made when the renderer starts and when its scene format is set,
+//! never on a frame. Those for YUV clients are made when the first such buffer is imported.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use ash::vk;
 
 use super::device::Device;
+use super::dmabuf::YuvSampler;
 use super::shaders::{self, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, MAX_SAMPLERS, VERT_BLOCK};
-use super::{SCENE_FORMAT, vk_err};
+use super::vk_err;
 use crate::backend::RenderError;
 
 /// Encoded 8-bit copies of the scene, for blur and glass.
@@ -83,12 +86,13 @@ impl Program {
         )
     }
 
-    fn formats(self) -> &'static [vk::Format] {
+    /// What it draws into, for scenes in `scene`.
+    fn formats(self, scene: vk::Format) -> Vec<vk::Format> {
         match self {
-            Self::KawaseUp => &[SCENE_FORMAT, EFFECT_FORMAT],
-            Self::EncodeSrgb => &[EFFECT_FORMAT],
-            Self::Present => &[vk::Format::R8G8B8A8_UNORM, vk::Format::R32G32B32A32_SFLOAT],
-            _ => &[SCENE_FORMAT],
+            Self::KawaseUp => vec![scene, EFFECT_FORMAT],
+            Self::EncodeSrgb => vec![EFFECT_FORMAT],
+            Self::Present => vec![vk::Format::R8G8B8A8_UNORM, vk::Format::R32G32B32A32_SFLOAT],
+            _ => vec![scene],
         }
     }
 
@@ -114,88 +118,102 @@ impl Program {
 pub(super) struct Pipelines {
     set_layout: vk::DescriptorSetLayout,
     /// One layout for every pipeline: two uniform blocks, the samplers and the input attachment.
-    pub layout: vk::PipelineLayout,
-    made: HashMap<(Program, vk::Format), vk::Pipeline>,
+    layout: vk::PipelineLayout,
+    /// The same with a YUV format's sampler built in, which Vulkan asks for.
+    yuv: HashMap<vk::Format, (vk::DescriptorSetLayout, vk::PipelineLayout)>,
+    scenes: Vec<vk::Format>,
+    /// By program, target format and the YUV format it samples.
+    made: HashMap<Key, vk::Pipeline>,
 }
 
+type Key = (Program, vk::Format, Option<vk::Format>);
+
+/// The programs that sample a YUV buffer as it is. The others get an RGB copy.
+const YUV_PROGRAMS: [Program; 2] = [Program::Surface, Program::SurfaceFetch];
+
 impl Pipelines {
-    pub fn new(dev: &Device) -> Result<Self, RenderError> {
-        let binding = |n: u32, ty, stage| {
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(n)
-                .descriptor_type(ty)
-                .descriptor_count(1)
-                .stage_flags(stage)
-        };
-        let mut bindings = vec![
-            binding(
-                VERT_BLOCK,
-                vk::DescriptorType::UNIFORM_BUFFER,
-                vk::ShaderStageFlags::VERTEX,
-            ),
-            binding(
-                FRAG_BLOCK,
-                vk::DescriptorType::UNIFORM_BUFFER,
-                vk::ShaderStageFlags::FRAGMENT,
-            ),
-            binding(
-                INPUT_ATTACHMENT,
-                vk::DescriptorType::INPUT_ATTACHMENT,
-                vk::ShaderStageFlags::FRAGMENT,
-            ),
-        ];
-        bindings.extend((0..MAX_SAMPLERS).map(|i| {
-            binding(
-                FIRST_SAMPLER + i,
-                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                vk::ShaderStageFlags::FRAGMENT,
-            )
-        }));
-        let set_info = vk::DescriptorSetLayoutCreateInfo::default()
-            .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
-            .bindings(&bindings);
-        // SAFETY: valid create infos on a live device.
-        let set_layout = unsafe { dev.raw.create_descriptor_set_layout(&set_info, None) }
-            .map_err(|e| vk_err("vkCreateDescriptorSetLayout", e))?;
-        let sets = [set_layout];
-        let layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets);
-        // SAFETY: as above.
-        let layout = match unsafe { dev.raw.create_pipeline_layout(&layout_info, None) } {
-            Ok(l) => l,
-            Err(e) => {
-                // SAFETY: nothing uses the set layout yet.
-                unsafe { dev.raw.destroy_descriptor_set_layout(set_layout, None) };
-                return Err(vk_err("vkCreatePipelineLayout", e));
-            }
-        };
+    /// Pipelines for scenes in `scene`; [`Self::add_scene_format`] adds others.
+    pub fn new(dev: &Device, scene: vk::Format) -> Result<Self, RenderError> {
+        let (set_layout, layout) = make_layout(dev, None)?;
         let mut this = Self {
             set_layout,
             layout,
+            yuv: HashMap::new(),
+            scenes: Vec::new(),
             made: HashMap::new(),
         };
-        for program in Program::ALL {
-            for &format in program.formats() {
-                match build(dev, layout, program, format) {
-                    Ok(p) => {
-                        this.made.insert((program, format), p);
-                    }
-                    Err(e) => {
-                        // SAFETY: no command uses the pipelines yet.
-                        unsafe { this.destroy(dev) };
-                        return Err(e);
-                    }
-                }
-            }
+        if let Err(e) = this.add_scene_format(dev, scene) {
+            // SAFETY: no command uses the pipelines yet.
+            unsafe { this.destroy(dev) };
+            return Err(e);
         }
         Ok(this)
     }
 
-    pub fn get(&self, program: Program, format: vk::Format) -> Result<vk::Pipeline, RenderError> {
-        self.made.get(&(program, format)).copied().ok_or_else(|| {
-            RenderError::Backend(format!(
-                "no Vulkan pipeline for {program:?} into {format:?}"
-            ))
-        })
+    fn add(&mut self, dev: &Device, key: Key) -> Result<(), RenderError> {
+        if self.made.contains_key(&key) {
+            return Ok(());
+        }
+        let layout = key.2.map_or(self.layout, |yuv| self.yuv[&yuv].1);
+        let pipeline = build(dev, layout, key.0, key.1)?;
+        self.made.insert(key, pipeline);
+        Ok(())
+    }
+
+    /// Makes what is missing for scenes in `scene`.
+    pub fn add_scene_format(&mut self, dev: &Device, scene: vk::Format) -> Result<(), RenderError> {
+        if !self.scenes.contains(&scene) {
+            self.scenes.push(scene);
+        }
+        for program in Program::ALL {
+            for format in program.formats(scene) {
+                self.add(dev, (program, format, None))?;
+            }
+        }
+        for yuv in self.yuv.keys().copied().collect::<Vec<_>>() {
+            for program in YUV_PROGRAMS {
+                self.add(dev, (program, scene, Some(yuv)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes what is missing to show buffers in the YUV format of `sampler`.
+    pub fn add_yuv(&mut self, dev: &Device, sampler: &YuvSampler) -> Result<(), RenderError> {
+        if let Entry::Vacant(slot) = self.yuv.entry(sampler.format) {
+            slot.insert(make_layout(dev, Some(sampler.sampler))?);
+        }
+        for scene in self.scenes.clone() {
+            for program in YUV_PROGRAMS {
+                self.add(dev, (program, scene, Some(sampler.format)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes what is missing to present to screens in `format`.
+    pub fn add_screen_format(
+        &mut self,
+        dev: &Device,
+        format: vk::Format,
+    ) -> Result<(), RenderError> {
+        self.add(dev, (Program::Present, format, None))
+    }
+
+    pub fn get(
+        &self,
+        program: Program,
+        format: vk::Format,
+        yuv: Option<vk::Format>,
+    ) -> Result<(vk::Pipeline, vk::PipelineLayout), RenderError> {
+        self.made
+            .get(&(program, format, yuv))
+            .map(|p| (*p, yuv.map_or(self.layout, |yuv| self.yuv[&yuv].1)))
+            .ok_or_else(|| {
+                RenderError::Backend(format!(
+                    "no Vulkan pipeline for {program:?} into {format:?} (from {yuv:?})"
+                ))
+            })
     }
 
     /// # Safety
@@ -207,10 +225,73 @@ impl Pipelines {
             for (_, p) in self.made.drain() {
                 dev.raw.destroy_pipeline(p, None);
             }
-            dev.raw.destroy_pipeline_layout(self.layout, None);
-            dev.raw.destroy_descriptor_set_layout(self.set_layout, None);
+            for (set, layout) in self
+                .yuv
+                .drain()
+                .map(|(_, l)| l)
+                .chain([(self.set_layout, self.layout)])
+            {
+                dev.raw.destroy_pipeline_layout(layout, None);
+                dev.raw.destroy_descriptor_set_layout(set, None);
+            }
         }
     }
+}
+
+/// The layout of a pipeline whose first texture is read through `sampler`, if there is one.
+fn make_layout(
+    dev: &Device,
+    sampler: Option<vk::Sampler>,
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout), RenderError> {
+    let binding = |n: u32, ty, stage| {
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(n)
+            .descriptor_type(ty)
+            .descriptor_count(1)
+            .stage_flags(stage)
+    };
+    let fragment = vk::ShaderStageFlags::FRAGMENT;
+    let mut bindings = vec![
+        binding(
+            VERT_BLOCK,
+            vk::DescriptorType::UNIFORM_BUFFER,
+            vk::ShaderStageFlags::VERTEX,
+        ),
+        binding(FRAG_BLOCK, vk::DescriptorType::UNIFORM_BUFFER, fragment),
+        binding(
+            INPUT_ATTACHMENT,
+            vk::DescriptorType::INPUT_ATTACHMENT,
+            fragment,
+        ),
+    ];
+    let built_in = sampler.map(|s| [s]);
+    bindings.extend((0..MAX_SAMPLERS).map(|i| {
+        let b = binding(
+            FIRST_SAMPLER + i,
+            vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            fragment,
+        );
+        match &built_in {
+            Some(s) if i == 0 => b.immutable_samplers(s),
+            _ => b,
+        }
+    }));
+    let set_info = vk::DescriptorSetLayoutCreateInfo::default()
+        .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
+        .bindings(&bindings);
+    // SAFETY: valid create infos on a live device.
+    let set_layout = unsafe { dev.raw.create_descriptor_set_layout(&set_info, None) }
+        .map_err(|e| vk_err("vkCreateDescriptorSetLayout", e))?;
+    let sets = [set_layout];
+    let layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets);
+    // SAFETY: as above.
+    unsafe { dev.raw.create_pipeline_layout(&layout_info, None) }
+        .map(|layout| (set_layout, layout))
+        .map_err(|e| {
+            // SAFETY: nothing uses the set layout yet.
+            unsafe { dev.raw.destroy_descriptor_set_layout(set_layout, None) };
+            vk_err("vkCreatePipelineLayout", e)
+        })
 }
 
 fn module(dev: &Device, spv: &[u8]) -> Result<vk::ShaderModule, RenderError> {

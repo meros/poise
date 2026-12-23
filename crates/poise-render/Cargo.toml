@@ -11,7 +11,7 @@ workspace = true
 [features]
 default = []
 gles = ["dep:smithay", "dep:image"]
-vulkan = ["dep:ash"]
+vulkan = ["dep:ash", "dep:libc"]
 
 [dependencies]
 poise-math = { workspace = true }
@@ -25,8 +25,10 @@ unicode-script = { workspace = true }
 smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 ash = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
+libc = { workspace = true }
 poise-ai = { workspace = true }
 poise-presence = { workspace = true }
 poise-shell-i3 = { workspace = true }
@@ -44,11 +46,19 @@ name = "golden_frames"
 required-features = ["gles", "vulkan"]
 
 [[test]]
+name = "hdr_output"
+required-features = ["gles", "vulkan"]
+
+[[test]]
 name = "lock_glass"
 required-features = ["gles", "vulkan"]
 
 [[test]]
 name = "vulkan_parity"
+required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "vulkan_dmabuf"
 required-features = ["gles", "vulkan"]
 
 [[test]]

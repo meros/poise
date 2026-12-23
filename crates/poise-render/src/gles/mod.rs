@@ -20,15 +20,16 @@ mod memory;
 mod pool;
 mod programs;
 mod state_cache;
+mod wallpaper;
 
 use std::collections::HashMap;
 use std::ptr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::{
-    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, OutputColorTransform, Rect,
-    RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction,
-    gamut_conversion_matrix,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
+    Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
@@ -38,15 +39,11 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ff
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
-use self::pool::{
-    FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES,
-    MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER, RELEASE_AFTER, XrayKey,
-    create_fbo, damage_covers_full_output, idle_since, physical_damage_rects, rect_to_gl_scissor,
-};
-pub use self::pool::{OutputPoolKey, TargetFormat, scene_format_for, target_allocations};
+pub use self::pool::target_allocations;
+use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, XrayKey, create_fbo};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -55,11 +52,22 @@ use self::programs::{
     uniform_loc,
 };
 use self::state_cache::{CachedGl, GlStateCache};
+use self::wallpaper::{LoadedWallpaper, WallpaperJob};
+pub use self::wallpaper::{WallpaperWaker, prefetch_wallpaper};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
+use crate::damage::{
+    band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
+    physical_damage_rects,
+};
 use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
 use crate::font::GlyphAtlas;
+use crate::geometry::{
+    clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units, quad_transform,
+    rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+};
 use crate::graph::{
     CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
+    SceneSpace, ramp_texels,
 };
 pub use crate::offscreen::OffscreenGlesRenderer;
 use crate::shaders::{
@@ -74,6 +82,11 @@ use crate::shaders::{
     SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
     SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER,
     TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
+};
+pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
+use crate::targets::{
+    MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
+    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, idle_since,
 };
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
@@ -326,6 +339,11 @@ struct GlesPipeline {
 
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     scene_format: TargetFormat,
+    scene_formats: SceneFormats,
+    /// The colours of the scene being drawn.
+    space: SceneSpace,
+    /// The gamma-control ramp as a texture, and the ramp it was made from.
+    ramp_tex: Option<(Arc<[u16]>, GLuint)>,
     /// The time of the frame being drawn.
     now: Instant,
     frame_seq: u64,
@@ -348,6 +366,10 @@ pub struct GlesRenderBackend {
     wallpaper_texture: Option<ImportedTexture>,
     /// The wallpaper picture's own size and the size it was uploaded at.
     wallpaper_size: Option<WallpaperSize>,
+    /// A picture being decoded and sized on its own thread (`ensure_wallpaper_in_background`).
+    wallpaper_job: Option<WallpaperJob>,
+    /// Called when that picture is ready (`set_wallpaper_waker`).
+    wallpaper_waker: Option<WallpaperWaker>,
     /// Registered custom GLSL ES 3.00 fragment shaders keyed by `effect_id`.
     custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
@@ -373,9 +395,9 @@ impl GlesRenderBackend {
         self.gl_cache.set_enabled(on);
     }
 
-    /// The storage of the linear scene targets of SDR outputs made from now on; HDR outputs
-    /// always use `Rgba16F` (`scene_format_for`). Pools of another format are left to the idle
-    /// eviction. The default is `Rgba16F`.
+    /// The storage of the linear scene targets made from now on while an output shows only SDR
+    /// content; with HDR content it is `Rgba16F` (`scene_format_for`). An output has targets of
+    /// one format at a time. The default is `Rgba16F`.
     pub fn set_scene_format(&mut self, format: TargetFormat) {
         self.scene_format = format;
     }
@@ -504,13 +526,58 @@ impl GlesRenderBackend {
     /// single texel. `outputs` are the drawn sizes in pixels of the outputs it fills: a picture
     /// is uploaded only as large as the largest of them samples it (`wallpaper_upload_size`),
     /// and loaded again when a larger output appears. With no outputs it keeps its own size.
+    /// Waits until the picture is decoded: for captures and tests, whose frame must show it.
     pub fn ensure_wallpaper(
         &mut self,
         renderer: &mut GlesRenderer,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
     ) {
-        if self.wallpaper.as_ref() == wanted {
+        self.update_wallpaper(renderer, wanted, outputs, true);
+    }
+
+    /// As `ensure_wallpaper`, for the screen: a picture is decoded and sized on its own
+    /// thread, the picture shown so far stays until the new one is ready, and the waker
+    /// (`set_wallpaper_waker`) asks for the frame that shows it. With no picture shown yet (the
+    /// start of a session, a live switch) this waits, so that no frame shows the clear colour
+    /// where a picture belongs; `prefetch_wallpaper` has usually decoded it by then.
+    pub fn ensure_wallpaper_in_background(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+    ) {
+        self.update_wallpaper(renderer, wanted, outputs, false);
+    }
+
+    /// Called from another thread when a picture `ensure_wallpaper_in_background` waits for
+    /// is ready to upload; the caller should then draw a frame.
+    pub fn set_wallpaper_waker(&mut self, waker: WallpaperWaker) {
+        self.wallpaper_waker = Some(waker);
+    }
+
+    /// Whether a wallpaper picture is being decoded or sized.
+    #[must_use]
+    pub fn wallpaper_loading(&self) -> bool {
+        self.wallpaper_job.is_some()
+    }
+
+    fn update_wallpaper(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+        wait: bool,
+    ) {
+        // A job for a picture no longer wanted is dropped; its thread ends by itself.
+        if self
+            .wallpaper_job
+            .as_ref()
+            .is_some_and(|job| !matches!(wanted, Some(Wallpaper::Image(path)) if *path == job.path))
+        {
+            self.wallpaper_job = None;
+        }
+        if self.wallpaper_job.is_none() && self.wallpaper.as_ref() == wanted {
             // The same picture: only an output larger than it was sized for loads it again.
             let Some(size) = self.wallpaper_size else {
                 return;
@@ -522,53 +589,103 @@ impl GlesRenderBackend {
                 return;
             }
         }
+        let path = match wanted {
+            None => {
+                self.show_wallpaper(None, None, None);
+                return;
+            }
+            Some(Wallpaper::Color([r, g, b])) => {
+                let texel = [*r, *g, *b, 255];
+                let tex = renderer
+                    .import_memory(&texel, Fourcc::Abgr8888, Size::from((1, 1)), false)
+                    .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
+                    .ok();
+                let size = WallpaperSize {
+                    native: (1, 1),
+                    uploaded: (1, 1),
+                };
+                self.show_wallpaper(wanted, tex, Some(size));
+                return;
+            }
+            Some(Wallpaper::Image(path)) => path,
+        };
+        let job = self.wallpaper_job.get_or_insert_with(|| {
+            WallpaperJob::start(path, outputs.collect(), self.wallpaper_waker.clone())
+        });
+        let done = if wait || self.wallpaper_texture.is_none() {
+            Some(job.wait())
+        } else {
+            job.poll()
+        };
+        // Not ready: the picture shown so far stays.
+        let Some(done) = done else {
+            return;
+        };
+        let started = job.started;
+        self.wallpaper_job = None;
+        match done {
+            Ok(loaded) => self.upload_wallpaper(renderer, wanted, path, loaded, started),
+            Err(err) => {
+                warn!("failed to load wallpaper {}: {err}", path.display());
+                self.show_wallpaper(wanted, None, None);
+            }
+        }
+    }
+
+    fn upload_wallpaper(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        path: &std::path::Path,
+        loaded: LoadedWallpaper,
+        started: Instant,
+    ) {
+        let uploading = Instant::now();
+        let dims = Size::from((loaded.size.0 as i32, loaded.size.1 as i32));
+        let tex = match renderer.import_memory(&loaded.pixels, Fourcc::Abgr8888, dims, false) {
+            Ok(tex) => Some(tex),
+            Err(err) => {
+                warn!("failed to upload wallpaper texture: {err}");
+                None
+            }
+        };
+        let size = tex.is_some().then_some(WallpaperSize {
+            native: loaded.native,
+            uploaded: loaded.size,
+        });
+        let uploaded = tex.is_some();
+        self.show_wallpaper(wanted, tex, size);
+        if uploaded {
+            info!(
+                path = %path.display(),
+                native_w = loaded.native.0,
+                native_h = loaded.native.1,
+                w = loaded.size.0,
+                h = loaded.size.1,
+                took_ms = started.elapsed().as_millis() as u64,
+                decode_wait_ms = loaded.decode_wait.as_millis() as u64,
+                resize_ms = loaded.resize.as_millis() as u64,
+                upload_ms = uploading.elapsed().as_millis() as u64,
+                "wallpaper loaded"
+            );
+        }
+    }
+
+    /// Show `tex` as the wallpaper from the next frame on.
+    fn show_wallpaper(
+        &mut self,
+        wanted: Option<&Wallpaper>,
+        tex: Option<GlesTexture>,
+        size: Option<WallpaperSize>,
+    ) {
+        self.wallpaper_job = None;
         self.wallpaper = wanted.cloned();
-        self.wallpaper_texture = None;
-        self.wallpaper_size = None;
+        self.wallpaper_texture = tex.map(|tex| ImportedTexture::from_2d(tex, true));
+        self.wallpaper_size = size;
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();
             }
-        }
-        let (pixels, native, size) = match wanted {
-            None => return,
-            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1), (1, 1)),
-            Some(Wallpaper::Image(path)) => match image::open(path) {
-                Ok(img) => {
-                    let native = (img.width(), img.height());
-                    let size = wallpaper_upload_size(native, outputs);
-                    let rgba = img.to_rgba8();
-                    let rgba = if size == native {
-                        rgba
-                    } else {
-                        // A tent whose reach grows with the reduction: every source pixel
-                        // counts, like an area filter. In the encoded values, as GL's linear
-                        // filter samples them today.
-                        image::imageops::resize(
-                            &rgba,
-                            size.0,
-                            size.1,
-                            image::imageops::FilterType::Triangle,
-                        )
-                    };
-                    (rgba.into_raw(), native, size)
-                }
-                Err(err) => {
-                    warn!("failed to load wallpaper {}: {err}", path.display());
-                    return;
-                }
-            },
-        };
-        let dims = Size::from((size.0 as i32, size.1 as i32));
-        match renderer.import_memory(&pixels, Fourcc::Abgr8888, dims, false) {
-            Ok(tex) => {
-                self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true));
-                self.wallpaper_size = Some(WallpaperSize {
-                    native,
-                    uploaded: size,
-                });
-            }
-            Err(err) => warn!("failed to upload wallpaper texture: {err}"),
         }
     }
 
@@ -856,20 +973,28 @@ impl GlesRenderBackend {
             pipe.frame_seq = pipe.frame_seq.saturating_add(1);
             let frame_seq = pipe.frame_seq;
 
-            let scene_format = scene_format_for(&graph.output_color, self.scene_format);
+            let now = self.fixed_now.unwrap_or_else(Instant::now);
+            let needs_float = graph.needs_float_scene();
+            let scene_format = pipe.scene_formats.choose(
+                graph,
+                needs_float,
+                (out_w, out_h),
+                now,
+                self.scene_format,
+            );
+            pipe.space = graph.scene_space();
             pipe.scene_format = scene_format;
             let half_frost = self.half_frost;
-            let fixed_now = self.fixed_now;
             let pool_key =
                 OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
-            let now = fixed_now.unwrap_or_else(Instant::now);
             pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
             }
 
-            let working_prim = graph.output_color.primaries.chromaticities();
+            let working_prim = pipe.space.primaries;
+            let space = (working_prim, pipe.space.display_curve && needs_float);
             let srgb_to_working =
                 gamut_conversion_matrix(&ColorPrimaries::SRGB, &working_prim, true);
             let scene_peak_ref = compute_scene_peak_ref(graph);
@@ -1032,7 +1157,7 @@ impl GlesRenderBackend {
                 let env_changed = !pool.scene_valid
                     || pool.last_clear_color != Some(clear_color)
                     || pool.last_wallpaper_tex != wallpaper_gl_id
-                    || pool.last_output_color.as_ref() != Some(&graph.output_color)
+                    || pool.last_space != Some(space)
                     || pool.last_direct_scanout != graph.direct_scanout
                     || has_custom_pass;
                 if let Some(prev_cur) = pool.prev_sw_cursor_rect
@@ -1163,9 +1288,8 @@ impl GlesRenderBackend {
                         PassKind::DirectScanout { buffer, .. } => {
                             stats.direct_scanout = true;
                             if let Some(tex) = textures.get(&buffer.id) {
-                                let xform = SurfaceColorTransform::new(
+                                let xform = pipe.space.surface_transform(
                                     &graph.output_color,
-                                    &working_prim,
                                     RenderingIntent::Perceptual,
                                 );
                                 pipe.draw_surface(
@@ -1383,15 +1507,16 @@ impl GlesRenderBackend {
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
             let present_damage = {
                 let pool = pipe.output_pools.get(&pool_key).expect("pool");
-                pool.present_damage_for_age(&scene_damage, buffer_age, scene_full)
+                pool.damage_history
+                    .present_damage(&scene_damage, buffer_age, scene_full)
             };
             let present_full = match &present_damage {
                 None => true,
                 Some(rects) => damage_covers_full_output(rects, out_w, out_h),
             };
             let scene_tex = pipe.output_pools[&pool_key].scene_fbo.tex;
-            let output_xform =
-                OutputColorTransform::new(&working_prim, &graph.output_color, scene_peak_ref);
+            let output_xform = graph.output_transform(scene_peak_ref);
+            let ramp_size = pipe.bind_ramp(gl, graph.ramp());
             let quant_steps =
                 if matches!(output_xform.dst_transfer, TransferFunction::ExtendedLinear) {
                     0.0
@@ -1429,6 +1554,12 @@ impl GlesRenderBackend {
                     ffi::FALSE,
                     gamut_cols.as_ptr(),
                 );
+                gl.Uniform1i(
+                    pipe.present_prog.u_display_curve,
+                    i32::from(output_xform.display_curve),
+                );
+                gl.Uniform1i(pipe.present_prog.u_ramp_size, ramp_size);
+                gl.Uniform1i(pipe.present_prog.u_ramp_tex, 1);
                 gl.Uniform1f(pipe.present_prog.u_quant_steps, quant_steps);
                 gl.BindVertexArray(pipe.vao);
 
@@ -1455,10 +1586,10 @@ impl GlesRenderBackend {
                 pool.scene_valid = true;
                 pool.last_clear_color = Some(clear_color);
                 pool.last_wallpaper_tex = wallpaper_gl_id;
-                pool.last_output_color = Some(graph.output_color.clone());
+                pool.last_space = Some(space);
                 pool.last_direct_scanout = graph.direct_scanout;
                 pool.prev_sw_cursor_rect = cur_sw_cursor_rect;
-                pool.push_damage_history(if scene_full {
+                pool.damage_history.push(if scene_full {
                     vec![full_phys]
                 } else {
                     scene_damage
@@ -1713,6 +1844,9 @@ impl GlesPipeline {
                 u_dst_peak_ref: uniform_loc(gl, present_id, "u_dst_peak_ref"),
                 u_encode_scale: uniform_loc(gl, present_id, "u_encode_scale"),
                 u_gamut_mat: uniform_loc(gl, present_id, "u_gamut_mat"),
+                u_display_curve: uniform_loc(gl, present_id, "u_display_curve"),
+                u_ramp_size: uniform_loc(gl, present_id, "u_ramp_size"),
+                u_ramp_tex: uniform_loc(gl, present_id, "u_ramp_tex"),
                 u_quant_steps: uniform_loc(gl, present_id, "u_quant_steps"),
             },
             glyph_atlas,
@@ -1725,12 +1859,67 @@ impl GlesPipeline {
             edge_sample_fbo: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
+            scene_formats: SceneFormats::default(),
+            space: SceneSpace {
+                primaries: ColorPrimaries::SRGB,
+                display_curve: false,
+            },
+            ramp_tex: None,
             now: Instant::now(),
             frame_seq: 0,
             pool_allocations: 0,
             xray_cache_hits: 0,
             xray_cache_misses: 0,
         })
+    }
+
+    /// Bind `ramp` (a gamma-control table: red, green, blue, `size` entries each) on texture unit
+    /// 1 for the last pass. Returns its size, 0 without one.
+    fn bind_ramp(&mut self, gl: &CachedGl<'_>, ramp: Option<&Arc<[u16]>>) -> i32 {
+        let Some(ramp) = ramp else {
+            // The texture is kept: an SDR output or a capture may be drawn between two frames of
+            // the HDR output that has the ramp.
+            return 0;
+        };
+        let size = ramp.len() / 3;
+        let fresh = self.ramp_tex.as_ref().is_none_or(|(r, _)| r != ramp);
+        unsafe {
+            gl.ActiveTexture(ffi::TEXTURE1);
+            if fresh {
+                if let Some((_, old)) = self.ramp_tex.take() {
+                    gl.DeleteTextures(1, &old);
+                }
+                let texels = ramp_texels(ramp);
+                let mut tex = 0;
+                gl.GenTextures(1, &mut tex);
+                gl.BindTexture(ffi::TEXTURE_2D, tex);
+                gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
+                gl.TexImage2D(
+                    ffi::TEXTURE_2D,
+                    0,
+                    ffi::RGBA16F as GLint,
+                    size as GLsizei,
+                    1,
+                    0,
+                    ffi::RGBA,
+                    ffi::FLOAT,
+                    texels.as_ptr().cast(),
+                );
+                for (name, value) in [
+                    (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+                    (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+                    (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+                    (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+                ] {
+                    gl.TexParameteri(ffi::TEXTURE_2D, name, value as GLint);
+                }
+                self.ramp_tex = Some((Arc::clone(ramp), tex));
+            } else if let Some((_, tex)) = &self.ramp_tex {
+                gl.BindTexture(ffi::TEXTURE_2D, *tex);
+            }
+            gl.ActiveTexture(ffi::TEXTURE0);
+        }
+        size as i32
     }
 
     fn ensure_output_pool(
@@ -1744,6 +1933,20 @@ impl GlesPipeline {
             pool.last_used_frame = frame_seq;
             pool.last_used = now;
             return Ok(());
+        }
+        // The output changed to another scene format: its old pool misses what is drawn from now on,
+        // so coming back must start with a new one.
+        let place = |k: &OutputPoolKey| (k.origin_x, k.origin_y, k.width, k.height);
+        let old: Vec<OutputPoolKey> = self
+            .output_pools
+            .keys()
+            .filter(|k| place(k) == place(&key))
+            .copied()
+            .collect();
+        for k in old {
+            if let Some(pool) = self.output_pools.remove(&k) {
+                pool.destroy(gl);
+            }
         }
         // Evict oldest unused output pool when pool count hits the upper cap.
         while self.output_pools.len() >= MAX_OUTPUT_POOLS {
@@ -2525,8 +2728,9 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 let tex_old = textures.get(&old_buffer.id);
                 let tex_new = textures.get(&new_buffer.id);
-                let color_xform =
-                    SurfaceColorTransform::new(color_description, working_prim, *rendering_intent);
+                let color_xform = self
+                    .space
+                    .surface_transform(color_description, *rendering_intent);
                 let edge_fill = edge_fill_texel(
                     edge_fill_color
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
@@ -2624,6 +2828,7 @@ impl GlesPipeline {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
                     if *mipmapped
                         && fill_key.is_none()
+                        && SceneSpace::is_sdr_light(color_description)
                         && let Some(pyramid) = self.mipmap_cache.get(&buffer.id)
                         && pyramid.tex_id == tex.texture.tex_id()
                         && (qsize.0 < tex.texture.width() as f32 * 0.85
@@ -2636,11 +2841,9 @@ impl GlesPipeline {
                         );
                         return;
                     }
-                    let color_xform = SurfaceColorTransform::new(
-                        color_description,
-                        working_prim,
-                        *rendering_intent,
-                    );
+                    let color_xform = self
+                        .space
+                        .surface_transform(color_description, *rendering_intent);
                     let src = if world_transform.is_pure_2d_translation() {
                         let full = Rect::new(
                             0.0,
@@ -2929,6 +3132,7 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, 2.2);
             gl.Uniform1f(prog.u_decode_scale, 1.0);
+            gl.Uniform1i(prog.u_undo_display_curve, 0);
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, identity.as_ptr());
             gl.Uniform4f(prog.u_fill_key, 0.0, 0.0, 0.0, 0.0);
             gl.Uniform1f(prog.u_fill_key_tolerance, 0.0);
@@ -3023,6 +3227,10 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, color_xform.src_transfer.power_exponent());
             gl.Uniform1f(prog.u_decode_scale, color_xform.decode_scale);
+            gl.Uniform1i(
+                prog.u_undo_display_curve,
+                i32::from(color_xform.undo_display_curve),
+            );
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
             let (key, tolerance, ramp) = fill_key.map_or(([0.0; 4], 0.0, 0.0), |k| {
                 let [r, g, b] = k.color;
@@ -3266,6 +3474,10 @@ impl GlesPipeline {
             );
             gl.Uniform1f(prog.u_power_exp, color_xform.src_transfer.power_exponent());
             gl.Uniform1f(prog.u_decode_scale, color_xform.decode_scale);
+            gl.Uniform1i(
+                prog.u_undo_display_curve,
+                i32::from(color_xform.undo_display_curve),
+            );
             gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut_cols.as_ptr());
 
             gl.BindVertexArray(self.vao);
@@ -3961,65 +4173,6 @@ impl GlesPipeline {
     }
 }
 
-/// [`quad_transform`] for a quad that samples a texture (a surface, a crossfade, an offscreen
-/// group): a pure translation is snapped to whole physical pixels, as on wlroots, so a buffer
-/// drawn at the output's scale reaches the screen 1:1 at a fractional scale too (see
-/// `crate::graph::snap_span`). Solid quads keep their exact fractional coverage.
-fn texture_quad_transform(
-    local_rect: Rect,
-    world_bounds: Rect,
-    world_transform: Mat4,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> (Mat4, (f32, f32)) {
-    if world_transform.is_pure_2d_translation() {
-        let (px, pw) = crate::graph::snap_span(world_bounds.x - origin_x, world_bounds.w, scale);
-        let (py, ph) = crate::graph::snap_span(world_bounds.y - origin_y, world_bounds.h, scale);
-        return (Mat4::translation(px, py, 0.0), (pw, ph));
-    }
-    quad_transform(
-        local_rect,
-        world_bounds,
-        world_transform,
-        origin_x,
-        origin_y,
-        scale,
-    )
-}
-
-/// Build the GPU `(u_transform, u_quad_size)` mapping local quad pixel coords `[0..w, 0..h]` to
-/// output-relative physical screen pixels.
-///
-/// For pure 2D translation transforms, uses `world_bounds` directly so cropped surfaces keep
-/// exact 1:1 bounds; for general `Mat4` transforms (rotation, scale, skew, perspective), lifts
-/// `world_transform` natively into physical screen coordinates.
-fn quad_transform(
-    local_rect: Rect,
-    world_bounds: Rect,
-    world_transform: Mat4,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> (Mat4, (f32, f32)) {
-    if world_transform.is_pure_2d_translation() {
-        let px = (world_bounds.x - origin_x) * scale;
-        let py = (world_bounds.y - origin_y) * scale;
-        let pw = world_bounds.w * scale;
-        let ph = world_bounds.h * scale;
-        (Mat4::translation(px, py, 0.0), (pw, ph))
-    } else {
-        let inv_scale = 1.0 / scale.max(1e-4);
-        let qsize = (local_rect.w * scale, local_rect.h * scale);
-        let u_transform = Mat4::scale(scale, scale, 1.0)
-            * Mat4::translation(-origin_x, -origin_y, 0.0)
-            * world_transform
-            * Mat4::translation(local_rect.x, local_rect.y, 0.0)
-            * Mat4::scale(inv_scale, inv_scale, 1.0);
-        (u_transform, qsize)
-    }
-}
-
 /// The colour and opacity with which fixed-function blending in linear light fades `color` as the
 /// surface shader fades a client's pixels when it cannot fetch: exact over black.
 fn fade_without_fetch(color: LinearRgba, opacity: f32) -> (LinearRgba, f32) {
@@ -4038,173 +4191,6 @@ fn fade_without_fetch(color: LinearRgba, opacity: f32) -> (LinearRgba, f32) {
     )
 }
 
-/// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
-/// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
-/// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).
-fn quad_local_units(world_transform: &Mat4) -> f32 {
-    if world_transform.is_pure_2d_translation() {
-        return 1.0;
-    }
-    let (sx, sy) = world_transform.approx_2d_scale();
-    let s = sx.min(sy).max(1e-4);
-    if (s - 1.0).abs() <= 1e-4 {
-        1.0
-    } else {
-        1.0 / s
-    }
-}
-
-/// Compute the maximum scene peak luminance in reference-white units across the output and all
-/// color-managed surfaces in `graph`.
-fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
-    let mut peak = graph.output_color.peak_in_ref_white_units().max(1.0);
-    for pass in &graph.passes {
-        match &pass.kind {
-            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
-                for op in ops {
-                    match op {
-                        DrawOp::Surface {
-                            color_description, ..
-                        }
-                        | DrawOp::CrossfadeSurface {
-                            color_description, ..
-                        } => {
-                            peak = peak.max(color_description.peak_in_ref_white_units());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    peak
-}
-
-/// Round each edge of a physical rect to the nearest whole pixel.
-/// Each blur or glass of a frame that reads the scene around where it draws: its physical
-/// footprint and how far beyond it the read reaches, as `draw_backdrop_blur` and
-/// `draw_liquid_glass` grow their regions. The xray blur reads a cache made from a full frame.
-fn partial_backdrop_reads(
-    graph: &RenderGraph,
-    origin_x: f32,
-    origin_y: f32,
-    scale: f32,
-) -> Vec<(Rect, f32)> {
-    let mut reads = Vec::new();
-    for pass in &graph.passes {
-        let PassKind::MainComposite { ops } = &pass.kind else {
-            continue;
-        };
-        for op in ops {
-            let reach = match op {
-                DrawOp::BackdropBlurOverlay {
-                    blur,
-                    xray: false,
-                    opacity,
-                    ..
-                } if *opacity > 0.001 => blur.reach() + 16.0,
-                DrawOp::LiquidGlassOverlay { material, .. } => {
-                    material.backdrop_reach() * scale + 16.0
-                }
-                _ => continue,
-            };
-            if let Some(footprint) = op_physical_bounds(op, origin_x, origin_y, scale)
-                && !footprint.is_empty()
-            {
-                reads.push((footprint, reach));
-            }
-        }
-    }
-    reads
-}
-
-/// The damage `slice` snapped out to whole pixels, and that grown by the reach of every read
-/// that meets it, when any does. A read is counted once the grown rectangle meets it, and its
-/// reach adds to the others', since a blur above a blur reads what the lower one drew.
-fn blur_band(slice: Rect, reads: &[(Rect, f32)], out_w: i32, out_h: i32) -> Option<(Rect, Rect)> {
-    if reads.is_empty() {
-        return None;
-    }
-    let full = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
-    let snap_out = |r: Rect| -> Option<Rect> {
-        let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
-        let (x1, y1) = (r.right().ceil().min(full.w), r.bottom().ceil().min(full.h));
-        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
-    };
-    let inner = snap_out(slice)?;
-    let mut counted = vec![false; reads.len()];
-    let mut margin = 0.0f32;
-    loop {
-        let grown = inner.expand(margin);
-        let mut added = false;
-        for (i, (footprint, reach)) in reads.iter().enumerate() {
-            if !counted[i] && footprint.expand(*reach).intersects(grown) {
-                counted[i] = true;
-                margin += *reach;
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
-    if margin <= 0.0 {
-        return None;
-    }
-    let grown = snap_out(inner.expand(margin.ceil()))?;
-    (grown != inner).then_some((inner, grown))
-}
-
-/// `grown` without `inner` as at most four rectangles: the rows above and below, then the
-/// columns left and right of `inner`.
-fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
-    let top = Rect::new(grown.x, grown.y, grown.w, inner.y - grown.y);
-    let bottom = Rect::new(
-        grown.x,
-        inner.bottom(),
-        grown.w,
-        grown.bottom() - inner.bottom(),
-    );
-    let left = Rect::new(grown.x, inner.y, inner.x - grown.x, inner.h);
-    let right = Rect::new(
-        inner.right(),
-        inner.y,
-        grown.right() - inner.right(),
-        inner.h,
-    );
-    [top, bottom, left, right]
-        .into_iter()
-        .filter(|r| r.w > 0.0 && r.h > 0.0)
-}
-
-fn snap_to_pixels(r: Rect) -> Rect {
-    let (x0, y0) = (r.x.round(), r.y.round());
-    let (x1, y1) = (r.right().round(), r.bottom().round());
-    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-}
-
-/// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`
-/// (`None`: the whole output). `None` means no scissor at all; an empty intersection is a
-/// zero-sized scissor that draws nothing.
-fn clipped_scissor(
-    slice: Option<Rect>,
-    clip: Option<Rect>,
-    out_w: i32,
-    out_h: i32,
-) -> Option<(GLint, GLint, GLint, GLint)> {
-    let area = match (slice, clip) {
-        (None, None) => return None,
-        (Some(s), None) => s,
-        (None, Some(c)) => c,
-        (Some(s), Some(c)) => match s.intersection(c) {
-            Some(i) => i,
-            None => return Some((0, 0, 0, 0)),
-        },
-    };
-    Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
-}
-
 fn apply_scissor(gl: &CachedGl<'_>, scissor: Option<(GLint, GLint, GLint, GLint)>) {
     // SAFETY: called with the scene FBO's GL context current.
     unsafe {
@@ -4214,56 +4200,6 @@ fn apply_scissor(gl: &CachedGl<'_>, scissor: Option<(GLint, GLint, GLint, GLint)
         } else {
             gl.Disable(ffi::SCISSOR_TEST);
         }
-    }
-}
-
-/// Conservative output-relative physical bounding box of `op` for scissor-slice culling.
-fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> Option<Rect> {
-    let to_phys = |r: Rect| -> Rect {
-        Rect::new(
-            (r.x - origin_x) * scale,
-            (r.y - origin_y) * scale,
-            r.w * scale,
-            r.h * scale,
-        )
-    };
-    match op {
-        DrawOp::Clip { .. } => None,
-        DrawOp::Wallpaper { rect, .. }
-        | DrawOp::SolidRect { rect, .. }
-        | DrawOp::HaloOutline { rect, .. }
-        | DrawOp::Text { rect, .. }
-        | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),
-        DrawOp::Surface { world_bounds, .. } | DrawOp::CrossfadeSurface { world_bounds, .. } => {
-            Some(to_phys(*world_bounds))
-        }
-        DrawOp::OffscreenGroup { bounds, .. } => Some(to_phys(*bounds)),
-        DrawOp::WindowShadow {
-            window,
-            blur_radius,
-            offset,
-            ..
-        } => {
-            let expanded = window.expand(*blur_radius);
-            Some(to_phys(Rect::new(
-                expanded.x + offset[0],
-                expanded.y + offset[1],
-                expanded.w,
-                expanded.h,
-            )))
-        }
-        DrawOp::LiquidGlassOverlay { origin, shapes, .. } => {
-            let mut acc: Option<Rect> = None;
-            for s in shapes {
-                let r = Rect::new(origin.x + s.rect.x, origin.y + s.rect.y, s.rect.w, s.rect.h);
-                acc = Some(match acc {
-                    Some(prev) => prev.union(r),
-                    None => r,
-                });
-            }
-            acc.map(to_phys)
-        }
-        DrawOp::XrayBlur { .. } => None,
     }
 }
 
@@ -4307,41 +4243,8 @@ pub fn wallpaper_upload_size(
 }
 
 #[cfg(test)]
-mod band_tests {
-    use super::{Rect, band_strips, blur_band, wallpaper_upload_size};
-
-    #[test]
-    fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
-        let reads = [(Rect::new(500.0, 500.0, 100.0, 100.0), 40.0)];
-        assert_eq!(
-            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &reads, 1000, 800),
-            None
-        );
-        assert_eq!(
-            blur_band(Rect::new(10.0, 10.0, 20.0, 20.0), &[], 1000, 800),
-            None
-        );
-    }
-
-    #[test]
-    fn a_slice_a_blur_reads_grows_by_its_reach_snapped_out_and_clamped() {
-        let reads = [(Rect::new(100.0, 30.0, 300.0, 300.0), 40.0)];
-        let (inner, grown) =
-            blur_band(Rect::new(110.5, 20.25, 20.0, 20.0), &reads, 1000, 800).unwrap();
-        assert_eq!(inner, Rect::new(110.0, 20.0, 21.0, 21.0));
-        assert_eq!(grown, Rect::new(70.0, 0.0, 101.0, 81.0));
-    }
-
-    #[test]
-    fn stacked_blurs_add_their_reach_once_the_grown_slice_meets_them() {
-        // The second read is out of reach of the slice, but within reach of it grown by the first.
-        let reads = [
-            (Rect::new(100.0, 100.0, 50.0, 50.0), 30.0),
-            (Rect::new(195.0, 100.0, 50.0, 50.0), 20.0),
-        ];
-        let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
-        assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
-    }
+mod tests {
+    use super::wallpaper_upload_size;
 
     #[test]
     fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
@@ -4372,22 +4275,5 @@ mod band_tests {
             wallpaper_upload_size((6240, 4160), std::iter::empty()),
             (6240, 4160)
         );
-    }
-
-    #[test]
-    fn strips_tile_the_band_exactly() {
-        let inner = Rect::new(50.0, 40.0, 20.0, 10.0);
-        let grown = Rect::new(30.0, 30.0, 60.0, 40.0);
-        let strips: Vec<Rect> = band_strips(inner, grown).collect();
-        let area: f32 = strips.iter().map(|r| r.w * r.h).sum();
-        assert_eq!(area, grown.w * grown.h - inner.w * inner.h);
-        for (i, a) in strips.iter().enumerate() {
-            assert!(a.intersection(inner).is_none(), "{a:?} overlaps the slice");
-            for b in &strips[i + 1..] {
-                assert!(a.intersection(*b).is_none(), "{a:?} overlaps {b:?}");
-            }
-        }
-        // A slice at the output's edge leaves no strip on that side.
-        assert_eq!(band_strips(grown, grown).count(), 0);
     }
 }

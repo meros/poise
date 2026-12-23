@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use poise_types::{OutputDirective, OutputTransform, Wallpaper};
+use poise_types::{AdaptiveSync, OutputDirective, OutputTransform, Wallpaper};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -275,11 +275,14 @@ pub struct OutputConfig {
     pub enabled: Option<bool>,
     /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
     pub transform: Option<OutputTransform>,
-    /// Optional variable refresh rate (`adaptive_sync on|off`).
-    pub adaptive_sync: Option<bool>,
-    /// Optional HDR10 / BT.2020 PQ scanout mode (`hdr on|off`).
+    /// Variable refresh rate (`adaptive_sync on|off|fullscreen`). `None` is
+    /// [`AdaptiveSync::default`] where the output supports it.
+    pub adaptive_sync: Option<AdaptiveSync>,
+    /// HDR10 / BT.2020 PQ scanout mode (`hdr on|off`). Unset: the backend's `HDR_BY_DEFAULT`.
     pub hdr: Option<bool>,
-    /// Reference SDR white brightness on HDR displays in `cd/m²` (default `203.0`).
+    /// What SDR white shows as on an HDR output, in `cd/m²` (`sdr_brightness <nits>|auto`).
+    /// Unset: the backlight's setting where it is in `cd/m²`, else 203. `auto` unsets it, so at
+    /// runtime it goes back to the config's value.
     pub sdr_brightness: Option<f32>,
     /// Allow zero-copy atomic KMS direct scanout on this output.
     pub direct_scanout: bool,
@@ -343,8 +346,9 @@ impl OutputConfig {
             OutputDirective::Position { x, y } => self.position = Some((x, y)),
             OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
             OutputDirective::Transform(t) => self.transform = Some(t),
-            OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
+            OutputDirective::AdaptiveSync(when) => self.adaptive_sync = Some(when),
             OutputDirective::Hdr(on) => self.hdr = Some(on),
+            OutputDirective::SdrBrightness(nits) => self.sdr_brightness = nits,
         }
     }
 

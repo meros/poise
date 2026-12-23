@@ -10,6 +10,10 @@
 //! - On an output with a linear signal (scRGB), a channel may also differ by [`HALF_FLOAT_STEPS`]
 //!   rounding steps of the pixel's brightest channel. The scene holds half floats, and light far
 //!   beyond white is rounded in large steps: at 4000 nits one step is 12 of 255.
+//! - On a PQ output the same bound holds in light: a channel may also differ by as many rounding steps
+//!   of the pixel's brightest channel, and never by more than 1 nit or 0.1 % of that channel,
+//!   whichever is more. The scene has sRGB primaries, so a channel that is almost black in BT.2020
+//!   is the small rest of large terms, and PQ spreads the first nit over 38 codes.
 //!
 //! The Khronos validation layer watches the Vulkan side, and any message of it fails the test.
 //! `POISE_PARITY_REPORT=1` prints the numbers of each frame; `POISE_PARITY_DIR=<dir>` saves the
@@ -19,14 +23,18 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::time::Instant;
 
-use poise_math::{Rect, TransferFunction};
-use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer};
+use poise_math::{Rect, TransferFunction, pq_to_nits};
+use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
-    DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
-    VulkanDevicePreference, VulkanRenderBackend,
+    DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph,
+    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
+use smithay::backend::allocator::Buffer as _;
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::ImportDma;
 
 const TOLERANCE: u8 = 2;
 const EFFECT_TOLERANCE: u8 = 4;
@@ -34,6 +42,12 @@ const MAX_OUTLIERS: f32 = 0.001;
 const CEILING: u8 = 12;
 const MAX_CLUSTER: usize = 4;
 const HALF_FLOAT_STEPS: f32 = 3.0;
+/// The most a channel may differ by on a PQ output, in nits: this, or [`MAX_SHARE`] of the pixel's
+/// brightest channel where that is more.
+const MAX_NITS: f32 = 1.0;
+/// Half floats have 10 mantissa bits, so one rounding step of a channel is between 1/2048 and
+/// 1/1024 of it. Above 1000 nits a single step can pass 1 nit, and the scene cannot hold it finer.
+const MAX_SHARE: f32 = 0.001;
 
 pub struct Mirror {
     gles: OffscreenGlesRenderer,
@@ -92,6 +106,41 @@ impl Mirror {
         }
     }
 
+    pub fn vulkan(&mut self) -> &mut VulkanRenderBackend {
+        self.vulkan.as_mut().expect("a mirror with Vulkan")
+    }
+
+    /// The same client dmabuf for both. GLES reads a YUV one with `samplerExternalOES`.
+    pub fn import_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &Dmabuf,
+        external: bool,
+        opaque: bool,
+    ) -> Result<(), RenderError> {
+        let texture = self
+            .gles
+            .renderer
+            .import_dmabuf(dmabuf, None)
+            .map_err(|e| RenderError::Backend(format!("GLES import: {e}")))?;
+        let texture = ImportedTexture::from_dmabuf(texture, external, opaque);
+        self.gles.textures.insert(id, texture);
+        let format = dmabuf.format();
+        let desc = DmabufDesc {
+            width: dmabuf.width(),
+            height: dmabuf.height(),
+            fourcc: format.code as u32,
+            modifier: format.modifier.into(),
+            planes: dmabuf
+                .handles()
+                .zip(dmabuf.offsets().zip(dmabuf.strides()))
+                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .collect(),
+            y_inverted: dmabuf.y_inverted(),
+        };
+        self.vulkan().import_dmabuf(id, &desc, opaque)
+    }
+
     /// The same wallpaper for both, from an image file or a colour.
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) {
         self.gles.backend.ensure_wallpaper(
@@ -115,9 +164,33 @@ impl Mirror {
     }
 
     pub fn release_rebuildable(&mut self) -> Result<(), RenderError> {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.release_rebuildable();
+        }
         self.gles
             .backend
             .release_rebuildable(&mut self.gles.renderer)
+    }
+
+    pub fn set_scene_format(&mut self, format: TargetFormat) {
+        self.gles.backend.set_scene_format(format);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_scene_format(format).expect("pipelines");
+        }
+    }
+
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.gles.backend.set_half_frost(on);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_half_frost(on);
+        }
+    }
+
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.gles.backend.set_fixed_time(now);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_fixed_time(now);
+        }
     }
 
     pub fn render_graph(
@@ -125,7 +198,8 @@ impl Mirror {
         graph: &RenderGraph,
     ) -> Result<(RgbaFrame, FrameStats), RenderError> {
         let (frame, stats) = self.gles.render_graph(graph)?;
-        self.compare(graph, &frame)?;
+        // What `OffscreenGlesRenderer::render_graph` draws with.
+        self.compare(graph, &frame, 1)?;
         Ok((frame, stats))
     }
 
@@ -138,7 +212,7 @@ impl Mirror {
         let (stats, frame) = self
             .gles
             .render_rgba_with_age(graph, textures, buffer_age)?;
-        self.compare(graph, &frame)?;
+        self.compare(graph, &frame, buffer_age)?;
         Ok((stats, frame))
     }
 
@@ -150,12 +224,17 @@ impl Mirror {
         Ok(result?.1)
     }
 
-    fn compare(&mut self, graph: &RenderGraph, gles: &RgbaFrame) -> Result<(), RenderError> {
+    fn compare(
+        &mut self,
+        graph: &RenderGraph,
+        gles: &RgbaFrame,
+        buffer_age: u8,
+    ) -> Result<(), RenderError> {
         let limits = (self.max_outliers, self.ceiling);
         let Some(backend) = &mut self.vulkan else {
             return Ok(());
         };
-        let (_, vulkan) = backend.render_rgba(graph)?;
+        let (_, vulkan) = backend.render_rgba_with_age(graph, buffer_age)?;
         self.frames += 1;
         let test = std::thread::current()
             .name()
@@ -250,6 +329,7 @@ impl Report {
             worst: (0, 0, [0; 4], [0; 4]),
             largest_cluster: (0, (0, 0)),
         };
+        let pq = graph.output_color.transfer == TransferFunction::St2084Pq;
         let mut outlier = vec![false; (w * h) as usize];
         for y in 0..h {
             for x in 0..w {
@@ -274,6 +354,9 @@ impl Report {
                 });
                 if step > 0.0 {
                     out.max_steps = out.max_steps.max((f32::from(delta) - 1.0) / step.max(1.0));
+                }
+                if pq && within_light_steps(a, b) {
+                    continue;
                 }
                 let rounding = (step * HALF_FLOAT_STEPS) as u8;
                 out.max_beyond = out.max_beyond.max(delta.saturating_sub(rounding));
@@ -300,6 +383,16 @@ impl Report {
             None
         }
     }
+}
+
+/// Whether every channel of two PQ pixels differs by at most [`HALF_FLOAT_STEPS`] half-float steps of
+/// the brightest channel's light and within [`MAX_NITS`] or [`MAX_SHARE`], or by one code.
+fn within_light_steps(a: [u8; 4], b: [u8; 4]) -> bool {
+    let nits = |p: [u8; 4]| [p[0], p[1], p[2]].map(|c| pq_to_nits(f32::from(c) / 255.0));
+    let (la, lb) = (nits(a), nits(b));
+    let brightest = la.into_iter().chain(lb).fold(0.0, f32::max);
+    let most = (brightest / 1024.0 * HALF_FLOAT_STEPS).min(MAX_NITS.max(brightest * MAX_SHARE));
+    a[3] == b[3] && (0..3).all(|i| a[i].abs_diff(b[i]) <= 1 || (la[i] - lb[i]).abs() <= most)
 }
 
 /// Size and one pixel of the largest 8-connected group. Clears `set`.

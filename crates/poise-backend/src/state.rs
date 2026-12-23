@@ -663,6 +663,10 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
+        // Decoded while the GPU and the outputs start, so the first frame does not wait for it.
+        if let Some(Wallpaper::Image(path)) = &wallpaper {
+            poise_render::gles::prefetch_wallpaper(path);
+        }
         let mut scene = SceneGraph::new();
         let world = poise_shell::World::new();
         {
@@ -832,7 +836,8 @@ impl PoiseState {
             position,
             transform: out.transform,
             scale: f64::from(out.scale),
-            adaptive_sync: false,
+            adaptive_sync: poise_types::AdaptiveSync::Off,
+            vrr_active: false,
             auto_scale: 1.0,
             output_id: Some(output_id),
             caps,
@@ -851,6 +856,7 @@ impl PoiseState {
             transforms: crate::outputs::HeadCaps::ALL_TRANSFORMS,
             adaptive_sync: false,
             gamma_size: 256,
+            kms_hdr: false,
         }
     }
 
@@ -2319,6 +2325,10 @@ impl PoiseState {
 
     pub(crate) fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
         if self.wallpaper != wallpaper {
+            // Decoded off the drawing thread; the screen keeps the old picture meanwhile.
+            if let Some(Wallpaper::Image(path)) = &wallpaper {
+                poise_render::gles::prefetch_wallpaper(path);
+            }
             self.wallpaper = wallpaper;
             // Nothing in the scene moved, so an idle output would keep the old one.
             self.scene.damage.mark_full();
@@ -2865,6 +2875,20 @@ impl PoiseState {
             })
             .to_string();
             return Some(reply);
+        } else if let Some(who) = trimmed.strip_prefix("poise_hdr_dimming ") {
+            // Whether a panel in HDR scales the picture by its backlight setting is not
+            // documented; this compares the two on a real screen.
+            use crate::drm::backlight::HdrDimming;
+            let dimming = match who.trim() {
+                "panel" => Some(HdrDimming::Panel),
+                "poise" => Some(HdrDimming::Poise),
+                _ => None,
+            };
+            if let Some(d) = dimming {
+                self.output_mgmt.hdr_dimming = d;
+                self.output_mgmt.backlight_changed = true;
+            }
+            return Some(json!([{ "success": dimming.is_some() }]).to_string());
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {
@@ -2885,7 +2909,21 @@ impl PoiseState {
                     ColorDescription::srgb()
                 };
                 for oid in &ids {
-                    self.set_output_color_description(*oid, desc.clone());
+                    let kms = self
+                        .output_mgmt
+                        .heads
+                        .values()
+                        .find(|h| h.output_id == Some(*oid) && h.caps.kms_hdr)
+                        .map(|h| h.name.clone());
+                    // On a real connector the colours alone would not match what it sends.
+                    if let Some(name) = kms {
+                        self.request_output_directives(
+                            &name,
+                            &[poise_types::OutputDirective::Hdr(enable)],
+                        );
+                    } else {
+                        self.set_output_color_description(*oid, desc.clone());
+                    }
                 }
                 !ids.is_empty()
             } else {
@@ -2923,7 +2961,8 @@ impl PoiseState {
                     position: (0, 0),
                     transform: poise_types::OutputTransform::Normal,
                     scale: 1.0,
-                    adaptive_sync: false,
+                    adaptive_sync: poise_types::AdaptiveSync::Off,
+                    vrr_active: false,
                     auto_scale: 1.0,
                     output_id: None,
                     caps: Self::virtual_head_caps(),

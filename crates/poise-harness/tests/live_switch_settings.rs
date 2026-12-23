@@ -169,6 +169,40 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     assert!(!floats(&tree, "one"), "{tree:#}");
 }
 
+/// HDR goes on over a switch. After a crash, and on the way back from a build that crashes or
+/// hangs, it is off until it is asked for: it may be what brought Poise down.
+#[test]
+fn hdr_outlives_a_switch_but_no_crash() {
+    let desk = HostedDesk::start_with(&["--probation", "0.2", "--switch-limit", "2"], &[]);
+    let hdr = |desk: &HostedDesk| {
+        let set = ask(desk, "poise_debug_dump")["set_at_runtime"]["outputs"].clone();
+        (set["HEADLESS-1"]["hdr"].clone(), set["*"]["hdr"].clone())
+    };
+    let turn_on = |desk: &HostedDesk| {
+        run(desk, "output * hdr on");
+        wait_facts(desk, "HDR on", |f| {
+            f["set_at_runtime"]["outputs"]["HEADLESS-1"]["hdr"] == true
+        });
+        let_it_report();
+    };
+    let off = (Value::Null, json!(false));
+    turn_on(&desk);
+    switch(&desk);
+    assert_eq!(hdr(&desk), (json!(true), Value::Null), "after a switch");
+
+    let_it_report();
+    desk.kill_and_wait();
+    assert_eq!(hdr(&desk), off, "after a crash");
+    for how in ["--crash", "--hang"] {
+        turn_on(&desk);
+        let bad = json!({"cmd": "switch", "command": desk.poise_command(&[how])});
+        let reply = desk.ask(&bad).expect("a reply");
+        assert_eq!(reply["fell_back"], true, "{reply}");
+        desk.wait_for(desk.generation());
+        assert_eq!(hdr(&desk), off, "back from {how}");
+    }
+}
+
 /// An output that a command turned off stays off, and one comes back when it is asked for.
 #[test]
 fn a_disabled_output_stays_disabled() {

@@ -106,8 +106,10 @@ still counts after an upgrade. The same goes for a switch, a crash and a fallbac
 
 | Set at run time | Kept |
 | --- | --- |
-| `output`: bg, mode, scale, position, transform, adaptive_sync, enable/disable, power (also by `wlr-output-management` and switch bindings) | yes; set before the screens light up |
+| `output`: bg, mode, scale, position, transform, adaptive_sync, sdr_brightness, hdr off, enable/disable, power (also by `wlr-output-management` and switch bindings) | yes; set before the screens light up |
 | `poise_look`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
+| `poise_hdr_dimming` | yes |
+| `output ... hdr on` | over a switch only. After a crash, a hang or a fallback HDR starts off, also when the config asks for it, and the log says why; a command or a reload that changes outputs turns it on. A host from before `after_switch` cannot tell, so HDR then starts off after a switch too |
 | Binding mode | yes, if the config still has a binding for it; `mode` subscribers hear the active one |
 | Keyboard layout, Caps Lock, Num Lock | yes |
 | Layout engine and its state, `workspace_transform` | yes, with the workspace |
@@ -120,6 +122,10 @@ when their part of the config changed. `poisectl debug dump` shows what is carri
 (`set_at_runtime`, `layer_effects` in `poise_inspect_glass`). A value that another build wrote
 differently is left out by itself. The engine keeps its settings in `settings`, the i3 shell in
 `wm_settings`; a snapshot of a build before these keys reads as "nothing was set".
+
+**A slow end:** a Poise that ends closes its apps' sockets first and may take seconds until the
+process is gone. The host drops an app that Poise closed only when Poise answers a ping after that;
+otherwise the app goes to the next Poise. The clients of `SWAYSOCK` are treated the same.
 
 **Lock:** the host keeps a "locked" flag outside Poise. A new Poise starts locked when it is set and shows
 nothing but the lock surface or a solid colour. A deliberate switch is refused while locked; a crash while

@@ -1,0 +1,642 @@
+//! Client and screen buffers of the Vulkan renderer: dmabufs in linear memory, which the software
+//! drivers import too, against GLES with the same buffers. `support/mirror.rs` has the pixel rule.
+//!
+//! The buffers come from `/dev/udmabuf`. Where it cannot be opened (the Nix build sandbox) the tests
+//! that need one say so and do nothing.
+
+#[path = "support/mirror.rs"]
+mod mirror;
+
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+
+use mirror::Mirror;
+use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle};
+use poise_render::{
+    CursorPlanePlan, DmabufDesc, DmabufPlane, DrawOp, PassId, PassKind, RenderGraph, RenderPass,
+    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
+};
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
+use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
+use smithay::backend::allocator::{Fourcc, Modifier};
+
+const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
+const LINEAR: u64 = 0;
+
+/// Memory that is both mapped here and a dmabuf.
+struct Memory {
+    dmabuf: OwnedFd,
+    map: *mut u8,
+    len: usize,
+}
+
+impl Memory {
+    /// `None` when this machine gives out no udmabufs.
+    fn new(len: usize) -> Option<Self> {
+        #[repr(C)]
+        struct Create {
+            memfd: u32,
+            flags: u32,
+            offset: u64,
+            size: u64,
+        }
+        /// `UDMABUF_CREATE`: `_IOW('u', 0x42, 24 bytes)`.
+        const CREATE: u32 = 0x4018_7542;
+        let device = match File::options().write(true).open("/dev/udmabuf") {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("SKIPPED: no /dev/udmabuf: {e}");
+                return None;
+            }
+        };
+        let len = len.next_multiple_of(4096);
+        // SAFETY: plain system calls, whose results are checked; the mapping is as long as the file.
+        unsafe {
+            let memfd = libc::memfd_create(
+                c"poise-test".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            );
+            assert!(memfd >= 0);
+            let memfd = OwnedFd::from_raw_fd(memfd);
+            assert_eq!(libc::ftruncate(memfd.as_raw_fd(), len as i64), 0);
+            let seal = libc::fcntl(memfd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK);
+            assert_eq!(seal, 0);
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                memfd.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED);
+            let create = Create {
+                memfd: memfd.as_raw_fd() as u32,
+                flags: 1,
+                offset: 0,
+                size: len as u64,
+            };
+            let fd = libc::ioctl(device.as_raw_fd(), CREATE as libc::Ioctl, &raw const create);
+            assert!(fd >= 0, "udmabuf: {}", std::io::Error::last_os_error());
+            Some(Self {
+                dmabuf: OwnedFd::from_raw_fd(fd),
+                map: map.cast(),
+                len,
+            })
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: mapped for as long as `self`; the tests read once the GPU is done.
+        unsafe { std::slice::from_raw_parts(self.map, self.len) }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(self.map, self.len) }
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // SAFETY: mapped in `new`.
+        unsafe { libc::munmap(self.map.cast(), self.len) };
+    }
+}
+
+/// An image in one dmabuf.
+struct Buffer {
+    memory: Memory,
+    size: (u32, u32),
+    fourcc: Fourcc,
+    /// Offset and stride.
+    planes: Vec<(u32, u32)>,
+}
+
+impl Buffer {
+    fn new(size: (u32, u32), fourcc: Fourcc) -> Option<Self> {
+        let (w, h) = size;
+        // Rows with a gap after them, as GPUs ask for.
+        let stride = match fourcc {
+            Fourcc::Nv12 => w,
+            Fourcc::P010 => w * 2,
+            _ => w * 4,
+        }
+        .next_multiple_of(256)
+            + 256;
+        let planes = match fourcc {
+            Fourcc::Nv12 | Fourcc::P010 => vec![(0, stride), (stride * h, stride)],
+            _ => vec![(0, stride)],
+        };
+        let rows = if planes.len() == 2 { h + h / 2 } else { h };
+        Some(Self {
+            memory: Memory::new((stride * rows) as usize)?,
+            size,
+            fourcc,
+            planes,
+        })
+    }
+
+    /// Fills it with `rgba` in its own format.
+    fn write_rgb(&mut self, rgba: &[u8]) {
+        let (w, stride) = (self.size.0 as usize, self.planes[0].1 as usize);
+        let fourcc = self.fourcc;
+        for (row, line) in rgba
+            .chunks_exact(w * 4)
+            .zip(self.memory.bytes_mut().chunks_exact_mut(stride))
+        {
+            for (p, out) in row.chunks_exact(4).zip(line.chunks_exact_mut(4)) {
+                let wide = |c: u8| u32::from(c) * 1023 / 255;
+                let [r, g, b, a] = [p[0], p[1], p[2], p[3]];
+                let bytes = match fourcc {
+                    Fourcc::Argb8888 | Fourcc::Xrgb8888 => [b, g, r, a],
+                    Fourcc::Abgr8888 | Fourcc::Xbgr8888 => [r, g, b, a],
+                    Fourcc::Xrgb2101010 => (wide(r) << 20 | wide(g) << 10 | wide(b)).to_le_bytes(),
+                    Fourcc::Xbgr2101010 => (wide(b) << 20 | wide(g) << 10 | wide(r)).to_le_bytes(),
+                    other => panic!("no writer for {other:?}"),
+                };
+                out.copy_from_slice(&bytes);
+            }
+        }
+    }
+
+    /// Bars and gradients in narrow-range YUV. Lavapipe has no midpoint chroma, so its chroma lies
+    /// half a pixel from where GLES has it, which can round a sample to the next code. A code of Cb
+    /// is two steps of blue, so Cb is flat; one of Cr is 1.6 steps of red, so Cr changes slowly, both
+    /// ways, and shows that the plane is read in the right place. Both are far from grey and from
+    /// each other, so a wrong matrix, range or order shows too.
+    fn write_yuv(&mut self) {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let (_, stride) = self.planes[0];
+        let (uv, stride) = (self.planes[1].0 as usize, stride as usize);
+        let wide = self.fourcc == Fourcc::P010;
+        let bytes = self.memory.bytes_mut();
+        let mut put = |at: usize, i: usize, v: usize| {
+            if wide {
+                // Ten bits at the top of sixteen.
+                let v = ((v * 4) << 6) as u16;
+                bytes[at + i * 2..at + i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                bytes[at + i] = v as u8;
+            }
+        };
+        for y in 0..h {
+            for x in 0..w {
+                put(
+                    y * stride,
+                    x,
+                    16 + (x * 219 / w + (y / 16 % 2) * 40).min(219),
+                );
+            }
+        }
+        for y in 0..h / 2 {
+            for x in 0..w / 2 {
+                put(uv + y * stride, x * 2, 60);
+                put(
+                    uv + y * stride,
+                    x * 2 + 1,
+                    200 - x * 2 * 24 / w - y * 2 * 24 / h,
+                );
+            }
+        }
+    }
+
+    fn desc(&self) -> DmabufDesc<'_> {
+        DmabufDesc {
+            width: self.size.0,
+            height: self.size.1,
+            fourcc: self.fourcc as u32,
+            modifier: LINEAR,
+            planes: self
+                .planes
+                .iter()
+                .map(|(offset, stride)| DmabufPlane {
+                    fd: self.memory.dmabuf.as_fd(),
+                    offset: *offset,
+                    stride: *stride,
+                })
+                .collect(),
+            y_inverted: false,
+        }
+    }
+
+    fn smithay(&self) -> Dmabuf {
+        let size = (self.size.0 as i32, self.size.1 as i32);
+        let mut out = Dmabuf::builder(size, self.fourcc, Modifier::Linear, DmabufFlags::empty());
+        for (i, (offset, stride)) in self.planes.iter().enumerate() {
+            let fd = self.memory.dmabuf.try_clone().unwrap();
+            assert!(out.add_plane(fd, i as u32, *offset, *stride));
+        }
+        out.build().unwrap()
+    }
+
+    /// Its pixels as 8-bit RGBA with full alpha, top row first.
+    fn read(&self) -> Vec<u8> {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let mut out = Vec::with_capacity(w * h * 4);
+        for line in self
+            .memory
+            .bytes()
+            .chunks_exact(self.planes[0].1 as usize)
+            .take(h)
+        {
+            for p in line[..w * 4].chunks_exact(4) {
+                let [r, g, b] = match self.fourcc {
+                    Fourcc::Xrgb8888 => [p[2], p[1], p[0]],
+                    Fourcc::Xbgr8888 => [p[0], p[1], p[2]],
+                    Fourcc::Xrgb2101010 => {
+                        let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                        [v >> 20, v >> 10, v].map(|c| (((c & 1023) * 255 + 511) / 1023) as u8)
+                    }
+                    other => panic!("no reader for {other:?}"),
+                };
+                out.extend([r, g, b, 255]);
+            }
+        }
+        out
+    }
+}
+
+/// Client pixels with an edge every few pixels and, when `translucent`, an alpha ramp.
+fn pixels((w, h): (u32, u32), translucent: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let a = if translucent { 40 + x * 200 / w } else { 255 };
+            let rgb = if (x / 7 + y / 5) % 3 == 0 {
+                [230, 120, 60]
+            } else {
+                [x * 255 / w, y * 255 / h, 140]
+            };
+            out.extend(rgb.map(|c| (c * a / 255) as u8));
+            out.push(a as u8);
+        }
+    }
+    out
+}
+
+fn handle(id: u64, (width, height): (u32, u32), opaque: bool) -> BufferHandle {
+    BufferHandle {
+        id,
+        width,
+        height,
+        opaque,
+        generation: id,
+    }
+}
+
+fn surface(buffer: BufferHandle, rect: Rect) -> DrawOp {
+    DrawOp::Surface {
+        node_id: SceneNodeId(1),
+        surface: SurfaceId(1),
+        buffer,
+        src_rect: None,
+        local_rect: Rect::new(0.0, 0.0, rect.w, rect.h),
+        world_transform: Mat4::translation(rect.x, rect.y, 0.0),
+        world_bounds: rect,
+        opacity: 1.0,
+        clip: None,
+        fill_key: None,
+        srgb_blend: true,
+        is_clone: false,
+        mipmapped: false,
+        color_description: ColorDescription::srgb(),
+        rendering_intent: RenderingIntent::Perceptual,
+    }
+}
+
+fn crossfade(old: BufferHandle, new: BufferHandle, rect: Rect) -> DrawOp {
+    let local = Rect::new(0.0, 0.0, rect.w, rect.h);
+    let size = |b: BufferHandle| (b.width as f32, b.height as f32);
+    DrawOp::CrossfadeSurface {
+        node_id: SceneNodeId(2),
+        surface: SurfaceId(2),
+        old_buffer: old,
+        old_src_rect: None,
+        old_logical_size: size(old),
+        new_buffer: new,
+        new_src_rect: None,
+        new_logical_size: size(new),
+        local_rect: local,
+        world_transform: Mat4::translation(rect.x, rect.y, 0.0),
+        world_bounds: rect,
+        blend: 0.4,
+        edge_fill_color: None,
+        edge_fill_alpha: 0.0,
+        opacity: 1.0,
+        clip: Some(Squircle::smooth(8.0)),
+        srgb_blend: true,
+        color_description: ColorDescription::srgb(),
+        rendering_intent: RenderingIntent::Perceptual,
+    }
+}
+
+fn solid(rect: Rect, color: LinearRgba) -> DrawOp {
+    DrawOp::SolidRect {
+        rect,
+        local_rect: Rect::new(0.0, 0.0, rect.w, rect.h),
+        world_transform: Mat4::translation(rect.x, rect.y, 0.0),
+        color,
+        opacity: 1.0,
+        clip: None,
+    }
+}
+
+fn graph(ops: Vec<DrawOp>, damage: Vec<Rect>) -> RenderGraph {
+    let mut graph = RenderGraph::compile(&SceneGraph::new(), OUTPUT, damage);
+    graph.kms_plan.cursor = CursorPlanePlan::Hidden;
+    graph.direct_scanout = false;
+    graph.passes = vec![RenderPass {
+        id: PassId(0),
+        depends_on: vec![],
+        kind: PassKind::MainComposite { ops },
+    }];
+    graph
+}
+
+fn mirror() -> Mirror {
+    Mirror::new_software().expect("llvmpipe and Lavapipe")
+}
+
+fn vulkan() -> VulkanRenderBackend {
+    VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).expect("Lavapipe")
+}
+
+fn wait(fence: Option<OwnedFd>) {
+    let Some(fence) = fence else { return };
+    let mut poll = libc::pollfd {
+        fd: fence.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 10_000) }, 1);
+}
+
+/// The buffer holds `want` to within two steps. Each has noise of up to 0.75 of a step before it is
+/// rounded, and not the same noise, as a screen has its rows in the other order: the same colour
+/// may be up to 1.5 steps apart, which rounds to 2.
+fn assert_shows(buffer: &Buffer, want: &RgbaFrame, what: &str) {
+    let have = buffer.read();
+    let steps = have
+        .chunks_exact(4)
+        .zip(want.data.chunks_exact(4))
+        .enumerate()
+        .find(|(_, (a, b))| (0..3).any(|i| a[i].abs_diff(b[i]) > 2));
+    if let Some((at, (a, b))) = steps {
+        let w = buffer.size.0 as usize;
+        panic!("{what}: at {},{}: {a:?}, not {b:?}", at % w, at / w);
+    }
+}
+
+#[test]
+fn client_dmabufs_look_as_with_gles() {
+    let size = (150, 110);
+    for (fourcc, translucent) in [
+        (Fourcc::Argb8888, true),
+        (Fourcc::Xrgb8888, false),
+        (Fourcc::Abgr8888, true),
+        (Fourcc::Xbgr8888, false),
+        (Fourcc::Xrgb2101010, false),
+        (Fourcc::Xbgr2101010, false),
+    ] {
+        let Some(mut buffer) = Buffer::new(size, fourcc) else {
+            return;
+        };
+        buffer.write_rgb(&pixels(size, translucent));
+        let mut gpu = mirror();
+        gpu.import_dmabuf(1, &buffer.smithay(), false, !translucent)
+            .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
+        let b = handle(1, size, !translucent);
+        let ops = vec![
+            surface(b, Rect::new(10.0, 10.0, 150.0, 110.0)),
+            surface(b, Rect::new(170.0, 100.0, 97.0, 71.0)),
+        ];
+        gpu.render_uploaded(&graph(ops, vec![OUTPUT])).unwrap();
+    }
+}
+
+#[test]
+fn yuv_clients_look_as_with_gles() {
+    let size = (128, 96);
+    for fourcc in [Fourcc::Nv12, Fourcc::P010] {
+        let Some(mut buffer) = Buffer::new(size, fourcc) else {
+            return;
+        };
+        buffer.write_yuv();
+        let mut gpu = mirror();
+        gpu.import_dmabuf(1, &buffer.smithay(), true, true)
+            .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
+        gpu.import_rgba(2, 128, 96, &pixels(size, false)).unwrap();
+        let (video, other) = (handle(1, size, true), handle(2, size, true));
+        // As it is, scaled, fading (which reads the pixel below), and through the copy in RGB.
+        let mut fading = surface(video, Rect::new(10.0, 120.0, 128.0, 96.0));
+        if let DrawOp::Surface { opacity, .. } = &mut fading {
+            *opacity = 0.6;
+        }
+        let ops = vec![
+            surface(video, Rect::new(10.0, 10.0, 128.0, 96.0)),
+            surface(video, Rect::new(150.0, 10.0, 101.0, 77.0)),
+            fading,
+            crossfade(video, other, Rect::new(150.0, 120.0, 128.0, 96.0)),
+        ];
+        gpu.render_uploaded(&graph(ops, vec![OUTPUT])).unwrap();
+    }
+}
+
+#[test]
+fn a_screen_buffer_gets_the_picture_upright() {
+    let size = (320, 240);
+    for fourcc in [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Xrgb2101010] {
+        let Some(screen) = Buffer::new(size, fourcc) else {
+            return;
+        };
+        let mut gpu = vulkan();
+        let b = (150, 110);
+        gpu.import_rgba8(1, b.0, b.1, &pixels(b, false), true)
+            .unwrap();
+        let ops = vec![surface(
+            handle(1, b, true),
+            Rect::new(20.0, 10.0, 150.0, 110.0),
+        )];
+        let g = graph(ops, vec![OUTPUT]);
+        let (_, fence) = gpu
+            .render_to_dmabuf(&g, &screen.desc(), 0, Vec::new())
+            .unwrap();
+        wait(fence);
+        let (_, want) = gpu.render_rgba(&g).unwrap();
+        assert_shows(&screen, &want, &format!("{fourcc:?}"));
+        assert_eq!(gpu.validation_messages(), Some(0));
+    }
+}
+
+/// Three buffers in turn, as a swapchain, with a client that commits a dmabuf and one that commits
+/// shared memory. No frame waits for the one before it.
+#[test]
+fn frames_overlap_and_draw_only_their_damage() {
+    let size = (320, 240);
+    let client = (64, 48);
+    let mut screens = Vec::new();
+    let mut clients = Vec::new();
+    for shade in 0..3u8 {
+        let Some(screen) = Buffer::new(size, Fourcc::Xrgb8888) else {
+            return;
+        };
+        screens.push(screen);
+        let mut buffer = Buffer::new(client, Fourcc::Xrgb8888).unwrap();
+        let rgba: Vec<u8> = pixels(client, false)
+            .iter()
+            .map(|c| c.saturating_sub(shade * 60))
+            .collect();
+        buffer.write_rgb(&rgba);
+        clients.push(buffer);
+    }
+    let mut gpu = vulkan();
+    let mut shm = pixels(client, false);
+    let xrgb = Fourcc::Xrgb8888 as u32;
+    gpu.upload_shm(1, xrgb, client, 64 * 4, &shm, &[], true)
+        .unwrap();
+    let mut made = 0;
+    let mut last = None;
+    for n in 0..24usize {
+        // The dmabuf client commits a new frame in a buffer it used before.
+        let id = 100 + n as u64;
+        gpu.import_dmabuf(id, &clients[n % 3].desc(), true).unwrap();
+        if n > 0 {
+            gpu.remove_texture(id - 1);
+        }
+        // The other changes a part of its buffer, and says so with rectangles that overlap.
+        let line = n % 48;
+        shm[line * 64 * 4..(line + 1) * 64 * 4].fill(n as u8 * 10);
+        let damage = [(0, line as u32, 40, 1), (30, line as u32, 90, 1)];
+        gpu.upload_shm(1, xrgb, client, 64 * 4, &shm, &damage, true)
+            .unwrap();
+
+        let still = Rect::new(20.0, 20.0, 64.0, 48.0);
+        let video = Rect::new(120.0, 20.0, 64.0, 48.0);
+        let at = |n: usize| Rect::new(10.0 + n as f32 * 9.0, 150.0, 30.0, 30.0);
+        let ops = vec![
+            surface(handle(1, client, true), still),
+            surface(handle(id, client, true), video),
+            solid(at(n), LinearRgba::new(0.8, 0.2, 0.1, 1.0)),
+        ];
+        let damage = vec![still, video, at(n), at(n.saturating_sub(1))];
+        let g = graph(ops, if n == 0 { vec![OUTPUT] } else { damage });
+        let age = if n < 3 { 0 } else { 3 };
+        let (stats, fence) = gpu
+            .render_to_dmabuf(
+                &g,
+                &screens[n % 3].desc(),
+                age,
+                last.take().into_iter().collect(),
+            )
+            .unwrap();
+        assert_eq!(stats.partial_damage_active, n > 0, "frame {n}");
+        if n == 6 {
+            made = gpu.target_allocations();
+        }
+        if n == 23 {
+            assert_eq!(
+                gpu.target_allocations(),
+                made,
+                "a steady frame made a target"
+            );
+            wait(fence);
+            let (_, want) = gpu.render_rgba(&g).unwrap();
+            assert_shows(&screens[n % 3], &want, "the last frame");
+        } else {
+            last = fence;
+        }
+    }
+    assert_eq!(gpu.client_dmabuf_count(), 3);
+    assert_eq!(gpu.validation_messages(), Some(0));
+}
+
+#[test]
+fn padded_and_partial_shared_memory() {
+    let size = (90u32, 60u32);
+    let stride = 90 * 4 + 24;
+    let tight = pixels(size, true);
+    let mut padded = vec![0xee; stride * 60];
+    for (from, to) in tight
+        .chunks_exact(90 * 4)
+        .zip(padded.chunks_exact_mut(stride))
+    {
+        to[..90 * 4].copy_from_slice(from);
+    }
+    let g = graph(
+        vec![surface(
+            handle(1, size, false),
+            Rect::new(5.0, 5.0, 90.0, 60.0),
+        )],
+        vec![OUTPUT],
+    );
+    let abgr = Fourcc::Abgr8888 as u32;
+    let mut gpu = vulkan();
+    gpu.import_rgba8(1, 90, 60, &tight, false).unwrap();
+    let (_, want) = gpu.render_rgba(&g).unwrap();
+    gpu.remove_texture(1);
+
+    // First everything, but with a wrong corner. The last row needs no padding after it.
+    let mut wrong = padded.clone();
+    for row in 10..20 {
+        wrong[row * stride + 80..row * stride + 160].fill(0);
+    }
+    let short = &wrong[..stride * 59 + 90 * 4];
+    gpu.upload_shm(1, abgr, size, stride, short, &[(0, 0, 1, 1)], false)
+        .unwrap();
+    let (_, bad) = gpu.render_rgba(&g).unwrap();
+    assert_ne!(bad.data, want.data);
+    // Then only that corner.
+    gpu.upload_shm(1, abgr, size, stride, &padded, &[(20, 10, 20, 10)], false)
+        .unwrap();
+    let (_, have) = gpu.render_rgba(&g).unwrap();
+    assert_eq!(have.data, want.data);
+
+    let too_short = &padded[..stride * 59];
+    assert!(
+        gpu.upload_shm(1, abgr, size, stride, too_short, &[], false)
+            .is_err()
+    );
+    assert_eq!(gpu.validation_messages(), Some(0));
+}
+
+#[test]
+fn bad_dmabufs_are_refused() {
+    let size = (64, 64);
+    let Some(buffer) = Buffer::new(size, Fourcc::Nv12) else {
+        return;
+    };
+    let other = Buffer::new(size, Fourcc::Nv12).unwrap();
+    let mut gpu = vulkan();
+    gpu.import_dmabuf(1, &buffer.desc(), true).unwrap();
+
+    let mut cases = Vec::new();
+    let mut desc = buffer.desc();
+    desc.planes.pop();
+    cases.push(("a plane is missing", desc));
+    let mut desc = buffer.desc();
+    desc.planes[1].fd = other.memory.dmabuf.as_fd();
+    cases.push(("planes in two buffers", desc));
+    let mut desc = buffer.desc();
+    desc.modifier = 0x00ff_ffff_ffff_ffff;
+    cases.push(("an implicit modifier", desc));
+    let mut desc = buffer.desc();
+    desc.fourcc = u32::from_le_bytes(*b"nope");
+    cases.push(("an unknown format", desc));
+    let mut desc = buffer.desc();
+    desc.height = 4096;
+    cases.push(("a buffer that is too small", desc));
+    let mut desc = buffer.desc();
+    desc.width = 0;
+    cases.push(("no width", desc));
+    for (what, desc) in &cases {
+        assert!(gpu.import_dmabuf(2, desc, true).is_err(), "{what}");
+    }
+    let g = graph(Vec::new(), vec![OUTPUT]);
+    let refused = gpu.render_to_dmabuf(&g, &buffer.desc(), 0, Vec::new());
+    assert!(refused.is_err(), "a YUV screen of another size");
+    assert!(!gpu.is_broken());
+    gpu.render_rgba(&g).unwrap();
+    assert_eq!(gpu.validation_messages(), Some(0));
+}

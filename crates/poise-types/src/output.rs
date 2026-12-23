@@ -3,6 +3,94 @@
 
 use serde::{Deserialize, Serialize};
 
+/// When an output runs at a variable refresh rate (VRR, `output <name> adaptive_sync ...`).
+///
+/// `on` and `off` mean what they mean in Sway. Saved as a boolean for those two, so files and
+/// snapshots written before `fullscreen` existed read the same in both directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AdaptiveSync {
+    /// `off`: always the mode's fixed rate.
+    Off,
+    /// `fullscreen`, the default where the output supports it: only while something fullscreen
+    /// covers the output. The desktop keeps a steady rate (no brightness flicker on OLED) and
+    /// the panel's self refresh, which Intel's driver gives up while VRR is on.
+    #[default]
+    Fullscreen,
+    /// `on`: all the time.
+    Always,
+}
+
+impl AdaptiveSync {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fullscreen" => Some(Self::Fullscreen),
+            _ => parse_bool(s).map(Self::from),
+        }
+    }
+
+    /// Whether the output may vary its rate at all.
+    #[must_use]
+    pub const fn allowed(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether the output varies its rate now.
+    #[must_use]
+    pub const fn wanted(self, covered_by_fullscreen: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Fullscreen => covered_by_fullscreen,
+            Self::Always => true,
+        }
+    }
+
+    /// Config spelling.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fullscreen => "fullscreen",
+            Self::Always => "on",
+        }
+    }
+}
+
+impl From<bool> for AdaptiveSync {
+    fn from(on: bool) -> Self {
+        if on { Self::Always } else { Self::Off }
+    }
+}
+
+impl Serialize for AdaptiveSync {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => s.serialize_bool(false),
+            Self::Always => s.serialize_bool(true),
+            Self::Fullscreen => s.serialize_str(self.name()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AdaptiveSync {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Text(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Bool(on) => Ok(on.into()),
+            Raw::Text(t) => Self::parse(&t).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "adaptive_sync: `{t}` is not on, off or fullscreen"
+                ))
+            }),
+        }
+    }
+}
+
 /// `wl_output.transform` values in Sway's spelling (`normal`, `90`, `flipped-270`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -121,8 +209,10 @@ pub enum OutputDirective {
     },
     Scale(f32),
     Transform(OutputTransform),
-    AdaptiveSync(bool),
+    AdaptiveSync(AdaptiveSync),
     Hdr(bool),
+    /// What SDR white shows as on an HDR output, in cd/m²; `None` follows the backlight.
+    SdrBrightness(Option<f32>),
 }
 
 /// Parse the tokens after `output <name>` (e.g. `["mode", "2560x1440@144Hz"]`).
@@ -153,8 +243,16 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
             (s.is_finite() && s > 0.0).then_some(OutputDirective::Scale(s))
         }
         "transform" => OutputTransform::parse(rest.first()?).map(OutputDirective::Transform),
-        "adaptive_sync" => parse_bool(rest.first()?).map(OutputDirective::AdaptiveSync),
+        "adaptive_sync" => AdaptiveSync::parse(rest.first()?).map(OutputDirective::AdaptiveSync),
         "hdr" => parse_bool(rest.first()?).map(OutputDirective::Hdr),
+        "sdr_brightness" => match *rest.first()? {
+            "auto" => Some(OutputDirective::SdrBrightness(None)),
+            nits => {
+                let nits: f32 = nits.parse().ok()?;
+                (nits.is_finite() && nits >= 1.0)
+                    .then_some(OutputDirective::SdrBrightness(Some(nits.min(10_000.0))))
+            }
+        },
         _ => None,
     }
 }
@@ -175,6 +273,7 @@ const OUTPUT_KEYWORDS: &[&str] = &[
     "transform",
     "adaptive_sync",
     "hdr",
+    "sdr_brightness",
     "bg",
     "background",
     "power",
@@ -317,13 +416,44 @@ mod tests {
         );
         assert_eq!(
             parse_output_directive(&["adaptive_sync", "on"]),
-            Some(OutputDirective::AdaptiveSync(true))
+            Some(OutputDirective::AdaptiveSync(AdaptiveSync::Always))
         );
+        assert_eq!(
+            parse_output_directive(&["adaptive_sync", "off"]),
+            Some(OutputDirective::AdaptiveSync(AdaptiveSync::Off))
+        );
+        assert_eq!(
+            parse_output_directive(&["adaptive_sync", "fullscreen"]),
+            Some(OutputDirective::AdaptiveSync(AdaptiveSync::Fullscreen))
+        );
+        assert_eq!(parse_output_directive(&["adaptive_sync", "maybe"]), None);
         assert_eq!(
             parse_output_directive(&["disable"]),
             Some(OutputDirective::Disable)
         );
         assert_eq!(parse_output_directive(&["bg", "x.png", "fill"]), None);
+    }
+
+    #[test]
+    fn parses_hdr_directives() {
+        let parse = parse_output_directive;
+        assert_eq!(parse(&["hdr", "on"]), Some(OutputDirective::Hdr(true)));
+        assert_eq!(parse(&["hdr", "off"]), Some(OutputDirective::Hdr(false)));
+        let white = |v| Some(OutputDirective::SdrBrightness(v));
+        assert_eq!(parse(&["sdr_brightness", "250"]), white(Some(250.0)));
+        assert_eq!(parse(&["sdr_brightness", "auto"]), white(None));
+        for bad in ["0", "-5", "nan", "inf", "bright"] {
+            assert_eq!(parse(&["sdr_brightness", bad]), None, "{bad}");
+        }
+        assert_eq!(parse(&["sdr_brightness"]), None);
+        assert_eq!(
+            parse_output_directives(&["hdr", "on", "sdr_brightness", "200", "scale", "2"]),
+            vec![
+                OutputDirective::Hdr(true),
+                OutputDirective::SdrBrightness(Some(200.0)),
+                OutputDirective::Scale(2.0),
+            ]
+        );
     }
 
     #[test]

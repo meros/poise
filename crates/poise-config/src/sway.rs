@@ -1451,7 +1451,7 @@ fn apply_output_directive(
     }
     let effect = match group.first().copied().unwrap_or_default() {
         "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
-        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" => {
+        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" | "sdr_brightness" => {
             return Err(format!("cannot read `{}`, ignored", group.join(" ")));
         }
         "max_render_time" => "a frame starts right after the screen's refresh",
@@ -1972,6 +1972,8 @@ output "DP-1" {
   position 1646 0
   transform 90
   adaptive_sync on
+  hdr off
+  sdr_brightness 250
   bg /tmp/wall.png fill
 }
 output HDMI-A-1 disable
@@ -1991,7 +1993,9 @@ bindswitch --reload --locked lid:off output eDP-1 enable
         let dp = cfg.output_config("DP-1").expect("DP-1");
         assert_eq!(dp.position, Some((1646, 0)));
         assert_eq!(dp.transform, Some(poise_wm::OutputTransform::Rotate90));
-        assert_eq!(dp.adaptive_sync, Some(true));
+        assert_eq!(dp.adaptive_sync, Some(poise_wm::AdaptiveSync::Always));
+        assert_eq!((dp.hdr, dp.sdr_brightness), (Some(false), Some(250.0)));
+        assert_eq!(edp.hdr, None, "unset: the backend decides");
         assert_eq!(dp.scale, Some(1.0));
         assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
         assert_eq!(

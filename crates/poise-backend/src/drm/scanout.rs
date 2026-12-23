@@ -22,7 +22,7 @@ use poise_render::{
     RenderGraph, ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
-use poise_types::{OutputId, OutputTransform};
+use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
@@ -53,9 +53,11 @@ use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
+use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
+use poise_math::SdrPlaneEncoder;
 
 /// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
 #[derive(Debug, Default, Clone, Copy)]
@@ -64,6 +66,10 @@ pub struct FrameSteps {
     pub import: Duration,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
+    /// The part of `draw` that uploads a wallpaper picture that became ready.
+    pub wallpaper: Duration,
+    /// The part of `draw` that makes the software cursor's texture.
+    pub cursor: Duration,
     /// The GL frame's own steps, the part of `draw` after binding and the wallpaper.
     pub gl: poise_render::FrameCpuTimes,
 }
@@ -431,9 +437,6 @@ pub struct KmsOutputPresenter {
     /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
     /// point): when it signaled is when the frame was ready, which judges a missed flip.
     ready_fence: Option<std::os::fd::OwnedFd>,
-    /// Variable refresh is active on this output (set by the VRR code): a late frame stretches
-    /// the refresh instead of missing one, so flips are not judged as missed.
-    pub vrr_active: bool,
     /// The render finish fence of the last frame drawn into the swapchain.
     last_render_fence: Option<std::os::fd::OwnedFd>,
     pub last_direct_scanout: bool,
@@ -450,8 +453,26 @@ pub struct KmsOutputPresenter {
     pub slow_frames: (Option<Instant>, u32),
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
-    /// Connector HDR10 metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
+    /// HDR10 on the connector (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
     pub hdr: ConnectorHdrState,
+    /// The swapchain format for SDR, and the 10-bit one for HDR if there is any.
+    formats: (SwapchainFormat, Option<SwapchainFormat>),
+    /// The gamma-control ramp while the output is HDR: Poise applies it to SDR light then, since
+    /// the CRTC's LUT would apply it to PQ codes.
+    pub hdr_ramp: Option<std::sync::Arc<[u16]>>,
+    /// `sdr_brightness <nits>`; `None` follows the backlight.
+    pub sdr_brightness: Option<f32>,
+    /// Variable refresh rate: the setting, and whether it is on.
+    pub vrr: Vrr,
+}
+
+type SwapchainFormat = (Fourcc, Vec<Modifier>);
+
+const fn is_10bit(code: Fourcc) -> bool {
+    matches!(
+        code,
+        Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+    )
 }
 
 /// Checks each committed frame of a drag: the cursor plane and the window must come from the same
@@ -511,19 +532,23 @@ impl KmsOutputPresenter {
         import_node: Option<DrmNode>,
         renderer_formats: &[DrmFormat],
         cursor_size: (u32, u32),
-        prefer_10bit: bool,
     ) -> Self {
         let (phys_w, phys_h) = mode.size();
-        let (fourcc, modifiers) = {
+        let formats = {
             let plane_formats: Vec<DrmFormat> =
                 surface.plane_info().formats.iter().copied().collect();
-            choose_swapchain_format(&plane_formats, renderer_formats, prefer_10bit)
+            let hdr = choose_swapchain_format(&plane_formats, renderer_formats, true);
+            (
+                choose_swapchain_format(&plane_formats, renderer_formats, false),
+                is_10bit(hdr.0).then_some(hdr),
+            )
         };
+        let (fourcc, modifiers) = formats.0.clone();
         tracing::info!(
             output = %name,
             ?fourcc,
             modifiers = ?modifiers,
-            prefer_10bit,
+            hdr_fourcc = ?formats.1.as_ref().map(|f| f.0),
             "selected KMS swapchain format"
         );
         let allocator = GbmAllocator::new(
@@ -622,7 +647,6 @@ impl KmsOutputPresenter {
             gamma_stale: false,
             frame_done_at: Instant::now(),
             ready_fence: None,
-            vrr_active: false,
             last_render_fence: None,
             last_direct_scanout: false,
             last_hardware_cursor: false,
@@ -634,7 +658,145 @@ impl KmsOutputPresenter {
             slow_frames: (None, 0),
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
+            formats,
+            hdr_ramp: None,
+            sdr_brightness: None,
+            vrr: Vrr::new(AdaptiveSync::Off),
         }
+    }
+
+    /// The gamma ramp Poise applies itself; a new one needs the whole picture drawn again.
+    pub fn set_hdr_ramp(&mut self, ramp: Option<std::sync::Arc<[u16]>>) {
+        if self.hdr_ramp != ramp {
+            self.hdr_ramp = ramp;
+            self.cursor_signature = None;
+            self.pending_damage.mark_full();
+            self.needs_redraw = true;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// Whether the primary plane and the renderer share a 10-bit format.
+    #[must_use]
+    pub const fn has_10bit_format(&self) -> bool {
+        self.formats.1.is_some()
+    }
+
+    /// Bring the connector, the swapchain format and the output's colours to what `self.hdr`
+    /// wants. Called with no flip in flight, before a frame is drawn.
+    ///
+    /// The connector is only switched while the CRTC is dark, and the kernel is asked before the
+    /// screen goes dark: a screen that cannot do it never blinks. If the switch or the first frame
+    /// fails, the output goes on in SDR.
+    fn sync_color(&mut self, state: &mut PoiseState) -> Result<(), String> {
+        if !self.hdr.take_dirty() {
+            return Ok(());
+        }
+        let mut target = self.hdr.target();
+        if self.hdr.must_switch(target.as_ref()) {
+            if target.is_some()
+                && let Err(err) =
+                    self.hdr
+                        .test(self.surface.device_fd(), self.connector, target.as_ref())
+            {
+                self.refuse_hdr(&err);
+                target = None;
+            }
+            if self.hdr.must_switch(target.as_ref()) {
+                self.switch_connector(&mut target).inspect_err(|_| {
+                    // The caller tries again.
+                    self.hdr.mark_dirty();
+                })?;
+            }
+        }
+        let _ = self.hdr.take_dirty();
+        let ten_bit = target.is_some();
+        let was_hdr = state.output_color_description_for(self.output_id).is_hdr();
+        let format = self
+            .formats
+            .1
+            .clone()
+            .filter(|_| ten_bit)
+            .unwrap_or_else(|| self.formats.0.clone());
+        if format != self.swapchain_format {
+            let (w, h) = self.framebuffer_size();
+            self.swapchain = Swapchain::new(
+                GbmAllocator::new(
+                    self.gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                ),
+                w,
+                h,
+                format.0,
+                format.1.clone(),
+            );
+            self.swapchain_format = format;
+        }
+        state.set_output_color_description(
+            self.output_id,
+            target.unwrap_or_else(poise_math::ColorDescription::srgb),
+        );
+        // The cursor image and the gamma ramp depend on the encoding.
+        self.cursor_signature = None;
+        self.gamma_stale |= was_hdr != ten_bit;
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        self.cursor_dirty = true;
+        Ok(())
+    }
+
+    fn switch_connector(
+        &mut self,
+        target: &mut Option<poise_math::ColorDescription>,
+    ) -> Result<(), String> {
+        if self.power.lit() {
+            self.surface
+                .clear()
+                .map_err(|err| format!("dark for the HDR switch: {err}"))?;
+            self.went_dark();
+        }
+        if let Err(err) = self
+            .hdr
+            .switch(self.surface.device_fd(), self.connector, target.as_ref())
+        {
+            if target.is_none() {
+                return Err(err);
+            }
+            self.refuse_hdr(&err);
+            *target = None;
+            return self
+                .hdr
+                .switch(self.surface.device_fd(), self.connector, None);
+        }
+        tracing::info!(
+            output = %self.name,
+            hdr = target.is_some(),
+            peak_nits = target.as_ref().map(poise_math::ColorDescription::effective_peak_nits),
+            sdr_white_nits = target.as_ref().map(|t| t.luminances.reference_white_nits),
+            "connector switched"
+        );
+        Ok(())
+    }
+
+    /// Back to SDR: the next frame switches the connector.
+    pub fn refuse_hdr(&mut self, reason: &str) {
+        warn!(output = %self.name, "HDR refused, the output stays SDR: {reason}");
+        self.hdr.refuse(reason.to_string());
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+    }
+
+    /// The CRTC was disabled: nothing of ours is on the screen any more.
+    fn went_dark(&mut self) {
+        self.power.turned_off();
+        self.hdr.went_dark();
+        self.active_frame = None;
+        self.pending_frame = None;
+        self.last_direct_scanout = false;
+        self.last_hardware_cursor = false;
+        self.last_overlay_count = 0;
+        self.last_async_flip = false;
+        self.swapchain.reset_buffer_ages();
     }
 
     /// Whether this output has pending primary-plane or cursor-plane work to present.
@@ -642,9 +804,19 @@ impl KmsOutputPresenter {
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
         self.draw_at.is_none()
-            && (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+            && (self.needs_redraw
+                || self.pending_damage.is_dirty()
+                || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
+    }
+
+    /// When the event loop must wake up to show a pointer move held back while the rate varies.
+    #[must_use]
+    pub fn cursor_due_in(&self, now: Instant) -> Option<std::time::Duration> {
+        self.vrr
+            .cursor_wait(now)
+            .filter(|_| self.cursor_dirty && !self.vblank_pending && self.power.lit())
     }
 
     /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
@@ -689,14 +861,7 @@ impl KmsOutputPresenter {
             self.power.set_wanted(true);
             return Err(format!("disabling the CRTC failed: {err}"));
         }
-        self.power.turned_off();
-        self.active_frame = None;
-        self.pending_frame = None;
-        self.last_direct_scanout = false;
-        self.last_hardware_cursor = false;
-        self.last_overlay_count = 0;
-        self.last_async_flip = false;
-        self.swapchain.reset_buffer_ages();
+        self.went_dark();
         Ok(true)
     }
 
@@ -778,6 +943,7 @@ impl KmsOutputPresenter {
         self.surface
             .use_mode(mode)
             .map_err(|e| format!("drm use_mode failed: {e}"))?;
+        self.vrr.configure(self.vrr.setting);
         let (w, h) = self.framebuffer_size();
         self.swapchain.resize(w, h);
         self.pending_damage.mark_full();
@@ -803,6 +969,9 @@ impl KmsOutputPresenter {
         }
         let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
+        if self.hdr.frame_shown() {
+            tracing::info!(output = %self.name, "first HDR frame on the screen");
+        }
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
             self.late_draw.flipped(flip, period);
@@ -811,7 +980,7 @@ impl KmsOutputPresenter {
             Instant::now(),
             kernel_flip,
             gpu_done,
-            (!self.vrr_active).then(|| mode_vblank(&self.mode)),
+            (!self.vrr.active()).then(|| mode_vblank(&self.mode)),
             mode_refresh_mhz(&self.mode),
         ) {
             trace!(
@@ -881,8 +1050,10 @@ impl KmsOutputPresenter {
             "last_hardware_cursor": self.last_hardware_cursor,
             "last_overlay_count": self.last_overlay_count,
             "last_async_flip": self.last_async_flip,
-            "hdr_supported": self.hdr.caps.supports_hdr10(),
-            "hdr_enabled": self.hdr.hdr_enabled,
+            "hdr": self.hdr.debug_json(),
+            "adaptive_sync": self.vrr.setting.name(),
+            "vrr_active": self.vrr.active(),
+            "vrr_refused": self.vrr.refused(),
             "stats": self.stats,
             "drag": self.late_draw.totals,
             "held_check": self.held_check,
@@ -895,6 +1066,8 @@ impl KmsOutputPresenter {
             warn!(output = %self.name, "drm reset_state failed after VT switch: {err}");
         }
         self.power.kernel_state_reset(crtc_is_lit(&self.surface));
+        self.hdr
+            .session_back(self.surface.device_fd(), self.connector);
         self.vblank_pending = false;
         self.pending_frame = None;
         self.active_frame = None;
@@ -1019,6 +1192,7 @@ impl KmsOutputPresenter {
             // Preserve `pending_damage`, `needs_redraw`, and `cursor_dirty` intact until VBlank.
             return Ok(PresentOutcome::WaitingVBlank);
         }
+        self.sync_color(state)?;
 
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);
@@ -1041,6 +1215,12 @@ impl KmsOutputPresenter {
             return Ok(PresentOutcome::WaitingVBlank);
         }
 
+        let covered = state.output_shows_fullscreen(self.output_id);
+        let vrr_changed = self.vrr.update(&self.surface, &self.name, covered);
+        if vrr_changed {
+            state.set_vrr_active(self.output_id, self.vrr.active());
+        }
+
         let (mode_w, mode_h) = self.mode.size();
         let crtc_size =
             Size::<i32, Physical>::from((i32::from(mode_w).max(1), i32::from(mode_h).max(1)));
@@ -1052,7 +1232,9 @@ impl KmsOutputPresenter {
 
         let caps = KmsCapabilities {
             atomic: !self.surface.is_legacy(),
-            direct_scanout_enabled: self.direct_scanout_enabled && untransformed,
+            direct_scanout_enabled: self.direct_scanout_enabled
+                && untransformed
+                && self.hdr_ramp.is_none(),
             hardware_cursor_enabled: self.hardware_cursor_enabled
                 && self.cursor_plane.is_some()
                 && untransformed,
@@ -1060,7 +1242,8 @@ impl KmsOutputPresenter {
             scale: self.scale,
             session_locked: state.is_session_locked(),
             output_color: state.output_color_description_for(self.output_id),
-            overlay_planes_available: if untransformed {
+            sdr_ramp: self.hdr_ramp.clone(),
+            overlay_planes_available: if untransformed && self.hdr_ramp.is_none() {
                 self.overlay_planes.len()
             } else {
                 0
@@ -1083,7 +1266,8 @@ impl KmsOutputPresenter {
         // Query `wp_tearing_control_v1` committed hint for a fullscreen Direct Scanout surface.
         if let PrimaryPlanePlan::DirectScanout { surface, .. } = &graph.kms_plan.primary {
             let wants_tearing = state.surface_allows_tearing(*surface);
-            graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing;
+            // An async flip carries the framebuffer only, so it cannot turn VRR on or off.
+            graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing && !vrr_changed;
         }
 
         // Prepare hardware cursor plane buffer if cursor is active on this output.
@@ -1188,6 +1372,7 @@ impl KmsOutputPresenter {
                         self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
                         self.stats
                             .record_submit(Instant::now(), monotonic_now(), true);
+                        self.vrr.content_submitted(Instant::now());
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
                         self.pending_damage.clear();
@@ -1519,6 +1704,7 @@ impl KmsOutputPresenter {
         self.ready_fence = self.last_render_fence.take();
         self.stats
             .record_submit(Instant::now(), monotonic_now(), false);
+        self.vrr.content_submitted(Instant::now());
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();
@@ -1550,6 +1736,7 @@ impl KmsOutputPresenter {
         self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
 
+        let cursor_started = Instant::now();
         let sw_cursor_tex = if matches!(
             graph.kms_plan.cursor,
             CursorPlanePlan::SoftwareComposite { .. }
@@ -1558,6 +1745,7 @@ impl KmsOutputPresenter {
         } else {
             None
         };
+        self.frame_steps.cursor += cursor_started.elapsed();
 
         let mut target = renderer
             .bind(dmabuf)
@@ -1569,13 +1757,17 @@ impl KmsOutputPresenter {
             DEFAULT_CLEAR_LINEAR
         };
 
+        // A new picture is decoded off this thread; this only uploads one that is ready.
+        let wallpaper_started = Instant::now();
         let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref(), state.wallpaper_output_sizes());
-
-        let is_10bit_target = matches!(
-            self.swapchain_format.0,
-            Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+        gles_backend.ensure_wallpaper_in_background(
+            renderer,
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
         );
+        self.frame_steps.wallpaper += wallpaper_started.elapsed();
+
+        let is_10bit_target = is_10bit(self.swapchain_format.0);
 
         let (frame_stats, sync_point) = gles_backend
             .render_output_frame_with_options(
@@ -1776,6 +1968,9 @@ impl KmsOutputPresenter {
         primary_fence: Option<std::os::fd::BorrowedFd<'_>>,
         damage_clips: Option<&PlaneDamageClips>,
     ) -> Result<(), String> {
+        if self.hdr.pretend_refusal() {
+            return Err("drm commit failed: refused by POISE_TEST_HDR".to_string());
+        }
         let mut planes = Vec::with_capacity(2 + self.overlay_planes.len());
         planes.push(PlaneState {
             handle: self.surface.plane(),
@@ -1825,6 +2020,9 @@ impl KmsOutputPresenter {
         overlays: &[PreparedOverlay],
         cursor_geom: Option<(i32, i32)>,
     ) -> bool {
+        if self.hdr.pretend_refusal() {
+            return false;
+        }
         let mut planes = Vec::with_capacity(2 + self.overlay_planes.len());
         planes.push(PlaneState {
             handle: self.surface.plane(),
@@ -2032,6 +2230,14 @@ impl KmsOutputPresenter {
             }
         }
 
+        if self.hdr.on() {
+            // No shader draws this plane, and the screen reads PQ.
+            SdrPlaneEncoder::new(
+                &state.output_color_description_for(self.output_id),
+                self.hdr_ramp.as_deref(),
+            )
+            .encode_argb8888(&mut argb_pixels);
+        }
         if self.exporter.split {
             // A dumb buffer on the KMS file; its handle is closed once the framebuffer holds it.
             let fb = shared_cursor(self.surface.device_fd(), cw, ch, &argb_pixels)

@@ -853,6 +853,8 @@ impl PoiseConfig {
 
 #[cfg(test)]
 mod tests {
+    use poise_types::{AdaptiveSync, OutputDirective};
+
     use super::*;
 
     #[test]
@@ -933,10 +935,53 @@ mod tests {
     }
 
     #[test]
+    fn runtime_hdr_settings_win_over_the_config_and_unset_ones_do_not() {
+        let mut config = OutputConfig::named("eDP-1");
+        assert_eq!((config.hdr, config.sdr_brightness), (None, None));
+        config.apply_directive(&OutputDirective::Hdr(false), true);
+        config.apply_directive(&OutputDirective::SdrBrightness(Some(250.0)), true);
+        let mut runtime = OutputConfig::named("eDP-1");
+        let merged = runtime.merged_over(&config);
+        assert_eq!(
+            (merged.hdr, merged.sdr_brightness),
+            (Some(false), Some(250.0))
+        );
+        runtime.apply_directive(&OutputDirective::Hdr(true), true);
+        runtime.apply_directive(&OutputDirective::SdrBrightness(Some(100.0)), true);
+        let merged = runtime.merged_over(&config);
+        assert_eq!(
+            (merged.hdr, merged.sdr_brightness),
+            (Some(true), Some(100.0))
+        );
+        runtime.apply_directive(&OutputDirective::SdrBrightness(None), true);
+        assert_eq!(runtime.merged_over(&config).sdr_brightness, Some(250.0));
+    }
+
+    #[test]
+    fn adaptive_sync_reads_booleans_and_fullscreen() {
+        for (toml, want) in [
+            ("true", AdaptiveSync::Always),
+            ("false", AdaptiveSync::Off),
+            ("\"fullscreen\"", AdaptiveSync::Fullscreen),
+        ] {
+            let line = format!("adaptive_sync = {toml}");
+            let text = format!("[[outputs]]\nname = \"eDP-1\"\n{line}");
+            let cfg = PoiseConfig::from_toml(&text).expect("valid");
+            assert_eq!(
+                cfg.output_config("eDP-1").unwrap().adaptive_sync,
+                Some(want)
+            );
+            assert!(toml::to_string(&cfg).unwrap().contains(&line), "{line}");
+        }
+        let bad = "[[outputs]]\nname = \"eDP-1\"\nadaptive_sync = \"maybe\"";
+        assert!(PoiseConfig::from_toml(bad).is_err());
+    }
+
+    #[test]
     fn output_wildcard_merges_under_specific_entries() {
         let mut cfg = PoiseConfig::default();
         cfg.output_entry_mut("*").scale = Some(2.0);
-        cfg.output_entry_mut("*").adaptive_sync = Some(true);
+        cfg.output_entry_mut("*").adaptive_sync = Some(AdaptiveSync::Always);
         let edp = cfg.output_entry_mut("eDP-1");
         edp.scale = Some(1.5);
         edp.enabled = Some(false);
@@ -945,7 +990,7 @@ mod tests {
 
         let e = cfg.output_config("eDP-1").expect("merged");
         assert_eq!(e.scale, Some(1.5));
-        assert_eq!(e.adaptive_sync, Some(true));
+        assert_eq!(e.adaptive_sync, Some(AdaptiveSync::Always));
         assert!(!e.is_enabled());
 
         let d = cfg

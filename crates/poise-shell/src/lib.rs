@@ -48,8 +48,9 @@ pub struct Plan {
     /// Every open window, also one that is not drawn.
     pub windows: BTreeMap<WindowId, WindowPlan>,
     pub focus: Focus,
-    /// Outputs whose `bottom` and `top` layers hide, because something fullscreen takes their
-    /// place (what asks for the keyboard stays).
+    /// Outputs that something fullscreen fills and that stand still (no workspace slides, no
+    /// switcher shows them smaller). Their `bottom` and `top` layers hide, but for what asks for
+    /// the keyboard, and `adaptive_sync fullscreen` varies the refresh rate.
     pub hidden_panels: BTreeSet<OutputId>,
     /// Materials for layer surfaces, by namespace.
     pub layer_materials: BTreeMap<String, LayerEffects>,

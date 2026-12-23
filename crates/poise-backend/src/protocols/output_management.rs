@@ -43,7 +43,9 @@ impl SentHeadState {
             position: h.position,
             transform: h.transform,
             scale: h.scale,
-            adaptive_sync: h.adaptive_sync,
+            // Whether it is allowed, not whether it runs now: a client that turns off what it
+            // sees as on must also turn off the fullscreen-only default.
+            adaptive_sync: h.adaptive_sync.allowed(),
         }
     }
 }
@@ -531,6 +533,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for PoiseState {
                                 .or_else(|| head.enabled.then_some(head.transform));
                             c.adaptive_sync = st
                                 .adaptive_sync
+                                .map(|on| head.adaptive_sync_asked(on))
                                 .or_else(|| head.enabled.then_some(head.adaptive_sync));
                         }
                     }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use poise_harness::hosted::{HostedDesk, signal};
+use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
 
 const T: Duration = Duration::from_secs(10);
@@ -144,6 +145,34 @@ fn a_mode_subscriber_hears_the_mode_that_is_active() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(desk.ctl(&["switch"]).0);
     hears("default");
+}
+
+/// The old Poise closes the sockets of its apps first and takes a while until it has ended. They
+/// belong to the next Poise, however long that is, and so do the clients of `SWAYSOCK`.
+#[test]
+fn a_poise_that_ends_slowly_loses_no_app() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--slow-exit", "1.2"]);
+    let mut app = InputTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("app");
+    let mut watcher = Ipc::connect(&desk.ipc_socket);
+    watcher.send(SUBSCRIBE, "[]");
+    assert_eq!(watcher.reply(SUBSCRIBE)["success"], true);
+    for how in ["switch", "ended by itself"] {
+        // Poise reports its state at most every 16 ms.
+        std::thread::sleep(Duration::from_millis(50));
+        if how == "switch" {
+            assert!(desk.ctl(&["switch"]).0);
+        } else {
+            let next = desk.generation() + 1;
+            signal(desk.poise_pid(), libc::SIGTERM);
+            desk.wait_for(next);
+        }
+        let windows = desk.windows();
+        assert_eq!(windows.len(), 1, "{how}: {windows:?}");
+        app.roundtrip();
+        watcher.send(GET_VERSION, "");
+        let _ = watcher.reply(GET_VERSION);
+    }
 }
 
 /// Who connects while no Poise runs waits for the next one instead of failing.

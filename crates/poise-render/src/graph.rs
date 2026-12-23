@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use poise_math::{
-    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba, whole_pixel,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat4, OutputColorTransform, Point, Rect,
+    RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction, whole_pixel,
 };
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
@@ -29,6 +31,9 @@ pub struct KmsCapabilities {
     pub session_locked: bool,
     /// Output target color space / HDR10 description.
     pub output_color: ColorDescription,
+    /// The gamma-control ramp (red, green, blue, the same number of entries each) that the last
+    /// pass must apply, on an output whose CRTC cannot (HDR). `None` for captures.
+    pub sdr_ramp: Option<Arc<[u16]>>,
     /// Number of dedicated KMS hardware overlay planes available on this CRTC (`0` disables overlay offload).
     pub overlay_planes_available: usize,
     /// Whether the underlying DRM driver advertises asynchronous tearing page flips (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`).
@@ -47,6 +52,7 @@ impl Default for KmsCapabilities {
             scale: 1.0,
             session_locked: false,
             output_color: ColorDescription::srgb(),
+            sdr_ramp: None,
             overlay_planes_available: 0,
             async_flip_supported: false,
             tearing_requested: false,
@@ -418,6 +424,46 @@ pub struct RenderGraph {
     pub kms_plan: KmsScanoutPlan,
     /// Active target color space / HDR10 description for this output frame.
     pub output_color: ColorDescription,
+    /// See [`KmsCapabilities::sdr_ramp`]; renderers read [`RenderGraph::ramp`].
+    pub sdr_ramp: Option<Arc<[u16]>>,
+}
+
+/// How colours are held in the scene of one frame. Both renderers take their surface transforms
+/// from here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneSpace {
+    pub primaries: ColorPrimaries,
+    /// The last pass applies the display curve ([`RenderGraph::shows_display_curve`]).
+    pub display_curve: bool,
+}
+
+impl SceneSpace {
+    /// Whether `color` is SDR light, which the display curve is for. Other content undoes the
+    /// curve, and cannot use the thumbnail pyramid, which is decoded as sRGB.
+    #[must_use]
+    pub fn is_sdr_light(color: &ColorDescription) -> bool {
+        !color.is_hdr()
+    }
+
+    #[must_use]
+    pub fn surface_transform(
+        &self,
+        color: &ColorDescription,
+        intent: RenderingIntent,
+    ) -> SurfaceColorTransform {
+        SurfaceColorTransform::new(color, &self.primaries, intent)
+            .undoing_display_curve(self.display_curve && !Self::is_sdr_light(color))
+    }
+}
+
+/// `ramp` as one row of linear RGBA texels, for the last pass's `u_ramp_tex`.
+#[must_use]
+pub fn ramp_texels(ramp: &[u16]) -> Vec<[f32; 4]> {
+    let size = ramp.len() / 3;
+    let at = |c: usize, i: usize| f32::from(ramp[c * size + i]) / f32::from(u16::MAX);
+    (0..size)
+        .map(|i| [at(0, i), at(1, i), at(2, i), 1.0])
+        .collect()
 }
 
 /// The `(own, inherited)` parts of a node's resolved opacity. A node that is not in the scene (one
@@ -430,6 +476,82 @@ fn split_opacity(resolved: f32, own: Option<f32>) -> (f32, f32) {
 }
 
 impl RenderGraph {
+    #[must_use]
+    pub fn scene_space(&self) -> SceneSpace {
+        SceneSpace {
+            primaries: self.working_primaries(),
+            display_curve: self.shows_display_curve(),
+        }
+    }
+
+    /// The last pass's colours. `scene_peak_ref`: the brightest light drawn, in SDR white.
+    #[must_use]
+    pub fn output_transform(&self, scene_peak_ref: f32) -> OutputColorTransform {
+        OutputColorTransform::new(
+            &self.working_primaries(),
+            &self.output_color,
+            scene_peak_ref,
+        )
+        .with_display_curve(self.shows_display_curve())
+    }
+
+    /// The gamma-control ramp the last pass applies: `u_ramp_size` is a third of its length, or 0
+    /// for `None`.
+    #[must_use]
+    pub fn ramp(&self) -> Option<&Arc<[u16]>> {
+        self.sdr_ramp
+            .as_ref()
+            .filter(|r| self.shows_display_curve() && r.len() >= 6)
+    }
+
+    /// The primaries the scene is drawn in. On an HDR output they are sRGB's, as on an SDR one:
+    /// SDR content gives the same scene, in 0..1, whatever the output is, and only the last pass
+    /// differs. Wider colours are negative there, which half floats hold
+    /// ([`Self::needs_float_scene`]).
+    #[must_use]
+    pub fn working_primaries(&self) -> ColorPrimaries {
+        if self.shows_display_curve() {
+            ColorPrimaries::SRGB
+        } else {
+            self.output_color.primaries.chromaticities()
+        }
+    }
+
+    /// Whether the last pass shows SDR light with the gamma of an SDR screen
+    /// (`poise_math::sdr_display_light`), since the output is told absolute light.
+    #[must_use]
+    pub const fn shows_display_curve(&self) -> bool {
+        matches!(
+            self.output_color.transfer,
+            TransferFunction::St2084Pq | TransferFunction::Hlg
+        )
+    }
+
+    /// Whether the scene holds light that 8-bit targets cannot: HDR content, or on an HDR output
+    /// also colours wider than sRGB.
+    #[must_use]
+    pub fn needs_float_scene(&self) -> bool {
+        let wide = self.shows_display_curve();
+        let needs = |c: &ColorDescription| {
+            c.is_hdr() || c.peak_in_ref_white_units() > 1.001 || (wide && c.is_wide_gamut())
+        };
+        self.passes.iter().any(|pass| match &pass.kind {
+            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
+                ops.iter().any(|op| match op {
+                    DrawOp::Surface {
+                        color_description, ..
+                    }
+                    | DrawOp::CrossfadeSurface {
+                        color_description, ..
+                    } => needs(color_description),
+                    _ => false,
+                })
+            }
+            PassKind::DirectScanout { .. } => needs(&self.output_color),
+            _ => false,
+        })
+    }
+
     /// Attach an extensible custom fragment shader pass to execute after the current final pass
     /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
     pub fn push_custom_pass(&mut self, spec: CustomPassSpec) -> PassId {
@@ -500,6 +622,7 @@ impl RenderGraph {
                     culled_nodes: 0,
                     kms_plan,
                     output_color,
+                    sdr_ramp: caps.sdr_ramp.clone(),
                 }
             }
             Err(demotion_reason) => Self::compile_composited_internal(
@@ -1007,6 +1130,7 @@ impl RenderGraph {
             culled_nodes,
             kms_plan,
             output_color,
+            sdr_ramp: caps.sdr_ramp.clone(),
         }
     }
 }
@@ -1571,6 +1695,7 @@ fn collect_subsurface_group_ops(
 /// [`whole_pixel`] keeps the result moving with a whole-pixel shift of the origin: an offscreen
 /// group, whose origin is an output pixel, snaps its contents exactly as the output
 /// does (a span at 1.5 on the output starts at -0.5000001 in a group whose origin is pixel 2).
+#[cfg(any(feature = "gles", feature = "vulkan"))]
 #[must_use]
 pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
     let p0 = whole_pixel(start * scale);

@@ -83,7 +83,8 @@ Found while doing the warnings for #6; each is small.
 - **Accessibility.** No zoom and no screen reader support. niri has had [Orca
   support](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Accessibility.md) since 25.08.
   Hyprland and COSMIC can zoom. sway has neither.
-- **VRR.** Per screen only. niri and Hyprland can limit it to chosen or fullscreen windows.
+- **VRR.** Per screen: off, always, or (the default) only under fullscreen. niri can also limit it to
+  chosen windows, Hyprland to fullscreen games and video.
 - **Colour.** No ICC profile, and the screen's own primaries are not read. The wide-gamut OLED may
   show too strong colours. sway 1.12 can fix both, but not by default.
 - **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator
@@ -175,7 +176,7 @@ Gap 4, from vkms (not a comparison, the renderers differ): a client that only as
 - The 13-second freeze (#3) itself was not reproduced in Poise; its cause was reproduced in a GL test program. It does not need sway: any time in the background under memory pressure will do.
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen.
+- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen. HDR is ready but off without `hdr on`, until the owner has tried it on the built-in screen; vkms proves only the way back to SDR.
 - Memory growth over days.
 
 ## Versions compared

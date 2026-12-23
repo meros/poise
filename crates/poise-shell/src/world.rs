@@ -135,6 +135,7 @@ pub struct OutputHead {
     pub serial: String,
     pub modes: Vec<OutputModeInfo>,
     pub transform: OutputTransform,
+    /// The refresh rate varies now, not only when something asks for it.
     pub adaptive_sync: bool,
     /// The current mode, in pixels, when the display has one.
     pub mode_size: Option<(u32, u32)>,

@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.xwayland = XwaylandMode::Disable;
     let mut cfg = HeadlessConfig::default();
     let mut float_shell = false;
+    let mut slow_exit = Duration::ZERO;
     let mut pretend = Pretend::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -59,6 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     InputAction::Wm(WmCommand::SetBindingMode("default".into())),
                 )
             }),
+            // Seconds from the close of the apps' sockets to the end of the process, as when a
+            // busy machine or a GPU driver takes long.
+            "--slow-exit" => slow_exit = Duration::from_secs_f32(value()?.parse()?),
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),
@@ -75,5 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         poise_shell_i3::ShellI3::factory(config, None)
     };
-    run_headless(cfg)
+    // The host sees the end of this Poise when its control socket closes.
+    let host = cfg.host.clone();
+    let result = run_headless(cfg);
+    std::thread::sleep(slow_exit);
+    drop(host);
+    result
 }
