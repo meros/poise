@@ -663,6 +663,10 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
+        // Decoded while the GPU and the outputs start, so the first frame does not wait for it.
+        if let Some(Wallpaper::Image(path)) = &wallpaper {
+            poise_render::gles::prefetch_wallpaper(path);
+        }
         let mut scene = SceneGraph::new();
         let world = poise_shell::World::new();
         {
@@ -2321,6 +2325,10 @@ impl PoiseState {
 
     pub(crate) fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
         if self.wallpaper != wallpaper {
+            // Decoded off the drawing thread; the screen keeps the old picture meanwhile.
+            if let Some(Wallpaper::Image(path)) = &wallpaper {
+                poise_render::gles::prefetch_wallpaper(path);
+            }
             self.wallpaper = wallpaper;
             // Nothing in the scene moved, so an idle output would keep the old one.
             self.scene.damage.mark_full();

@@ -924,6 +924,19 @@ impl DrmRuntime {
             "initialized DRM/KMS + GBM + GLES3 GPU device"
         );
 
+        // A wallpaper picture is decoded off the loop; when it is ready, draw again.
+        let mut gles_backend = GlesRenderBackend::new();
+        match calloop::ping::make_ping() {
+            Ok((ping, ready)) => {
+                let _ = rt
+                    .loop_handle
+                    .insert_source(ready, |(), &mut (), state| state.scene.damage.mark_full())
+                    .map_err(|err| warn!("no wake-up for a loaded wallpaper: {err}"));
+                gles_backend.set_wallpaper_waker(Arc::new(move || ping.ping()));
+            }
+            Err(err) => warn!("no wake-up for a loaded wallpaper: {err}"),
+        }
+
         let gpu = GpuDevice {
             node,
             render_node,
@@ -931,7 +944,7 @@ impl DrmRuntime {
             gbm,
             split: hosted,
             renderer,
-            gles_backend: GlesRenderBackend::new(),
+            gles_backend,
             renderer_formats,
             outputs: HashMap::new(),
             connector_to_crtc: HashMap::new(),
@@ -2707,7 +2720,12 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
-                bind_ms = steps.draw.saturating_sub(gl_total(&steps.gl)).as_millis() as u64,
+                bind_ms = steps
+                    .draw
+                    .saturating_sub(gl_total(&steps.gl) + steps.wallpaper + steps.cursor)
+                    .as_millis() as u64,
+                wallpaper_ms = steps.wallpaper.as_millis() as u64,
+                cursor_ms = steps.cursor.as_millis() as u64,
                 gl_start_ms = steps.gl.start.as_millis() as u64,
                 gl_setup_ms = steps.gl.setup.as_millis() as u64,
                 gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
