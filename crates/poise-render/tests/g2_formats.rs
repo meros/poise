@@ -656,18 +656,23 @@ fn g_scene_memory() {
     }
 }
 
-/// HDR outputs keep half floats whatever format SDR outputs use: they draw above 1.0.
+/// Content that needs half floats gets them whatever the SDR format is, and keeps them for
+/// `FLOAT_HOLD` after it is gone; everything else uses the SDR format, on HDR outputs too.
 #[test]
-fn hdr_outputs_keep_half_float_scene_targets() {
-    use poise_math::ColorDescription;
-    use poise_render::gles::scene_format_for;
+fn half_float_scene_targets_follow_the_content() {
+    use poise_render::gles::{FLOAT_HOLD, scene_format_for};
+    use std::time::{Duration, Instant};
 
-    let sdr = ColorDescription::srgb();
-    let pq = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
-    let hlg = ColorDescription::hdr_hlg(1000.0);
-    for format in FORMATS {
-        assert_eq!(scene_format_for(&sdr, format), format);
-        assert_eq!(scene_format_for(&pq, format), TargetFormat::Rgba16F);
-        assert_eq!(scene_format_for(&hlg, format), TargetFormat::Rgba16F);
+    let t0 = Instant::now();
+    let late = Duration::from_millis(1);
+    for sdr in FORMATS {
+        let float = TargetFormat::Rgba16F;
+        assert_eq!(scene_format_for(false, None, t0, sdr), sdr);
+        assert_eq!(scene_format_for(true, None, t0, sdr), float);
+        let held = t0 + FLOAT_HOLD - late;
+        assert_eq!(scene_format_for(false, Some(t0), held, sdr), float);
+        let over = t0 + FLOAT_HOLD + late;
+        assert_eq!(scene_format_for(false, Some(t0), over, sdr), sdr);
+        assert_eq!(scene_format_for(true, Some(t0), over, sdr), float);
     }
 }

@@ -426,6 +426,18 @@ impl ParseCtx {
                         );
                     }
                 }
+                "settle_hold_ms" => {
+                    if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<u64>().ok()) {
+                        self.cfg.layout.settle_hold_ms = ms;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            "settle_hold_ms",
+                            format!("expected milliseconds: {line}"),
+                        );
+                    }
+                }
                 "workspace_auto_back_and_forth" => {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.workspace_auto_back_and_forth = on;
@@ -1430,7 +1442,7 @@ fn apply_output_directive(
     }
     let effect = match group.first().copied().unwrap_or_default() {
         "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
-        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" => {
+        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" | "sdr_brightness" => {
             return Err(format!("cannot read `{}`, ignored", group.join(" ")));
         }
         "max_render_time" => "a frame starts right after the screen's refresh",
@@ -1940,6 +1952,8 @@ output "DP-1" {
   position 1646 0
   transform 90
   adaptive_sync on
+  hdr off
+  sdr_brightness 250
   bg /tmp/wall.png fill
 }
 output HDMI-A-1 disable
@@ -1959,7 +1973,9 @@ bindswitch --reload --locked lid:off output eDP-1 enable
         let dp = cfg.output_config("DP-1").expect("DP-1");
         assert_eq!(dp.position, Some((1646, 0)));
         assert_eq!(dp.transform, Some(poise_wm::OutputTransform::Rotate90));
-        assert_eq!(dp.adaptive_sync, Some(true));
+        assert_eq!(dp.adaptive_sync, Some(poise_wm::AdaptiveSync::Always));
+        assert_eq!((dp.hdr, dp.sdr_brightness), (Some(false), Some(250.0)));
+        assert_eq!(edp.hdr, None, "unset: on where the screen supports it");
         assert_eq!(dp.scale, Some(1.0));
         assert!(!cfg.output_config("HDMI-A-1").expect("hdmi").is_enabled());
         assert_eq!(
@@ -2052,7 +2068,8 @@ floating_modifier $mod inverse
 floating_minimum_size 120 x 90
 floating_maximum_size 1600 x 900
 workspace_auto_back_and_forth yes
-floating_snap on
+floating_snap off
+settle_hold_ms 80
 poise_overview_gesture 3
 poise_strip_gesture off
 smart_gaps inverse_outer
@@ -2091,7 +2108,9 @@ unknown_magic_directive 42
         assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
-        assert!(cfg.layout.floating_snap);
+        assert!(!cfg.layout.floating_snap);
+        assert!(parse_sway_config("").layout.floating_snap, "on by default");
+        assert_eq!(cfg.layout.settle_hold_ms, 80);
         assert_eq!(cfg.overview_swipe_fingers, 3);
         assert_eq!(cfg.strip_swipe_fingers, 0);
         assert_eq!(

@@ -25,7 +25,7 @@ pub use backend::{
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, KmsCapabilities,
     KmsScanoutPlan, OverlayPlanePlan, PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass,
-    ScanoutDemotionReason,
+    ScanoutDemotionReason, SceneSpace, ramp_texels,
 };
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use pipeline::{Plane4Renderer, RendererSelectionReport};

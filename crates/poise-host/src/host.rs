@@ -19,6 +19,7 @@ use crate::control::{
     ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Sandbox, SeatInfo, Welcome,
     Xwayland,
 };
+use crate::ipc::{self, Relay};
 use crate::seat::{self, LibSeat, Seat, Tell};
 use crate::sys::{self, Signals, log};
 use crate::table::Table;
@@ -29,7 +30,7 @@ use crate::x11::{QUICK_EXIT, XDisplay, restart_backoff, satellite_command};
 const SERIAL_MARGIN: u32 = 10_000;
 /// An app whose connection Poise closed waits this long, to see whether Poise itself is gone.
 const GRACE: Duration = Duration::from_millis(500);
-/// How long Poise may take until it is ready, and the apps until they are moved.
+/// How long a restarted Poise may take until it is ready, and the apps until they are moved.
 const START_LIMIT: Duration = Duration::from_secs(60);
 const MOVE_LIMIT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(5);
@@ -41,6 +42,10 @@ const MAX_APPS: usize = 2_000;
 const MAX_LISTENERS: usize = 256;
 const MAX_ADMINS: usize = 16;
 
+/// Exit codes, see the usage text in `cli.rs`.
+const CRASHED: i32 = 1;
+const NEVER_WORKED: i32 = 3;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// Name in `$XDG_RUNTIME_DIR` or a path; `None` takes the first free `wayland-<n>`.
@@ -51,6 +56,9 @@ pub struct Options {
     pub hang_limit: Duration,
     /// How long a new build may take until it is ready: the old one is better than a long wait.
     pub switch_limit: Duration,
+    /// How long the first Poise may take until it is ready, before the host gives up: whoever
+    /// started it can try without a host.
+    pub start_limit: Duration,
     /// A build that runs this long after it was ready is good.
     pub probation: Duration,
     /// The command that runs Poise. `--host-fd <n>` is added.
@@ -88,6 +96,8 @@ struct Poise {
     /// Format of the snapshots it reads and writes.
     snapshot_format: u32,
     quit: bool,
+    /// Where it listens for the clients of `SWAYSOCK`.
+    ipc: Option<PathBuf>,
     /// Asked to stop; killed at this time.
     stopping: Option<Instant>,
 }
@@ -151,6 +161,8 @@ pub struct Host {
     generation: u32,
     /// A Poise of this session got as far as running the startup commands.
     was_ready: bool,
+    /// A Poise of this session has run for as long as the probation.
+    was_good: bool,
     restart_at: Option<Instant>,
     current: Build,
     previous: Option<Build>,
@@ -160,6 +172,7 @@ pub struct Host {
     snapshots: BTreeMap<u32, Value>,
     serial: u32,
     locked: bool,
+    ipc: Option<Relay>,
     x11: Option<X11>,
     x11_tried: bool,
     /// How long the last move took, from the end of the old Poise.
@@ -183,6 +196,7 @@ enum Source {
     Seat,
     AppDown(u64),
     AppUp(u64),
+    Ipc(ipc::Source),
     X11,
 }
 
@@ -249,6 +263,7 @@ impl Host {
             poise: None,
             generation: 0,
             was_ready: false,
+            was_good: false,
             restart_at: Some(Instant::now()),
             current,
             previous: None,
@@ -257,6 +272,7 @@ impl Host {
             snapshots: BTreeMap::new(),
             serial: 0,
             locked: false,
+            ipc: None,
             x11: None,
             x11_tried: false,
             gone_at: None,
@@ -371,6 +387,9 @@ impl Host {
                 }
             }
         }
+        if let Some(relay) = &self.ipc {
+            relay.sources(|fd, events, source| add(fd, events, Source::Ipc(source)));
+        }
         if let Some(x) = &self.x11
             && x.pid.is_none()
             && x.start_after.is_none()
@@ -417,6 +436,11 @@ impl Host {
             Source::AppUp(id) => {
                 if readable {
                     self.with_app(id, App::read_up);
+                }
+            }
+            Source::Ipc(source) => {
+                if let Some(relay) = &mut self.ipc {
+                    relay.handle(source, events);
                 }
             }
             Source::X11 => self.start_satellite(),
@@ -599,6 +623,44 @@ impl Host {
                 took.as_millis()
             ));
         }
+        self.connect_ipc();
+    }
+
+    // ---- SWAYSOCK -----------------------------------------------------------------------------
+
+    /// Poise takes IPC at `listens`; its clients come to `path`, which the host has.
+    fn ipc_socket(&mut self, path: PathBuf, listens: PathBuf) {
+        let ready = match &mut self.ipc {
+            Some(relay) if relay.path() == path => relay.claim(),
+            _ => Relay::new(path.clone()).map(|relay| self.ipc = Some(relay)),
+        };
+        if let Err(e) = ready {
+            log(&format!("cannot listen on {}: {e}", path.display()));
+        }
+        if !self.cleanup.contains(&listens) {
+            self.cleanup.push(listens.clone());
+        }
+        if let Some(p) = &mut self.poise {
+            p.ipc = Some(listens);
+        }
+    }
+
+    /// Give the IPC clients to Poise once it runs and the windows are back: before that, events
+    /// would tell of every window that returns.
+    fn connect_ipc(&mut self) {
+        let Some(p) = self
+            .poise
+            .as_ref()
+            .filter(|p| p.ready.is_some() && p.settled)
+        else {
+            return;
+        };
+        match (&p.ipc, &mut self.ipc) {
+            (Some(path), Some(relay)) if !relay.attached() => relay.poise_listens(path),
+            // This Poise does not know the relay and has taken the path itself.
+            (None, relay) => *relay = None,
+            _ => {}
+        }
     }
 
     fn remove_app(&mut self, id: u64, end: &End) {
@@ -666,6 +728,7 @@ impl Host {
             pong: now,
             snapshot_format: 0,
             quit: false,
+            ipc: None,
             stopping: None,
         })
     }
@@ -716,6 +779,7 @@ impl Host {
             FromPoise::Ready => {
                 self.was_ready = true;
                 p.ready = p.ready.or_else(|| Some(Instant::now()));
+                self.connect_ipc();
             }
             FromPoise::Serial { serial } => self.serial = serial,
             FromPoise::Snapshot { data } => {
@@ -746,6 +810,9 @@ impl Host {
                 if let Some(Err(e)) = self.seat.as_mut().map(|s| s.switch_vt(vt)) {
                     log(&format!("cannot switch to VT {vt}: {e}"));
                 }
+            }
+            FromPoise::IpcSocket { path, listens } => {
+                self.ipc_socket(path.into(), listens.into());
             }
             FromPoise::Paused => {
                 if let Some(seat) = &mut self.seat {
@@ -906,6 +973,7 @@ impl Host {
                 name: s.name().to_owned(),
                 active: s.active(),
             }),
+            relays_ipc: true,
         };
         // A second crash before the next report must not go back.
         self.serial = welcome.serial;
@@ -950,6 +1018,9 @@ impl Host {
         if let Some(seat) = &mut self.seat {
             seat.poise_gone();
         }
+        if let Some(relay) = &mut self.ipc {
+            relay.poise_gone();
+        }
         self.gone_at = Some(Instant::now());
         self.lost.clear();
         let now_ms = self.now_ms() as u32;
@@ -991,6 +1062,11 @@ impl Host {
         for (id, end) in failed {
             self.remove_app(id, &end);
         }
+        let good = p
+            .ready
+            .is_some_and(|r| r.elapsed() >= self.options.probation)
+            && p.settled;
+        self.was_good |= good;
         if p.quit {
             log("Poise ended the session");
             self.exit = Some(0);
@@ -1002,10 +1078,6 @@ impl Host {
             self.restart_at = Some(Instant::now());
             return;
         }
-        let good = p
-            .ready
-            .is_some_and(|r| r.elapsed() >= self.options.probation)
-            && p.settled;
         log(&format!(
             "Poise (pid {}) ended after {:.1} s",
             p.pid,
@@ -1036,7 +1108,7 @@ impl Host {
         if self.failures >= MAX_FAILURES {
             let Some(previous) = self.previous.take() else {
                 log("Poise does not start; ending the session");
-                self.exit = Some(1);
+                self.exit = Some(if self.was_good { CRASHED } else { NEVER_WORKED });
                 return;
             };
             log("Poise does not start; trying the build before it");
@@ -1075,6 +1147,7 @@ impl Host {
         times.extend(self.restart_at);
         times.extend(self.x11.as_ref().and_then(|x| x.start_after));
         times.extend(self.listeners.iter().filter_map(|l| l.paused_until));
+        times.extend(self.ipc.as_ref().and_then(Relay::deadline));
         if let Some(seat) = &self.seat {
             times.extend(seat.deadline());
             if seat.has_simulated() {
@@ -1117,8 +1190,10 @@ impl Host {
             None => {
                 let limit = if self.switch.is_some() {
                     self.options.switch_limit
-                } else {
+                } else if self.was_ready {
                     START_LIMIT
+                } else {
+                    self.options.start_limit
                 };
                 Some(p.started + limit)
             }
@@ -1154,6 +1229,9 @@ impl Host {
         if let Some(seat) = &mut self.seat {
             seat.timers(now);
         }
+        if let Some(relay) = &mut self.ipc {
+            relay.timers(now);
+        }
         self.check_poise(now);
         if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() && self.seat_active() {
             self.start_poise();
@@ -1179,6 +1257,10 @@ impl Host {
                 log("Poise did not become ready in time");
                 self.kill_poise();
                 self.poise_gone();
+                if !self.was_ready {
+                    // Another try would only keep the screen black for as long again.
+                    self.exit = Some(NEVER_WORKED);
+                }
             }
             return;
         }
@@ -1251,6 +1333,9 @@ impl Host {
             self.remove_app(id, &End::Fault("does not read its events".into()));
         }
         self.admins.retain(|_, c| c.flush() == Link::Open);
+        if let Some(relay) = &mut self.ipc {
+            relay.flush();
+        }
     }
 
     // ---- X11 ----------------------------------------------------------------------------------
@@ -1400,6 +1485,7 @@ impl Host {
             "switching": self.switch.is_some(),
             "command": self.current.command,
             "given": self.current.given,
+            "ipc_clients": self.ipc.as_ref().map(Relay::clients),
             "previous": self.previous.as_ref().map(|b| &b.command),
             "last_freeze_ms": self.last_move.map(|d| d.as_millis() as u64),
             "seat": self.seat.as_ref().map(|s| {
@@ -1478,6 +1564,9 @@ impl Host {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(relay) = &mut self.ipc {
+            relay.end();
         }
         self.apps.clear();
         if let Some(pid) = self.x11.as_ref().and_then(|x| x.pid) {

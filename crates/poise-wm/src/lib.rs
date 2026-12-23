@@ -16,7 +16,6 @@ pub mod session;
 pub mod snap;
 pub mod state;
 pub mod tabs;
-pub mod transaction;
 pub mod tree;
 mod tree_ops;
 pub mod workspace_ops;
@@ -52,8 +51,8 @@ pub use layout::{
     WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use output::{
-    DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform, parse_output_directive,
-    parse_output_directives, split_output_directives,
+    AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
+    parse_output_directive, parse_output_directives, split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
@@ -63,7 +62,6 @@ pub use state::{
     WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
-pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,

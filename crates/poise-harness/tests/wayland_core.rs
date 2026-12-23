@@ -586,6 +586,11 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
         166,
         &make_striped(300, 166, [66, 156, 118, 255], [34, 86, 66, 255]),
     );
+    // Each window answers the configure that the next one's arrival sent it: the layout applies
+    // then, all at once (the settle rule, step 7c).
+    for c in [&mut c1, &mut c2, &mut c3] {
+        c.pump(Duration::from_millis(20));
+    }
 
     let tiled_png = out_dir.path().join("tier3-tiled.png");
     let (tiled_frame, tiled_meta) = comp.capture_png(&tiled_png);

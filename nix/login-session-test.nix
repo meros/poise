@@ -1,8 +1,60 @@
 # Poise as a login session, end to end in a VM: greetd runs a session dispatcher that starts
 # poise-session when ~/.config/poise/use-poise-session exists and sway otherwise (the setup in
 # docs/DOGFOODING.md), with the startup line Home Manager writes into a sway config.
-{ pkgs, poise }:
+#
+# poise-session runs Poise under poise-host. The test upgrades the user's profile and switches,
+# goes back, breaks builds, kills Poise and the host, and checks that an app and every session
+# service live on through what they should live through, and that a login never ends without a
+# desktop.
+#
+# Two checks that run side by side: `switch` (one long session under the host, and how it ends) and
+# `fallback` (logins without a host that works).
+{
+  pkgs,
+  poise,
+  part,
+}:
 let
+  # Builds as `nix profile upgrade` could bring them: the same Poise behind a script.
+  build =
+    name: script:
+    pkgs.buildEnv {
+      name = "profile-${name}";
+      paths = [
+        (pkgs.runCommand "poise-${name}" { } ''
+          mkdir -p $out/bin
+          cat > $out/bin/poise <<'EOF'
+          #!${pkgs.runtimeShell}
+          case " $* " in *" --check-config "*) exec ${poise}/bin/poise "$@" ;; esac
+          ${script}
+          EOF
+          chmod +x $out/bin/poise
+          ln -s ${poise}/bin/{poise-host,poisectl} $out/bin/
+          # A package's script starts the Poise of that package.
+          sed "s|:-${poise}/bin/poise}|:-$out/bin/poise}|" ${poise}/bin/poise-session > $out/bin/poise-session
+          grep -q "$out/bin/poise}" $out/bin/poise-session
+          chmod +x $out/bin/poise-session
+          ln -s ${poise}/share ${poise}/lib $out/
+        '')
+      ];
+    };
+  first = pkgs.buildEnv {
+    name = "profile-first";
+    paths = [ poise ];
+  };
+  next = build "next" ''
+    export POISE_VM_BUILD=next
+    exec ${poise}/bin/poise "$@"
+  '';
+  crashes = build "crashes" "kill -SEGV $$";
+  hangs = build "hangs" "exec sleep infinity";
+  # Works by itself, but not under a host.
+  unhosted = build "unhosted" ''
+    case " $* " in *" --host-fd "*) kill -SEGV $$ ;; esac
+    exec ${poise}/bin/poise "$@"
+  '';
+  profile = "/home/alice/.nix-profile";
+
   # Home Manager's `wayland.windowManager.sway.systemd` startup line. Poise runs it too. It stops
   # only sway-session.target, which leaves a pinned graphical-session.target (see `portal` below)
   # up after a sway log-out.
@@ -11,6 +63,8 @@ let
   dispatch = pkgs.writeShellScript "session-dispatch" ''
     if [ -e "$HOME/.config/poise/use-poise-session" ] \
       && command -v poise-session >/dev/null; then
+      # A machine busy with other builds starts Poise far slower than a laptop does.
+      export POISE_HOST_START_LIMIT="$(cat "$HOME/start-limit" 2>/dev/null || echo 300)"
       exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
     fi
     exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
@@ -23,18 +77,174 @@ let
     wantedBy = [ target ];
     serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
   };
+
+  parts = {
+    switch = ''
+      with subtest("without the flag file the session is sway"):
+          session_up(SWAY)
+          startup_line_holds()
+          machine.fail(f"pgrep -u alice -f '{POISE}'")
+          log_out(SWAY)
+
+      with subtest("with the flag file the session is Poise under poise-host, named by the profile"):
+          machine.succeed(f"install -d -o alice -g users /home/alice/.config/poise && touch {flag}")
+          login()
+          session_up(POISE)
+          startup_line_holds()
+          machine.succeed(user("systemctl --user is-active poise-session.target"))
+          assert "XDG_CURRENT_DESKTOP=poise:sway:wlroots" in manager_env()
+          s = ready()
+          assert s["given"][0] == "${profile}/bin/poise", s
+          assert s["command"][0] == "${poise}/bin/poise", s
+          assert s["seat"]["active"] and s["seat"]["cards"] == 1, s
+          machine.screenshot("poise")
+
+      app = start_app()
+      before = everything()
+
+      with subtest("a switch after a profile upgrade keeps the app and every session service"):
+          upgrade("${next}")
+          machine.succeed(ctl("switch"))
+          s = ready()
+          assert "poise-next" in s["command"][0], s
+          assert "POISE_VM_BUILD=next" in machine.succeed(f"tr '\\0' '\\n' < /proc/{s['poise_pid']}/environ")
+          unharmed(before, app, "a switch")
+
+      with subtest("back returns to the build before"):
+          machine.succeed(ctl("back"))
+          s = ready()
+          assert s["command"][0] == "${poise}/bin/poise", s
+          unharmed(before, app, "going back")
+
+      with subtest("a killed Poise comes back"):
+          machine.succeed(f"kill -KILL {s['poise_pid']}")
+          s = ready(s["poise_pid"])
+          unharmed(before, app, "a kill")
+
+      with subtest("a build that crashes or hangs gives way to the one before by itself"):
+          for bad, name in [("${crashes}", "crashes"), ("${hangs}", "hangs")]:
+              upgrade(bad)
+              _, reply = machine.execute(ctl("switch"))
+              assert json.loads(reply)["fell_back"], reply
+              s = ready()
+              assert s["command"][0] == "${poise}/bin/poise", s
+              unharmed(before, app, f"a build that {name}")
+
+      with subtest("a build that does not run is refused before anything stops"):
+          s = status()
+          machine.succeed("ln -sfn /var/empty ${profile}")
+          machine.fail(in_session("${poise}/bin/poise-host ctl switch"))
+          upgrade("${first}")
+          assert status()["poise_pid"] == s["poise_pid"]
+
+      with subtest("a config that breaks during the session does not end it at a crash"):
+          machine.succeed("printf 'look = [' > /home/alice/.config/poise/config.toml")
+          machine.fail(ctl("switch"))
+          machine.succeed(f"kill -KILL {s['poise_pid']}")
+          ready(s["poise_pid"])
+          unharmed(before, app, "a broken config")
+          machine.succeed("rm /home/alice/.config/poise/config.toml")
+
+      with subtest("a host that dies in a running session returns to the greeter"):
+          # Later than the time in which poise-session takes it for a host that cannot run.
+          machine.wait_until_succeeds(f"test $(ps -o etimes= -p $(pgrep -u alice -f '{HOST}')) -gt 61", timeout=guard(90))
+          machine.succeed(f"pkill -KILL -u alice -f '{HOST}'")
+          session_down(POISE)
+
+      with subtest("logging out of Poise returns to the greeter and leaves nothing behind"):
+          login()
+          session_up(POISE)
+          ready()
+          app = start_app()
+          log_out(POISE)
+          machine.fail(f"kill -0 {app}")
+
+      with subtest("a sway login after it works, and Poise again after that"):
+          machine.succeed(f"rm {flag}")
+          login()
+          session_up(SWAY)
+          startup_line_holds()
+          log_out(SWAY)
+          machine.succeed(f"touch {flag}")
+          login()
+          session_up(POISE)
+          ready()
+          log_out(POISE)
+    '';
+    fallback = ''
+      # The first login of the boot is sway's.
+      session_up(SWAY)
+      log_out(SWAY)
+      machine.succeed(f"install -d -o alice -g users /home/alice/.config/poise && touch {flag}")
+
+      def plain_poise(why):
+          session_up(POISE)
+          startup_line_holds()
+          machine.fail(f"pgrep -u alice -f '{HOST}'")
+          machine.succeed(f"journalctl -t poise-session -b | grep -F '{why}'")
+          log_out(POISE)
+          # Each subtest looks for its own line.
+          machine.succeed("journalctl --rotate && journalctl --vacuum-time=1s")
+
+      with subtest("a Poise that crashes under the host runs without it"):
+          upgrade("${unhosted}")
+          login()
+          plain_poise("poise-host ended with status 3; starting Poise without it")
+
+      with subtest("a host that cannot start is left out"):
+          # It cannot make its control socket.
+          upgrade("${first}")
+          machine.succeed(user("mkdir -p /run/user/1000/wayland-1.host/in-the-way"))
+          login()
+          plain_poise("poise-host ended with status 2; starting Poise without it")
+          machine.succeed("rm -r /run/user/1000/wayland-1.host")
+
+      with subtest("a host that dies at the start is left out"):
+          login()
+          machine.wait_until_succeeds(f"pkill -KILL -u alice -f '{HOST}'", timeout=guard(60))
+          plain_poise("poise-host ended with status 137; starting Poise without it")
+
+      with subtest("the opt-out file keeps the host out"):
+          machine.succeed(f"touch {no_host}")
+          login()
+          plain_poise("running Poise without poise-host, as asked")
+
+      with subtest("without the host a Poise that dies returns to the greeter"):
+          login()
+          session_up(POISE)
+          machine.succeed(f"pkill -KILL -u alice -f '{POISE}'")
+          session_down(POISE)
+          machine.succeed(f"rm {no_host}")
+
+      with subtest("a terminated session script ends Poise and the session"):
+          login()
+          session_up(POISE)
+          machine.succeed("pkill -TERM -u alice -f 'bin/poise-session$'")
+          machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=guard(30))
+          session_down(POISE)
+
+      with subtest("removing the flag file restores sway"):
+          machine.succeed(f"rm {flag}")
+          login()
+          session_up(SWAY)
+          machine.fail(f"pgrep -u alice -f '{POISE}'")
+          assert "XDG_CURRENT_DESKTOP=sway" in manager_env()
+          log_out(SWAY)
+    '';
+  };
 in
 pkgs.testers.runNixOSTest {
-  name = "poise-login-session";
+  name = "poise-login-${part}";
 
   nodes.machine = {
     virtualisation.memorySize = 2048;
     virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
     hardware.graphics.enable = true;
     programs.sway.enable = true;
+    # Poise comes from the user's profile only, as on the owner's machine.
     environment.systemPackages = [
-      poise
       pkgs.jq
+      pkgs.wl-clipboard
     ];
 
     users.users.alice = {
@@ -47,6 +257,7 @@ pkgs.testers.runNixOSTest {
     systemd.tmpfiles.rules = [
       "d /home/alice/.config 0755 alice users"
       "d /home/alice/.config/sway 0755 alice users"
+      "L+ ${profile} - - - - ${first}"
       "L+ /home/alice/.config/sway/config - - - - ${pkgs.writeText "sway-config" ''
         bindsym Mod4+1 workspace number 1
         ${startupLine}
@@ -98,7 +309,10 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
+
     flag = "/home/alice/.config/poise/use-poise-session"
+    no_host = "/home/alice/.config/poise/no-host"
 
     # Every wait below waits for a condition; its timeout only guards against a hang. The VM
     # boots and logs in far slower when `nix flake check` shares the host with other builds,
@@ -115,8 +329,10 @@ pkgs.testers.runNixOSTest {
     def manager_env():
         return machine.succeed(user("systemctl --user show-environment"))
 
+    SESSION_UNITS = ["sway-session.target", "probe-sway.service", "probe-graphical.service", "portal.service", "probe-session-id.service"]
+
     def session_up(compositor):
-        for unit in ["sway-session.target", "probe-sway.service", "probe-graphical.service", "portal.service", "probe-session-id.service"]:
+        for unit in SESSION_UNITS:
             machine.wait_until_succeeds(user(f"systemctl --user is-active {unit}"), timeout=guard(120))
         machine.succeed(f"pgrep -u alice -f '{compositor}'")
         env = manager_env()
@@ -156,12 +372,17 @@ pkgs.testers.runNixOSTest {
         # Poise stops graphical-session.target and its services. Home Manager's sway line does not,
         # and `portal` keeps it up: the next login's first Poise stops it (session_up checks that).
         if compositor != SWAY:
-            units += ["graphical-session.target", "probe-graphical.service", "portal.service", "probe-session-id.service"]
+            units += ["poise-session.target", "graphical-session.target", "probe-graphical.service", "portal.service", "probe-session-id.service"]
         for unit in units:
             # Ask for the state: a failing `is-active` could also mean there is no manager to ask.
             machine.wait_until_succeeds(
                 user(f"systemctl --user show -P ActiveState {unit}") + " | grep -qx inactive", timeout=guard(30)
             )
+        if compositor != SWAY:
+            machine.fail("pgrep -u alice -f 'poise.* --drm'")
+            machine.fail(f"pgrep -u alice -f '{HOST}'")
+            env = manager_env()
+            assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
 
     def log_out(compositor):
         sock = [l for l in manager_env().splitlines() if l.startswith("SWAYSOCK=")][0]
@@ -170,57 +391,59 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=guard(30))
         session_down(compositor)
 
+    # ---- Under poise-host --------------------------------------------------------------------
+
+    def in_session(cmd):
+        # As from a terminal in the session.
+        display = [l for l in manager_env().splitlines() if l.startswith("WAYLAND_DISPLAY=")][0]
+        return user(f"{display} {cmd}")
+
+    def ctl(args):
+        return in_session(f"poise-host ctl {args}")
+
+    def status():
+        return json.loads(machine.succeed(ctl("status")))
+
+    def ready(not_pid=0):
+        machine.wait_until_succeeds(ctl("status") + f" | jq -e '.ready and .poise_pid != {not_pid}'", timeout=guard(60))
+        return status()
+
+    def upgrade(profile):
+        # What `nix profile upgrade` does: the profile link moves to a new generation.
+        machine.succeed(f"ln -sfn {profile} ${profile}")
+
+    def start_app():
+        # Stays connected to Wayland, and shows by its log that it still talks to the session.
+        machine.succeed("rm -f /tmp/paste.log")
+        machine.succeed(in_session("setsid wl-paste --watch cat > /tmp/paste.log 2>&1 < /dev/null &"))
+        machine.wait_until_succeeds("pgrep -u alice -x wl-paste", timeout=guard(30))
+        return machine.succeed("pgrep -u alice -x wl-paste").strip()
+
+    def everything():
+        # What a switch must not touch: who runs, since when, and in which environment.
+        units = {
+            u: machine.succeed(user(f"systemctl --user show -P ActiveState -P MainPID -P InvocationID {u}"))
+            for u in SESSION_UNITS + ["poise-session.target", "graphical-session.target"]
+        }
+        assert all("active" in v.split() for v in units.values()), units
+        env = sorted(l for l in manager_env().splitlines())
+        return units, env, machine.succeed(SWAYMSG).strip(), machine.succeed(f"pgrep -u alice -f '{HOST}'").strip()
+
+    def unharmed(before, app, how):
+        startup_line_holds()
+        after = everything()
+        assert after == before, f"{how} changed the session:\n{before}\n{after}"
+        machine.succeed(f"kill -0 {app}")
+        text = how.replace(" ", "-")
+        machine.succeed(in_session(f"wl-copy {text}"))
+        machine.wait_until_succeeds(f"grep -q {text} /tmp/paste.log", timeout=guard(30))
+
     SWAY = "bin/sway( |$)"
-    POISE = "poise.* --drm"
+    # The compositor itself: poise-host has the same words in its command line.
+    POISE = "^[^ ]*poise(-wrapped)? .*--drm"
+    HOST = "poise-host --seat"
 
     machine.wait_for_unit("multi-user.target")
-
-    with subtest("without the flag file the session is sway"):
-        session_up(SWAY)
-        startup_line_holds()
-        machine.fail(f"pgrep -u alice -f '{POISE}'")
-        log_out(SWAY)
-
-    with subtest("with the flag file the session is Poise"):
-        machine.succeed(f"install -d -o alice -g users /home/alice/.config/poise && touch {flag}")
-        login()
-        session_up(POISE)
-        startup_line_holds()
-        machine.succeed(user("systemctl --user is-active poise-session.target"))
-        assert "XDG_CURRENT_DESKTOP=poise:sway:wlroots" in manager_env()
-        machine.screenshot("poise")
-
-    with subtest("logging out of Poise returns to the greeter and stops the session units"):
-        log_out(POISE)
-        env = manager_env()
-        assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
-
-    with subtest("logging in to Poise again works"):
-        login()
-        session_up(POISE)
-        log_out(POISE)
-
-    with subtest("a Poise that dies returns to the greeter and stops the session units"):
-        login()
-        session_up(POISE)
-        machine.succeed(f"pkill -KILL -u alice -f '{POISE}'")
-        session_down(POISE)
-        env = manager_env()
-        assert "WAYLAND_DISPLAY=" not in env and "SWAYSOCK=" not in env, env
-
-    with subtest("a terminated session script ends Poise and the session"):
-        login()
-        session_up(POISE)
-        machine.succeed("pkill -TERM -u alice -f 'bin/poise-session$'")
-        machine.wait_until_fails(f"pgrep -u alice -f '{POISE}'", timeout=guard(30))
-        session_down(POISE)
-
-    with subtest("removing the flag file restores sway"):
-        machine.succeed(f"rm {flag}")
-        login()
-        session_up(SWAY)
-        machine.fail(f"pgrep -u alice -f '{POISE}'")
-        assert "XDG_CURRENT_DESKTOP=sway" in manager_env()
-        log_out(SWAY)
-  '';
+  ''
+  + parts.${part};
 }

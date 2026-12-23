@@ -13,11 +13,11 @@ pub use color::{LinearRgba, Oklab, Oklch, Srgba};
 pub use color_management::{
     CEA861_CHROMATICITY_SCALE, Chromaticity, ColorDescription, ColorPrimaries, ContentLightLevel,
     LuminanceRange, MasteringDisplayMetadata, Mat3, NamedPrimaries, OutputColorTransform,
-    PrimariesSpec, RenderingIntent, SurfaceColorTransform, TransferFunction, WP_CHROMATICITY_SCALE,
-    WP_MIN_LUMINANCE_SCALE, bradford_adaptation_matrix, gamut_conversion_matrix, hlg_oetf,
-    hlg_oetf_inv, nits_to_pq, oklch_to_working_linear, pq_eotf, pq_oetf, pq_to_nits,
-    srgb_eotf_extended, srgb_oetf_extended, tonemap_bt2408_rgb, tonemap_bt2408_scalar,
-    transform_pixel,
+    PrimariesSpec, RenderingIntent, SDR_DISPLAY_GAMMA, SdrPlaneEncoder, SurfaceColorTransform,
+    TransferFunction, WP_CHROMATICITY_SCALE, WP_MIN_LUMINANCE_SCALE, bradford_adaptation_matrix,
+    gamut_conversion_matrix, hlg_oetf, hlg_oetf_inv, nits_to_pq, oklch_to_working_linear, pq_eotf,
+    pq_oetf, pq_to_nits, sdr_display_light, sdr_display_light_inverse, srgb_eotf_extended,
+    srgb_oetf_extended, tonemap_bt2408_rgb, tonemap_bt2408_scalar, transform_pixel,
 };
 pub use geom::{Point, Rect, Size};
 pub use mat4::{Affine2D, Mat4};

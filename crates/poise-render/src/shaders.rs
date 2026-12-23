@@ -166,6 +166,26 @@ float mirrored_pow(float v, float e) {
     return sign(v) * pow(abs(v), e);
 }
 
+// `sdr_display_light_inverse`: HDR content for a scene whose last pass shows SDR light with
+// gamma 2.2.
+uniform int u_undo_display_curve;
+
+float undo_display_curve_ch(float y) {
+    float a = abs(y);
+    if (a >= 1.0) return y;
+    return sign(y) * srgb_eotf_ch(pow(max(a, 1e-9), 1.0 / 2.2));
+}
+
+vec3 to_scene(vec3 c) {
+    if (u_undo_display_curve == 0) return c;
+    return vec3(undo_display_curve_ch(c.r), undo_display_curve_ch(c.g), undo_display_curve_ch(c.b));
+}
+
+vec4 to_scene_premul(vec4 c) {
+    if (u_undo_display_curve == 0 || c.a <= 0.0001) return c;
+    return vec4(to_scene(c.rgb / c.a) * c.a, c.a);
+}
+
 vec3 decode_transfer(vec3 rgb, int code, float power_exp) {
     if (code == 0) {
         return srgb_to_linear(rgb);
@@ -408,7 +428,7 @@ void main() {
     // ExtendedLinear (`u_src_tf == 6`, also used for linear F16 offscreen groups and mipmaps):
     // preserve premultiplied HDR linear channels directly without divide-by-alpha precision loss.
     if (u_src_tf == 6) {
-        vec3 lin_premul = u_gamut_mat * (s.rgb * u_decode_scale);
+        vec3 lin_premul = to_scene_premul(vec4(u_gamut_mat * (s.rgb * u_decode_scale), a)).rgb;
         float k = u_opacity * mask;
         emit(vec4(lin_premul * k, a * k));
         return;
@@ -447,7 +467,7 @@ void main() {
     }
 
     vec3 decoded = decode_transfer(straight, u_src_tf, u_power_exp) * u_decode_scale;
-    vec3 working = u_gamut_mat * decoded;
+    vec3 working = to_scene(u_gamut_mat * decoded);
     float k = eff_a * mask;
     emit(vec4(working * k, k));
 }
@@ -572,7 +592,7 @@ bool encoded_mode() {
 vec4 decode_sample(vec4 s, int is_opaque) {
     float a = (is_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     if (u_src_tf == 6) {
-        return vec4(u_gamut_mat * (s.rgb * u_decode_scale), a);
+        return to_scene_premul(vec4(u_gamut_mat * (s.rgb * u_decode_scale), a));
     }
     vec3 straight = (a > 0.001) ? (s.rgb / a) : vec3(0.0);
     if (u_src_tf == 0) {
@@ -585,7 +605,7 @@ vec4 decode_sample(vec4 s, int is_opaque) {
         return vec4(premul, cover);
     }
     vec3 decoded = decode_transfer(straight, u_src_tf, u_power_exp) * u_decode_scale;
-    vec3 working = u_gamut_mat * decoded;
+    vec3 working = to_scene(u_gamut_mat * decoded);
     return vec4(working * eff_a, eff_a);
 }
 
@@ -1594,6 +1614,9 @@ uniform float u_src_peak_ref; // scene peak in reference-white units
 uniform float u_dst_peak_ref; // output peak in reference-white units
 uniform float u_encode_scale; // ref_white_to_encoded_scale()
 uniform mat3 u_gamut_mat;     // working primaries -> dst primaries
+uniform int u_display_curve;  // 1: a PQ/HLG screen; show SDR light with gamma 2.2 (`sdr_display_light`)
+uniform int u_ramp_size;      // > 0: gamma-control ramp, applied to the sRGB codes
+uniform sampler2D u_ramp_tex; // u_ramp_size x 1
 uniform float u_quant_steps;  // 255.0 for 8-bit, 1023.0 for 10-bit, <= 0.0 disables dithering
 
 out vec4 frag_color;
@@ -1635,6 +1658,25 @@ float mirrored_pow(float v, float e) {
     return sign(v) * pow(abs(v), e);
 }
 
+vec3 ramp_at(vec3 code) {
+    if (u_ramp_size <= 0) return code;
+    float n = float(u_ramp_size);
+    vec3 at = (clamp(code, 0.0, 1.0) * (n - 1.0) + 0.5) / n;
+    return vec3(
+        texture(u_ramp_tex, vec2(at.r, 0.5)).r,
+        texture(u_ramp_tex, vec2(at.g, 0.5)).g,
+        texture(u_ramp_tex, vec2(at.b, 0.5)).b);
+}
+
+// Working-space light as an SDR screen shows it: sRGB code, gamma ramp, gamma 2.2. Light above SDR
+// white keeps its value (times what the ramp does to white).
+vec3 display_light(vec3 lin) {
+    vec3 a = abs(lin);
+    vec3 code = vec3(srgb_oetf_ch(min(a.r, 1.0)), srgb_oetf_ch(min(a.g, 1.0)), srgb_oetf_ch(min(a.b, 1.0)));
+    vec3 light = pow(max(ramp_at(code), vec3(0.0)), vec3(2.2));
+    return sign(lin) * light * max(a, vec3(1.0));
+}
+
 vec3 encode_transfer(vec3 rgb, int code, float power_exp) {
     if (code == 0) {
         return vec3(srgb_oetf_ch(rgb.r), srgb_oetf_ch(rgb.g), srgb_oetf_ch(rgb.b));
@@ -1663,6 +1705,10 @@ float tonemap_bt2408_scalar(float x, float src_peak, float dst_peak) {
     }
     float max_lum = clamp(dst_peak / src_peak, 0.01, 1.0);
     float ks = clamp(1.5 * max_lum - 0.5, 0.0, max_lum * 0.85);
+    if (dst_peak > 1.001) {
+        // With headroom above SDR white, SDR content next to a highlight keeps its brightness.
+        ks = max(ks, min(1.0 / src_peak, max_lum * 0.95));
+    }
     float e = clamp(v / src_peak, 0.0, 1.0);
     float mapped;
     if (e <= ks) {
@@ -1705,6 +1751,9 @@ vec3 triangular_dither(vec2 frag_xy, float quant_steps) {
 void main() {
     vec2 uv = u_flip_y != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
     vec3 lin = texture(u_scene_tex, uv).rgb;
+    if (u_display_curve != 0) {
+        lin = display_light(lin);
+    }
     vec3 rgb = u_gamut_mat * lin;
 
     if (u_dst_tf != 6) {

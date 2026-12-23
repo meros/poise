@@ -10,6 +10,7 @@
 //! - `zwp-linux-dmabuf-v1` (with `TrancheFlags::Scanout` feedback), `linux-drm-syncobj-v1`,
 //!   and `ext-session-lock-v1`.
 
+pub mod backlight;
 pub mod edid;
 pub mod fence_time;
 pub mod gpu_restore;
@@ -19,6 +20,7 @@ pub mod host_session;
 pub mod output;
 pub mod power;
 pub mod scanout;
+pub mod vrr;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
 use poise_config::{AccelProfile, PoiseConfig};
-use poise_math::{ColorDescription, Point, Rect};
+use poise_math::{Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
 use serde_json::json;
@@ -65,8 +67,9 @@ use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use tracing::{debug, error, info, warn};
 
+use crate::drm::backlight::NitsBacklight;
 use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT};
-use crate::drm::hdr::ConnectorHdrState;
+use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
 use crate::drm::health::{EmergencyChord, FLIP_TIMEOUT};
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
@@ -82,7 +85,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_wm::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -169,6 +172,9 @@ struct GpuDevice {
 struct ConnectorMeta {
     name: String,
     modes: Vec<Mode>,
+    /// The EDID says that the screen takes HDR10.
+    hdr: Option<DisplayHdr>,
+    backlight: Option<NitsBacklight>,
 }
 
 struct DrmRuntime {
@@ -198,6 +204,8 @@ struct DrmRuntime {
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
     gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    /// `POISE_TEST_HDR`, only on a seat of its own.
+    pretend_hdr: Option<PretendHdr>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -418,6 +426,11 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_led_generation: 0,
         device_allowlist,
         gamma_tables: HashMap::new(),
+        pretend_hdr: std::env::var("LIBSEAT_BACKEND")
+            .is_ok_and(|b| b == "noop")
+            .then(|| std::env::var("POISE_TEST_HDR").ok())
+            .flatten()
+            .and_then(|v| PretendHdr::parse(&v)),
         gpu_restore: None,
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
@@ -1178,8 +1191,23 @@ impl DrmRuntime {
                 modes = head.modes.len(),
                 "DRM connector connected"
             );
-            gpu.connectors
-                .insert(conn_handle, ConnectorMeta { name, modes });
+            let hdr = connector_edid(&gpu.drm, conn_handle).and_then(|e| edid::parse_hdr(&e));
+            let backlight = hdr
+                .and_then(|h| h.kernel_max_nits)
+                .zip(backlight::connector_dir(conn_handle, &name))
+                .and_then(|(max, dir)| NitsBacklight::find(&dir, max));
+            if let Some(bl) = &backlight {
+                watch_backlight(&self.loop_handle, &name, &bl.watch_file());
+            }
+            gpu.connectors.insert(
+                conn_handle,
+                ConnectorMeta {
+                    name,
+                    modes,
+                    hdr: hdr.as_ref().and_then(DisplayHdr::from_edid),
+                    backlight,
+                },
+            );
             new_heads.push(head);
         }
 
@@ -1227,6 +1255,9 @@ impl DrmRuntime {
                 Err(_) => Ok(()),
             };
             state.finish_output_job(job, result);
+        }
+        if std::mem::take(&mut state.output_mgmt.backlight_changed) {
+            self.update_sdr_white(state);
         }
         self.apply_pending_gamma(state);
     }
@@ -1355,6 +1386,25 @@ impl DrmRuntime {
         }
     }
 
+    /// SDR white of every output, after the backlight setting changed.
+    fn update_sdr_white(&mut self, state: &PoiseState) {
+        let dimming = state.output_mgmt.hdr_dimming;
+        for gpu in self.gpus.values_mut() {
+            for p in gpu.outputs.values_mut() {
+                let backlight = gpu
+                    .connectors
+                    .get(&p.connector)
+                    .and_then(|m| m.backlight.as_ref());
+                if p.sdr_brightness.is_none()
+                    && let Some(bl) = backlight
+                {
+                    p.hdr.set_sdr_white(bl.sdr_white_nits(dimming));
+                    p.needs_redraw |= p.hdr.is_dirty();
+                }
+            }
+        }
+    }
+
     fn reconfigure_drm_output(
         &mut self,
         state: &mut PoiseState,
@@ -1365,17 +1415,18 @@ impl DrmRuntime {
     ) -> Result<(), String> {
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
+        let backlight = gpu
+            .connectors
+            .get(&presenter.connector)
+            .and_then(|m| m.backlight.as_ref());
+        configure_hdr(presenter, state, p, backlight);
         if presenter.mode != mode {
             presenter.update_mode(mode, p.scale as f32)?;
         }
         presenter.scale = p.scale as f32;
         presenter.set_transform(p.transform);
-        if presenter.surface.vrr_enabled() != p.adaptive_sync {
-            presenter
-                .surface
-                .use_vrr(p.adaptive_sync)
-                .map_err(|e| format!("adaptive sync: {e}"))?;
-        }
+        // The next frame turns it on or off; a refusal there falls back to the fixed rate.
+        presenter.vrr.configure(p.adaptive_sync);
         presenter.pending_damage.mark_full();
         presenter.needs_redraw = true;
         state.reconfigure_head(p);
@@ -1422,11 +1473,6 @@ impl DrmRuntime {
             .drm
             .create_surface(crtc_handle, mode, &[conn])
             .map_err(|e| format!("create surface: {e}"))?;
-        if p.adaptive_sync {
-            surface
-                .use_vrr(true)
-                .map_err(|e| format!("adaptive sync: {e}"))?;
-        }
         let gamma_size = gpu
             .drm
             .get_crtc(crtc_handle)
@@ -1444,10 +1490,6 @@ impl DrmRuntime {
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
-        let hdr_requested = cfg.as_ref().and_then(|c| c.hdr).unwrap_or(false);
-        let sdr_brightness = cfg.as_ref().and_then(|c| c.sdr_brightness).unwrap_or(203.0);
-        let mut hdr_state = ConnectorHdrState::probe(&gpu.drm, conn);
-        let prefer_10bit = hdr_requested && hdr_state.caps.supports_hdr10();
 
         let mut presenter = KmsOutputPresenter::new(
             surface,
@@ -1464,19 +1506,32 @@ impl DrmRuntime {
             import_node,
             &renderer_formats,
             cursor_size,
-            prefer_10bit,
         );
+        presenter.vrr.configure(p.adaptive_sync);
         if p.transform != OutputTransform::Normal {
             presenter.test_transform(p.transform)?;
             presenter.set_transform(p.transform);
         }
-        let target_color = if prefer_10bit {
-            ColorDescription::hdr10_bt2020_pq(1000.0, sdr_brightness)
-        } else {
-            ColorDescription::srgb()
-        };
-        let hdr_active = hdr_state.apply(&gpu.drm, conn, &p.name, &target_color);
-        presenter.hdr = hdr_state;
+        let pretend = self.pretend_hdr;
+        let meta = gpu.connectors.get(&conn);
+        presenter.hdr = ConnectorHdrState::probe(
+            &gpu.drm,
+            conn,
+            pretend
+                .map(|_| PretendHdr::display())
+                .or_else(|| meta.and_then(|m| m.hdr)),
+            pretend,
+            presenter.has_10bit_format(),
+        );
+        configure_hdr(
+            &mut presenter,
+            state,
+            p,
+            meta.and_then(|m| m.backlight.as_ref()),
+        );
+        if p.hdr == Some(true) && !presenter.hdr.supported() {
+            info!(output = %p.name, "`hdr on`, but the screen does not take HDR10; it stays SDR");
+        }
         if let Some(h) = state.output_mgmt.heads.get_mut(&p.name) {
             h.caps.gamma_size = gamma_size;
         }
@@ -1494,9 +1549,6 @@ impl DrmRuntime {
         }
         if !state.output_power(output_id) {
             presenter.power.set_wanted(false);
-        }
-        if hdr_active {
-            state.set_output_color_description(output_id, target_color);
         }
         info!(
             output = %p.name,
@@ -1644,7 +1696,20 @@ impl DrmRuntime {
         state.frame_callbacks_waiting = owed;
     }
 
-    fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
+    /// Set the output's ramp: on the CRTC, or in Poise's own last pass while the output is HDR.
+    fn write_gamma(&mut self, output: poise_wm::OutputId) -> Result<(), String> {
+        let table = self.gamma_tables.get(&output);
+        let mut hdr = false;
+        if let Some(p) = self
+            .gpus
+            .values_mut()
+            .flat_map(|g| g.outputs.values_mut())
+            .find(|p| p.output_id == output)
+        {
+            hdr = p.hdr.on();
+            let ramp = table.filter(|_| hdr).map(|t| Arc::from(t.as_slice()));
+            p.set_hdr_ramp(ramp);
+        }
         let (gpu, crtc) = self
             .gpus
             .values()
@@ -1663,7 +1728,7 @@ impl DrmRuntime {
         if size == 0 {
             return Err("CRTC has no gamma LUT".to_string());
         }
-        let table = match self.gamma_tables.get(&output) {
+        let table = match self.gamma_tables.get(&output).filter(|_| !hdr) {
             Some(t) if t.len() == size * 3 => t.clone(),
             Some(t) => {
                 return Err(format!(
@@ -1677,6 +1742,14 @@ impl DrmRuntime {
         let (r, rest) = table.split_at(size);
         let (g, b) = rest.split_at(size);
         gpu.drm.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
+    }
+
+    /// Before a VT switch: whoever draws next gets an SDR screen.
+    fn leave_hdr(&mut self) {
+        for p in self.presenters_mut() {
+            p.hdr.leave(p.surface.device_fd(), p.connector);
+            p.needs_redraw |= p.hdr.is_dirty();
+        }
     }
 
     fn on_pause_session(&mut self, state: &mut PoiseState) {
@@ -1993,6 +2066,7 @@ impl DrmRuntime {
                         state.running = false;
                     }
                     PhysicalKey::SwitchVt(vt) => {
+                        self.leave_hdr();
                         if let Err(err) = self.session.change_vt(vt) {
                             warn!(vt, "libseat change_vt failed: {err}");
                         }
@@ -2166,9 +2240,10 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
-        if state.is_session_locked() {
-            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
-            // but only when something changed (the lock surface, an output), not every turn.
+        if state.is_session_locked() && !state.lock_covers_screens() {
+            // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
+            // keeps a part of the desktop; but only when something changed, not every turn. After
+            // that the lock is damaged like any other content.
             if state.scene.damage.is_dirty() {
                 self.mark_all_outputs_full_redraw();
                 state.scene.damage.clear();
@@ -2372,6 +2447,7 @@ impl DrmRuntime {
                 .into_iter()
                 .chain(p.power.next_retry(now))
                 .chain(p.stats.busy_retry_in(now))
+                .chain(p.cursor_due_in(now))
                 .chain(tick)
                 .min();
         }
@@ -2429,7 +2505,28 @@ impl DrmRuntime {
         }
         let was_lit = presenter.power.lit();
         let started = Instant::now();
-        let result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        let mut result =
+            presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        // Before HDR is blamed for its first frame, the same frame goes without VRR: that comes back
+        // with the next fullscreen window, a refused HDR only with its setting.
+        if let Err(err) = &result
+            && !health::is_busy_error(err)
+            && presenter.hdr.unproven()
+            && presenter
+                .vrr
+                .commit_failed(&presenter.surface, &presenter.name)
+        {
+            state.set_vrr_active(presenter.output_id, false);
+            result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        }
+        if let Err(err) = &result
+            && !health::is_busy_error(err)
+            && presenter.hdr.frame_failed()
+        {
+            // Never a dark screen because of HDR: the same frame again, in SDR.
+            presenter.refuse_hdr(err);
+            result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        }
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
         let (last_log, unlogged) = &mut presenter.slow_frames;
@@ -2456,6 +2553,9 @@ impl DrmRuntime {
                 "slow frame"
             );
         }
+        let stale_gamma = (presenter.gamma_stale && presenter.power.lit())
+            .then(|| std::mem::take(&mut presenter.gamma_stale))
+            .map(|_| presenter.output_id);
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
@@ -2488,6 +2588,12 @@ impl DrmRuntime {
                 }
             }
             Err(err) => {
+                if presenter
+                    .vrr
+                    .commit_failed(&presenter.surface, &presenter.name)
+                {
+                    state.set_vrr_active(presenter.output_id, false);
+                }
                 if presenter.stats.record_present_error() {
                     warn!(
                         output = %presenter.name,
@@ -2500,6 +2606,11 @@ impl DrmRuntime {
         if !was_lit {
             self.after_power_on(state, dev_id, crtc);
         }
+        if let Some(oid) = stale_gamma
+            && let Err(err) = self.write_gamma(oid)
+        {
+            debug!(output = oid.0, "gamma after a colour change: {err}");
+        }
     }
 
     /// Flip watchdog: a page flip whose VBlank never arrived (GPU hang/reset, lost event after
@@ -2509,6 +2620,9 @@ impl DrmRuntime {
         for gpu in self.gpus.values_mut() {
             for presenter in gpu.outputs.values_mut() {
                 if presenter.recover_if_flip_lost(now) {
+                    if presenter.hdr.frame_failed() {
+                        presenter.refuse_hdr("the first HDR frame never showed");
+                    }
                     error!(
                         output = %presenter.name,
                         flip_timeouts = presenter.stats.flip_timeouts,
@@ -2566,6 +2680,24 @@ impl DrmRuntime {
             }
         }
     }
+}
+
+/// Take the `hdr` and `sdr_brightness` settings over; the next frame acts on them.
+fn configure_hdr(
+    presenter: &mut KmsOutputPresenter,
+    state: &PoiseState,
+    p: &HeadPlan,
+    backlight: Option<&NitsBacklight>,
+) {
+    presenter.sdr_brightness = p.sdr_brightness;
+    presenter.hdr.set_setting(p.hdr);
+    presenter
+        .hdr
+        .set_sdr_white(p.sdr_brightness.unwrap_or_else(|| {
+            backlight.map_or(DEFAULT_SDR_WHITE_NITS, |b| {
+                b.sdr_white_nits(state.output_mgmt.hdr_dimming)
+            })
+        }));
 }
 
 fn cursor_hit_box(pos: Point) -> Rect {
@@ -2630,6 +2762,41 @@ fn object_property(
     })
 }
 
+fn connector_edid(drm: &DrmDevice, conn: connector::Handle) -> Option<Vec<u8>> {
+    object_property(drm, conn, "EDID")
+        .filter(|&blob| blob != 0)
+        .and_then(|blob| drm.get_property_blob(blob).ok())
+}
+
+/// Tell the loop when the backlight setting changes. The source ends with the backlight.
+fn watch_backlight(loop_handle: &LoopHandle<'static, PoiseState>, name: &str, path: &Path) {
+    use calloop::generic::Generic;
+    use calloop::{Interest, Mode as PollMode, PostAction};
+    let added = std::fs::File::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|file| {
+            // sysfs is always readable, so level triggering would never sleep; a change wakes an
+            // edge-triggered poll once.
+            let source = Generic::new(file, Interest::READ, PollMode::Edge);
+            loop_handle
+                .insert_source(source, |_, file, state| {
+                    use std::io::{Read, Seek};
+                    // SAFETY: the file is read, not dropped or replaced.
+                    let file = unsafe { file.get_mut() };
+                    let mut text = String::new();
+                    if file.rewind().is_err() || file.read_to_string(&mut text).is_err() {
+                        return Ok(PostAction::Remove);
+                    }
+                    state.output_mgmt.backlight_changed = true;
+                    Ok(PostAction::Continue)
+                })
+                .map_err(|e| e.error.to_string())
+        });
+    if let Err(err) = added {
+        warn!(output = %name, "cannot watch the backlight: {err}");
+    }
+}
+
 /// Build the head description of a newly connected connector (modes, EDID identity, caps).
 fn describe_connector(
     drm: &DrmDevice,
@@ -2664,9 +2831,7 @@ fn describe_connector(
         f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
     });
 
-    let edid = object_property(drm, conn, "EDID")
-        .filter(|&blob| blob != 0)
-        .and_then(|blob| drm.get_property_blob(blob).ok())
+    let edid = connector_edid(drm, conn)
         .and_then(|bytes| edid::parse_edid(&bytes))
         .unwrap_or_default();
 
@@ -2714,7 +2879,8 @@ fn describe_connector(
         position: (0, 0),
         transform: OutputTransform::Normal,
         scale: auto_scale,
-        adaptive_sync: false,
+        adaptive_sync: AdaptiveSync::Off,
+        vrr_active: false,
         auto_scale,
         output_id: None,
         caps: HeadCaps {
@@ -2727,6 +2893,7 @@ fn describe_connector(
             },
             adaptive_sync: vrr_capable,
             gamma_size,
+            kms_hdr: true,
         },
         order: 0,
     }

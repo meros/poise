@@ -44,6 +44,10 @@ name = "golden_frames"
 required-features = ["gles", "vulkan"]
 
 [[test]]
+name = "hdr_output"
+required-features = ["gles", "vulkan"]
+
+[[test]]
 name = "lock_glass"
 required-features = ["gles", "vulkan"]
 

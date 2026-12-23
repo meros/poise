@@ -794,6 +794,40 @@ impl ColorDescription {
         }
     }
 
+    /// HDR10 for one real display: `peak`, `frame_average` and `min` in cd/m² and `primaries` are
+    /// the display's own (from its EDID), `reference_white_nits` is what SDR white shows as.
+    #[must_use]
+    pub fn hdr10_for_display(
+        peak_nits: f32,
+        frame_average_nits: Option<f32>,
+        min_nits: f32,
+        primaries: ColorPrimaries,
+        reference_white_nits: f32,
+    ) -> Self {
+        let peak = peak_nits.clamp(100.0, 10_000.0);
+        let min = min_nits.clamp(0.0, 1.0);
+        let average = frame_average_nits.unwrap_or(peak * 0.5).clamp(1.0, peak);
+        Self {
+            primaries: PrimariesSpec::Named(NamedPrimaries::Bt2020),
+            transfer: TransferFunction::St2084Pq,
+            luminances: LuminanceRange {
+                min_nits: min,
+                max_nits: 10_000.0,
+                reference_white_nits: reference_white_nits.clamp(2.0, peak),
+            },
+            mastering_display: Some(MasteringDisplayMetadata {
+                primaries,
+                min_luminance_nits: min,
+                max_luminance_nits: peak,
+            }),
+            content_light_level: ContentLightLevel {
+                max_cll_nits: Some(peak.round() as u32),
+                max_fall_nits: Some(average.round() as u32),
+            },
+            windows_scrgb: false,
+        }
+    }
+
     /// HDR BT.2020 + ARIB STD-B67 HLG image description.
     #[must_use]
     pub fn hdr_hlg(max_display_nits: f32) -> Self {
@@ -942,6 +976,8 @@ pub struct SurfaceColorTransform {
     pub gamut_matrix: Mat3,
     /// Source peak in reference-white units (used for per-surface tone mapping if needed).
     pub src_peak_ref: f32,
+    /// HDR content for a scene whose last pass applies [`sdr_display_light`]: undo it first.
+    pub undo_display_curve: bool,
 }
 
 impl SurfaceColorTransform {
@@ -961,7 +997,14 @@ impl SurfaceColorTransform {
                 intent.adapts_white_point(),
             ),
             src_peak_ref: src.peak_in_ref_white_units(),
+            undo_display_curve: false,
         }
+    }
+
+    #[must_use]
+    pub const fn undoing_display_curve(mut self, undo: bool) -> Self {
+        self.undo_display_curve = undo;
+        self
     }
 
     /// Transform one electrical RGB pixel into working-space linear RGB (`1.0 = reference white`).
@@ -973,7 +1016,12 @@ impl SurfaceColorTransform {
             dec[1] * self.decode_scale,
             dec[2] * self.decode_scale,
         ];
-        self.gamut_matrix.mul_vec3(scaled)
+        let working = self.gamut_matrix.mul_vec3(scaled);
+        if self.undo_display_curve {
+            working.map(sdr_display_light_inverse)
+        } else {
+            working
+        }
     }
 }
 
@@ -993,6 +1041,8 @@ pub struct OutputColorTransform {
     /// True when the destination is SDR: SDR content shows as it is, and light above SDR white
     /// clips per channel.
     pub is_sdr: bool,
+    /// Show the scene's SDR light as an SDR screen would ([`sdr_display_light`]).
+    pub display_curve: bool,
 }
 
 impl OutputColorTransform {
@@ -1011,13 +1061,25 @@ impl OutputColorTransform {
             dst_peak_ref,
             encode_scale: dst.ref_white_to_encoded_scale(),
             is_sdr: !dst.is_hdr(),
+            display_curve: false,
         }
+    }
+
+    #[must_use]
+    pub const fn with_display_curve(mut self, on: bool) -> Self {
+        self.display_curve = on;
+        self
     }
 
     /// Tone-map and encode one working-space linear RGB pixel for the destination display.
     #[must_use]
     pub fn apply(&self, linear_working_rgb: [f32; 3]) -> [f32; 3] {
-        let mut rgb = self.gamut_matrix.mul_vec3(linear_working_rgb);
+        let light = if self.display_curve {
+            linear_working_rgb.map(sdr_display_light)
+        } else {
+            linear_working_rgb
+        };
+        let mut rgb = self.gamut_matrix.mul_vec3(light);
         // Clamp negative out-of-gamut excursions unless targeting ExtendedLinear (scRGB).
         if !matches!(self.dst_transfer, TransferFunction::ExtendedLinear) {
             rgb = [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
@@ -1036,6 +1098,100 @@ impl OutputColorTransform {
         ];
         self.dst_transfer.encode_rgb(scaled)
     }
+}
+
+/// The gamma of an SDR screen. Its sRGB pixels show as `code^2.2`, not as the sRGB curve.
+pub const SDR_DISPLAY_GAMMA: f32 = 2.2;
+
+/// Scene light (`1.0` = SDR white, decoded with the sRGB curve) as an SDR screen shows it.
+///
+/// An SDR output gets the sRGB code back and the screen applies [`SDR_DISPLAY_GAMMA`]. A PQ output
+/// is told absolute light, so this step is Poise's there: without it dark greys come out lighter
+/// than on the same screen in SDR. Light above SDR white stays as it is.
+#[must_use]
+pub fn sdr_display_light(x: f32) -> f32 {
+    let a = x.abs();
+    if a >= 1.0 {
+        return x;
+    }
+    x.signum() * srgb_oetf_extended(a).powf(SDR_DISPLAY_GAMMA)
+}
+
+/// Inverse of [`sdr_display_light`]: HDR content on a PQ output goes through it on the way into the
+/// scene, so that the output pass gives its light back unchanged.
+#[must_use]
+pub fn sdr_display_light_inverse(y: f32) -> f32 {
+    let a = y.abs();
+    if a >= 1.0 {
+        return y;
+    }
+    y.signum() * srgb_eotf_extended(a.powf(1.0 / SDR_DISPLAY_GAMMA))
+}
+
+/// Turns premultiplied sRGB pixels into premultiplied pixels for a PQ output, for planes that no
+/// shader draws (the cursor plane).
+#[derive(Debug, Clone)]
+pub struct SdrPlaneEncoder {
+    /// Display light of each 8-bit sRGB code, per channel (they differ under a gamma ramp).
+    light: [[f32; 256]; 3],
+    gamut: Mat3,
+    scale: f32,
+}
+
+impl SdrPlaneEncoder {
+    /// `ramp` is a gamma-control table (`size` red entries, then green, then blue), if one is set.
+    #[must_use]
+    pub fn new(output: &ColorDescription, ramp: Option<&[u16]>) -> Self {
+        let mut light = [[0.0; 256]; 3];
+        for (channel, table) in light.iter_mut().enumerate() {
+            for (code, out) in table.iter_mut().enumerate() {
+                let code = code as f32 / 255.0;
+                let code = ramp.map_or(code, |r| sample_ramp(r, channel, code));
+                *out = code.powf(SDR_DISPLAY_GAMMA);
+            }
+        }
+        Self {
+            light,
+            gamut: gamut_conversion_matrix(
+                &ColorPrimaries::SRGB,
+                &output.primaries.chromaticities(),
+                true,
+            ),
+            scale: output.ref_white_to_encoded_scale(),
+        }
+    }
+
+    /// Convert `ARGB8888` pixels (little-endian: B, G, R, A) in place.
+    pub fn encode_argb8888(&self, pixels: &mut [u8]) {
+        for px in pixels.chunks_exact_mut(4) {
+            let a = u32::from(px[3]);
+            if a == 0 {
+                px.fill(0);
+                continue;
+            }
+            let straight = |c: u8| ((u32::from(c) * 255 + a / 2) / a).min(255) as usize;
+            let lin = self.gamut.mul_vec3([
+                self.light[0][straight(px[2])],
+                self.light[1][straight(px[1])],
+                self.light[2][straight(px[0])],
+            ]);
+            let encode = |v: f32| (pq_oetf(v.max(0.0) * self.scale) * a as f32).round() as u8;
+            (px[2], px[1], px[0]) = (encode(lin[0]), encode(lin[1]), encode(lin[2]));
+        }
+    }
+}
+
+/// Channel `channel` of a gamma-control table at `x` in `0..=1`, interpolated.
+fn sample_ramp(ramp: &[u16], channel: usize, x: f32) -> f32 {
+    let size = ramp.len() / 3;
+    if size < 2 {
+        return x;
+    }
+    let part = &ramp[channel * size..(channel + 1) * size];
+    let at = x.clamp(0.0, 1.0) * (size - 1) as f32;
+    let i = (at as usize).min(size - 2);
+    let (lo, hi) = (f32::from(part[i]), f32::from(part[i + 1]));
+    (lo + (hi - lo) * (at - i as f32)) / f32::from(u16::MAX)
 }
 
 /// Complete reference end-to-end pixel transformation from `src` to `dst` via linear light.
@@ -1196,7 +1352,11 @@ pub fn tonemap_bt2408_scalar(x: f32, src_peak: f32, dst_peak: f32) -> f32 {
     // Work in PQ-like perceptual units or normalized ratio; BT.2408 knee `ks = 1.5 * max_lum - 0.5`
     // in normalized space where `src_peak -> 1.0`.
     let max_lum = (dst_peak / src_peak).clamp(0.01, 1.0);
-    let ks = (1.5 * max_lum - 0.5).clamp(0.0, max_lum * 0.85);
+    let mut ks = (1.5 * max_lum - 0.5).clamp(0.0, max_lum * 0.85);
+    if dst_peak > 1.001 {
+        // With headroom above SDR white, SDR content next to a highlight keeps its brightness.
+        ks = ks.max((1.0 / src_peak).min(max_lum * 0.95));
+    }
     let e = (x / src_peak).clamp(0.0, 1.0);
     let mapped_norm = if e <= ks {
         e
@@ -1299,6 +1459,69 @@ mod tests {
                 "PQ roundtrip mismatch at {nits} nits: got {back}"
             );
         }
+    }
+
+    #[test]
+    fn sdr_display_light_is_gamma_22_and_undone_exactly() {
+        for code in 0..=255 {
+            let code = code as f32 / 255.0;
+            let shown = sdr_display_light(srgb_eotf_extended(code));
+            assert!((shown - code.powf(2.2)).abs() < 1e-5, "code {code}");
+        }
+        for i in -300..=300 {
+            let y = i as f32 / 100.0;
+            let back = sdr_display_light(sdr_display_light_inverse(y));
+            assert!((back - y).abs() < 1e-4, "{y} came back as {back}");
+        }
+    }
+
+    #[test]
+    fn cursor_pixels_for_pq_show_white_at_reference_white() {
+        let oled = ColorDescription::hdr10_for_display(
+            993.0,
+            Some(497.0),
+            0.000_2,
+            ColorPrimaries::DISPLAY_P3,
+            496.0,
+        );
+        let enc = SdrPlaneEncoder::new(&oled, None);
+        let white = (nits_to_pq(496.0) * 255.0).round() as u8;
+        let mut px = [
+            255, 255, 255, 255, 0, 0, 0, 255, 9, 9, 9, 0, 128, 128, 128, 128,
+        ];
+        enc.encode_argb8888(&mut px);
+        assert_eq!(px[..4], [white, white, white, 255]);
+        assert_eq!(px[4..8], [0, 0, 0, 255]);
+        assert_eq!(px[8..12], [0, 0, 0, 0]);
+        // Half-transparent white stays premultiplied white.
+        let half = (nits_to_pq(496.0) * 128.0).round() as u8;
+        assert_eq!(px[12..], [half, half, half, 128]);
+
+        // A warm ramp (blue to half) takes blue away and leaves red.
+        let ramp: Vec<u16> = [65535.0_f32, 65535.0, 32767.0]
+            .iter()
+            .flat_map(|top| (0..256).map(move |i| (top * i as f32 / 255.0) as u16))
+            .collect();
+        let mut warm = [255; 4];
+        SdrPlaneEncoder::new(&oled, Some(&ramp)).encode_argb8888(&mut warm);
+        assert!(warm[0] < white - 20 && warm[2] > white - 4, "{warm:?}");
+    }
+
+    #[test]
+    fn a_display_description_carries_the_displays_own_numbers() {
+        let d = ColorDescription::hdr10_for_display(
+            993.4,
+            Some(496.7),
+            0.000_15,
+            ColorPrimaries::DISPLAY_P3,
+            40.0,
+        );
+        assert!(d.is_hdr());
+        assert_eq!(d.content_light_level.max_cll_nits, Some(993));
+        assert_eq!(d.content_light_level.max_fall_nits, Some(497));
+        assert_eq!(d.target_primaries(), ColorPrimaries::DISPLAY_P3);
+        // A dim setting is kept, not raised to some minimum white.
+        assert_eq!(d.luminances.reference_white_nits, 40.0);
     }
 
     #[test]
