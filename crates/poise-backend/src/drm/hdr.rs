@@ -362,7 +362,8 @@ impl ConnectorHdrState {
     pub fn set_sdr_white(&mut self, nits: f32) {
         if (self.sdr_white_nits - nits).abs() > 0.01 {
             self.sdr_white_nits = nits;
-            self.dirty = true;
+            // In SDR the backlight alone does it, and nothing has to be drawn.
+            self.dirty |= self.target().is_some();
         }
     }
 
