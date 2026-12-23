@@ -715,9 +715,11 @@ impl GlesRenderBackend {
         // GL NDC +1 as top.
         let flip_y_on_present = matches!(output_transform, Transform::Normal);
 
+        let mut lap = Instant::now();
         let mut frame = renderer
             .render(target, out_size, Transform::Normal)
             .map_err(|e| RenderError::Backend(format!("gles render start failed: {e}")))?;
+        let start = lap_time(&mut lap);
 
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
@@ -730,6 +732,7 @@ impl GlesRenderBackend {
             renderer_kind: ActiveRendererKind::Gles,
             ..FrameStats::default()
         };
+        stats.cpu.start = start;
 
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
@@ -753,9 +756,11 @@ impl GlesRenderBackend {
             })
             .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
 
+        lap = Instant::now();
         let sync = frame
             .finish()
             .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
+        stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
         Ok((stats, sync))
@@ -785,6 +790,7 @@ impl GlesRenderBackend {
         let wallpaper_gl_id = wallpaper_tex.as_ref().map(|t| t.texture.tex_id());
         let custom_shaders = &self.custom_shaders;
         let pending_evict = self.pending_evict_idle_frames.take();
+        let mut lap = Instant::now();
 
         let result = (|| -> Result<(), RenderError> {
             if self.pipeline.is_none() {
@@ -852,6 +858,7 @@ impl GlesRenderBackend {
             // After this frame has marked what it needs, so nothing it uses is freed and made
             // again.
             pipe.release_idle(gl, Some(pool_key), now, RELEASE_AFTER);
+            stats.cpu.setup = lap_time(&mut lap);
 
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
@@ -938,6 +945,8 @@ impl GlesRenderBackend {
                     | PassKind::MainComposite { .. } => {}
                 }
             }
+
+            stats.cpu.prepasses = lap_time(&mut lap);
 
             // ── Compute partial-damage scissor rects & check scene validity ──
             let full_phys = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
@@ -1347,6 +1356,8 @@ impl GlesRenderBackend {
                 }
             }
 
+            stats.cpu.passes = lap_time(&mut lap);
+
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
             let present_damage = {
                 let pool = pipe.output_pools.get(&pool_key).expect("pool");
@@ -1459,6 +1470,7 @@ impl GlesRenderBackend {
                         .copy_from_slice(&bottom_up[src_row..src_row + row_bytes]);
                 }
             }
+            stats.cpu.present = lap_time(&mut lap);
 
             Ok(())
         })();
@@ -4146,6 +4158,14 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
         }
         DrawOp::XrayBlur { .. } => None,
     }
+}
+
+/// The time since `lap`, which then starts again now.
+fn lap_time(lap: &mut Instant) -> Duration {
+    let now = Instant::now();
+    let took = now - *lap;
+    *lap = now;
+    took
 }
 
 #[cfg(test)]

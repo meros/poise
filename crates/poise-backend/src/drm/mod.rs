@@ -2440,6 +2440,13 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                bind_ms = steps.draw.saturating_sub(gl_total(&steps.gl)).as_millis() as u64,
+                gl_start_ms = steps.gl.start.as_millis() as u64,
+                gl_setup_ms = steps.gl.setup.as_millis() as u64,
+                gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
+                gl_passes_ms = steps.gl.passes.as_millis() as u64,
+                gl_present_ms = steps.gl.present.as_millis() as u64,
+                gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
         }
@@ -2717,4 +2724,9 @@ fn describe_connector(
         },
         order: 0,
     }
+}
+
+/// The CPU time of a GL frame's steps together.
+fn gl_total(gl: &poise_render::FrameCpuTimes) -> Duration {
+    gl.start + gl.setup + gl.prepasses + gl.passes + gl.present + gl.finish
 }

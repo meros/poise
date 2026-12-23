@@ -187,6 +187,27 @@ pub struct FrameStats {
     pub hdr_active: bool,
     /// Which Plane 4 renderer executed this frame.
     pub renderer_kind: ActiveRendererKind,
+    /// Where the frame's CPU time went, for the slow frame log.
+    pub cpu: FrameCpuTimes,
+}
+
+/// CPU time of one frame's steps. GL work is queued, so a long step is one that waited: on a
+/// shader compile, a texture allocation, or the driver holding the thread until the GPU catches
+/// up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameCpuTimes {
+    /// Making the context current and binding the target.
+    pub start: std::time::Duration,
+    /// Programs, the output's targets and the frost targets, made or reused.
+    pub setup: std::time::Duration,
+    /// Mipmap pyramids and offscreen groups.
+    pub prepasses: std::time::Duration,
+    /// The scene's passes into the scene target.
+    pub passes: std::time::Duration,
+    /// The scene target to the output, with colour transform and dither.
+    pub present: std::time::Duration,
+    /// Ending the frame: the flush and its fence.
+    pub finish: std::time::Duration,
 }
 
 /// Two-stage RenderBackend trait (Noop/Recording for Tier 2, GLES3 for Stage 1, Vulkan for Stage 2).

@@ -63,6 +63,8 @@ pub struct FrameSteps {
     pub import: Duration,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
+    /// The GL frame's own steps, the part of `draw` after binding and the wallpaper.
+    pub gl: poise_render::FrameCpuTimes,
 }
 
 /// Result of presenting one frame on a KMS CRTC.
@@ -1537,6 +1539,7 @@ impl KmsOutputPresenter {
             )
             .map_err(|e| e.to_string())?;
         self.frame_steps.draw += imported.elapsed();
+        self.frame_steps.gl = frame_stats.cpu;
         self.stats.missing_textures += frame_stats.missing_textures as u64;
         drop(target);
 
