@@ -272,8 +272,9 @@ Steps 1 to 3b change no behaviour. Since landing B, related steps land together 
 | LS | Live switch phases 1 and 2: `poise-host` replays clients across a Poise restart, and owns the real screen so a crash never goes dark (landing B `5225f39`, [LIVE_SWITCH.md](LIVE_SWITCH.md)) | — | Shipped; real-screen check in [DOGFOODING.md](DOGFOODING.md) pending |
 | 6 | `poise-shell-i3`: bindings, keymap and config (6a), Sway IPC reporting what is drawn (6b), AI and presence (6c), modes, overlays and the Win 3.1 system menu (6d), on the 6.0 crate and seam; landing C, with main `78c0799` and the title bars `76510ef` (`feat/v0.8-s6a-bindings-config`; edges `input -> wm`, `input -> look-fx`, `backend -> look-fx`, `backend -> desktop`, `backend -> ipc` removed) | 5 | Shipped (landing C) |
 | M3b | Live Exposé overview on 4-finger vertical swipes, workspace switching on 4-finger horizontal swipes, strip scrolling on 3-finger horizontal swipes. All three follow the fingers, settle by release speed and rubber-band at the ends. Hover and click/Return pick through the look's hits. Swipes the shell doesn't use reach clients whole; `bindgesture` still wins. FX animates, Win 3.1 jumps (`feat/m3b-overview` `262ce77`) | 6 | Shipped (`c3ee5e3`) |
-| 7 | The remaining loop rules: settle for every affected commit (first cut `f922dc8`), a dirty flag for `sync_scene`, batched tiled-resize acks, paint-order cache, engine hit tags | 6 | Queued |
-| 8 | `trait Shell` and a small fixture shell; removes the last three engine-to-shell edges | 7 | Queued |
+| 7b | Loop rule 2: a frame costs the nodes that changed, a dispatch one pass. Batched configure acks (`scene_sync_pending`, one pass after `dispatch_clients`), windows at rest skipped, incremental paint order and damage keys, `Fingerprint` for SipHash; part 2: GL state cache, damage diff paired by position, kept answers for animations and frame callbacks (`perf/l-step7b`, `main` `d1176ce6`; at 40 windows tiled resize −63 % with scene syncs 44→6, open and close −47 %, commit −30 %; `baselines/v0.9.json` re-recorded) | 6 | Shipped |
+| 7c | The full settle rule: configures tracked by xdg serial, one layout change applies at once when every affected client has acked and committed, or after 200 ms; the hold moves from the look to the loop (`feat/v0.8-s7c-settle`) | 7b | In progress |
+| 8 | `trait Shell` and a small fixture shell (`poise-shell-float`); removes the last three engine-to-shell edges (`feat/v0.8-s8-trait-shell`, phase A done) | 7c | Phase B queued |
 
 ## Dogfood readiness
 
@@ -314,6 +315,25 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 ---
 
 ## Active Branches & Coordination
+
+### Landing order (set by the goal lead for the owner, 2026-12-23)
+
+The owner's direction: finish, land and enable what is built; start no new features (new work is listed here as queued). The defaults stay: the i3 shell, manual tiling and the fx look. A branch runs its full gate in its own turn; before that, only the tests of the crates it touches.
+
+1. Step 7c, the full settle rule (`feat/v0.8-s7c-settle`)
+2. `fix/output-refresh-report`
+3. Live switch phase 4 (`feat/live-switch-default`)
+4. `feat/enable-built`
+5. `feat/lock-crossfade`
+6. Step 8 phase B (`feat/v0.8-s8-trait-shell`)
+7. Cleanup, part 1
+8. Efficiency R and G2, with cleanup part 2
+9. Mesa bump
+10. HDR and VRR on by default, after the owner's trials
+11. Efficiency F, then cleanup part 3
+12. Vulkan V2 to V6 (`vulkan/plan-parity`). V1 can land any time after 7c.
+
+The order between two branches that are ready at once can change; the goal lead decides.
 
 | Milestone | Branch | Status |
 | --- | --- | --- |
@@ -375,3 +395,17 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | Windows are also pinged at close; only an inhibitor on a lock surface counts while locked; `GET_CONFIG` returns the config text as sway does; idle wakeups 0 | `main` (`9cf19cb`, `2529332`) | Shipped |
 | Software renderer: 2 llvmpipe threads (wakeups 54 to ~12 per small frame), embedded Inter Bold | `main` (`a84c2e8`) | Shipped; 2 against 4 threads not timed |
 | Outside-in comparison with sway, niri and Hyprland: CPU, GPU, wakeups, missed frames, relative latency, battery power; 6 set-ups, pinned nixpkgs ([COMPARE.md](COMPARE.md)) | `feat/compare-tool` (`04684d0`) | Built and tried on vkms; the real-screen runs (about 5 h) wait for the owner |
+| SDR shows client colours as they are, as SwayFX does: full white is 255 instead of 248 (the 0.92 shoulder is gone); HDR keeps BT.2408 | `main` (`cc73920`) | Shipped |
+| Live switch: poise-host is in the flake package; after `nix profile upgrade poise`, `poise-host ctl switch` starts the new Poise without a logout; `host-upgrade` VM check | `main` (`6344c3d`) | Shipped; login default unchanged, real-screen check pending |
+| The window or container the user moves draws above the tiles it passes (`Placement::lifted`, `moved_on_top`) | `main` (`f82b4ef`) | Shipped |
+| Efficiency M: GLES-on-GPU bench, open_close, heap and GPU memory gates, `baselines/v0.9.json` | `main` (`bc32a08`) | Shipped |
+| Efficiency G: blur targets made on first use and freed after 10 s unused, 64 MiB mipmap budget, no Vulkan probe on GLES; GPU memory 218 to 184 MiB with blur on two outputs, idle 0 wakeups | `main` (`2784f95`) | Shipped |
+| Step 7c: the full settle rule, sway-style transactions (configures tracked by xdg serial, one layout change applies when every affected client has committed or after 200 ms, a client that timed out is not waited for again until it answers) | `feat/v0.8-s7c-settle` | Landing order 1 |
+| get_outputs reports the refresh rate an output really runs at after a runtime mode change; runtime output changes are logged with who asked | `fix/output-refresh-report` | In progress; lands after 7c |
+| Live switch phase 4: poise-session runs Poise under poise-host --seat; `poise-host ctl switch\|back` after a profile upgrade keeps apps and session services | `feat/live-switch-default` | In progress; lands after 7c |
+| Built features made reachable and tested (snap-to-edge, layout engines, Win 3.1 through the live switch), hardware confirmations collected | `feat/enable-built` | In progress; lands after 7c |
+| The lock screen fades in and out again | `feat/lock-crossfade` | In progress |
+| Step 8 phase B: the engine holds `Box<dyn Shell>`, the WM lives in the i3 shell, plans drive configures through 7c's transactions; `poise-shell-float` as an opt-in second shell (a normal login runs i3 as before) | `feat/v0.8-s8-trait-shell` | In progress; lands after 7c |
+| HDR10 on by default on capable screens | `feat/hdr-default` | In progress; the owner tries it on eDP-1 before landing |
+| VRR on by default where the screen supports it | `feat/vrr-default` | In progress; fullscreen only (the owner decided); real-screen check before landing |
+| Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity` | Plan written, V1 started |
