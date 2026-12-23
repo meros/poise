@@ -50,3 +50,7 @@ required-features = ["gles", "vulkan"]
 [[test]]
 name = "vulkan_parity"
 required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "crossfade_alpha"
+required-features = ["gles", "vulkan"]

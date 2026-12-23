@@ -4,6 +4,8 @@
 //! `F16` / HDR10 backend.
 
 pub mod backend;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+mod edge_fill;
 pub mod font;
 #[cfg(feature = "gles")]
 pub mod gles;

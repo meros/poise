@@ -489,12 +489,6 @@ impl MipmapPyramid {
     }
 }
 
-/// Tiny 32x32 scratch FBOs for one-shot DMA-BUF edge-color sampling on grow animations.
-pub(super) struct EdgeSampleFbos {
-    pub linear: FboTarget,
-    pub srgb: FboTarget,
-}
-
 /// Render targets made since the process started, by every backend in it.
 static TARGET_ALLOCATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

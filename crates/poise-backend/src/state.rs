@@ -3417,7 +3417,7 @@ impl PoiseState {
             );
             self.scene.surfaces.set_edge_color(
                 surface_id,
-                Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear()),
+                poise_scene::dominant_edge_color(4, 4, |_, _| [r, g, b, a]),
             );
             self.surface_latest_buffer.insert(surface_id, buffer_id);
             let rgba = [r, g, b, a];
@@ -4554,7 +4554,7 @@ pub(crate) fn decode_shm_buffer_rgba(buffer: &WlBuffer) -> Option<RgbaFrame> {
     out
 }
 
-/// Zero-allocation dominant edge-color vote directly over a `wl_shm` pixel slice.
+/// The edge colour of a `wl_shm` frame, read in place.
 fn sample_shm_edge_color(
     slice: &[u8],
     stride: usize,
@@ -4563,84 +4563,12 @@ fn sample_shm_edge_color(
     swap_rb: bool,
     opaque: bool,
 ) -> Option<LinearRgba> {
-    let w = width as usize;
-    let h = height as usize;
-    if w < 4 || h < 4 || slice.len() < stride.saturating_mul(h) {
-        return None;
-    }
-    let inset = 2usize.min(w / 4).min(h / 4);
-    let strip = 6usize;
-    // At most about 600 samples, bucketed by 15-bit colour: one sort of a flat list, not a tree
-    // node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows, step 7b).
-    let mut samples: Vec<(u16, [u8; 4])> = Vec::with_capacity(640);
-    let mut sample_px = |x: usize, y: usize| {
-        let idx = y * stride + x * 4;
-        let (r, g, b, a) = if swap_rb {
-            (
-                slice[idx + 2],
-                slice[idx + 1],
-                slice[idx],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        } else {
-            (
-                slice[idx],
-                slice[idx + 1],
-                slice[idx + 2],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        };
-        if a < 16 {
-            return;
-        }
-        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
-        samples.push((key, [r, g, b, a]));
-    };
-
-    let y_step = (h / 48).max(1);
-    let x_step = (w / 48).max(1);
-
-    let rx_end = w.saturating_sub(inset);
-    let rx_start = rx_end.saturating_sub(strip).max(inset);
-    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
-        for x in rx_start..rx_end {
-            sample_px(x, y);
-        }
-    }
-
-    let by_end = h.saturating_sub(inset);
-    let by_start = by_end.saturating_sub(strip).max(inset);
-    for y in by_start..by_end {
-        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
-            sample_px(x, y);
-        }
-    }
-
-    // The fullest bucket; of equally full ones the one with the highest key, as before.
-    samples.sort_unstable_by_key(|&(key, _)| key);
-    let mut best: Option<(u32, u64, u64, u64, u64)> = None;
-    for run in samples.chunk_by(|a, b| a.0 == b.0) {
-        let mut sum = (run.len() as u32, 0u64, 0u64, 0u64, 0u64);
-        for &(_, [r, g, b, a]) in run {
-            sum.1 += u64::from(r);
-            sum.2 += u64::from(g);
-            sum.3 += u64::from(b);
-            sum.4 += u64::from(a);
-        }
-        if best.is_none_or(|b| sum.0 >= b.0) {
-            best = Some(sum);
-        }
-    }
-    let (count, sum_r, sum_g, sum_b, sum_a) = best?;
-    if count == 0 {
-        return None;
-    }
-    let c = u64::from(count);
-    let r = (sum_r / c).min(255) as u8;
-    let g = (sum_g / c).min(255) as u8;
-    let b = (sum_b / c).min(255) as u8;
-    let a = (sum_a / c).min(255) as u8;
-    Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear())
+    poise_scene::dominant_edge_color(width, height, |x, y| {
+        let i = y * stride + x * 4;
+        let [r, g, b, a] = [slice[i], slice[i + 1], slice[i + 2], slice[i + 3]];
+        let a = if opaque { 255 } else { a };
+        if swap_rb { [b, g, r, a] } else { [r, g, b, a] }
+    })
 }
 
 #[must_use]
