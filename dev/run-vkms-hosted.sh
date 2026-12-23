@@ -191,6 +191,24 @@ for i in 1 2; do
     after_takeover "switch-$i"
 done
 
+# The Windows 3.1 look for a while (docs/LIVE_SWITCH.md, "Another look"): the command that runs, with
+# `--look win31` added, then back.
+mapfile -t RUNS < <(status | jq -r '.command[]')
+for look in win31 fx; do
+    old="$POISE"
+    t="$(now_ms)"
+    if [[ "$look" == win31 ]]; then
+        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "${RUNS[@]}" --look win31 >"$OUT/look-$look.json" || fail "switch to $look answered"
+    else
+        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl back >"$OUT/look-$look.json" || fail "back to $look answered"
+    fi
+    POISE="$(wait_ready "$old")"
+    echo "look-$look $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "look-$look"
+    check "look-$look: Poise runs with it" "grep -o 'look: [a-z0-9]*' $OUT/host.log | tail -n 1 | grep -qx 'look: $look'"
+    ipc "poise_capture_png $OUT/look-$look.png" || fail "a picture of $look"
+done
+
 # 7. A VT switch, played by the noop seat: Poise lets go and comes back.
 away_from="$(now_ms)"
 timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session away >/dev/null

@@ -891,6 +891,99 @@ fn master_stack_keeps_one_flat_order() {
     desk.error("resize grow height 10 px");
 }
 
+/// Every rect of `names`, in that order.
+fn rects_by_name(desk: &Desk, names: &[&str]) -> Vec<Rect> {
+    names.iter().map(|n| desk.rect(n)).collect()
+}
+
+/// Trying an engine and going back must give the manual tree as it was, and leave the other
+/// workspaces alone.
+#[test]
+fn an_engine_that_was_only_looked_at_leaves_the_manual_tree_as_it_was() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let script = "workspace other; open x; open y; layout tabbed; workspace main; \
+                  open a; open b; splitv; open c; open d; layout tabbed; \
+                  open e; floating enable; open f; focus left; resize grow width 50 px";
+    for engine in ["master-stack", "scrolling"] {
+        let mut desk = Desk::build(script);
+        let (before, rects) = (desk.all(), rects_by_name(&desk, &names));
+        let other = rects_by_name(&desk, &["x", "y"]);
+        desk.run(&format!("poise_engine {engine}"));
+        assert_ne!(rects_by_name(&desk, &names), rects, "{engine} did nothing");
+        assert_eq!(rects_by_name(&desk, &["x", "y"]), other, "{engine}");
+        desk.run("workspace other; workspace main; poise_engine manual");
+        assert_eq!(desk.all(), before, "{engine}");
+        assert_eq!(rects_by_name(&desk, &names), rects, "{engine}");
+        // A tree command meanwhile changes the tree below the engine.
+        desk.run(&format!(
+            "poise_engine {engine}; layout stacking; poise_engine manual"
+        ));
+        assert_ne!(desk.all(), before, "{engine}");
+    }
+}
+
+/// What a daily sway config binds, on a workspace with an engine: no window is lost, `check` holds
+/// after every command, and the manual tree works again.
+#[test]
+fn daily_commands_on_an_engine_workspace_lose_no_window() {
+    let daily = [
+        "focus left",
+        "focus right",
+        "focus up",
+        "focus down",
+        "focus parent",
+        "focus child",
+        "move left",
+        "move right",
+        "move up",
+        "move down",
+        "layout toggle split",
+        "layout tabbed",
+        "resize grow width 10px",
+        "resize shrink width 10px",
+        "resize grow height 10px",
+        "resize shrink height 10px",
+        "fullscreen",
+        "fullscreen",
+        "floating toggle",
+        "sticky toggle",
+        "sticky toggle",
+        "floating toggle",
+        "move scratchpad",
+        "scratchpad show",
+        "scratchpad show",
+        "move container to workspace number 2",
+        "workspace number 2",
+        "workspace number 1",
+    ];
+    for engine in ["master-stack", "scrolling"] {
+        for start in 0..daily.len() {
+            let mut desk = Desk::build(CROSS);
+            desk.run(&format!("open d; layout tabbed; poise_engine {engine}"));
+            for (step, command) in daily.iter().cycle().skip(start).take(60).enumerate() {
+                // A command may be refused (no neighbour, nothing to resize), not break anything.
+                desk.wm.run_commands(command);
+                desk.check(&format!("{engine}: {command}"));
+                if step == 20 {
+                    desk.open("late");
+                    desk.check(&format!("{engine}: open"));
+                }
+            }
+            for ws in ["1", "2"] {
+                desk.run(&format!("workspace number {ws}; poise_engine manual"));
+            }
+            let mut left: Vec<_> = desk
+                .wm
+                .containers
+                .values()
+                .filter_map(|c| c.as_leaf().map(|m| m.title.clone()))
+                .collect();
+            left.sort();
+            assert_eq!(left, ["a", "b", "c", "d", "late"], "{engine} from {start}");
+        }
+    }
+}
+
 #[test]
 fn agent_windows_never_take_the_focus() {
     let mut desk = Desk::build("open a");

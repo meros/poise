@@ -10,7 +10,7 @@ what happens when the screen turns off, when you come back to it, when a second 
 scale, and when you touch the laptop's own touchscreen.
 
 1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
+2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; on the laptop only a short trip away has been tried.** It was the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
 5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
@@ -31,8 +31,8 @@ are in `crates/poise-backend/src/`.
 | # | Gap | What the owner notices | Proof | Size | Must wait for |
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
-| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; confirmed on the laptop 2026-12-23 |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing. On the laptop a return after 1.5 s took 1.6 s; a long absence is not tried yet |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |

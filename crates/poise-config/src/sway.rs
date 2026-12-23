@@ -2052,7 +2052,7 @@ floating_modifier $mod inverse
 floating_minimum_size 120 x 90
 floating_maximum_size 1600 x 900
 workspace_auto_back_and_forth yes
-floating_snap on
+floating_snap off
 poise_overview_gesture 3
 poise_strip_gesture off
 smart_gaps inverse_outer
@@ -2091,7 +2091,8 @@ unknown_magic_directive 42
         assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
-        assert!(cfg.layout.floating_snap);
+        assert!(!cfg.layout.floating_snap);
+        assert!(parse_sway_config("").layout.floating_snap, "on by default");
         assert_eq!(cfg.overview_swipe_fingers, 3);
         assert_eq!(cfg.strip_swipe_fingers, 0);
         assert_eq!(

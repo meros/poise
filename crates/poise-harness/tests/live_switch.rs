@@ -302,6 +302,65 @@ fn poise_host_ctl_reports_and_switches() {
     assert_eq!(names(&desk), ["app"]);
 }
 
+/// The Windows 3.1 look for a while: `ctl switch -- <the same command> --look win31`, then
+/// `ctl back`. Tiles, a floating window and other workspaces stay, and the apps go on drawing.
+#[test]
+fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
+    fn draw(apps: &mut [InputTestClient]) {
+        for app in apps {
+            app.roundtrip();
+            app.commit_custom_buffer(64, 64, |_, _| [255; 4]);
+            app.roundtrip();
+        }
+    }
+    // The focused tile has the 3.1 title bar, dark blue at the top of the screen.
+    fn is_win31(desk: &HostedDesk) -> bool {
+        let frame = desk.picture().expect("a picture");
+        (0..frame.width).any(|x| {
+            let p = frame.pixel(x, 6);
+            p[2] > 100 && p[0] < 30 && p[1] < 30
+        })
+    }
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
+    let mut apps = Vec::new();
+    for (name, after) in [
+        ("one", "splitv"),
+        ("two", "nop"),
+        ("three", "floating enable"),
+        ("four", "move container to workspace 7"),
+    ] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        let _ = desk.command(after);
+        apps.push(app);
+    }
+    draw(&mut apps);
+    let _ = desk.command("[title=one] focus");
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+    let before = (desk.windows(), format!("{:?}", desk.workspaces()));
+    let fx = desk.status()["command"].clone();
+    assert!(!is_win31(&desk));
+
+    let win31 = desk.poise_command(&["--gles", "--look", "win31"]);
+    let mut args = vec!["switch", "--"];
+    args.extend(win31.iter().map(String::as_str));
+    assert!(desk.ctl(&args).0);
+    draw(&mut apps);
+    assert!(is_win31(&desk), "not the 3.1 look");
+    // The host restarts what ran, so a crash stays in the 3.1 look.
+    desk.kill_and_wait();
+    assert_eq!(desk.status()["command"], json!(win31));
+
+    assert!(desk.ctl(&["back"]).0);
+    assert_eq!(desk.status()["command"], fx);
+    draw(&mut apps);
+    assert!(!is_win31(&desk));
+    let after = (desk.windows(), format!("{:?}", desk.workspaces()));
+    assert_eq!(after, before);
+}
+
 #[test]
 fn a_bad_build_falls_back() {
     let desk = HostedDesk::start_with(&["--probation", "0.2", "--switch-limit", "2"], &[]);

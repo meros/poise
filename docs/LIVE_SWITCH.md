@@ -136,6 +136,26 @@ as `~/.nix-profile/bin/poise` names the new store path now), while a crash resta
 that ran. `ctl status` shows both: `command` is what runs, `given` the path it was started by
 (proved by the `host-upgrade` VM check, `nix/host-upgrade-test.nix`).
 
+### Another look
+
+`--look` is read at start, so a switch is also the way to another look with the apps open. Take the
+command that runs and add `--look win31`:
+
+```sh
+mapfile -t cmd < <(poise-host ctl status | jq -r '.command[]')
+poise-host ctl switch -- "${cmd[@]}" --look win31     # the Windows 3.1 look
+poise-host ctl back                                   # the look from before
+```
+
+These lines are for bash; `ctl` finds the host from `$WAYLAND_DISPLAY`. It needs Poise to run under
+`poise-host` (`ctl status` says so); without the host, a look needs a new login or `poise --nested
+--look win31` in a window. Tiles, floating windows, workspaces and focus stay. What a switch loses
+is in the table above, open menus among them. A crash meanwhile comes back in the 3.1 look, and so
+does a `ctl switch` without a command: only `ctl back` returns, and it goes back one step, so do it
+before the next switch. Checked headless
+(`a_switch_to_the_31_look_and_back_keeps_the_desktop`) and on vkms (`dev/run-vkms-hosted.sh`), not
+yet on the real screen.
+
 | Change | Needs |
 | --- | --- |
 | WM, scene, input, rendering, shaders, KMS, config, IPC, new protocols | a switch |

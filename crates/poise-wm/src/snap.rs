@@ -2,7 +2,8 @@
 //! an edge or a corner of an output, see where it will go, and let go to give it half or a quarter
 //! of the output (all of it at the top edge). Dragged away again, it gets back the size it had.
 //!
-//! Off by default, as in i3 and sway (`floating_snap on`, TOML `layout.floating_snap = true`).
+//! On by default in the config (`floating_snap off`, TOML `layout.floating_snap = false`); a bare
+//! `WmState` starts with it off.
 //! The preview is `Desktop.previews`: the look draws it, not the WM.
 
 use std::collections::BTreeMap;
@@ -100,7 +101,7 @@ struct Unsnap {
 /// Snapping state of the WM.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snap {
-    /// `floating_snap`: off by default.
+    /// `floating_snap`. The shell sets it from the config, where it is on by default.
     pub enabled: bool,
     /// What the drag in progress would snap to.
     pub preview: Option<SnapPreview>,
