@@ -360,17 +360,29 @@ fn a_fade_between_different_frames_stays_between_them() {
     );
 }
 
-/// A client with linear light, on an SDR output and on an HDR one, whose last pass shows SDR light
-/// with a curve that such a client's light has to undo.
+/// A client with linear light, on an SDR output or on an HDR one, whose last pass shows SDR light
+/// with a curve that such a client's light has to undo. Four tests, so that they run side by side.
+fn check_linear_light(output: &ColorDescription, opacity: f32) {
+    let scrgb = ColorDescription::windows_scrgb();
+    check_colors(&SAME, opacity, false, Some(&scrgb), output);
+}
+
 #[test]
 fn a_fade_of_linear_light_is_invisible_too() {
-    let scrgb = ColorDescription::windows_scrgb();
-    for output in [
-        ColorDescription::srgb(),
-        ColorDescription::hdr10_bt2020_pq(1000.0, 203.0),
-    ] {
-        for opacity in [1.0, 0.7] {
-            check_colors(&SAME, opacity, false, Some(&scrgb), &output);
-        }
-    }
+    check_linear_light(&ColorDescription::srgb(), 1.0);
+}
+
+#[test]
+fn a_fade_of_linear_light_is_invisible_in_a_faded_window() {
+    check_linear_light(&ColorDescription::srgb(), 0.7);
+}
+
+#[test]
+fn a_fade_of_linear_light_is_invisible_on_an_hdr_output() {
+    check_linear_light(&ColorDescription::hdr10_bt2020_pq(1000.0, 203.0), 1.0);
+}
+
+#[test]
+fn a_fade_of_linear_light_is_invisible_in_a_faded_window_on_an_hdr_output() {
+    check_linear_light(&ColorDescription::hdr10_bt2020_pq(1000.0, 203.0), 0.7);
 }

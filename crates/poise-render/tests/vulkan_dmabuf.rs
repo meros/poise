@@ -161,8 +161,10 @@ impl Buffer {
     }
 
     /// Bars and gradients in narrow-range YUV. Lavapipe has no midpoint chroma, so its chroma lies
-    /// half a pixel from where GLES has it. The colours change slowly for that to stay below a step;
-    /// they are far from grey, so a wrong matrix, range or order of the channels still shows.
+    /// half a pixel from where GLES has it, which can round a sample to the next code. A code of Cb
+    /// is two steps of blue, so Cb is flat; one of Cr is 1.6 steps of red, so Cr changes slowly, both
+    /// ways, and shows that the plane is read in the right place. Both are far from grey and from
+    /// each other, so a wrong matrix, range or order shows too.
     fn write_yuv(&mut self) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let (_, stride) = self.planes[0];
@@ -189,8 +191,12 @@ impl Buffer {
         }
         for y in 0..h / 2 {
             for x in 0..w / 2 {
-                put(uv + y * stride, x * 2, 60 + y * 2 * 32 / h);
-                put(uv + y * stride, x * 2 + 1, 200 - x * 2 * 34 / w);
+                put(uv + y * stride, x * 2, 60);
+                put(
+                    uv + y * stride,
+                    x * 2 + 1,
+                    200 - x * 2 * 24 / w - y * 2 * 24 / h,
+                );
             }
         }
     }

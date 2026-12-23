@@ -105,7 +105,7 @@ Rules from the specs that shape the code. The valid-usage text of each call is r
   layout, so each format has its own pipelines, made when such a buffer first arrives. A shader that
   cannot sample YUV (resize crossfade, glass over a client) gets an RGB copy, made once a commit.
   Where a device has no midpoint chroma (Lavapipe; Intel and AMD have it), it is read as cosited, which
-  moves the colour, not the brightness, by half a pixel. So the comparison test uses slow colour ramps.
+  moves the colour, not the brightness, by half a pixel. So the comparison test keeps its colours almost flat.
 - Vulkan does no implicit sync. The first submission that samples a commit's dmabuf waits for the sync_file
   the kernel exports for it (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ). When that fails, the CPU waits for
   the buffer, for a second at most. No read fence is put back: the backend keeps the `wl_buffer` until the
