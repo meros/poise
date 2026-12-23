@@ -367,7 +367,7 @@ pub struct LayoutConfig {
     /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
     pub floating_maximum_size: (i32, i32),
     /// `floating_snap on|off` (Poise): a floating window dragged to an output edge or corner
-    /// snaps to half or a quarter of it on release. Off, as in i3 and sway.
+    /// snaps to half or a quarter of it on release. On by default; i3 and sway have no snapping.
     pub floating_snap: bool,
     /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
     /// window that opens or closes) waits at most for its windows to draw at their new size
@@ -386,7 +386,7 @@ impl Default for LayoutConfig {
             workspace_auto_back_and_forth: false,
             floating_minimum_size: (75, 50),
             floating_maximum_size: (-1, -1),
-            floating_snap: false,
+            floating_snap: true,
             settle_hold_ms: 50,
         }
     }

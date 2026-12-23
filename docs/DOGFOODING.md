@@ -310,6 +310,31 @@ the same as `dev/run-tty.sh`. The flow above is tested in a VM by the `login-ses
 `share/wayland-sessions/poise.desktop` in the package is for a display manager that does read
 session files (GDM, SDDM, tuigreet `--sessions`).
 
+## What is confirmed on the laptop
+
+From the owner's login sessions on the real screens, 2026-12-21 to 23 (the last one with build
+`d1176ce`): their answers, the logs and `poisectl debug dump`. "Log" alone means that nobody was
+asked how it looked.
+
+| What | Result | Proof |
+|---|---|---|
+| Login, screens lit, swaypplet, X11 apps | Works | Log: 8 logins, every connected screen lit (the external one was not connected at the first), xwayland-satellite started in each |
+| Lock and unlock | Works | Log: every lock was confirmed and unlocked, once right after a VT switch |
+| Screens off after the idle lock | Works | The owner; log: both off for 51 min on 2026-12-23, 4 frames counted in that time, both lit again before the unlock |
+| Fullscreen video covers the bar and comes back | Works | The owner |
+| Blur, shadows and glass as in sway | Works | The owner |
+| VT switch away and back | Works after 1.5 s away | The owner; log: back in 1.6 s, no GPU memory had been evicted |
+| Direct scanout | Used | `direct_scanout_frames` 359 on DP-3 |
+| Pings to apps | No false alarm | 626 sent, 626 answered |
+| Unplug and replug the external screen | Works since 23 December | swaypplet #110: when its display profile is cancelled, it sends it again (19 ms later in the replug at 13:50; the owner saw the right place and scale). The screen kept its connector name that time; a replug that comes back under another name (DP-3 as DP-4, as seen before the fix) is not tried again yet |
+| Refresh rate in `get_outputs` | **Wrong** | It said 120 Hz while the kernel and the debug dump said 60 Hz, after a mode change at runtime |
+
+Not confirmed yet: a return after a long absence (the freeze of 2026-12-20 needed GPU memory in
+swap), suspend (the owner saw no trouble, but the kernel logged no suspend that day), the drag icon,
+the keyboard lights by eye, Chrome's menus, text sharpness on both screens, pasting a screenshot,
+links that open in Chrome, idle inhibitors of hidden windows, kanshi and gammastep, HDR, VRR, and a
+live switch on the real screens.
+
 ## Shakedown checklist
 
 Run it from `dev/run-tty.sh` on VT3. Note the time and what you did whenever something goes wrong.

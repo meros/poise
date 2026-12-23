@@ -28,6 +28,32 @@ were. A workspace that never left the manual tree serializes exactly as before.
 | Master-stack | `master-stack` | master count, master ratio | `poise_layout master_count +1\|-1\|N`, `master_ratio +5\|-5\|P`; `resize width` moves the edge between the columns |
 | Scrolling strip | `scrolling` | columns (windows, width, active row), viewport, held | `poise_layout column_width cycle\|+N\|-N\|Nppt\|Npx`, `consume left\|right`, `expel`, `scroll <px>`, `scroll end`, `center`; `move` reorders columns, `resize width` changes the column |
 
+### Trying another engine
+
+`manual` is the default for every workspace, and an engine is chosen for the focused workspace only.
+There is no default binding, and the command palette does not know the engines. From a terminal:
+
+```sh
+swaymsg poise_engine scrolling      # or master-stack
+swaymsg poise_engine manual         # back to the i3 tree
+```
+
+A look at another engine changes nothing: back on `manual`, the splits, tabs, sizes and floating
+windows are as they were. What you do meanwhile stays: in master-stack `move` trades places in the
+tree, and a window that opened or closed did so in the tree too. `layout tabbed` and the other tree
+commands change the tree below the engine, so they show when you go back
+(`crates/poise-wm/tests/tree_commands.rs`).
+
+sway does not check the command of a `bindsym` until the key is pressed (`sway -C`, 1.12-based
+SwayFX 0.6.2), so these lines can stand in a config that sway reads too:
+
+```
+bindsym Mod4+Ctrl+m poise_engine master-stack
+bindsym Mod4+Ctrl+n poise_engine scrolling
+bindsym Mod4+Ctrl+t poise_engine manual
+bindsym Mod4+Ctrl+w poise_layout column_width cycle
+```
+
 ### The scrolling strip
 
 Columns lie side by side on a strip that may be much wider than the output, as in niri and PaperWM.
@@ -75,8 +101,10 @@ back the size it had, under the pointer. Only moves snap.
 While a drag would snap, `Desktop.previews` holds a `Preview { kind: Snap }` with the target
 rect. The look draws it. Released over a zone, the window settles into place.
 
-Off by default, as in i3: `floating_snap on|off|toggle` (sway config and command), or
-`layout.floating_snap = true` in TOML.
+On by default since 2026-12-23 (the owner's choice; i3 and sway have no snapping). It touches only
+floating windows that are dragged with the pointer. Turn it off with `floating_snap off` (also `on` and
+`toggle`; sway config and command), or `layout.floating_snap = false` in TOML. sway refuses the line,
+so keep it out of a config that sway reads too; `swaymsg floating_snap off` lasts until a reload.
 
 ## Settle hold
 
