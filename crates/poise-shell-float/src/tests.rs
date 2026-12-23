@@ -90,7 +90,6 @@ impl Rig {
         match hit_test_scene(&self.eng.scene, at)? {
             SceneHit::Shell { tag, .. } => Some(HitTarget::Shell(tag)),
             SceneHit::Surface(h) => h.window_id.map(HitTarget::Window),
-            SceneHit::Tab(_) => None,
         }
     }
 
