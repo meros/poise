@@ -343,6 +343,12 @@ fn a_new_window_opens_below_an_old_one_that_answers_late(kind: poise_config::Loo
 fn the_ring_follows_the_window_as_it_opens_and_closes(kind: poise_config::LookKind) {
     let comp = compositor(kind);
     let film = Frames::new();
+    // A small window in the corner, far from the row that is measured: edge draws a ring only
+    // where there is a choice of windows.
+    let mut other = first(&comp);
+    let reply = comp.run_command("floating enable, resize set 60 40, move position 4 4");
+    assert!(reply.contains("\"success\":true"), "{reply}");
+    other.pump(Duration::from_millis(40));
     // The desktop as it is at rest: the first frames may come before the wallpaper.
     settle(&comp);
     let empty = film.capture(&comp, "empty");
@@ -469,12 +475,5 @@ both_looks!(
     a_new_window_that_never_commits_never_takes_space,
     a_new_window_opens_below_an_old_one_that_answers_late,
     no_jump_when_the_open_transition_ends,
+    the_ring_follows_the_window_as_it_opens_and_closes,
 );
-
-// Measured in fx only: it finds the ring by the config's ring colour, which edge does not draw plain.
-mod fx_only {
-    #[test]
-    fn the_ring_follows_the_window_as_it_opens_and_closes() {
-        super::the_ring_follows_the_window_as_it_opens_and_closes(poise_config::LookKind::Fx);
-    }
-}
