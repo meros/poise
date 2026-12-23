@@ -431,73 +431,142 @@ fn win31_changes_all_in_one_frame() {
     }
 }
 
-/// No frame of any way in or out shows the wallpaper where a sibling or the bar is.
-#[test]
-fn no_way_in_or_out_cuts_out_what_is_below() {
-    // What to do first, the way in, the way out.
-    let ways = [
-        (
-            "",
-            "[app_id=a] fullscreen enable global",
-            "[app_id=a] fullscreen disable",
-        ),
-        ("", "[app_id=a] fullscreen enable", "[app_id=b] focus"),
-        ("", "[app_id=a] fullscreen enable", "[app_id=a] kill"),
-        (
-            "[app_id=a] floating enable, resize set 200 150",
-            "[app_id=a] fullscreen enable",
-            "[app_id=a] fullscreen disable",
-        ),
-        (
-            "[app_id=a] splitv",
-            "[app_id=a] focus; focus parent; fullscreen enable",
-            "fullscreen disable",
-        ),
-        (
-            "[app_id=a] splith; layout tabbed",
-            "[app_id=a] fullscreen enable",
-            "[app_id=a] fullscreen disable",
-        ),
-    ];
-    for look in [LookKind::Edge, LookKind::Fx] {
-        for (n, (first, way_in, way_out)) in ways.into_iter().enumerate() {
-            let desk = Desk::new(look);
-            let (_bar, mut apps) = desk.three(RED);
-            if !first.is_empty() {
-                desk.run(first);
-                desk.settle(&mut apps);
+/// No frame of `ways` in or out (what to do first, in, out) shows the wallpaper where a sibling
+/// or the bar is.
+fn check_ways(look: LookKind, ways: &[(&str, &str, &str)]) {
+    // Not only a line: the window's own edge may be blue.
+    let blue = |f: &RgbaFrame, (x, y): (u32, u32)| {
+        (y - 3..=y + 3).all(|y| (x - 3..=x + 3).all(|x| f.pixel(x, y)[2] > 90))
+    };
+    for (n, (first, way_in, way_out)) in ways.iter().enumerate() {
+        let desk = Desk::new(look);
+        let (_bar, mut apps) = desk.three(RED);
+        if !first.is_empty() {
+            desk.run(first);
+            desk.settle(&mut apps);
+        }
+        let mut before = desk.shot("before");
+        for (label, cmd) in [("in", way_in), ("out", way_out)] {
+            desk.run(cmd);
+            let frames = desk.film(&format!("{n}-{label}"), 40, &mut apps);
+            desk.settle(&mut apps);
+            let after = desk.shot("after");
+            // Where neither rest shows the wallpaper, no frame does.
+            let spots: Vec<_> = [&before, &after]
+                .into_iter()
+                .flat_map(|f| [GREEN, OLIVE, BAR].map(|c| box_of(f, c).map(middle)))
+                .flatten()
+                .filter(|&at| !blue(&before, at) && !blue(&after, at))
+                .collect();
+            assert!(spots.len() > 2, "{cmd}: nothing to look at");
+            for (i, frame) in frames.iter().enumerate() {
+                let bad: Vec<_> = spots.iter().filter(|&&at| blue(frame, at)).collect();
+                assert!(
+                    bad.is_empty(),
+                    "{look:?}, {cmd}: frame {i} has holes at {bad:?}"
+                );
             }
-            for (label, cmd) in [("in", way_in), ("out", way_out)] {
-                let before = desk.shot("before");
-                desk.run(cmd);
-                let frames = desk.film(&format!("{n}-{label}"), FRAMES, &mut apps);
-                desk.settle(&mut apps);
-                let after = desk.shot("after");
-                // Where neither rest shows the wallpaper, no frame does. In and out of a gap it
-                // may.
-                let bad = |f: &RgbaFrame| {
-                    [GREEN, OLIVE, BAR]
-                        .iter()
-                        .flat_map(|c| {
-                            let at = |r: &RgbaFrame| box_of(r, *c).map(middle);
-                            [at(&before), at(&after)]
-                        })
-                        .flatten()
-                        .filter(|&(x, y)| {
-                            let blue = |f: &RgbaFrame| f.pixel(x, y)[2] > 90;
-                            !blue(&before) && !blue(&after) && blue(f)
-                        })
-                        .collect::<Vec<_>>()
-                };
-                for (i, frame) in frames.iter().enumerate() {
-                    let bad = bad(frame);
-                    assert!(
-                        bad.is_empty(),
-                        "{look:?}, {cmd}: frame {i} has holes at {bad:?}"
-                    );
-                }
+            before = after;
+        }
+    }
+}
+
+const ONE: [(&str, &str, &str); 2] = [
+    (
+        "",
+        "[app_id=a] fullscreen enable global",
+        "[app_id=a] fullscreen disable",
+    ),
+    ("", "[app_id=a] fullscreen enable", "[app_id=b] focus"),
+];
+
+const NESTED: [(&str, &str, &str); 3] = [
+    (
+        "[app_id=a] floating enable, resize set 200 150",
+        "[app_id=a] fullscreen enable",
+        "[app_id=a] fullscreen disable",
+    ),
+    (
+        "[app_id=a] splitv",
+        "[app_id=a] focus; focus parent; fullscreen enable",
+        "fullscreen disable",
+    ),
+    (
+        "[app_id=a] splith; layout tabbed",
+        "[app_id=a] fullscreen enable",
+        "[app_id=a] fullscreen disable",
+    ),
+];
+
+#[test]
+fn no_way_in_or_out_cuts_out_what_is_below_in_edge() {
+    check_ways(LookKind::Edge, &ONE);
+}
+
+#[test]
+fn no_way_in_or_out_cuts_out_what_is_below_in_fx() {
+    check_ways(LookKind::Fx, &ONE);
+}
+
+#[test]
+fn no_nested_window_cuts_out_what_is_below_in_edge() {
+    check_ways(LookKind::Edge, &NESTED);
+}
+
+#[test]
+fn no_nested_window_cuts_out_what_is_below_in_fx() {
+    check_ways(LookKind::Fx, &NESTED);
+}
+
+/// The fullscreen window closes: its siblings and the bar are there from the first frame.
+#[test]
+fn closing_a_fullscreen_window_shows_what_was_below_at_once() {
+    for look in [LookKind::Edge, LookKind::Fx] {
+        let desk = Desk::new(look);
+        let (_bar, mut apps) = desk.three(RED);
+        let width = |f: &RgbaFrame, c| box_of(f, c).map_or(0, |(l, _, r, _)| r - l);
+        let rest = desk.shot("rest");
+        let all = [GREEN, OLIVE, BAR].map(|c| (c, width(&rest, c)));
+        desk.run("[app_id=a] fullscreen enable");
+        desk.settle(&mut apps);
+        drop(apps.remove(0));
+        // The window goes on the loop turn that sees its client gone.
+        let mut frames = desk.film("closed", FRAMES, &mut apps);
+        frames.retain(|f| width(f, RED) < W);
+        assert!(frames.len() > FRAMES / 2, "{look:?}: it does not close");
+        for (i, frame) in frames.iter().enumerate() {
+            for (c, w) in all {
+                let is = width(frame, c);
+                assert!(
+                    is + 2 >= w,
+                    "{look:?}: frame {i} has {is} of {w} px of {c:x}"
+                );
             }
         }
+    }
+}
+
+/// It opens fullscreen: what is there stays until it is covered.
+#[test]
+fn a_window_that_opens_fullscreen_covers_before_it_hides() {
+    for look in [LookKind::Edge, LookKind::Fx] {
+        let desk = Desk::new(look);
+        let (_bar, mut apps) = desk.three(OLIVE);
+        desk.run("for_window [app_id=d] fullscreen enable");
+        let rest = desk.shot("rest");
+        let spots = [GREEN, BAR].map(|c| (middle(box_of(&rest, c).expect("in view")), c));
+        apps.push(App::open(&desk, "d", RED));
+        let frames = desk.film("open", FRAMES, &mut apps);
+        for (i, frame) in frames.iter().enumerate() {
+            for ((x, y), _) in spots {
+                let is = frame.pixel(x, y);
+                assert!(
+                    is[2] < 90,
+                    "{look:?}: frame {i} shows the wallpaper: {is:?}"
+                );
+            }
+        }
+        assert_eq!(box_of(frames.last().unwrap(), RED), Some(WHOLE), "{look:?}");
     }
 }
 

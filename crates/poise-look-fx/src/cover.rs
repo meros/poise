@@ -198,6 +198,7 @@ impl SceneReconciler {
         &mut self,
         desktop: &Desktop,
         world: &World,
+        held: &BTreeSet<WindowId>,
         scene: &SceneGraph,
         now_ms: u64,
     ) {
@@ -318,6 +319,10 @@ impl SceneReconciler {
                 .collect();
             if covering.is_empty() {
                 return false;
+            }
+            if !animates {
+                // Nothing moves: the window is there as soon as it is drawn at its new size.
+                return covering.iter().any(|p| held.contains(&p.window));
             }
             let mut there = true;
             let mut rests = true;

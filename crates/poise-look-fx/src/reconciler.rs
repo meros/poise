@@ -1535,7 +1535,7 @@ impl SceneReconciler {
 
         self.note_crossing_places(desktop, scene);
         self.update_spaces(desktop, world, scene, now_ms);
-        self.step_covers(desktop, world, scene, now_ms);
+        self.step_covers(desktop, world, around.held, scene, now_ms);
         self.update_heights(desktop);
         self.look_metrics();
         let is_edge = self.config.edge.is_some();
