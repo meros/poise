@@ -20,6 +20,13 @@
 //! deadline, a lock surface that goes away, an output that goes on or off, a pause of the
 //! session (suspend, VT switch). After a cut the desktop stays hidden until the client has been
 //! at full alpha again.
+//!
+//! # Sleep
+//!
+//! Poise does not watch for a coming suspend. On the way in none is needed: swaypplet holds its
+//! sleep inhibitor until `locked`. On the way out nothing holds a suspend back, so one that falls
+//! into the few hundred milliseconds of the fade can leave the desktop on screen. That is the
+//! desktop of somebody who has just authenticated, and the unlock follows with or without a fade.
 
 use std::time::{Duration, Instant};
 
