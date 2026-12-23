@@ -1460,7 +1460,8 @@ impl SceneGraph {
                     _ => (None, local_rect),
                 };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
-                let glass = src.and_then(|s| {
+                // No buffer, nothing on screen: see `resolve_surface_glass`.
+                let glass = buffer.and(src).and_then(|s| {
                     self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
                 });
                 let color_description = src.map_or_else(
@@ -1540,7 +1541,7 @@ impl SceneGraph {
                     _ => (None, local_rect),
                 };
                 let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
-                let glass = src.and_then(|s| {
+                let glass = buffer.and(src).and_then(|s| {
                     self.resolve_surface_glass(
                         s,
                         Some(namespace.as_str()),
@@ -1661,6 +1662,13 @@ impl SceneGraph {
         self.layer_effects.get(ns)?.active_fill_key()
     }
 
+    /// The glass of a client's surface that has something to show.
+    ///
+    /// Only for a surface with a buffer. A client that hides a layer surface and opens it again
+    /// keeps the `wl_surface`, and with it the shapes of the last time: glass drawn before the
+    /// first new buffer stood where the card was then, which may be on a larger output, and jumped
+    /// when the buffer came. The shapes stay, because a client that opens at the same place does
+    /// not send them again.
     fn resolve_surface_glass(
         &self,
         src: &crate::surface::SurfaceSource,
@@ -2613,5 +2621,82 @@ mod tests {
             .surfaces
             .commit_buffer(surf, Some(buf3), vec![Rect::new(0.0, 0.0, 440.0, 10.0)]);
         assert!(graph.commit_damage_diff().is_empty());
+    }
+
+    /// A layer or window surface with liquid glass at `shape`, and no buffer yet.
+    fn glass_surface(layer: bool, shape: Rect) -> (SceneGraph, SurfaceId) {
+        let mut graph = SceneGraph::new();
+        let mut fx = LayerEffects::default();
+        fx.apply_directives("liquid_glass enable").unwrap();
+        graph.set_layer_effects(BTreeMap::from([("panel".to_string(), fx)]));
+        let surface = graph.surfaces.create_surface();
+        graph
+            .surfaces
+            .set_layer_namespace(surface, Some("panel".to_string()));
+        set_shape(&mut graph, surface, shape);
+        let kind = if layer {
+            SceneNodeKind::LayerSurface {
+                surface,
+                namespace: "panel".to_string(),
+            }
+        } else {
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                window: None,
+                use_frozen_snapshot: false,
+            }
+        };
+        graph.add_node(graph.root, kind, Rect::new(0.0, 0.0, 1440.0, 900.0));
+        (graph, surface)
+    }
+
+    fn set_shape(graph: &mut SceneGraph, surface: SurfaceId, rect: Rect) {
+        graph.surfaces.set_effect_shape(
+            surface,
+            SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                rect,
+                radii: [16.0; 4],
+                feather: 0.0,
+            }]),
+        );
+    }
+
+    /// Where the glass of the scene is drawn, one rect per shape.
+    fn glass_rects(graph: &SceneGraph) -> Vec<Rect> {
+        graph
+            .collect_paint_order()
+            .iter()
+            .filter_map(|n| n.glass.as_ref())
+            .flat_map(|g| g.shapes.iter().map(|s| s.rect))
+            .collect()
+    }
+
+    #[test]
+    fn a_surface_has_glass_only_while_it_has_a_buffer() {
+        let old = Rect::new(940.0, 300.0, 680.0, 66.0);
+        let new = Rect::new(380.0, 216.0, 680.0, 66.0);
+        let buffer = BufferHandle {
+            id: 7,
+            width: 1440,
+            height: 900,
+            opaque: false,
+            generation: 1,
+        };
+        for layer in [true, false] {
+            let (mut graph, surface) = glass_surface(layer, old);
+            graph.surfaces.set_alpha_multiplier(surface, 0.8);
+            assert!(glass_rects(&graph).is_empty(), "layer: {layer}");
+
+            set_shape(&mut graph, surface, new);
+            graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+            assert_eq!(glass_rects(&graph), vec![new], "layer: {layer}");
+
+            graph.surfaces.clear_buffers(surface);
+            assert!(glass_rects(&graph).is_empty(), "layer: {layer}");
+
+            // Shown again without new shapes: the ones it had.
+            graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+            assert_eq!(glass_rects(&graph), vec![new], "layer: {layer}");
+        }
     }
 }

@@ -230,7 +230,21 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
     .expect("valid glass directives");
     scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
 
+    // The client's own buffer, which shows nothing: only its glass is under test.
+    vk.import_rgba8(2, 240, 120, &[0u8; 240 * 120 * 4], false)
+        .expect("upload clear buffer");
     let glass_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        glass_surf,
+        Some(BufferHandle {
+            id: 2,
+            width: 240,
+            height: 120,
+            opaque: false,
+            generation: 1,
+        }),
+        vec![],
+    );
     scene
         .surfaces
         .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
