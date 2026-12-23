@@ -15,6 +15,7 @@ use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_math::Oklch;
 use poise_render::RgbaFrame;
+use tempfile::TempDir;
 
 const RED: u32 = 0xFFD0_3020;
 const GREEN: u32 = 0xFF20_C040;

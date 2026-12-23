@@ -1456,6 +1456,7 @@ dependencies = [
  "poise-backend",
  "poise-config",
  "poise-ipc",
+ "poise-shell-i3",
  "serde_json",
  "smithay",
  "tempfile",

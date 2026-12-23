@@ -15,6 +15,7 @@ workspace = true
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
 poise-ipc = { workspace = true }
+poise-shell-i3 = { workspace = true }
 libc = { workspace = true }
 serde_json = { workspace = true }
 smithay = { workspace = true }
