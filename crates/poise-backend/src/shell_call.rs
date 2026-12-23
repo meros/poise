@@ -36,6 +36,22 @@ impl PoiseState {
         if fx.is_empty() {
             return;
         }
+        // A drag step right before a frame: when it moved windows and nothing else, no client has
+        // anything to be told, and the pass that follows draws it.
+        if self.about_to_draw
+            && self.plan.dragging
+            && fx.as_slice().iter().all(|e| matches!(e, Effect::Redraw))
+            && !self.refresh_plan_with(shell)
+        {
+            fx.drain();
+            self.scene_sync_pending = true;
+            return;
+        }
+        self.finish_shell_call_in_full(shell, fx);
+    }
+
+    /// [`Self::finish_shell_call`] for a call that may have something to tell clients.
+    pub(crate) fn finish_shell_call_in_full(&mut self, shell: &mut dyn Shell, fx: &mut Effects) {
         self.transactions.begin();
         // What the effects read of the plan (focus, frames, outputs) is the shell's new state,
         // though its configures go out after them.

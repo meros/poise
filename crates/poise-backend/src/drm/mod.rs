@@ -2460,6 +2460,10 @@ impl DrmRuntime {
         if !self.session_active {
             return None;
         }
+        // A command answered after `post_dispatch` moved the pointer: nothing else wakes the loop.
+        if state.cursor_dirty || (state.held_motion_waits() && !self.held_frame_comes(state)) {
+            return Some(Duration::ZERO);
+        }
         let any_vblank_pending = self.any_output_vblank_pending();
         let mut wakeup: Option<Duration> = None;
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already

@@ -3605,13 +3605,12 @@ impl PoiseState {
         }
         let _ = self.deliver_pointer_motion(time_ms);
         crate::counters::HELD_MOTIONS.fetch_add(1, Ordering::Relaxed);
-        // A step that only moves something asks for no effect. The engine places popups by the
-        // plan, and a window that went to another output is told so.
+        // For a shell that asks for no effect after a step: the engine places popups by the plan,
+        // and a window that went to another output is told so.
         self.with_shell(|shell, me| {
             if me.refresh_plan_with(shell) {
                 let mut fx = std::mem::take(&mut me.effects);
-                fx.push(poise_shell::Effect::Redraw);
-                me.finish_shell_call(shell, &mut fx);
+                me.finish_shell_call_in_full(shell, &mut fx);
                 me.effects = fx;
             }
         });
