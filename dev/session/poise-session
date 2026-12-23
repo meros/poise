@@ -3,6 +3,11 @@
 # Runs the bare-metal backend with logs in the journal (`journalctl -t poise`) and in
 # $XDG_STATE_HOME/poise/. Poise itself exports the session environment to systemd/D-Bus and
 # starts poise-session.target once ready (POISE_SYSTEMD_SESSION=0 opts out).
+#
+# Poise runs under poise-host, which keeps every app and session service over a crash and over
+# `poise-host ctl switch` (docs/LIVE_SWITCH.md). When the host cannot start, or no Poise gets to
+# run well under it, this starts Poise without it. To never use the host:
+#   touch ~/.config/poise/no-host      (or POISE_HOST=0 in the environment)
 set -euo pipefail
 
 export XDG_SESSION_TYPE=wayland
@@ -14,32 +19,86 @@ export XDG_CURRENT_DESKTOP=poise:sway:wlroots
 export POISE_LOG="${POISE_LOG:-info,smithay=warn}"
 
 POISE="${POISE_BIN:-poise}"
-ARGS=(--drm)
-if ! "$POISE" --check-config >/dev/null 2>&1; then
-    # A broken config must not lock the user out: log it and start with built-in defaults.
-    "$POISE" --check-config 2>&1 | systemd-cat -t poise -p warning || true
-    ARGS+=(--config /dev/null)
-fi
+HOST="${POISE_HOST_BIN:-poise-host}"
 
-# In the background so that a signal from the greeter reaches Poise at once; `<&0` keeps the VT as
-# its stdin.
-"$POISE" "${ARGS[@]}" <&0 &
-PID=$!
-trap 'kill -TERM "$PID" 2>/dev/null || true' TERM INT HUP
+say() { echo "poise-session: $*" >&2; }
+
+# The name in a profile (~/.nix-profile/bin/poise) of the Poise that this session starts, which an
+# upgrade moves to the new build: `poise-host ctl switch` looks up again what it was started with,
+# and a store path never changes. The profile that this script was started from comes first.
+stable_name() {
+    local want dir dirs
+    want="$(readlink -f -- "$(command -v "$1")")" || return 1
+    IFS=: read -r -a dirs <<<"${0%/*}:$PATH:$HOME/.nix-profile/bin"
+    for dir in "${dirs[@]}"; do
+        [[ "$dir" == /* && "$dir" != /nix/store/* ]] || continue
+        if [[ "$(readlink -f -- "$dir/poise" || true)" == "$want" ]]; then
+            echo "$dir/poise"
+            return 0
+        fi
+    done
+    return 1
+}
+
+PID=""
+STOPPED=0
 STATUS=0
-wait "$PID" || STATUS=$?
-# `wait` also returns when the trap ran; wait again until Poise is really gone.
-while kill -0 "$PID" 2>/dev/null; do
+trap 'STOPPED=1; [[ -z "$PID" ]] || kill -TERM "$PID" 2>/dev/null || true' TERM INT HUP
+
+# Runs a command as the session and leaves its exit code in STATUS. In the background so that a
+# signal from the greeter reaches it at once; `<&0` keeps the VT as its stdin.
+run() {
+    ((STOPPED == 0)) || return 0
+    "$@" <&0 &
+    PID=$!
     STATUS=0
     wait "$PID" || STATUS=$?
-done
+    # `wait` also returns when the trap ran; wait again until it is really gone.
+    while kill -0 "$PID" 2>/dev/null; do
+        STATUS=0
+        wait "$PID" || STATUS=$?
+    done
+    PID=""
+}
 
-# Poise ends its systemd session itself on a clean exit. After a crash or SIGKILL do it here: left
-# active, poise-session.target holds graphical-session.target up, and the next login (Poise or
-# sway) would find user services still tied to the dead compositor. graphical-session.target is
-# stopped by name: xdg-desktop-portal's Requisite= on it keeps it up after poise-session.target,
-# and its PartOf services (a polkit agent) would keep this login's XDG_SESSION_ID.
-if ((STATUS != 0)) && [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] && command -v systemctl >/dev/null; then
+PLAIN=1
+if [[ "${POISE_HOST:-1}" == 0 || -e "${XDG_CONFIG_HOME:-$HOME/.config}/poise/no-host" ]]; then
+    say "running Poise without poise-host, as asked"
+elif ! command -v "$HOST" >/dev/null; then
+    say "poise-host is not installed; running Poise without it"
+else
+    PLAIN=0
+    GIVEN="$(stable_name "$POISE")" || GIVEN="$POISE"
+    SECONDS=0
+    # A config that does not load is no reason to pass another one here: under the host Poise
+    # starts with the defaults by itself, and reads the file again at a switch.
+    run "$HOST" --seat --start-limit "${POISE_HOST_START_LIMIT:-30}" -- "$GIVEN" --drm
+    # 2: the host could not start. 3: no Poise worked under it. Above that it died itself; early
+    # on, that may happen at every login. 1, or a death later on, ends the session as a crash does.
+    if ((STOPPED == 0)) && ((STATUS == 2 || STATUS == 3 || (STATUS > 3 && SECONDS < 60))); then
+        say "poise-host ended with status $STATUS; starting Poise without it"
+        PLAIN=1
+    fi
+fi
+
+if ((PLAIN)); then
+    ARGS=(--drm)
+    if ! "$POISE" --check-config >/dev/null 2>&1; then
+        # A broken config must not lock the user out: log it and start with built-in defaults.
+        "$POISE" --check-config 2>&1 | systemd-cat -t poise -p warning || true
+        ARGS+=(--config /dev/null)
+    fi
+    run "$POISE" "${ARGS[@]}"
+fi
+
+# Poise ends its systemd session itself at a log-out. After a crash, a SIGKILL or a signal to the
+# host do it here: left active, poise-session.target holds graphical-session.target up, and the
+# next login (Poise or sway) would find user services still tied to the dead compositor.
+# graphical-session.target is stopped by name: xdg-desktop-portal's Requisite= on it keeps it up
+# after poise-session.target, and its PartOf services (a polkit agent) would keep this login's
+# XDG_SESSION_ID.
+if ((STATUS != 0 || STOPPED != 0)) && [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] \
+    && command -v systemctl >/dev/null; then
     systemctl --user stop poise-session.target graphical-session.target || true
     systemctl --user unset-environment WAYLAND_DISPLAY SWAYSOCK I3SOCK DISPLAY \
         XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID || true

@@ -374,12 +374,19 @@ impl PoiseState {
 
     /// The shell hears of it with [`Event::OutputChanged`]: the WM lays the output out again
     /// also when nothing changed, as it always did.
-    pub(crate) fn world_output_changed(&mut self, output: OutputId, rect: Rect, scale: f32) {
+    pub(crate) fn world_output_changed(
+        &mut self,
+        output: OutputId,
+        rect: Rect,
+        scale: f32,
+        refresh_mhz: i32,
+    ) {
         self.world.update_output(output, |o| {
             o.rect = rect;
             // The layer surfaces are arranged again for it.
             o.usable = rect;
             o.scale = scale;
+            o.refresh_mhz = refresh_mhz;
         });
     }
 

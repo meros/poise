@@ -1479,7 +1479,7 @@ impl KmsOutputPresenter {
             .bind(dmabuf)
             .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
 
-        let clear_color = if state.is_session_locked() {
+        let clear_color = if state.is_session_locked() && state.lock_hides_desktop() {
             LinearRgba::BLACK
         } else {
             DEFAULT_CLEAR_LINEAR

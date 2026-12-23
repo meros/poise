@@ -113,6 +113,10 @@ impl Engine for PoiseState {
     fn fd_watch(&self) -> Option<FdWatch> {
         Some(self.fd_watch.clone())
     }
+
+    fn ipc_relayed(&self) -> bool {
+        self.ipc_relayed
+    }
 }
 
 fn anchor_names(anchor: LayerAnchor) -> Vec<String> {

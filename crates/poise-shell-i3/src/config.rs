@@ -56,7 +56,6 @@ impl ShellI3 {
             let animate = config.appearance.animate_layout;
             let mut shell = Self::new(config.clone(), config_path.clone(), animate);
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
-            shell.bind_sockets();
             Box::new(shell)
         })
     }
@@ -69,14 +68,21 @@ impl ShellI3 {
         self.refresh_engine_config();
     }
 
-    /// Listen on the Sway IPC and agents' sockets of [`Self::set_sockets`]. They wake the
-    /// engine's loop once the shell has started (`Shell::start`).
-    pub fn bind_sockets(&mut self) {
-        match crate::ipc::IpcServer::bind(&self.ipc.socket_path) {
+    /// Listen on the Sway IPC and agents' sockets of [`Self::set_sockets`], when the shell
+    /// starts (`Shell::start`); they wake the engine's loop from then on.
+    /// When `poise-host` relays the IPC socket (`relayed`), the shell listens beside it
+    /// ([`poise_shell::ipc_relay_socket`]) and the host connects there for each client.
+    pub fn bind_sockets(&mut self, relayed: bool) {
+        let listens = if relayed {
+            poise_shell::ipc_relay_socket(&self.ipc.socket_path)
+        } else {
+            self.ipc.socket_path.clone()
+        };
+        match crate::ipc::IpcServer::bind(&listens) {
             Ok(server) => self.ipc.server = Some(server),
             Err(err) => tracing::error!(
                 "cannot listen on the IPC socket {}: {err}",
-                self.ipc.socket_path.display()
+                listens.display()
             ),
         }
         match crate::ai::AiIpcServer::bind(&self.ai_socket_path) {

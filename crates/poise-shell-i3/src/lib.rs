@@ -505,6 +505,7 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
+        self.plan.dragging = self.drag.is_some();
         let off = self.wm.outputs.values().filter(|o| !o.power).map(|o| o.id);
         if !self.plan.outputs_off.iter().copied().eq(off.clone()) {
             self.plan.outputs_off = off.collect();

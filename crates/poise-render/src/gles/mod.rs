@@ -882,7 +882,7 @@ impl GlesRenderBackend {
                                     group_origin_x,
                                     group_origin_y,
                                     scale,
-                                    false,
+                                    None,
                                     *bounds,
                                     gw,
                                     gh,
@@ -1057,39 +1057,7 @@ impl GlesRenderBackend {
 
                 // Optional aspect-fill desktop wallpaper rendered in linear F16 space.
                 if let Some(wp) = wallpaper_tex.as_ref() {
-                    let wp_w = wp.texture.width().max(1) as f32;
-                    let wp_h = wp.texture.height().max(1) as f32;
-                    let dst_w = out_w as f32;
-                    let dst_h = out_h as f32;
-                    let src_aspect = wp_w / wp_h;
-                    let dst_aspect = dst_w / dst_h;
-                    let src_crop = if src_aspect > dst_aspect {
-                        let crop_w = wp_h * dst_aspect;
-                        Rect::new((wp_w - crop_w) * 0.5, 0.0, crop_w, wp_h)
-                    } else {
-                        let crop_h = wp_w / dst_aspect;
-                        Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
-                    };
-                    let wp_xform = SurfaceColorTransform::new(
-                        &ColorDescription::srgb(),
-                        &working_prim,
-                        RenderingIntent::Perceptual,
-                    );
-                    pipe.draw_surface(
-                        gl,
-                        Mat4::IDENTITY,
-                        (dst_w, dst_h),
-                        wp,
-                        true,
-                        Some(src_crop),
-                        1.0,
-                        None,
-                        None,
-                        false,
-                        &wp_xform,
-                        out_w,
-                        out_h,
-                    );
+                    pipe.draw_wallpaper(gl, wp, 1.0, &working_prim, out_w, out_h);
                 }
 
                 for pass in &graph.passes {
@@ -1243,7 +1211,7 @@ impl GlesRenderBackend {
                                     origin_x,
                                     origin_y,
                                     scale,
-                                    wallpaper_tex.is_some(),
+                                    wallpaper_tex.as_ref(),
                                     graph.output_rect,
                                     out_w,
                                     out_h,
@@ -2140,6 +2108,51 @@ impl GlesPipeline {
         Ok(())
     }
 
+    /// Draw the wallpaper aspect-filled over the whole output, in linear F16 space.
+    fn draw_wallpaper(
+        &mut self,
+        gl: &CachedGl<'_>,
+        wp: &ImportedTexture,
+        opacity: f32,
+        working_prim: &ColorPrimaries,
+        out_w: i32,
+        out_h: i32,
+    ) {
+        let wp_w = wp.texture.width().max(1) as f32;
+        let wp_h = wp.texture.height().max(1) as f32;
+        let dst_w = out_w as f32;
+        let dst_h = out_h as f32;
+        let src_aspect = wp_w / wp_h;
+        let dst_aspect = dst_w / dst_h;
+        let src_crop = if src_aspect > dst_aspect {
+            let crop_w = wp_h * dst_aspect;
+            Rect::new((wp_w - crop_w) * 0.5, 0.0, crop_w, wp_h)
+        } else {
+            let crop_h = wp_w / dst_aspect;
+            Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
+        };
+        let xform = SurfaceColorTransform::new(
+            &ColorDescription::srgb(),
+            working_prim,
+            RenderingIntent::Perceptual,
+        );
+        self.draw_surface(
+            gl,
+            Mat4::IDENTITY,
+            (dst_w, dst_h),
+            wp,
+            true,
+            Some(src_crop),
+            opacity,
+            None,
+            None,
+            false,
+            &xform,
+            out_w,
+            out_h,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_op(
         &mut self,
@@ -2151,7 +2164,7 @@ impl GlesPipeline {
         origin_x: f32,
         origin_y: f32,
         scale: f32,
-        has_wallpaper: bool,
+        wallpaper: Option<&ImportedTexture>,
         output_rect: Rect,
         out_w: i32,
         out_h: i32,
@@ -2185,6 +2198,28 @@ impl GlesPipeline {
         };
 
         match op {
+            DrawOp::Wallpaper { rect, opacity } => {
+                if *opacity <= 0.001 {
+                    return;
+                }
+                if let Some(wp) = wallpaper {
+                    self.draw_wallpaper(gl, wp, *opacity, working_prim, out_w, out_h);
+                } else {
+                    let r = to_phys(*rect);
+                    self.draw_solid_squircle(
+                        gl,
+                        Mat4::translation(r.x, r.y, 0.0),
+                        (r.w, r.h),
+                        LinearRgba::BLACK,
+                        *opacity,
+                        None,
+                        0.0,
+                        0.0,
+                        out_w,
+                        out_h,
+                    );
+                }
+            }
             DrawOp::SolidRect {
                 rect,
                 local_rect,
@@ -2196,7 +2231,7 @@ impl GlesPipeline {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 {
                     return;
                 }
-                if has_wallpaper
+                if wallpaper.is_some()
                     && clip.is_none()
                     && world_transform.is_pure_2d_translation()
                     && *opacity >= 0.99
@@ -4073,7 +4108,8 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
     };
     match op {
         DrawOp::Clip { .. } => None,
-        DrawOp::SolidRect { rect, .. }
+        DrawOp::Wallpaper { rect, .. }
+        | DrawOp::SolidRect { rect, .. }
         | DrawOp::HaloOutline { rect, .. }
         | DrawOp::Text { rect, .. }
         | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),

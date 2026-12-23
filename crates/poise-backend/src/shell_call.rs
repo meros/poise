@@ -42,6 +42,7 @@ impl PoiseState {
         self.update_all_surface_scales();
         self.run_effects(shell, fx);
         self.apply_plan_with(shell);
+        self.transactions.set_dragging(self.plan.dragging);
         self.transactions.finish(self.now_ms());
         // Inside a larger build (a window that maps), the pass waits until that build's
         // transaction is formed, so that no frame shows its layout unheld.
@@ -143,6 +144,8 @@ impl PoiseState {
     /// New engine settings from the shell: the input devices take what changed.
     fn configure_engine(&mut self, config: poise_shell::config::EngineConfig) {
         let input_changed = config.input != self.engine_config.input;
+        self.transactions
+            .set_hold_ms(config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS));
         self.engine_config = config;
         if input_changed {
             let input = self.engine_config.input.clone();

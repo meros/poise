@@ -30,6 +30,9 @@ pub struct EngineConfig {
     /// The format of the shell's snapshot (`Shell::snapshot`). Under `poise-host` a Poise gets
     /// the snapshot of a live switch only from a Poise with the same format.
     pub snapshot_format: u32,
+    /// How long a discrete layout change (a key binding, a command) waits at most for slow
+    /// clients before it shows; `None` is the engine's own default.
+    pub settle_hold_ms: Option<u64>,
 }
 
 /// A key binding that works while the session is locked.

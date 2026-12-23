@@ -59,6 +59,13 @@ impl PoiseState {
             .collect();
         backdrops.sort_by_key(|&(id, ..)| id);
         let backdrops: Vec<_> = backdrops.into_iter().map(|(_, s, r)| (s, r)).collect();
+        if !self.lock_hides_desktop() {
+            let locks: Vec<_> = locks
+                .into_iter()
+                .map(|(surface, rect)| (surface, rect, self.lock_surface_alpha(surface)))
+                .collect();
+            return poise_scene::session_lock_fade_overrides(&locks, &backdrops);
+        }
         poise_scene::session_lock_overrides(&locks, &backdrops)
     }
 
@@ -71,9 +78,13 @@ impl PoiseState {
         Ok(())
     }
 
-    /// When the lock that still waits for its confirmation was requested.
+    /// From when on a frame shows nothing but the lock that still waits for its confirmation: the
+    /// request, or the end of the fade over the desktop. `None` while that fade runs.
     #[must_use]
     pub fn session_locking_since(&self) -> Option<Instant> {
+        if !self.lock_hides_desktop() {
+            return None;
+        }
         match &self.session_lock {
             SessionLockStatus::Locking { since, .. } => Some(*since),
             _ => None,
@@ -83,6 +94,11 @@ impl PoiseState {
     /// Send `locked` for a pending lock if its frame is `shown` on every output, or if that has
     /// taken longer than [`LOCK_CONFIRM_TIMEOUT`].
     pub fn confirm_session_lock(&mut self, shown: bool) {
+        if self.step_lock_fade() {
+            // The frame that was `shown` may have the desktop on it.
+            self.sync_scene(0.0);
+            return;
+        }
         let Some(since) = self.session_locking_since() else {
             return;
         };

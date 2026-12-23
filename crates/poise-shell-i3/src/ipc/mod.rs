@@ -193,7 +193,8 @@ fn own_command(host: &mut impl IpcHost, text: &str) -> Own {
         }
         "poise_inspect_visuals" => Own::Reply(host.inspect_visuals().to_string()),
         "poise_inspect_overview" => Own::Reply(host.inspect_overview().to_string()),
-        trimmed if trimmed.starts_with("poise_") => {
+        // `lock_fade` (swayfx's) is the engine's: it fades the next session lock in.
+        trimmed if trimmed.starts_with("poise_") || trimmed.starts_with("lock_fade") => {
             host.ask_engine(trimmed);
             Own::Engine
         }

@@ -32,7 +32,7 @@ pub use poise_scene::HitTag;
 pub use shell::{
     CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher, Frame, Handled,
     LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
-    WatchToken, default_ai_socket,
+    WatchToken, default_ai_socket, ipc_relay_socket,
 };
 pub use world::{
     DeviceKind, InputDevice, OutputHead, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo,
@@ -57,6 +57,9 @@ pub struct Plan {
     pub focused_output: Option<OutputId>,
     /// Outputs whose display the shell turned off.
     pub outputs_off: BTreeSet<OutputId>,
+    /// A pointer drags a window (moves or resizes it): the changes it makes are continuous, and
+    /// the engine applies them with the next frame instead of holding them for slow clients.
+    pub dragging: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

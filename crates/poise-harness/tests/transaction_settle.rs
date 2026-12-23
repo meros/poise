@@ -1,6 +1,8 @@
 //! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c"). One layout change sends
 //! configures to every window it resizes, and applies on screen at once: when the last of them has
-//! acked its configure and committed, or after the 200 ms timeout for a client that never does.
+//! acked its configure and committed, or after the 50 ms hold (`layout.settle_hold_ms`) for a
+//! client that does not. A continuous change (a pointer drag, or a change to a window that still
+//! owes an answer) applies with the next frame.
 //!
 //! Two windows tile side by side; `resize grow width` resizes both. The test reads where each
 //! window is drawn (`poise_inspect_overview`) and which windows the engine holds, with a manual
@@ -9,6 +11,7 @@
 use std::time::Duration;
 
 use poise_config::PoiseConfig;
+use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use serde_json::Value;
 
@@ -175,21 +178,21 @@ fn the_layout_applies_when_the_slow_client_commits() {
     step(&p.comp, 16.0);
     p.assert_held("one answered");
     receive(&mut p.a);
-    step(&p.comp, 100.0);
-    p.assert_held("the slow one has not answered, 132 ms in");
+    step(&p.comp, 10.0);
+    p.assert_held("the slow one has not answered, 42 ms in");
     answer(&mut p.a, RED);
     step(&p.comp, 16.0);
     p.assert_applied("the slow one answered");
 }
 
 #[test]
-fn a_frozen_client_holds_the_layout_until_the_timeout() {
+fn a_frozen_client_holds_a_key_binding_for_50_ms_at_most() {
     let mut p = pair_resized();
     answer(&mut p.b, GREEN);
-    step(&p.comp, 150.0);
-    p.assert_held("150 ms, the left client never answers");
-    step(&p.comp, 60.0);
-    p.assert_applied("past the 200 ms timeout");
+    step(&p.comp, 40.0);
+    p.assert_held("40 ms, the left client never answers");
+    step(&p.comp, 12.0);
+    p.assert_applied("past the 50 ms hold");
 }
 
 #[test]
@@ -397,4 +400,64 @@ fn a_client_that_recovers_is_waited_for_again() {
     answer(&mut p.a, RED);
     step(&p.comp, 16.0);
     assert!(held(&inspect(&p.comp)).is_empty());
+}
+
+#[test]
+fn a_second_press_before_the_client_answered_shows_at_once() {
+    let mut p = pair_resized();
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 52.0);
+    p.assert_applied("the first press, past the hold");
+    let first = p.rects();
+    // The left client still owes its answer: the next press is continuous.
+    let reply = p.comp.run_command("resize grow width 100 px");
+    assert!(!reply.contains("\"success\":false"), "{reply}");
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 1.0);
+    let state = inspect(&p.comp);
+    assert!(held(&state).is_empty(), "nothing held: {state}");
+    assert_ne!(p.rects(), first, "the second press shows in the next frame");
+}
+
+#[test]
+fn a_pointer_drag_of_a_window_that_never_answers_follows_the_pointer() {
+    let comp = compositor();
+    let (mut a, ida) = open(&comp, "a", RED, &mut []);
+    let reply = comp
+        .run_command(r#"[app_id="a"] floating enable, resize set 400 300, move position 300 200"#);
+    assert!(!reply.contains("\"success\":false"), "{reply}");
+    answer(&mut a, RED);
+    step(&comp, 100.0);
+    let start = drawn(&inspect(&comp), ida).unwrap();
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    ptr.virtual_pointer_motion_absolute(700, 500, W, H);
+    step(&comp, 1.0);
+    // The client asks to be resized from its corner, then never answers again.
+    let seat = a.state.seat.clone().expect("seat");
+    a.state.toplevel.as_ref().expect("toplevel").resize(
+        &seat,
+        1,
+        wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight,
+    );
+    let _ = a.queue.flush();
+    step(&comp, 1.0);
+    for i in 1..=3u32 {
+        ptr.virtual_pointer_motion_absolute(700 + 20 * i, 500 + 10 * i, W, H);
+        step(&comp, 1.0);
+        let state = inspect(&comp);
+        let now = drawn(&state, ida).unwrap();
+        assert!(held(&state).is_empty(), "step {i}: nothing held: {state}");
+        let grown = (now[2] - start[2], now[3] - start[3]);
+        assert!(
+            (grown.0 - f64::from(20 * i)).abs() < 0.5 && (grown.1 - f64::from(10 * i)).abs() < 0.5,
+            "step {i}: drawn at the pointer in the next frame, unanswered: {now:?}"
+        );
+    }
+    let state = inspect(&comp);
+    assert!(
+        state["settle_held"].as_array().is_some_and(Vec::is_empty),
+        "{state}"
+    );
+    ptr.virtual_pointer_button(0x110, false);
 }

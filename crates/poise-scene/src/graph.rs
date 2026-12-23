@@ -68,6 +68,9 @@ pub enum SceneNodeKind {
     SolidRect {
         color: LinearRgba,
     },
+    /// The compositor's own wallpaper of the output this node covers (black without one), drawn
+    /// once more at this place in the paint order. The one beneath the paint order stays.
+    Wallpaper,
     /// Hollow $C^2$ squircle outline ring with optional specular rim highlight
     /// (used for Oklch agent presence rims, provenance pulses, and ghost layout outlines).
     HaloOutline {
@@ -1838,7 +1841,7 @@ fn hash_layer_effects(effects: &BTreeMap<String, LayerEffects>) -> u64 {
 fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
     std::mem::discriminant(kind).hash(h);
     match kind {
-        SceneNodeKind::Root => {}
+        SceneNodeKind::Root | SceneNodeKind::Wallpaper => {}
         SceneNodeKind::Group { offscreen_required } => offscreen_required.hash(h),
         SceneNodeKind::SurfaceInstance {
             surface,

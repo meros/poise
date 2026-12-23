@@ -181,10 +181,11 @@ impl WmState {
     /// An output moved, was resized or scaled (laid out again also when nothing in that
     /// changed, as it always was), or its usable area changed (laid out where that changed).
     fn output_changed(&mut self, output: OutputId, info: &OutputInfo) -> Vec<WmEvent> {
-        let moved = self
-            .outputs
-            .get(&output)
-            .is_none_or(|o| o.rect != info.rect || o.scale != info.scale.clamp(0.25, 8.0));
+        let moved = self.outputs.get(&output).is_none_or(|o| {
+            o.rect != info.rect
+                || o.scale != info.scale.clamp(0.25, 8.0)
+                || o.refresh_mhz != info.refresh_mhz
+        });
         let usable_only = !moved
             && self
                 .outputs
@@ -193,7 +194,7 @@ impl WmState {
         let mut events = if usable_only {
             Vec::new()
         } else {
-            self.configure_output(output, info.rect, info.scale)
+            self.configure_output(output, info.rect, info.scale, info.refresh_mhz)
         };
         events.extend(self.set_output_usable_area(output, info.usable));
         events

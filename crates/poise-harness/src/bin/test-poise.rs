@@ -6,7 +6,7 @@ use std::time::Duration;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
-use poise_config::{PoiseConfig, XwaylandMode};
+use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -40,10 +40,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--gles" => cfg.enable_offscreen_gles = true,
             "--xwayland" => config.xwayland = XwaylandMode::default(),
             "--shell-float" => float_shell = true,
+            "--look" => {
+                let look = value()?;
+                config.appearance.look =
+                    LookKind::parse(&look).ok_or(format!("unknown look {look}"))?;
+            }
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),
+            "--check-config" => return Ok(()),
             // A build that does not work.
             "--crash" => std::process::abort(),
             "--hang" => std::thread::sleep(Duration::from_secs(3600)),

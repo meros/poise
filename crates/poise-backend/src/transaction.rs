@@ -3,30 +3,44 @@
 //! One layout change (a plan build: [`Transactions::begin`] to [`Transactions::finish`]) sends a
 //! configure to every window it resizes or restates. Those configures form one transaction, and
 //! the change applies on screen at once: when every member has acked a serial at least as new as
-//! the one sent to it and then committed, or when [`SETTLE_TIMEOUT_MS`] has passed. Until then the
-//! look keeps showing the members (and the tiled windows of their spaces) as it last drew them.
+//! the one sent to it and then committed, or at its deadline. Until then the look keeps showing
+//! the members (and the tiled windows of their spaces) as it last drew them.
 //!
-//! Transactions with no window in common run side by side, each with its own timeout, so a slow
+//! The deadline depends on the change. A discrete one (a key binding, a command, a window that
+//! maps or goes) waits at most [`HOLD_MS`] (`layout.settle_hold_ms`), so a press never takes
+//! longer than that to show. A continuous one is due at once: the scene pass that follows it
+//! applies it, so it shows with the next frame its window's output draws (on two outputs, the
+//! first to draw), and a drag never adds latency. Continuous are a pointer drag
+//! ([`Transactions::set_dragging`]) and a change to a window that still owes an answer or is in a
+//! transaction in flight (a held key, or presses faster than the client). A member that has not
+//! answered by then is drawn as when nothing waited: its old frame clipped, never stretched, and
+//! crossfaded 1:1 when its new frame comes.
+//!
+//! Transactions with no window in common run side by side, each with its own deadline, so a slow
 //! client holds only the change it is part of: another workspace, another output or a drag of
-//! another window goes on. A build that touches a window of a transaction in flight waits as that
-//! transaction's next one (builds that touch several are merged with them), where a newer serial
-//! for a window replaces its older one. The next starts, with its own timeout, when the one in
-//! flight applies. The windows of the one that applies go to the newest layout in that frame,
-//! even those the next one holds again, so a drag moves at the client's pace and never stalls.
+//! another window goes on. A build that touches a window of a transaction in flight joins it as
+//! its next (builds that touch several are merged with them), where a newer serial for a window
+//! replaces its older one. Such a build is continuous, so both are due at once, and the windows
+//! go to the newest layout in that frame.
 //!
-//! A client that let a transaction time out is behind: it is not waited for again until it has
-//! answered the latest configure sent to it. So a hung app costs one hold, not one per action, and
-//! a drag beside it follows the pointer after the first step. Its configures still go out; it is
-//! drawn as when nothing waited (its old frame clipped, never stretched), and it rejoins
-//! transactions by itself once it has caught up.
+//! A client that has answered nothing for [`BEHIND_MS`] while it owes an answer is behind: it is
+//! not waited for again until it has answered the latest configure sent to it. So a hung app
+//! costs one hold, not one per action. Its configures still go out; it is drawn as when nothing
+//! waited (its old frame clipped, never stretched), and it rejoins transactions by itself once it
+//! has caught up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_types::WindowId;
 use smithay::utils::Serial;
 
-/// How long a layout change waits for slow clients: sway's transaction timeout.
+/// How long a client may owe an answer, with no answer at all, before it is behind: sway's
+/// transaction timeout. (The wait for a new window's first buffer in the look is as long.)
 pub const SETTLE_TIMEOUT_MS: u64 = 200;
+/// The same, by what it means here.
+pub const BEHIND_MS: u64 = SETTLE_TIMEOUT_MS;
+/// How long a discrete layout change waits at most for slow clients (`layout.settle_hold_ms`).
+pub const HOLD_MS: u64 = 50;
 
 /// What a member waits for: the serial sent to it in its transaction, or nothing (a window that
 /// maps joins with nothing to answer).
@@ -38,6 +52,8 @@ struct Transaction {
     deadline_ms: u64,
     /// Builds that touched one of its members while it was in flight: they start when it applies.
     next: Option<Members>,
+    /// When the next applies at the latest: when it was asked for, since it is continuous.
+    next_deadline_ms: u64,
 }
 
 impl Transaction {
@@ -61,6 +77,17 @@ fn merge(into: &mut Members, build: Members) {
     }
 }
 
+/// A client that owes an answer: the newest serial sent to it in a transaction, and since when it
+/// has answered nothing.
+#[derive(Debug, Clone, Copy)]
+struct Owed {
+    latest: Serial,
+    since_ms: u64,
+    /// It answered an older serial since `since_ms` was last moved.
+    answered: bool,
+    behind: bool,
+}
+
 /// What a client answered: the newest serial it acked, and the newest acked serial a commit
 /// followed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -72,15 +99,15 @@ struct Answer {
 /// The engine's configure tracker and transactions.
 #[derive(Debug, Clone)]
 pub struct Transactions {
-    timeout_ms: u64,
+    hold_ms: u64,
+    dragging: bool,
     depth: u32,
     build: Members,
     /// In flight, with no window in common (`members` and `next` together).
     flight: Vec<Transaction>,
     answers: BTreeMap<WindowId, Answer>,
-    /// Clients behind: they let a transaction time out, and the newest serial sent to them since
-    /// is what they must answer to be waited for again.
-    behind: BTreeMap<WindowId, Serial>,
+    /// Clients that owe an answer, and whether they are behind.
+    owed: BTreeMap<WindowId, Owed>,
     /// Members of the transaction that applied in the last [`Self::tick`]: shown at the newest
     /// layout for one frame, even when the next transaction holds them again.
     released: BTreeSet<WindowId>,
@@ -89,23 +116,35 @@ pub struct Transactions {
 
 impl Default for Transactions {
     fn default() -> Self {
-        Self::new(SETTLE_TIMEOUT_MS)
+        Self::new(HOLD_MS)
     }
 }
 
 impl Transactions {
+    /// A tracker whose discrete changes wait at most `hold_ms`.
     #[must_use]
-    pub fn new(timeout_ms: u64) -> Self {
+    pub fn new(hold_ms: u64) -> Self {
         Self {
-            timeout_ms,
+            hold_ms,
+            dragging: false,
             depth: 0,
             build: Members::new(),
             flight: Vec::new(),
             answers: BTreeMap::new(),
-            behind: BTreeMap::new(),
+            owed: BTreeMap::new(),
             released: BTreeSet::new(),
             held: BTreeSet::new(),
         }
+    }
+
+    /// How long a discrete change waits at most (`layout.settle_hold_ms`), from the next one on.
+    pub fn set_hold_ms(&mut self, hold_ms: u64) {
+        self.hold_ms = hold_ms;
+    }
+
+    /// Whether a pointer drags a window: the builds it makes are continuous.
+    pub fn set_dragging(&mut self, dragging: bool) {
+        self.dragging = dragging;
     }
 
     /// A plan build starts. Builds nest: only the outermost [`Self::finish`] forms a transaction.
@@ -145,16 +184,38 @@ impl Transactions {
             return;
         }
         let mut build = std::mem::take(&mut self.build);
+        self.mark_behind(now_ms);
+        // Continuous: a drag, or a change to a window that has not answered the last one yet.
+        let continuous = self.dragging
+            || build.iter().any(|(w, need)| {
+                need.is_some()
+                    && (self.owed.contains_key(w) || self.flight.iter().any(|t| t.touches(w)))
+            });
+        for (&w, serial) in &build {
+            if let Some(serial) = *serial {
+                self.answers.entry(w).or_default();
+                self.owed
+                    .entry(w)
+                    .and_modify(|o| {
+                        if serial > o.latest {
+                            o.latest = serial;
+                        }
+                    })
+                    .or_insert(Owed {
+                        latest: serial,
+                        since_ms: now_ms,
+                        answered: false,
+                        behind: false,
+                    });
+            }
+        }
         self.wait_for_none_behind(&mut build);
         if build.values().all(Option::is_none) {
             return;
         }
-        for (&w, serial) in &build {
-            if serial.is_some() {
-                self.answers.entry(w).or_default();
-            }
+        for w in build.keys() {
             // Let go in the last frame, held again from this change on.
-            self.released.remove(&w);
+            self.released.remove(w);
         }
         let touched: Vec<usize> = (0..self.flight.len())
             .filter(|&i| build.keys().any(|w| self.flight[i].touches(w)))
@@ -162,23 +223,30 @@ impl Transactions {
         match touched.split_first() {
             None => self.flight.push(Transaction {
                 members: build,
-                deadline_ms: now_ms.saturating_add(self.timeout_ms),
+                deadline_ms: if continuous {
+                    now_ms
+                } else {
+                    now_ms.saturating_add(self.hold_ms)
+                },
                 next: None,
+                next_deadline_ms: u64::MAX,
             }),
             Some((&first, rest)) => {
                 for &i in rest.iter().rev() {
                     let t = self.flight.swap_remove(i);
                     let into = &mut self.flight[first];
                     into.deadline_ms = into.deadline_ms.min(t.deadline_ms);
+                    into.next_deadline_ms = into.next_deadline_ms.min(t.next_deadline_ms);
                     into.members.extend(t.members);
                     if let Some(n) = t.next {
                         merge(into.next.get_or_insert_with(Members::new), n);
                     }
                 }
-                merge(
-                    self.flight[first].next.get_or_insert_with(Members::new),
-                    build,
-                );
+                let into = &mut self.flight[first];
+                // Continuous: what is in flight shows with the next frame, at the newest layout.
+                into.deadline_ms = into.deadline_ms.min(now_ms);
+                into.next_deadline_ms = into.next_deadline_ms.min(now_ms);
+                merge(into.next.get_or_insert_with(Members::new), build);
             }
         }
         self.refresh_held();
@@ -204,12 +272,13 @@ impl Transactions {
         }
         a.committed = a.acked;
         let committed = a.committed;
-        if self
-            .behind
-            .get(&window)
-            .is_some_and(|&latest| committed.is_some_and(|c| c >= latest))
-        {
-            self.behind.remove(&window);
+        if let (Some(o), Some(c)) = (self.owed.get_mut(&window), committed) {
+            if c >= o.latest {
+                self.owed.remove(&window);
+            } else {
+                // An answer, if not to the latest: not hung, but still behind if it was.
+                o.answered = true;
+            }
         }
         self.flight.iter().any(|t| {
             t.members
@@ -222,7 +291,7 @@ impl Transactions {
     pub fn forget(&mut self, window: WindowId) {
         self.build.remove(&window);
         self.answers.remove(&window);
-        self.behind.remove(&window);
+        self.owed.remove(&window);
         for t in &mut self.flight {
             t.members.remove(&window);
             if let Some(next) = &mut t.next {
@@ -239,28 +308,18 @@ impl Transactions {
     pub fn tick(&mut self, now_ms: u64) -> Vec<WindowId> {
         let had_released = !self.released.is_empty();
         self.released.clear();
+        self.mark_behind(now_ms);
         let mut applied = Vec::new();
         let mut i = 0;
         while i < self.flight.len() {
             let t = &self.flight[i];
-            let all_done = t
-                .members
-                .iter()
-                .all(|(w, &need)| done(need, self.answers.get(w).and_then(|a| a.committed)));
+            let all_done = t.members.iter().all(|(w, &need)| {
+                done(need, self.answers.get(w).and_then(|a| a.committed))
+                    || self.owed.get(w).is_some_and(|o| o.behind)
+            });
             if !all_done && now_ms < t.deadline_ms {
                 i += 1;
                 continue;
-            }
-            if !all_done {
-                // Timed out: who did not answer is behind from now on.
-                for (&w, &need) in &t.members {
-                    let committed = self.answers.get(&w).and_then(|a| a.committed);
-                    if let Some(need) = need
-                        && !done(Some(need), committed)
-                    {
-                        self.behind.insert(w, need);
-                    }
-                }
             }
             let next = self.flight[i].next.take();
             let next = next.map(|mut members| {
@@ -273,7 +332,9 @@ impl Transactions {
                 // The next is looked at again at once: its members may have answered already.
                 Some(members) => {
                     t.members = members;
-                    t.deadline_ms = now_ms.saturating_add(self.timeout_ms);
+                    // The next is continuous (it touched what was in flight): due already.
+                    t.deadline_ms = t.next_deadline_ms;
+                    t.next_deadline_ms = u64::MAX;
                 }
                 None => {
                     self.flight.swap_remove(i);
@@ -286,11 +347,9 @@ impl Transactions {
             self.released.extend(applied.iter().copied());
             let flight = &self.flight;
             let build = &self.build;
-            let behind = &self.behind;
+            let owed = &self.owed;
             self.answers.retain(|w, _| {
-                build.contains_key(w)
-                    || behind.contains_key(w)
-                    || flight.iter().any(|t| t.touches(w))
+                build.contains_key(w) || owed.contains_key(w) || flight.iter().any(|t| t.touches(w))
             });
         }
         if had_released || !applied.is_empty() {
@@ -323,20 +382,31 @@ impl Transactions {
         !self.flight.is_empty()
     }
 
-    /// Whether `window`'s client let a transaction time out and has not caught up since.
+    /// Whether `window`'s client went [`BEHIND_MS`] without an answer while it owed one, and has
+    /// not caught up since.
     #[must_use]
     pub fn is_behind(&self, window: WindowId) -> bool {
-        self.behind.contains_key(&window)
+        self.owed.get(&window).is_some_and(|o| o.behind)
+    }
+
+    /// Who has owed an answer for [`BEHIND_MS`] with none at all is behind from now on.
+    fn mark_behind(&mut self, now_ms: u64) {
+        for o in self.owed.values_mut() {
+            if o.answered {
+                o.answered = false;
+                o.since_ms = now_ms;
+            }
+            if !o.behind && now_ms.saturating_sub(o.since_ms) >= BEHIND_MS {
+                o.behind = true;
+            }
+        }
     }
 
     /// A client behind waits for nothing in `members`: it stays a member (so the layout around it
-    /// still applies at once), and its serial becomes the one it must answer to catch up.
-    fn wait_for_none_behind(&mut self, members: &mut Members) {
+    /// still applies at once) and catches up by answering the latest serial sent to it.
+    fn wait_for_none_behind(&self, members: &mut Members) {
         for (w, need) in members.iter_mut() {
-            if let (Some(latest), Some(serial)) = (self.behind.get_mut(w), *need) {
-                if serial > *latest {
-                    *latest = serial;
-                }
+            if self.owed.get(w).is_some_and(|o| o.behind) {
                 *need = None;
             }
         }
@@ -405,12 +475,13 @@ mod tests {
     }
 
     #[test]
-    fn a_frozen_client_holds_until_the_timeout() {
+    fn a_frozen_client_holds_a_discrete_change_for_the_hold_only() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10), (B, 11)], 1_000);
         answer(&mut t, A, 10);
-        assert!(t.tick(1_199).is_empty());
-        assert_eq!(t.tick(1_200), vec![A, B]);
+        assert!(t.tick(1_049).is_empty());
+        assert_eq!(t.tick(1_050), vec![A, B]);
+        assert!(!t.is_behind(B), "50 ms without an answer is not behind");
     }
 
     #[test]
@@ -419,13 +490,13 @@ mod tests {
         build(&mut t, &[(A, 10)], 1_000);
         assert!(!answer(&mut t, A, 9), "acked before the configure was sent");
         t.commit(A);
-        assert!(t.tick(1_050).is_empty());
+        assert!(t.tick(1_020).is_empty());
         // A commit before the ack is no answer either.
         t.commit(A);
         t.ack(A, s(10));
-        assert!(t.tick(1_060).is_empty());
+        assert!(t.tick(1_030).is_empty());
         assert!(t.commit(A));
-        assert_eq!(t.tick(1_070), vec![A]);
+        assert_eq!(t.tick(1_040), vec![A]);
     }
 
     #[test]
@@ -446,36 +517,34 @@ mod tests {
     }
 
     #[test]
-    fn a_change_to_a_window_in_flight_waits_as_the_next_and_replaces_older_serials() {
+    fn a_change_to_a_window_in_flight_is_continuous_and_shows_the_newest_layout_at_once() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10)], 1_000);
-        build(&mut t, &[(A, 11), (B, 12)], 1_050);
-        build(&mut t, &[(A, 13)], 1_060);
+        assert_eq!(t.deadline(), Some(1_050));
+        build(&mut t, &[(A, 11), (B, 12)], 1_010);
+        build(&mut t, &[(A, 13)], 1_012);
+        assert_eq!(t.deadline(), Some(1_010), "due at once");
         assert_eq!(t.held().len(), 2);
-        // The ack of the newest answers the one in flight too.
-        answer(&mut t, A, 13);
-        let applied = t.tick(1_070);
-        assert_eq!(applied, vec![A]);
-        // A applied this frame; the next waits for B only (A answered 13 already).
-        assert!(!t.held().contains(&A));
-        assert!(t.held().contains(&B));
-        assert_eq!(t.deadline(), Some(1_270));
-        answer(&mut t, B, 12);
-        assert_eq!(t.tick(1_080), vec![A, B]);
+        // The next pass applies the one in flight and its next: the newest layout.
+        assert_eq!(t.tick(1_012), vec![A, B]);
+        assert!(t.held().is_empty());
         assert!(!t.is_settling());
+        // B still owes 12, so a change to it is continuous too.
+        build(&mut t, &[(B, 14)], 1_020);
+        assert_eq!(t.deadline(), Some(1_020));
     }
 
     #[test]
     fn an_unrelated_change_runs_beside_the_one_in_flight() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10)], 1_000);
-        build(&mut t, &[(B, 11)], 1_100);
-        assert_eq!(t.deadline(), Some(1_200));
+        build(&mut t, &[(B, 11)], 1_010);
+        assert_eq!(t.deadline(), Some(1_050));
         // B answers at once: the slow A does not hold it.
         answer(&mut t, B, 11);
-        assert_eq!(t.tick(1_110), vec![B]);
+        assert_eq!(t.tick(1_020), vec![B]);
         assert!(t.held().contains(&A));
-        assert_eq!(t.tick(1_200), vec![A]);
+        assert_eq!(t.tick(1_050), vec![A]);
         assert!(!t.is_settling());
     }
 
@@ -483,17 +552,12 @@ mod tests {
     fn a_build_that_touches_two_in_flight_merges_them() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10)], 1_000);
-        build(&mut t, &[(B, 11)], 1_100);
-        build(&mut t, &[(A, 12), (B, 13), (C, 14)], 1_150);
-        answer(&mut t, B, 11);
-        assert!(t.tick(1_160).is_empty(), "merged with A, which waits");
-        // The merged one keeps the earlier deadline; then the next starts, held for C.
-        assert_eq!(t.tick(1_200), vec![A, B]);
-        assert!(t.held().contains(&C));
-        answer(&mut t, A, 12);
-        answer(&mut t, B, 13);
-        answer(&mut t, C, 14);
-        assert_eq!(t.tick(1_210), vec![A, B, C]);
+        build(&mut t, &[(B, 11)], 1_010);
+        assert_eq!(t.flight.len(), 2);
+        build(&mut t, &[(A, 12), (B, 13), (C, 14)], 1_015);
+        assert_eq!(t.flight.len(), 1, "merged");
+        assert_eq!(t.deadline(), Some(1_015));
+        assert_eq!(t.tick(1_015), vec![A, B, C]);
         assert!(!t.is_settling());
     }
 
@@ -523,11 +587,15 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_timed_out_is_not_waited_for_until_it_catches_up() {
+    fn a_client_that_answers_nothing_for_200_ms_is_not_waited_for_until_it_catches_up() {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10), (B, 11)], 1_000);
         answer(&mut t, B, 11);
-        assert_eq!(t.tick(1_200), vec![A, B]);
+        assert_eq!(t.tick(1_050), vec![A, B]);
+        assert!(!t.is_behind(A));
+        assert!(t.tick(1_199).is_empty());
+        assert!(!t.is_behind(A), "owes an answer for 199 ms");
+        t.tick(1_200);
         assert!(t.is_behind(A));
         // Behind: a change with it and B waits for B only.
         build(&mut t, &[(A, 12), (B, 13)], 1_300);
@@ -543,6 +611,47 @@ mod tests {
         assert!(!t.is_behind(A));
         build(&mut t, &[(A, 15)], 1_500);
         assert!(t.held().contains(&A), "waited for again");
+        assert_eq!(t.deadline(), Some(1_550), "a discrete change again");
+    }
+
+    #[test]
+    fn an_answer_to_an_older_configure_restarts_the_clock() {
+        let mut t = Transactions::default();
+        build(&mut t, &[(A, 10)], 1_000);
+        t.tick(1_050);
+        build(&mut t, &[(A, 11)], 1_100);
+        answer(&mut t, A, 10);
+        t.tick(1_150);
+        t.tick(1_300);
+        assert!(!t.is_behind(A), "it answered at 1 150");
+        t.tick(1_350);
+        assert!(t.is_behind(A));
+    }
+
+    #[test]
+    fn a_drag_is_due_at_once() {
+        let mut t = Transactions::default();
+        t.set_dragging(true);
+        build(&mut t, &[(A, 10)], 1_000);
+        assert_eq!(t.deadline(), Some(1_000));
+        assert_eq!(t.tick(1_000), vec![A]);
+        t.set_dragging(false);
+        answer(&mut t, A, 10);
+        // Answered: a change now is discrete again.
+        build(&mut t, &[(A, 11)], 1_010);
+        assert_eq!(t.deadline(), Some(1_060));
+        t.tick(1_060);
+        // A change to a window that still owes an answer is continuous.
+        build(&mut t, &[(A, 12)], 1_070);
+        assert_eq!(t.deadline(), Some(1_070));
+    }
+
+    #[test]
+    fn the_hold_is_set_by_the_config() {
+        let mut t = Transactions::default();
+        t.set_hold_ms(120);
+        build(&mut t, &[(A, 10)], 1_000);
+        assert_eq!(t.deadline(), Some(1_120));
     }
 
     #[test]

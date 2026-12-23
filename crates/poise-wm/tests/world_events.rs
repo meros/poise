@@ -65,9 +65,13 @@ fn windows_and_outputs_keep_the_engines_ids() {
     assert_eq!(right, OutputId(2));
     assert_eq!(wm.outputs[&right].name, "B");
 
-    world.update_output(right, |o| o.rect.w = 800.0);
+    world.update_output(right, |o| {
+        o.rect.w = 800.0;
+        o.refresh_mhz = 120_000;
+    });
     wm.event(&world, &Event::OutputChanged { output: right });
     assert!((wm.outputs[&right].rect.w - 800.0).abs() < f32::EPSILON);
+    assert_eq!(wm.outputs[&right].refresh_mhz, 120_000);
 
     let last = world.remove_output(right).expect("there");
     wm.event(

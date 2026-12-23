@@ -459,6 +459,7 @@ impl Shell for FloatShell {
             }
             self.plan.focus = self.focus.map_or(Focus::None, Focus::Window);
         }
+        self.plan.dragging = self.drag.is_some();
         &self.plan
     }
 

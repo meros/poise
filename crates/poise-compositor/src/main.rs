@@ -225,7 +225,17 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         explicit => explicit,
     };
 
-    let (mut config, loaded_config_path) = PoiseConfig::load_auto(config_path.as_deref())?;
+    let (mut config, loaded_config_path) = match PoiseConfig::load_auto(config_path.as_deref()) {
+        Ok(loaded) => loaded,
+        // Under `poise-host` this Poise may be a restart with every app waiting for it. A config
+        // that broke since the login must not end the session; `reload` reads the file again.
+        Err(err) if host.is_some() => {
+            error!("the config does not load, using the defaults: {err}");
+            let path = PoiseConfig::find_auto(config_path.as_deref());
+            (PoiseConfig::default(), path)
+        }
+        Err(err) => return Err(err.into()),
+    };
     if let Some(look) = look_override {
         config.appearance.look = look;
     }

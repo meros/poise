@@ -372,6 +372,13 @@ impl PoiseState {
         self.host.as_ref().is_none_or(|h| h.first)
     }
 
+    /// At the end of the event loop: the host stops this Poise and runs the next one in the same
+    /// login. False without a host, after a log-out and when the host is gone.
+    #[must_use]
+    pub(crate) const fn host_goes_on(&self) -> bool {
+        self.host.is_some() && self.running
+    }
+
     /// `DISPLAY` for apps when the host runs XWayland.
     pub(crate) fn host_x_display(&self) -> Option<String> {
         self.host.as_ref()?.x_display.clone()

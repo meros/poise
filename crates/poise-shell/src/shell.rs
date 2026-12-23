@@ -327,6 +327,12 @@ pub trait Engine {
     fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
         (Vec::new(), 0)
     }
+    /// Whether `poise-host` relays the shell's IPC socket: its clients connect to the host,
+    /// which keeps them over a live switch and connects here for each. The shell then listens
+    /// at [`ipc_relay_socket`] of its IPC socket. Known when [`Shell::start`] runs.
+    fn ipc_relayed(&self) -> bool {
+        false
+    }
 }
 
 /// A shell: a WM, a look, bindings, overlays, and whatever IPC it has. See the module docs.
@@ -470,6 +476,15 @@ impl ShellArgs {
             ai_socket: ai_socket.map_or_else(|| default_ai_socket(ipc_socket), Into::into),
         }
     }
+}
+
+/// Where a shell listens for IPC when `poise-host` has `ipc_socket` and relays it
+/// ([`Engine::ipc_relayed`]).
+#[must_use]
+pub fn ipc_relay_socket(ipc_socket: &std::path::Path) -> PathBuf {
+    let mut path = ipc_socket.as_os_str().to_owned();
+    path.push(".poise");
+    PathBuf::from(path)
 }
 
 /// The agents' socket beside `ipc_socket` when no `--ai-socket` was given (so isolated

@@ -10,8 +10,12 @@
 //! 3. The backend validates the plan against hardware (DRM) or its virtual subset
 //!    (headless/nested) and applies it through [`PoiseState::enable_head`],
 //!    [`PoiseState::disable_head`] and [`PoiseState::reconfigure_head`].
-//! 4. [`PoiseState::finish_output_job`] commits the overrides, answers the protocol client, and
-//!    broadcasts the new head state to `zwlr_output_manager_v1` clients, Sway IPC and `WmState`.
+//! 4. [`PoiseState::finish_output_job`] commits the overrides, broadcasts the new head state to
+//!    `zwlr_output_manager_v1` clients, and answers the protocol client.
+//!
+//! Sway IPC and `WmState` follow each head at once ([`PoiseState::output_heads_changed`]). The
+//! manager clients hear of a change when it is complete, in one `done` with one serial
+//! ([`PoiseState::flush_output_heads`]): a client that answers a half-way state is cancelled.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,6 +27,7 @@ use smithay::utils::Transform;
 use tracing::{info, warn};
 use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;
 use wayland_protocols_wlr::output_management::v1::server::zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
+use wayland_server::Resource;
 use wayland_server::backend::GlobalId;
 
 use crate::protocols::output_management::ManagerInstance;
@@ -157,6 +162,44 @@ impl HeadPlan {
             && head.transform == self.transform
             && head.adaptive_sync == self.adaptive_sync
     }
+
+    /// What applying this plan changes on `head` while it is lit, for the log. `None` when that
+    /// is nothing, and when the head goes on or off, which has its own line.
+    #[must_use]
+    pub fn change_for(&self, head: &HeadInfo) -> Option<String> {
+        if !self.enabled || !head.enabled || self.is_noop_for(head) {
+            return None;
+        }
+        let line = |mode: Option<OutputModeInfo>, (x, y), scale: f64, transform, vrr| {
+            let mode = mode.map_or_else(
+                || "no mode".to_string(),
+                |m| {
+                    let hz = f64::from(m.refresh_mhz) / 1000.0;
+                    format!("{}x{}@{hz:.3}Hz", m.width, m.height)
+                },
+            );
+            let transform = OutputTransform::sway_name(transform);
+            format!("{mode} pos {x},{y} scale {scale:.3} transform {transform} vrr {vrr}")
+        };
+        Some(format!(
+            "{}: {} -> {}",
+            self.name,
+            line(
+                head.current_mode,
+                head.position,
+                head.scale,
+                head.transform,
+                head.adaptive_sync
+            ),
+            line(
+                Some(self.mode),
+                self.position,
+                self.scale,
+                self.transform,
+                self.adaptive_sync
+            ),
+        ))
+    }
 }
 
 /// Where an output request came from (decides strictness and how the answer is delivered).
@@ -185,6 +228,8 @@ pub struct OutputRequest {
 pub struct OutputJob {
     pub request: OutputRequest,
     pub plan: Result<Vec<HeadPlan>, String>,
+    /// What the plan changes on lit heads ([`HeadPlan::change_for`]).
+    changes: Vec<String>,
 }
 
 impl OutputJob {
@@ -210,6 +255,8 @@ pub struct OutputManagement {
     pub pending: Vec<OutputRequest>,
     /// `zwlr_output_manager_v1` configuration serial.
     pub serial: u32,
+    /// Heads changed since the manager clients last heard ([`PoiseState::flush_output_heads`]).
+    heads_dirty: bool,
     pub next_order: u64,
     pub(crate) managers: Vec<ManagerInstance>,
     pub manager_global: Option<GlobalId>,
@@ -403,7 +450,8 @@ pub fn to_smithay_transform(t: OutputTransform) -> Transform {
 
 impl PoiseState {
     /// Register (or refresh) a connected head. New heads start disabled; call
-    /// [`Self::request_output_reconcile`] to light them up according to config.
+    /// [`Self::request_output_reconcile`] to light them up according to config. That job also
+    /// announces the head to the manager clients.
     pub fn register_head(&mut self, mut head: HeadInfo) {
         let om = &mut self.output_mgmt;
         if let Some(existing) = om.heads.get(&head.name) {
@@ -477,18 +525,41 @@ impl PoiseState {
         });
     }
 
-    /// Pop the next queued request and resolve it against the current heads.
+    /// Pop the next queued request and resolve it against the current heads. `None` when the
+    /// queue is empty; the manager clients have then heard of every change.
     pub fn next_output_job(&mut self) -> Option<OutputJob> {
-        if self.output_mgmt.pending.is_empty() {
+        let om = &mut self.output_mgmt;
+        let mut next = 0;
+        if let Some(OutputRequest {
+            origin: RequestOrigin::Protocol { .. },
+            ..
+        }) = om.pending.first()
+            && om.heads_dirty
+        {
+            // A hotplug came after this client's request. Its reconcile goes first, so that the
+            // `done` that makes the request stale shows the finished layout.
+            next = om
+                .pending
+                .iter()
+                .position(|r| matches!(r.origin, RequestOrigin::Reconcile))
+                .unwrap_or(0);
+        }
+        if om.pending.is_empty() {
+            self.flush_output_heads();
             return None;
         }
-        let request = self.output_mgmt.pending.remove(0);
+        let request = om.pending.remove(next);
+        if matches!(request.origin, RequestOrigin::Protocol { .. }) {
+            // The serial below must count every change so far.
+            self.flush_output_heads();
+        }
         if let RequestOrigin::Protocol { serial, .. } = &request.origin
             && *serial != self.output_mgmt.serial
         {
             return Some(OutputJob {
                 request,
                 plan: Err("cancelled".to_string()),
+                changes: Vec::new(),
             });
         }
         let strict = !matches!(request.origin, RequestOrigin::Reconcile);
@@ -498,15 +569,52 @@ impl PoiseState {
             &self.output_mgmt.heads,
             strict,
         );
-        Some(OutputJob { request, plan })
+        let changes = plan
+            .iter()
+            .flatten()
+            .filter_map(|p| p.change_for(self.output_mgmt.heads.get(&p.name)?))
+            .collect();
+        Some(OutputJob {
+            request,
+            plan,
+            changes,
+        })
+    }
+
+    /// Who asked for an output change, for the log.
+    fn output_requester(&self, origin: &RequestOrigin) -> String {
+        match origin {
+            RequestOrigin::Reconcile => "config or hotplug".to_string(),
+            RequestOrigin::Ipc => "sway output command".to_string(),
+            RequestOrigin::Protocol { config, .. } => {
+                let pid = config.client().and_then(|c| self.pid_of(&c));
+                let name =
+                    pid.and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok());
+                format!(
+                    "wlr-output-management client {} (pid {})",
+                    name.as_deref().map_or("unknown", str::trim),
+                    pid.map_or_else(|| "unknown".to_string(), |p| p.to_string()),
+                )
+            }
+        }
     }
 
     /// Complete a job after the backend validated/applied it.
     pub fn finish_output_job(&mut self, job: OutputJob, result: Result<(), String>) {
-        let OutputJob { request, plan } = job;
+        let OutputJob {
+            request,
+            plan,
+            changes,
+        } = job;
         let outcome = plan.and(result);
         match &outcome {
             Ok(()) if !request.test_only => {
+                if !changes.is_empty() {
+                    let by = self.output_requester(&request.origin);
+                    for change in &changes {
+                        info!(%by, "output changed: {change}");
+                    }
+                }
                 self.output_mgmt.overrides = request.candidate;
             }
             Ok(()) => {}
@@ -518,11 +626,12 @@ impl PoiseState {
                 ),
             },
         }
-        if let RequestOrigin::Protocol { config, .. } = &request.origin {
-            crate::protocols::output_management::send_configuration_result(config, &outcome);
-        }
         if outcome.is_ok() && !request.test_only {
             self.output_heads_changed();
+        }
+        self.flush_output_heads();
+        if let RequestOrigin::Protocol { config, .. } = &request.origin {
+            crate::protocols::output_management::send_configuration_result(config, &outcome);
         }
     }
 
@@ -677,8 +786,9 @@ impl PoiseState {
         self.output_heads_changed();
     }
 
-    /// Tell `World` (and so the shell's IPC `get_outputs`) and `zwlr_output_manager_v1` clients
-    /// what the heads are now.
+    /// Tell `World` (and so the shell's IPC `get_outputs`) what the heads are now. The
+    /// `zwlr_output_manager_v1` clients hear of it from the next [`Self::flush_output_heads`]:
+    /// at the end of the output job, or from a caller outside one.
     pub fn output_heads_changed(&mut self) {
         let mut heads = BTreeMap::new();
         let mut disabled = Vec::new();
@@ -709,7 +819,14 @@ impl PoiseState {
         }
         self.world.set_output_heads(heads, disabled);
         self.deliver(&poise_shell::Event::OutputHeadsChanged);
-        crate::protocols::output_management::broadcast_heads(self);
+        self.output_mgmt.heads_dirty = true;
+    }
+
+    /// Tell the `zwlr_output_manager_v1` clients what changed, in one `done` with a new serial.
+    pub fn flush_output_heads(&mut self) {
+        if std::mem::take(&mut self.output_mgmt.heads_dirty) {
+            crate::protocols::output_management::broadcast_heads(self);
+        }
     }
 
     /// Clear runtime overrides and re-apply config (Sway `reload`), then re-run lid bindings
@@ -830,6 +947,30 @@ mod tests {
         // Rotated 2880x1800 at 1.5 -> 1200x1920 logical, placed right of DP-1 (2560 wide).
         assert_eq!(edp.position, (2560, 0));
         assert_eq!(edp.transform, OutputTransform::Rotate90);
+    }
+
+    #[test]
+    fn the_log_says_what_changes_on_a_lit_head() {
+        let mut heads = heads();
+        let plan = resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads, true).unwrap();
+        let mut plan = plan[0].clone();
+        // Turning a head on has its own line.
+        assert_eq!(plan.change_for(&heads["eDP-1"]), None);
+
+        let head = heads.get_mut("eDP-1").unwrap();
+        head.enabled = true;
+        head.current_mode = Some(plan.mode);
+        head.scale = plan.scale;
+        assert_eq!(plan.change_for(head), None);
+
+        plan.mode = mode(2880, 1800, 60_000, false);
+        assert_eq!(
+            plan.change_for(head).as_deref(),
+            Some(
+                "eDP-1: 2880x1800@120.000Hz pos 0,0 scale 2.000 transform normal vrr false -> \
+                 2880x1800@60.000Hz pos 0,0 scale 2.000 transform normal vrr false"
+            )
+        );
     }
 
     #[test]

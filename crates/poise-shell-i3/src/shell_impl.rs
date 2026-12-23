@@ -18,6 +18,7 @@ impl Shell for ShellI3 {
     }
 
     fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        self.bind_sockets(eng.ipc_relayed());
         self.watch_sockets(eng);
         self.ai_record_initial_timeline(eng.now_ms());
         for cmd in self.startup_commands() {

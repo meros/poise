@@ -26,6 +26,7 @@ use tracing::error;
 use crate::host::{HostConnection, Pretend};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
+use poise_host::control::FromPoise;
 
 /// How often the loop wakes while the look waits for a new window to settle.
 const SETTLE_TICK_INTERVAL: Duration = Duration::from_millis(16);
@@ -107,6 +108,8 @@ pub struct SharedRuntime {
     pub display: Display<PoiseState>,
     pub wayland_label: String,
     pub ai_socket_path: PathBuf,
+    /// The shell's IPC socket (`SWAYSOCK`).
+    ipc_socket: PathBuf,
     host: Option<HostConnection>,
     cleanup_wayland_path: Option<PathBuf>,
     display_poll_token: Option<RegistrationToken>,
@@ -252,6 +255,7 @@ impl SharedRuntime {
             display,
             wayland_label,
             ai_socket_path,
+            ipc_socket: ipc_socket.to_path_buf(),
             host,
             cleanup_wayland_path,
             display_poll_token,
@@ -266,8 +270,29 @@ impl SharedRuntime {
     /// this when the outputs are known, before startup commands run.
     pub fn start_session(&mut self, state: &mut PoiseState) {
         match self.host.take() {
-            Some(host) => state.join_host(host, &self.loop_handle),
-            None => state.start_xwayland(&self.loop_handle),
+            Some(host) => {
+                // Under `poise-host` the clients of `SWAYSOCK` may connect to the host, which
+                // keeps them over a switch and makes a connection to the shell for each.
+                state.ipc_relayed = host.welcome.relays_ipc;
+                state.start_shell();
+                if state.ipc_relayed {
+                    let path = &self.ipc_socket;
+                    let channel = host.channel();
+                    let mut channel = channel.borrow_mut();
+                    channel.send(&FromPoise::IpcSocket {
+                        listens: poise_shell::ipc_relay_socket(path)
+                            .to_string_lossy()
+                            .into_owned(),
+                        path: path.to_string_lossy().into_owned(),
+                    });
+                    let _ = channel.flush();
+                }
+                state.join_host(host, &self.loop_handle);
+            }
+            None => {
+                state.start_shell();
+                state.start_xwayland(&self.loop_handle);
+            }
         }
     }
 
@@ -304,10 +329,12 @@ impl SharedRuntime {
         state: &mut PoiseState,
         hooks: &mut H,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        state.host_ready();
         let mut started = false;
         if state.hold_frames().is_none() {
             hooks.on_start(state);
+            // Ready means that the first frame is out and the startup commands have run: a Poise
+            // that dies before that has not started the session.
+            state.host_ready();
             started = true;
         }
         state.report_to_host();
@@ -358,6 +385,7 @@ impl SharedRuntime {
                 hooks.post_dispatch(state);
             } else if state.hold_frames().is_none() {
                 hooks.on_start(state);
+                state.host_ready();
                 started = true;
             }
 
@@ -486,7 +514,7 @@ mod tests {
         config.appearance.animate_layout = false;
         let shell = poise_shell_i3::ShellI3::factory(config, None)
             .make(&shell_args(&ipc_sock, Some(&ai_sock)));
-        let state = PoiseState::new(
+        let mut state = PoiseState::new(
             runtime.display.handle(),
             runtime.loop_handle.clone(),
             shell,
@@ -495,6 +523,7 @@ mod tests {
             1280,
             720,
         );
+        state.start_shell();
         (tmp, runtime, state)
     }
 
