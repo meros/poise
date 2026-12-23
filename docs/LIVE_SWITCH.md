@@ -107,7 +107,7 @@ still counts after an upgrade. The same goes for a switch, a crash and a fallbac
 | Set at run time | Kept |
 | --- | --- |
 | `output`: bg, mode, scale, position, transform, adaptive_sync, sdr_brightness, hdr off, enable/disable, power (also by `wlr-output-management` and switch bindings) | yes; set before the screens light up |
-| `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
+| `poise_look`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | yes |
 | `poise_hdr_dimming` | yes |
 | `output ... hdr on` | over a switch only. After a crash, a hang or a fallback HDR starts off, also when the config asks for it, and the log says why; a command or a reload that changes outputs turns it on. A host from before `after_switch` cannot tell, so HDR then starts off after a switch too |
 | Binding mode | yes, if the config still has a binding for it; `mode` subscribers hear the active one |

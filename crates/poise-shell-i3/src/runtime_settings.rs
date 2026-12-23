@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::Wallpaper;
+use poise_types::{LookKind, Wallpaper};
 use poise_wm::{WindowRule, WmState};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -35,6 +35,9 @@ pub(crate) struct RuntimeSettings {
     floating_snap: Option<bool>,
     #[serde(deserialize_with = "or_default")]
     hide_lone_tab: Option<bool>,
+    /// `poise_look` as a command.
+    #[serde(deserialize_with = "or_default")]
+    look: Option<LookKind>,
     /// `for_window` commands.
     #[serde(deserialize_with = "or_default")]
     window_rules: Vec<WindowRule>,
@@ -63,6 +66,7 @@ impl ShellI3 {
                 .then_some(wm.snap.enabled),
             hide_lone_tab: (wm.hide_lone_tab != config.appearance.hide_lone_tab)
                 .then_some(wm.hide_lone_tab),
+            look: Some(self.running_look()).filter(|&look| look != config.appearance.look),
             window_rules: added_rules(wm, &config.window_rules),
             binding_mode: (wm.active_binding_mode != "default")
                 .then(|| wm.active_binding_mode.clone()),
@@ -80,6 +84,10 @@ impl ShellI3 {
     ) {
         if let Some((source, mode)) = settings.wallpaper {
             self.set_background(&source, &mode, fx);
+        }
+        let mut events = Vec::new();
+        if let Some(look) = settings.look {
+            events.extend(self.change_look(look));
         }
         if let Some(on) = settings.floating_snap {
             self.wm.snap.enabled = on;
@@ -106,7 +114,6 @@ impl ShellI3 {
             .filter(|name| self.wm.find_output_by_name(name).is_none())
             .collect();
         self.wm.output_powered_off.extend(unplugged);
-        let mut events = Vec::new();
         if let Some(hide) = settings.hide_lone_tab {
             events.extend(self.wm.set_hide_lone_tab(hide));
         }

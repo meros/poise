@@ -27,6 +27,7 @@ fn config(numlock: bool) -> PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
+    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.input.xkb_numlock = numlock;
     cfg
 }

@@ -52,6 +52,8 @@ pub struct StyleOverrides {
     /// Draw above everything that is not raised, such as the veil of a spotlight. Nothing that is
     /// fullscreen is raised.
     pub raise: bool,
+    /// The one of several windows that is picked when the user lets go, as in an overview.
+    pub chosen: bool,
 }
 
 /// A soft glow behind the frame.
@@ -79,6 +81,8 @@ pub struct Badge {
     /// sRGB.
     pub fill: [u8; 3],
     pub dot: Oklch,
+    /// It waits for the user.
+    pub asks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

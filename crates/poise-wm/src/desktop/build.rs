@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{
     Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, PartKind,
-    PartSet, Placement, Preview, PreviewKind, Shown, Slot, Space, StyleOverrides, View,
+    PartSet, Placement, Preview, PreviewKind, Resize, Selection, Shown, Side, Slot, Space,
+    StyleOverrides, View,
 };
 use poise_math::{Point, Rect, Size};
 use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
@@ -44,6 +45,7 @@ pub(super) fn desktop(
             .keys()
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
+        resting: resting_focus(wm),
     };
 
     let windows: Vec<(NodeId, Placement)> = wm
@@ -98,7 +100,11 @@ pub(super) fn desktop(
             })
         })
         .collect();
+    let selection = builder.selection();
+    let resize = builder.resize();
     let mut desktop = Desktop {
+        selection,
+        resize,
         spaces,
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
@@ -253,12 +259,25 @@ fn hides_lone_border(wm: &WmState, ws: WorkspaceId) -> bool {
     }
 }
 
+/// On each output but the focused one, what the focus goes to when the user goes there.
+fn resting_focus(wm: &WmState) -> Vec<NodeId> {
+    wm.outputs
+        .values()
+        .filter(|o| wm.focused_output != Some(o.id))
+        .filter_map(|o| {
+            let root = wm.workspaces.get(&o.active_workspace)?.root;
+            wm.focus_inactive_window(root)
+        })
+        .collect()
+}
+
 struct Builder<'a> {
     wm: &'a WmState,
     metrics: &'a BTreeMap<OutputId, LookMetrics>,
     no_metrics: LookMetrics,
     hidden_borders: BTreeMap<WorkspaceId, bool>,
     presented: BTreeMap<WorkspaceId, Presented>,
+    resting: Vec<NodeId>,
 }
 
 impl Builder<'_> {
@@ -308,6 +327,10 @@ impl Builder<'_> {
                 && container
                     .parent
                     .is_some_and(|p| wm.active_child(p) == Some(id)),
+            resting_focus: !in_focus && self.resting.contains(&id),
+            opens_at: self.opens_at(container),
+            sticky: wm.is_sticky(wm.toplevel(id)),
+            scratchpad: wm.scratchpad.contains(&wm.toplevel(id)),
             urgent: meta.urgent,
             lifted: tiled && wm.is_lifted(id),
             plan: WindowPlan {
@@ -327,6 +350,72 @@ impl Builder<'_> {
             },
             frame,
         }
+    }
+
+    /// The side the next window opens at, when `container` has the focus and is alone in a split
+    /// the user made, or alone on a workspace the user turned the other way.
+    fn opens_at(&self, container: &Container) -> Option<Side> {
+        let wm = self.wm;
+        if wm.focused_node != Some(container.id) || wm.is_floating(container.id) {
+            return None;
+        }
+        let parent = container.parent?;
+        let layout = wm.layout_of(parent)?;
+        let ws = wm.workspaces.get(&container.workspace)?;
+        let on_tree = ws.layout_engine == LayoutEngineKind::ManualTree;
+        let chosen = !wm.is_workspace_root(parent) || layout != wm.initial_layout(ws.output);
+        if !on_tree || !chosen || wm.children(parent).len() != 1 {
+            return None;
+        }
+        match layout {
+            LayoutMode::SplitH => Some(Side::Right),
+            LayoutMode::SplitV => Some(Side::Bottom),
+            LayoutMode::Tabbed | LayoutMode::Stacked => None,
+        }
+    }
+
+    /// The selected container, when it holds several windows.
+    fn selection(&self) -> Option<Selection> {
+        let wm = self.wm;
+        let container = wm.containers.get(&wm.focused_node?)?;
+        if container.children().is_empty()
+            || self.shown(container.id) != Shown::Normal
+            || wm.windows_under(container.id).len() < 2
+        {
+            return None;
+        }
+        Some(Selection {
+            space: self.space_of(container),
+            rect: container.rect,
+        })
+    }
+
+    /// What the pointer resizes now, else what a key resized last.
+    fn resize(&self) -> Option<Resize> {
+        let wm = self.wm;
+        let held = wm
+            .active_floating_drag
+            .filter(|_| wm.held_edges != Edges::NONE)
+            .map(|id| (id, wm.held_edges));
+        let (id, edges) = held.or(wm.last_resize)?;
+        let container = wm.containers.get(&id)?;
+        let floats = wm.is_floating_toplevel(id);
+        let share = if floats {
+            None
+        } else if edges.left || edges.right {
+            Some(container.width_fraction)
+        } else {
+            Some(container.height_fraction)
+        };
+        Some(Resize {
+            space: self.space_of(container),
+            rect: container.rect,
+            edges,
+            gap: if floats { 0.0 } else { wm.inner_gap.max(0.0) },
+            share: share.filter(|s| *s > 0.0),
+            held: held.is_some(),
+            serial: wm.resize_command_seq,
+        })
     }
 
     fn window_frame(

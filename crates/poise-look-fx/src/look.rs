@@ -58,6 +58,10 @@ impl Look for SceneReconciler {
         Self::move_held_window(self, window, revs, desktop, around, scene, now_ms)
     }
 
+    fn clear(&mut self, scene: &mut SceneGraph) {
+        Self::clear(self, scene);
+    }
+
     fn invalidate(&mut self) {
         Self::invalidate(self);
     }

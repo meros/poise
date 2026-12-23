@@ -22,6 +22,7 @@ fn config() -> PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
+    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.appearance.animate_layout = false;
     cfg
 }

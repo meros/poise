@@ -12,6 +12,7 @@
 ## Documentation
 
 - [Architecture Blueprint](docs/ARCHITECTURE.md)
+- [The default look, "Edge, lift, glass"](docs/LOOK_EDGE.md); `poise_look fx` gives the SwayFX look and `poise_look win31` the Windows 3.1 one
 - [Testing & Dev Harness Design](docs/TESTING_AND_HARNESS.md)
 
 ## Status

@@ -16,6 +16,7 @@ use poise_types::{
     TitleClass, WindowBlur, WindowId, WindowShadow,
 };
 
+use crate::edge::{self, EdgeState, EdgeStyle, Place};
 use crate::overlays::OverlayNodes;
 use crate::settle::Settle;
 
@@ -59,6 +60,8 @@ pub struct ReconcilerConfig {
     pub font: Option<FontDescription>,
     /// How the renderer measures text. Without it, sway title bars keep `tab_bar_height`.
     pub text_measure: Option<Arc<dyn TextMeasure>>,
+    /// Draw as the look "Edge, lift, glass" does ([`crate::edge`]).
+    pub edge: Option<EdgeStyle>,
 }
 
 /// Every field counts, so that a change of the config always draws anew; the measure counts by
@@ -83,6 +86,7 @@ impl PartialEq for ReconcilerConfig {
             titles,
             font,
             text_measure,
+            edge,
         } = self;
         let same_measure = match (text_measure, &other.text_measure) {
             (None, None) => true,
@@ -106,6 +110,7 @@ impl PartialEq for ReconcilerConfig {
             && *settle_timeout_ms == other.settle_timeout_ms
             && *titles == other.titles
             && *font == other.font
+            && *edge == other.edge
     }
 }
 
@@ -132,6 +137,7 @@ impl Default for ReconcilerConfig {
             titles: None,
             font: None,
             text_measure: None,
+            edge: None,
         }
     }
 }
@@ -168,6 +174,9 @@ impl ReconcilerConfig {
     /// for a configured font that needs it.
     #[must_use]
     pub fn title_bar_height(&self) -> f32 {
+        if let Some(style) = &self.edge {
+            return edge::row_height(self, style);
+        }
         match (&self.titles, &self.text_measure) {
             (Some(titles), Some(measure)) => {
                 let font_height = measure.line_height(&self.title_font(), self.title_font_px());
@@ -191,6 +200,7 @@ impl ReconcilerConfig {
             tab_bar_height: self.tab_bar_height,
             titles: self.titles,
             font: self.font.clone(),
+            edge: self.edge,
             measure: self
                 .text_measure
                 .as_ref()
@@ -227,6 +237,7 @@ struct MetricsKey {
     tab_bar_height: f32,
     titles: Option<TitleBars>,
     font: Option<FontDescription>,
+    edge: Option<EdgeStyle>,
     /// Which measure, by address.
     measure: Option<usize>,
 }
@@ -381,13 +392,19 @@ struct OpenAnim {
     /// bar without scaling (SwayFX PR #48).
     fade_only: bool,
     scale_start: f32,
+    ease: fn(f32) -> f32,
+}
+
+/// Fast at first, then slower: how windows open and close in the SwayFX look.
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 impl OpenAnim {
     fn eval(self, now_ms: u64) -> (f32, f32, bool) {
         let t = ((now_ms.saturating_sub(self.started_ms) as f32) / self.duration_ms.max(1.0))
             .clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
+        let eased = (self.ease)(t);
         let scale = if self.fade_only {
             1.0
         } else {
@@ -501,7 +518,9 @@ pub struct SceneReconciler {
     /// `Desktop.previews` as drawn, by space and kind.
     previews: Vec<((Option<SpaceId>, PreviewKind), PreviewNode)>,
     /// Height of each item of the desktop drawn last, in its order. Kept to reuse the memory.
-    heights: Vec<i32>,
+    pub(crate) heights: Vec<i32>,
+    /// What the look "Edge, lift, glass" drew.
+    pub(crate) edge: EdgeState,
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     overlays: OverlayState,
@@ -557,6 +576,7 @@ impl SceneReconciler {
             spaces_seen: BTreeMap::new(),
             previews: Vec::new(),
             heights: Vec::new(),
+            edge: EdgeState::default(),
             metrics,
             output_metrics: BTreeMap::new(),
             overlays: OverlayState::default(),
@@ -808,6 +828,7 @@ impl SceneReconciler {
         !self.open_anims.is_empty()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
+            || self.edge.running()
             || self.overlays.has_animated_or_expiring_callouts(now_ms)
     }
 
@@ -834,6 +855,7 @@ impl SceneReconciler {
             || self.settle.has_below()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
+            || self.edge.running()
         {
             return true;
         }
@@ -853,6 +875,7 @@ impl SceneReconciler {
         self.window_visuals.contains_key(&window)
             && !self.settle.is_opening(window)
             && !self.settle.is_below(window)
+            && self.edge.at_rest(window)
             && self
                 .window_nodes
                 .get(&window)
@@ -902,7 +925,7 @@ impl SceneReconciler {
         &self.metrics.1
     }
 
-    fn spring_for(&self, motion: Motion) -> Transition {
+    pub(crate) fn spring_for(&self, motion: Motion) -> Transition {
         if !self.config.animate_layout {
             return Transition::Jump;
         }
@@ -926,7 +949,12 @@ impl SceneReconciler {
 
     /// Whether what is on `space` is on screen now: always for no space, else while the space is
     /// meant to be, or still fades out.
-    fn space_visible(&self, desktop: &Desktop, space: Option<SpaceId>, scene: &SceneGraph) -> bool {
+    pub(crate) fn space_visible(
+        &self,
+        desktop: &Desktop,
+        space: Option<SpaceId>,
+        scene: &SceneGraph,
+    ) -> bool {
         let Some(id) = space else {
             return true;
         };
@@ -1433,6 +1461,10 @@ impl SceneReconciler {
         self.update_spaces(desktop, world, scene, now_ms);
         self.update_heights(desktop);
         self.look_metrics();
+        let is_edge = self.config.edge.is_some();
+        if is_edge {
+            self.edge.begin(desktop);
+        }
 
         let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
 
@@ -1471,6 +1503,7 @@ impl SceneReconciler {
             let prev_vis = self.window_visuals.remove(&win);
             let prev_open = self.open_anims.remove(&win);
             self.resize_crossfades.remove(&win);
+            self.edge.forget(win);
             let sid = self.window_surfaces.remove(&win);
             if let Some(mut nodes) = self.window_nodes.remove(&win) {
                 // The close animation runs on the window group, at its layout place.
@@ -1495,7 +1528,7 @@ impl SceneReconciler {
         }
 
         let open_duration_ms = self.config.animation_duration_ms.max(1.0);
-        let close_duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
+        let close_duration_ms = self.close_duration_ms();
         let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
         // A settle can end on its timeout with nothing else changed: then every window may move.
@@ -1601,10 +1634,24 @@ impl SceneReconciler {
 
             // A ring, not a filled rectangle: nothing may sit behind a translucent window but
             // the desktop.
+            let edge_frame = is_edge.then(|| {
+                let moving = self.window_nodes.get(&win).is_some_and(|n| {
+                    scene
+                        .get(n.group_node)
+                        .and_then(|g| g.anim_rect.as_ref())
+                        .is_some_and(|s| !s.is_settled())
+                });
+                self.edge_frame(p, desktop, border_w, moving, now_ms)
+            });
+            let border_color = edge_frame.map_or(border_color, |f| f.ring);
             let border_kind = SceneNodeKind::HaloOutline {
                 color: border_color,
                 thickness: border_w,
-                rim_highlight: if outer_clip.is_some() { 0.06 } else { 0.0 },
+                rim_highlight: if outer_clip.is_some() && !is_edge {
+                    0.06
+                } else {
+                    0.0
+                },
             };
 
             let mut blur = self.config.blur;
@@ -1622,6 +1669,9 @@ impl SceneReconciler {
             if let Some(override_shadows) = style.shadow {
                 shadow.enabled = override_shadows;
             }
+            if let Some(frame) = &edge_frame {
+                shadow = frame.shadow;
+            }
             let shadow_color = shadow.color_for(p.in_focus);
             let shadow_kind = SceneNodeKind::WindowShadow {
                 color: shadow_color,
@@ -1633,9 +1683,10 @@ impl SceneReconciler {
             // Tabs and their window cast one shadow.
             let shadow_base = p
                 .group
+                .filter(|_| !is_edge)
                 .and_then(|g| desktop.groups().find(|o| o.id == g))
                 .map_or(target_rect, |g| g.outer);
-            let shadow_rect = shadow_rect(shadow_base, &self.config.shadow);
+            let shadow_rect = shadow_rect(shadow_base, &shadow);
 
             let group_kind = SceneNodeKind::Group {
                 offscreen_required: outer_clip.is_some_and(|c| !c.is_sharp()) && has_subsurfaces,
@@ -1756,6 +1807,11 @@ impl SceneReconciler {
                 duration_ms: open_duration_ms,
                 fade_only: in_tabbed,
                 scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+                ease: if is_edge {
+                    edge::arriving
+                } else {
+                    ease_out_cubic
+                },
             };
 
             if is_new_window {
@@ -1778,7 +1834,8 @@ impl SceneReconciler {
             } else if let Some(pv) = prev_vis {
                 // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
                 if !pv.last_visible && visible && animate_node && has_buffer && !is_fullscreen {
-                    if in_tabbed || is_floating {
+                    // Another tab shows in one frame in the edge look.
+                    if (in_tabbed && !is_edge) || is_floating {
                         self.open_anims.insert(win, open_anim);
                     }
                 } else if pv.last_visible
@@ -1787,7 +1844,7 @@ impl SceneReconciler {
                     && animate_node
                     && pv.had_buffer
                     && !is_fullscreen
-                    && (pv.last_in_tabbed || pv.last_floating)
+                    && ((pv.last_in_tabbed && !is_edge) || pv.last_floating)
                 {
                     let prev_open = self.open_anims.remove(&win);
                     self.try_spawn_hiding_ghost(
@@ -1979,9 +2036,9 @@ impl SceneReconciler {
             update_node_if_changed(
                 scene,
                 entry.border_node,
-                visible && border_w > 0.0,
+                visible && border_w > 0.0 && edge_frame.is_none_or(|f| f.ring_opacity > 0.001),
                 0,
-                1.0,
+                edge_frame.map_or(1.0, |f| f.ring_opacity),
                 None,
                 outer_clip,
                 Mat4::IDENTITY,
@@ -2029,6 +2086,22 @@ impl SceneReconciler {
                 },
             );
 
+            if let Some(frame) = &edge_frame {
+                let place = Place {
+                    group: entry.group_node,
+                    visible,
+                    outer: target_rect,
+                    content: content_rect,
+                    border_w,
+                    radius: outer_clip.map_or(0.0, |c| c.radius),
+                    animate: animate_rect,
+                    spring: active_spring,
+                };
+                self.draw_edge_window(scene, p, frame, &place, around.layer_effects);
+                self.window_nodes.insert(win, entry);
+                continue;
+            }
+
             let decorated = WindowDecor {
                 visible,
                 animate: animate_node,
@@ -2044,8 +2117,23 @@ impl SceneReconciler {
         self.window_order = order;
 
         // Reconcile Tabbed / Stacked container header bars (each above its own windows).
-        self.reconcile_tab_bars(desktop, around, scene);
-        self.reconcile_previews(desktop, scene, now_ms);
+        if is_edge {
+            let glass = around.layer_effects;
+            self.draw_edge_strips(desktop, glass, scene, now_ms);
+            // The output that something is on, to keep a tag on it.
+            let bounds = |rect: Rect| {
+                let center = rect.center();
+                world
+                    .outputs()
+                    .map(|(_, o)| o.rect)
+                    .find(|o| o.contains(center))
+                    .unwrap_or(output_rect)
+            };
+            self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
+        } else {
+            self.reconcile_tab_bars(desktop, around, scene);
+            self.reconcile_previews(desktop, scene, now_ms);
+        }
 
         // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
         // Where the windows that overlays point at are, while they are on screen.
@@ -2133,28 +2221,46 @@ impl SceneReconciler {
             return false;
         }
 
+        let style = &p.frame.style;
+        let border_w = self.metrics.1.border_width(p.frame.kind, style);
+        let edge_frame = (self.config.edge.is_some())
+            .then(|| self.edge_frame(p, desktop, border_w, false, now_ms));
+        let shadow = edge_frame.map_or(self.config.shadow, |f| f.shadow);
         for (id, rect) in [
             (entry.group_node, p.outer),
             (entry.blur_node, p.content),
-            (entry.shadow_node, shadow_rect(p.outer, &self.config.shadow)),
+            (entry.shadow_node, shadow_rect(p.outer, &shadow)),
             (entry.border_node, p.outer),
             (entry.surface_node, p.content),
         ] {
             set_node_rect(scene, id, rect, false, self.config.spring);
         }
-        let style = &p.frame.style;
-        let decorated = WindowDecor {
-            visible: true,
-            animate: false,
-            target_rect: p.outer,
-            content_rect: p.content,
-            outer_clip: seen.last_outer_clip,
-            border_color: self.border_color(p),
-            lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
-        };
-        let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
-        self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
-        self.window_nodes.insert(window, entry);
+        if let Some(frame) = &edge_frame {
+            let place = Place {
+                group: entry.group_node,
+                visible: true,
+                outer: p.outer,
+                content: p.content,
+                border_w,
+                radius: seen.last_outer_clip.map_or(0.0, |c| c.radius),
+                animate: false,
+                spring: self.config.spring,
+            };
+            self.draw_edge_window(scene, p, frame, &place, around.layer_effects);
+        } else {
+            let decorated = WindowDecor {
+                visible: true,
+                animate: false,
+                target_rect: p.outer,
+                content_rect: p.content,
+                outer_clip: seen.last_outer_clip,
+                border_color: self.border_color(p),
+                lit_halo: style.halo.map(|h| lit(h.color, p.in_focus)),
+            };
+            let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
+            self.reconcile_decorations(scene, &mut entry, style, is_fullscreen, &decorated);
+            self.window_nodes.insert(window, entry);
+        }
         self.window_visuals.insert(
             window,
             WindowVisualState {
@@ -2457,7 +2563,11 @@ impl SceneReconciler {
                 scene.remove_node(done.group_node);
                 continue;
             }
-            let eased = 1.0 - (1.0 - t).powi(3);
+            let eased = if self.config.edge.is_some() {
+                edge::leaving(t)
+            } else {
+                ease_out_cubic(t)
+            };
             let alpha = (anim.alpha_start * (1.0 - eased)).clamp(0.0, 1.0);
             let scale = if anim.fade_only {
                 1.0
@@ -2526,7 +2636,7 @@ impl SceneReconciler {
         } else {
             self.config.open_scale.clamp(0.5, 1.0)
         };
-        let duration_ms = (self.config.animation_duration_ms * 0.85).max(1.0);
+        let duration_ms = self.close_duration_ms();
         let center_rect = prev_vis.last_target_rect;
 
         let init_transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
@@ -2662,6 +2772,47 @@ impl SceneReconciler {
             scale_end,
             alpha_start,
         });
+    }
+
+    /// swaypplet's windows take 300 ms to open and 200 to close.
+    fn close_duration_ms(&self) -> f32 {
+        let part = if self.config.edge.is_some() {
+            2.0 / 3.0
+        } else {
+            0.85
+        };
+        (self.config.animation_duration_ms * part).max(1.0)
+    }
+
+    /// Take everything drawn out of the scene, as when another look takes over.
+    pub fn clear(&mut self, scene: &mut SceneGraph) {
+        self.overlay_nodes.clear(scene);
+        self.clear_tab_bar_nodes(scene);
+        let edge = std::mem::take(&mut self.edge);
+        let groups = std::mem::take(&mut self.space_groups);
+        let clips = std::mem::take(&mut self.space_clips);
+        let nodes = edge
+            .nodes()
+            .chain(self.closing_windows.drain(..).map(|w| w.group_node))
+            .chain(self.previews.drain(..).map(|(_, p)| p.node))
+            .chain(self.background_node.take())
+            .collect::<Vec<_>>();
+        for (_, window) in std::mem::take(&mut self.window_nodes) {
+            window.remove_all(scene);
+        }
+        // Spaces last: windows are in them.
+        for id in nodes
+            .into_iter()
+            .chain(groups.into_values())
+            .chain(clips.into_values())
+        {
+            scene.remove_node(id);
+        }
+        self.window_visuals.clear();
+        self.open_anims.clear();
+        self.resize_crossfades.clear();
+        self.last_bars = None;
+        self.invalidate();
     }
 
     fn clear_tab_bar_nodes(&mut self, scene: &mut SceneGraph) {
@@ -3140,7 +3291,18 @@ fn ungroup(scene: &mut SceneGraph, group: SceneNodeId) {
     scene.remove_node(group);
 }
 
-fn ensure_aux_node(
+/// The room a shadow of `rect` takes: as far as it reaches, moved by its offset.
+pub(crate) fn shadow_rect(rect: Rect, shadow: &WindowShadow) -> Rect {
+    let reach = rect.expand(shadow.blur_radius);
+    Rect::new(
+        reach.x + shadow.offset[0],
+        reach.y + shadow.offset[1],
+        reach.w,
+        reach.h,
+    )
+}
+
+pub(crate) fn ensure_aux_node(
     scene: &mut SceneGraph,
     parent: SceneNodeId,
     slot: &mut Option<SceneNodeId>,
@@ -3157,14 +3319,14 @@ fn ensure_aux_node(
     }
 }
 
-fn remove_aux_node(scene: &mut SceneGraph, slot: &mut Option<SceneNodeId>) {
+pub(crate) fn remove_aux_node(scene: &mut SceneGraph, slot: &mut Option<SceneNodeId>) {
     if let Some(id) = slot.take() {
         scene.remove_node(id);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_node_if_changed(
+pub(crate) fn update_node_if_changed(
     scene: &mut SceneGraph,
     id: SceneNodeId,
     visible: bool,
@@ -3206,13 +3368,7 @@ fn lit(mut color: Oklch, in_focus: bool) -> LinearRgba {
     color.to_linear_rgba()
 }
 
-/// Where the shadow of a frame at `frame` is drawn.
-fn shadow_rect(frame: Rect, shadow: &WindowShadow) -> Rect {
-    let r = frame.expand(shadow.blur_radius);
-    Rect::new(r.x + shadow.offset[0], r.y + shadow.offset[1], r.w, r.h)
-}
-
-fn set_node_rect(
+pub(crate) fn set_node_rect(
     scene: &mut SceneGraph,
     id: SceneNodeId,
     rect: Rect,
@@ -5482,6 +5638,18 @@ mod tests {
     /// node, also with a halo, a badge and a glow on the window.
     #[test]
     fn moving_the_held_window_alone_draws_what_a_full_pass_draws() {
+        moving_the_held_window_alone_draws_what_a_full_pass_draws_with(None);
+    }
+
+    #[test]
+    fn moving_the_held_window_alone_draws_what_a_full_pass_draws_in_the_edge_look() {
+        moving_the_held_window_alone_draws_what_a_full_pass_draws_with(Some(EdgeStyle {
+            shadows: true,
+            ..EdgeStyle::default()
+        }));
+    }
+
+    fn moving_the_held_window_alone_draws_what_a_full_pass_draws_with(edge: Option<EdgeStyle>) {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut windows = Vec::new();
@@ -5508,6 +5676,7 @@ mod tests {
                 offset: [2.0, 5.0],
                 ..WindowShadow::default()
             },
+            edge,
             ..ReconcilerConfig::default()
         };
         let (mut cheap, mut full) = (Fx::new(config.clone()), Fx::new(config));
@@ -5539,7 +5708,9 @@ mod tests {
         let start = wm.begin_floating_drag(held).expect("floats");
         let at = |x: f32, y: f32| Rect::new(start.x + x, start.y + y, start.w, start.h);
         wm.update_floating_drag(held, at(1.0, 0.0));
-        both(&wm, &mut cheap, &mut scene, 1);
+        // The edge look lifts the window at first, which takes full passes.
+        let lifting = if edge.is_some() { 30 } else { 1 };
+        both(&wm, &mut cheap, &mut scene, lifting);
         for step in 1_u8..30 {
             let from = cheap.cache.builds();
             // Two motions before the frame count as one move.

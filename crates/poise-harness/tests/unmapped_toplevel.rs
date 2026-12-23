@@ -18,10 +18,11 @@ const W: u32 = 1280;
 const H: u32 = 720;
 
 fn compositor() -> HeadlessCompositor {
-    let config = PoiseConfig {
+    let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
+    config.appearance.look = poise_config::LookKind::Fx;
     HeadlessCompositor::start_with_config(W, H, config)
 }
 

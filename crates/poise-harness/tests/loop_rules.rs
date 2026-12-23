@@ -260,6 +260,8 @@ fn a_window_that_fades_in_is_drawn_to_the_end_without_help() {
     let mut config = poise_config::PoiseConfig::default();
     config.appearance.animate_layout = true;
     config.appearance.animation_duration_ms = FADE.as_secs_f32() * 1000.0;
+    // As a config file sets it: the look has a time of its own.
+    config.appearance.explicit.animation_duration_ms = true;
     config.xwayland = poise_config::XwaylandMode::Disable;
     let comp = HeadlessCompositor::start_with_config(1280, 720, config);
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);

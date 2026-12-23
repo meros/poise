@@ -49,6 +49,7 @@ fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
 #[test]
 fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
     let mut cfg = PoiseConfig::default();
+    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
     cfg.layout.floating_minimum_size = (120, 90);
@@ -170,6 +171,7 @@ fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
 #[test]
 fn tier3_focus_follows_mouse_always_and_zero_timeline_churn_on_hover() {
     let mut cfg = PoiseConfig::default();
+    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
     cfg.appearance.border_width = 0.0;

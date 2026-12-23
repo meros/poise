@@ -60,9 +60,13 @@ impl ShellI3 {
             return false;
         };
         let start_pointer = eng.world().seat().pointer;
+        let edges = edges(start_rect, start_pointer);
+        if let Some(edges) = edges {
+            self.wm.hold_edges(edges.into());
+        }
         self.drag = Some(Drag {
             window,
-            edges: edges(start_rect, start_pointer),
+            edges,
             start_pointer,
             start_rect,
             grab: None,

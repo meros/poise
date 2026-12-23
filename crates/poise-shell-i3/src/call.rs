@@ -118,6 +118,10 @@ impl ShellI3 {
                     self.ai.on_window_closed(*window);
                 }
                 WmEvent::ReloadRequested => self.reload(eng, fx),
+                WmEvent::LookRequested(look) => {
+                    let events = self.change_look(*look);
+                    self.handle_wm_events(eng, events, fx);
+                }
                 WmEvent::ExitRequested => {
                     info!("exit command received");
                     fx.push(Effect::Quit);

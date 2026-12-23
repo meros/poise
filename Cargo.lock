@@ -1615,6 +1615,7 @@ dependencies = [
  "poise-shell",
  "poise-types",
  "poise-wm",
+ "smithay",
 ]
 
 [[package]]

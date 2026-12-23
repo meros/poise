@@ -24,6 +24,7 @@ const MENU: (i32, i32, i32, i32) = (200, 120, 240, 160);
 
 fn flat_config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
+    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.border_width = 0.0;
@@ -224,6 +225,7 @@ const DROPDOWN_AT: (i32, i32) = (60, 36);
 /// not on a whole output pixel at scale 1.5.
 fn rounded_config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
+    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 1.0;
     config.appearance.border_width = 0.0;

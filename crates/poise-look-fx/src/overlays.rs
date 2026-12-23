@@ -39,7 +39,7 @@ impl OverlayNodes {
             + self.walkthrough.len()
     }
 
-    fn clear(&mut self, scene: &mut SceneGraph) {
+    pub(crate) fn clear(&mut self, scene: &mut SceneGraph) {
         for id in self.spotlight.drain(..) {
             scene.remove_node(id);
         }

@@ -63,6 +63,10 @@ impl Look for Win31Look {
         self.menu = menu;
     }
 
+    fn clear(&mut self, scene: &mut SceneGraph) {
+        Self::clear(self, scene);
+    }
+
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         self.surfaces.insert(window, surface);
     }

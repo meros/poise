@@ -1,6 +1,7 @@
 //! `resize grow|shrink|set`.
 
 use poise_math::Rect;
+use poise_shell::Edges;
 
 use super::{CommandResult, Target};
 use crate::command::{Amount, CommandError, ResizeEdge, Unit};
@@ -112,6 +113,7 @@ impl WmState {
             ResizeStep::Done => {
                 self.mark_dirty(ws);
                 self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+                self.last_resize = Some((id, moved_edges(edge, true)));
                 self.last_resized_windows = self
                     .engine_windows(ws)
                     .iter()
@@ -217,6 +219,7 @@ impl WmState {
             self.mark_dirty(ws);
         }
         self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+        self.last_resize = Some((id, moved_edges(edge, at + 1 < siblings.len())));
         self.last_resized_windows = affected_windows.into_iter().collect();
         true
     }
@@ -245,6 +248,7 @@ impl WmState {
             Rect::new(rect.x + dx, rect.y + dy, rect.w + dw, rect.h + dh),
         );
         self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
+        self.last_resize = Some((id, moved_edges(edge, true)));
         self.last_resized_windows = self.windows_under(id).into_iter().collect();
         Ok(())
     }
@@ -336,4 +340,21 @@ impl WmState {
             Err(CommandError::failed(NO_ROOM))
         }
     }
+}
+
+/// The edge that a resize by `edge` moves. A width or a height moves edges on both sides: the
+/// far one stands for them, or the near one when there is nothing after the container (`more`).
+fn moved_edges(edge: ResizeEdge, more: bool) -> Edges {
+    let mut edges = Edges::NONE;
+    match edge {
+        ResizeEdge::Left => edges.left = true,
+        ResizeEdge::Right => edges.right = true,
+        ResizeEdge::Up => edges.top = true,
+        ResizeEdge::Down => edges.bottom = true,
+        ResizeEdge::Width if more => edges.right = true,
+        ResizeEdge::Width => edges.left = true,
+        ResizeEdge::Height if more => edges.bottom = true,
+        ResizeEdge::Height => edges.top = true,
+    }
+    edges
 }

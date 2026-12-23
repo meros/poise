@@ -1,6 +1,7 @@
 //! `floating`, `sticky`, `fullscreen` and the scratchpad.
 
 use poise_math::{Point, Rect, whole_pixel};
+use poise_shell::Edges;
 
 use super::{CommandResult, Target};
 use crate::command::CommandError;
@@ -78,6 +79,7 @@ impl WmState {
         }
         let rect = c.floating_rect;
         self.active_floating_drag = Some(top);
+        self.held_edges = Edges::NONE;
         self.snap_begin(rect);
         Some(rect)
     }
@@ -87,6 +89,14 @@ impl WmState {
         self.subtree(top)
             .into_iter()
             .any(|n| self.fullscreen_mode(n).is_fullscreen())
+    }
+
+    /// The drag that [`Self::begin_floating_drag`] began resizes by `edges`, it does not move. A
+    /// look shows them; layout does not read them.
+    pub fn hold_edges(&mut self, edges: Edges) {
+        if self.active_floating_drag.is_some() {
+            self.held_edges = edges;
+        }
     }
 
     /// How the pointer at `pointer` holds `point`, for [`Self::held_at`].
@@ -233,6 +243,7 @@ impl WmState {
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let active_top = self.active_floating_drag.take();
+        self.held_edges = Edges::NONE;
         let top = self
             .window_to_node
             .get(&window)

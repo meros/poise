@@ -119,6 +119,17 @@ impl From<ResizeEdge> for DragEdges {
     }
 }
 
+impl From<DragEdges> for poise_shell::Edges {
+    fn from(edges: DragEdges) -> Self {
+        Self {
+            left: edges.left,
+            right: edges.right,
+            top: edges.top,
+            bottom: edges.bottom,
+        }
+    }
+}
+
 /// The shell's pointer state.
 #[derive(Debug, Default)]
 pub(crate) struct PointerState {

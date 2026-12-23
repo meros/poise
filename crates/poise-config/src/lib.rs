@@ -273,32 +273,44 @@ impl Default for LayoutConfig {
     }
 }
 
-/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LookKind {
-    /// Borders, blur, shadows and springs, as SwayFX.
-    #[default]
-    Fx,
-    /// Grey frames, blue title bars and no motion, as Windows 3.1.
-    Win31,
+pub use poise_types::LookKind;
+
+/// Which settings a config file sets itself. A look with defaults of its own
+/// ([`AppearanceConfig::for_look`]) leaves these alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // One for each setting, read by name.
+pub struct Explicit {
+    pub border_width: bool,
+    pub corner_radius: bool,
+    pub corner_exponent: bool,
+    pub animation_duration_ms: bool,
+    pub open_scale: bool,
+    /// `titlebar_padding`: the height of the titles and the room beside them.
+    pub title_padding: bool,
+    pub title_align: bool,
+    /// `shadows` or `shadow.enabled`.
+    pub shadows: bool,
+    /// The size, the place or the colour of shadows.
+    pub shadow_shape: bool,
 }
 
-impl LookKind {
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "fx" | "swayfx" => Some(Self::Fx),
-            "win31" | "windows31" => Some(Self::Win31),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fx => "fx",
-            Self::Win31 => "win31",
+impl Explicit {
+    /// What the `[appearance]` table of a TOML config sets.
+    fn of_toml(appearance: &toml::Table) -> Self {
+        let table = |key: &str| appearance.get(key).and_then(toml::Value::as_table);
+        let has = |key: &str| appearance.contains_key(key);
+        let titles = |key: &str| table("titles").is_some_and(|t| t.contains_key(key));
+        let shadow = table("shadow");
+        Self {
+            border_width: has("border_width"),
+            corner_radius: has("corner_radius"),
+            corner_exponent: has("corner_exponent"),
+            animation_duration_ms: has("animation_duration_ms"),
+            open_scale: has("open_scale"),
+            title_padding: titles("padding_v") || titles("padding_h"),
+            title_align: titles("align"),
+            shadows: shadow.is_some_and(|t| t.contains_key("enabled")),
+            shadow_shape: shadow.is_some_and(|t| t.keys().any(|k| k != "enabled")),
         }
     }
 }
@@ -349,12 +361,15 @@ pub struct AppearanceConfig {
     /// height is `tab_bar_height`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titles: Option<TitleBars>,
+    /// What the config file sets itself.
+    #[serde(skip)]
+    pub explicit: Explicit,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            look: LookKind::Fx,
+            look: LookKind::Edge,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,
@@ -373,6 +388,7 @@ impl Default for AppearanceConfig {
             shadow: WindowShadow::default(),
             font: None,
             titles: None,
+            explicit: Explicit::default(),
         }
     }
 }
@@ -397,6 +413,35 @@ where
 }
 
 impl AppearanceConfig {
+    /// These settings with the defaults of `look` for what the config does not set. `look` is
+    /// the one that draws: `--look` and the command `poise_look` win over the file.
+    #[must_use]
+    pub fn for_look(&self, look: LookKind) -> Self {
+        let mut out = self.clone();
+        if look != LookKind::Edge {
+            return out;
+        }
+        let set = self.explicit;
+        let or = |set: bool, field: &mut f32, value: f32| {
+            if !set {
+                *field = value;
+            }
+        };
+        or(set.border_width, &mut out.border_width, 2.0);
+        or(set.corner_radius, &mut out.corner_radius, 16.0);
+        or(set.corner_exponent, &mut out.corner_exponent, 2.0);
+        or(
+            set.animation_duration_ms,
+            &mut out.animation_duration_ms,
+            300.0,
+        );
+        or(set.open_scale, &mut out.open_scale, 0.96);
+        if !set.shadows {
+            out.shadow.enabled = true;
+        }
+        out
+    }
+
     #[must_use]
     pub fn spring_config(&self) -> SpringConfig {
         SpringConfig::critically_damped(f64::from(self.spring_stiffness))
@@ -535,7 +580,11 @@ impl ConfigDiff {
 
 impl PoiseConfig {
     pub fn from_toml(src: &str) -> Result<Self, ConfigError> {
-        let cfg: Self = toml::from_str(src)?;
+        let mut cfg: Self = toml::from_str(src)?;
+        let file: toml::Table = toml::from_str(src)?;
+        if let Some(appearance) = file.get("appearance").and_then(toml::Value::as_table) {
+            cfg.appearance.explicit = Explicit::of_toml(appearance);
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -561,7 +610,8 @@ impl PoiseConfig {
         }
     }
 
-    /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` -> `~/.config/sway/config` -> defaults.
+    /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` ->
+    /// `~/.config/poise/config` (in sway's syntax) -> `~/.config/sway/config` -> defaults.
     pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
         match Self::find_auto(explicit) {
             Some(path) => Ok((Self::load_file(&path)?, Some(path))),
@@ -583,6 +633,11 @@ impl PoiseConfig {
             let poise_toml = base.join("poise").join("config.toml");
             if poise_toml.exists() {
                 return Some(poise_toml);
+            }
+            // Sway's syntax, for Poise alone: sway keeps its own file.
+            let own = base.join("poise").join("config");
+            if own.is_file() {
+                return Some(own);
             }
             let sway_cfg = base.join("sway").join("config");
             if sway_cfg.exists() {
@@ -801,6 +856,37 @@ mod tests {
     use poise_types::{AdaptiveSync, OutputDirective};
 
     use super::*;
+
+    #[test]
+    fn the_edge_look_has_defaults_that_the_config_wins_over() {
+        let plain = PoiseConfig::from_toml("").expect("valid toml").appearance;
+        assert_eq!(plain.for_look(LookKind::Fx), plain);
+        let edge = plain.for_look(LookKind::Edge);
+        assert_eq!(
+            (edge.border_width, edge.corner_radius, edge.corner_exponent),
+            (2.0, 16.0, 2.0)
+        );
+        assert_eq!((edge.animation_duration_ms, edge.open_scale), (300.0, 0.96));
+        assert!(edge.shadow.enabled);
+
+        let own = PoiseConfig::from_toml(
+            r#"
+            [appearance]
+            look = "edge"
+            border_width = 1.0
+            corner_radius = 14.0
+            [appearance.shadow]
+            enabled = false
+            "#,
+        )
+        .expect("valid toml")
+        .appearance;
+        assert_eq!(own.look, LookKind::Edge);
+        let edge = own.for_look(own.look);
+        assert_eq!((edge.border_width, edge.corner_radius), (1.0, 14.0));
+        assert_eq!(edge.open_scale, 0.96);
+        assert!(!edge.shadow.enabled);
+    }
 
     #[test]
     fn parses_validates_and_diffs_config() {

@@ -31,6 +31,7 @@ fn compositor() -> HeadlessCompositor {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
+    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 20.0;
     config.layout.outer_gap = 40.0;
     config.appearance.border_width = 4.0;
