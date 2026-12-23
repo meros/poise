@@ -300,7 +300,7 @@ asked how it looked.
 | VT switch away and back | Works after 1.5 s away | The owner; log: back in 1.6 s, no GPU memory had been evicted |
 | Direct scanout | Used | `direct_scanout_frames` 359 on DP-3 |
 | Pings to apps | No false alarm | 626 sent, 626 answered |
-| Unplug and replug the external screen | **Fails** | Windows survive, but the screen comes back at Poise's own scale and place: swaypplet's display profile was cancelled and not tried again |
+| Unplug and replug the external screen | Works since 23 December | swaypplet #110: when its display profile is cancelled, it sends it again (19 ms later in the replug at 13:50; the owner saw the right place and scale). The screen kept its connector name that time; a replug that comes back under another name (DP-3 as DP-4, as seen before the fix) is not tried again yet |
 | Refresh rate in `get_outputs` | **Wrong** | It said 120 Hz while the kernel and the debug dump said 60 Hz, after a mode change at runtime |
 
 Not confirmed yet: a return after a long absence (the freeze of 2026-12-20 needed GPU memory in
