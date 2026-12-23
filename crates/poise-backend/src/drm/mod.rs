@@ -2162,9 +2162,10 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
-        if state.is_session_locked() {
-            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
-            // but only when something changed (the lock surface, an output), not every turn.
+        if state.is_session_locked() && !state.lock_covers_screens() {
+            // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
+            // keeps a part of the desktop; but only when something changed, not every turn. After
+            // that the lock is damaged like any other content.
             if state.scene.damage.is_dirty() {
                 self.mark_all_outputs_full_redraw();
                 state.scene.damage.clear();

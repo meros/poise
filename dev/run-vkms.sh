@@ -78,14 +78,15 @@ if [[ -n "${POISE_BIN:-}" ]]; then
 else
     say "building poise + poisectl ($PROFILE)..."
     if [[ "$PROFILE" == release ]]; then
-        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader)
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader --bin busy-window)
     else
-        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader)
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window)
     fi
     BIN="$ROOT/target/$PROFILE/poise"
     CTL="$ROOT/target/$PROFILE/poisectl"
 fi
 FADER="$(dirname "$BIN")/lock-fader"
+BUSY="$(dirname "$BIN")/busy-window"
 
 # 3. A private world: runtime dir, config, state, output dir.
 OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
@@ -480,6 +481,57 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         check "unlocked after the cut fade" '.session_locked == false and .lock_fade == "off"'
     else
         say "skip the pause in a fade: no lock-fader next to $BIN"
+    fi
+    # A window that draws all the time behind the lock: no screen draws for it, a new frame of the
+    # lock is drawn on its own screen only, and the unlock shows the window's newest content.
+    if [[ -x "$FADER" && -x "$BUSY" ]]; then
+        frames() { dump | jq -c "[$outputs[].stats.frames_presented]"; }
+        [[ -p "$OUT/busy.in" ]] || mkfifo "$OUT/busy.in"
+        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 90 "$BUSY" <"$OUT/busy.in" >"$OUT/busy.log" 2>&1 &
+        BUSY_PID=$!
+        exec 8>"$OUT/busy.in"
+        sleep 1
+        [[ -p "$OUT/fader.in" ]] || mkfifo "$OUT/fader.in"
+        confirmed="$(confirmed_locks)"
+        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$FADER" <"$OUT/fader.in" >"$OUT/fader.log" 2>&1 8>&- &
+        LOCKER=$!
+        exec 9>"$OUT/fader.in"
+        for _ in $(seq 1 50); do
+            (($(confirmed_locks) > confirmed)) && break
+            sleep 0.1
+        done
+        sleep 1.5
+        before="$(frames)"
+        sleep 3
+        after="$(frames)"
+        expect "a busy window behind the lock draws no frame in 3 s" "$before" "$after"
+        echo draw >&9
+        sleep 1
+        expect "a new lock frame is drawn once, on its own screen only" 1 \
+            "$(jq -n --argjson a "$after" --argjson b "$(frames)" '[$a, $b] | transpose | map(.[1] - .[0]) | add')"
+        echo stop >&8
+        sleep 0.5
+        read -r _ committed _ released <"$OUT/busy.log" || true
+        ((committed > 60 && released >= committed - 2)) &&
+            say "ok   the hidden window got its buffers back ($released of $committed)" ||
+            { say "FAIL the hidden window got $released of $committed buffers back"; FAILS=$((FAILS + 1)); }
+        exec 9>&-
+        wait "$LOCKER" 2>/dev/null || true
+        sleep 1.5
+        if [[ -x "${GRIM:-}" ]]; then
+            seen="$(WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -t ppm - 2>>"$OUT/grim.log" | tail -n +4 |
+                od -An -v -tu1 -w3 | awk '$2 > 150 && $1 < 100 && $3 < 100 {g=1} $1 > 150 && $2 < 100 && $3 < 100 {r=1}
+                    END {print (g ? "newest" : "no newest") (r ? ", old" : "")}')"
+            expect "the unlock shows the newest content of the window" newest "$seen"
+        fi
+        kill "$BUSY_PID" 2>/dev/null || true
+        exec 8>&-
+        wait "$BUSY_PID" 2>/dev/null || true
+        sleep 0.5
+        dump >"$OUT/dump.json"
+        check "unlocked after the busy window" '.session_locked == false'
+    else
+        say "skip the busy window behind the lock: no lock-fader and busy-window next to $BIN"
     fi
     LOCKS="$(confirmed_locks)"
 

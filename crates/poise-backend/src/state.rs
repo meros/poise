@@ -3497,7 +3497,7 @@ impl PoiseState {
         buf_h: u32,
         buffer_damage: &[Rectangle<i32, BufferCoords>],
     ) {
-        if self.is_session_locked() {
+        if self.is_session_locked() && !self.lock_hides_desktop() {
             self.scene.damage.mark_full();
             return;
         }
@@ -3548,6 +3548,9 @@ impl PoiseState {
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
         // A surface whose node exists but is not in the paint order is not drawn (a window on a
         // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
+        if self.hidden_by_lock(surface_id) {
+            return;
+        }
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
@@ -4652,7 +4655,9 @@ impl CompositorHandler for PoiseState {
             }
             self.scene.surfaces.clear_buffers(sid);
             if damaged.is_empty() {
-                self.scene.damage.mark_full();
+                if !self.hidden_by_lock(sid) {
+                    self.scene.damage.mark_full();
+                }
             } else {
                 self.scene.damage.add_rects(damaged);
             }
