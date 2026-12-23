@@ -652,7 +652,7 @@ mod tests {
             window: win,
             request: poise_shell::Request::Move,
         };
-        state.call_shell(|shell, me, fx| shell.event(me, &event, fx));
+        let _ = state.call_shell(|shell, me, fx| shell.event(me, &event, fx));
         assert!(state.shell_pointer_capture && state.plan.dragging);
 
         for i in 1..=8_u8 {
