@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ash::{khr, vk};
 use tracing::warn;
 
-use super::dmabuf::{self, DmabufFormat, YuvSampler, YuvSupport};
+use super::dmabuf::{self, DmabufFormat};
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
 
@@ -60,7 +60,6 @@ pub(super) struct Device {
     pub external: Option<External>,
     /// The dmabufs it can import.
     pub dmabuf_formats: Vec<DmabufFormat>,
-    yuv: Vec<YuvSampler>,
     /// Counts the submissions the GPU has finished.
     pub timeline: vk::Semaphore,
     /// The last submission's number.
@@ -88,7 +87,6 @@ struct Candidate {
     capabilities: VulkanCapabilities,
     uniform_align: u64,
     dmabufs: bool,
-    yuv: bool,
     score: u32,
 }
 
@@ -120,15 +118,12 @@ impl Device {
             memory_fd: khr::external_memory_fd::Device::new(&instance, &raw),
             semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &raw),
         });
-        let (mut dmabuf_formats, yuv_formats) = if chosen.dmabufs {
+        let dmabuf_formats = if chosen.dmabufs {
             // SAFETY: the device has the extensions.
             unsafe { dmabuf::probe(&instance, chosen.physical) }
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
-        if !chosen.yuv {
-            dmabuf_formats.retain(|f| !dmabuf::is_yuv(f.fourcc));
-        }
         let mut this = Self {
             push: khr::push_descriptor::Device::new(&instance, &raw),
             raw,
@@ -138,7 +133,6 @@ impl Device {
             memory,
             external,
             dmabuf_formats,
-            yuv: Vec::new(),
             timeline: vk::Semaphore::null(),
             submitted: Cell::new(0),
             recording: Cell::new(false),
@@ -152,11 +146,11 @@ impl Device {
             _entry: entry,
         };
         // An error from here on drops `this`, which destroys what there is.
-        this.make_objects(if chosen.yuv { &yuv_formats } else { &[] })?;
+        this.make_timeline()?;
         Ok(this)
     }
 
-    fn make_objects(&mut self, yuv: &[(vk::Format, YuvSupport)]) -> Result<(), RenderError> {
+    fn make_timeline(&mut self) -> Result<(), RenderError> {
         let mut kind = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
@@ -164,16 +158,7 @@ impl Device {
         // SAFETY: a valid create info on a live device with timeline semaphores.
         self.timeline = unsafe { self.raw.create_semaphore(&info, None) }
             .map_err(|e| vk_err("vkCreateSemaphore", e))?;
-        for (format, support) in yuv {
-            self.yuv
-                .push(YuvSampler::new(&self.raw, *format, *support)?);
-        }
         Ok(())
-    }
-
-    /// The conversion a YUV `format` is sampled through; `None` for RGB.
-    pub fn yuv_sampler(&self, format: vk::Format) -> Option<&YuvSampler> {
-        self.yuv.iter().find(|y| y.format == format)
     }
 
     /// An error once a submission has failed.
@@ -283,8 +268,6 @@ impl Device {
             )
             .map(|e| e.as_ptr())
             .collect();
-        let mut core11 =
-            vk::PhysicalDeviceVulkan11Features::default().sampler_ycbcr_conversion(chosen.yuv);
         let mut core12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
@@ -296,7 +279,6 @@ impl Device {
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
-            .push_next(&mut core11)
             .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
@@ -416,6 +398,7 @@ impl Device {
                     raw,
                     view,
                     memory,
+                    chroma: None,
                     width,
                     height,
                     format,
@@ -438,9 +421,24 @@ impl Device {
     pub unsafe fn destroy_image(&self, image: Image) {
         // SAFETY: the caller's promise; the handles are owned by `image`.
         unsafe {
+            if let Some(chroma) = image.chroma {
+                self.destroy_plane(chroma);
+            }
             self.raw.destroy_image_view(image.view, None);
             self.raw.destroy_image(image.raw, None);
             self.raw.free_memory(image.memory, None);
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No submitted work may still use the plane.
+    pub unsafe fn destroy_plane(&self, plane: Plane) {
+        // SAFETY: the caller's promise; the handles are owned by `plane`.
+        unsafe {
+            self.raw.destroy_image_view(plane.view, None);
+            self.raw.destroy_image(plane.raw, None);
+            self.raw.free_memory(plane.memory, None);
         }
     }
 
@@ -515,9 +513,6 @@ impl Drop for Device {
         unsafe {
             let _ = self.raw.device_wait_idle();
             self.empty_trash(u64::MAX);
-            for yuv in &self.yuv {
-                yuv.destroy(&self.raw);
-            }
             self.raw.destroy_semaphore(self.timeline, None);
             self.raw.destroy_device(None);
             if let Some((ext, m)) = &self.messenger {
@@ -565,10 +560,20 @@ pub(super) enum ImageState {
     Foreign,
 }
 
+/// One image over a dmabuf.
+pub(super) struct Plane {
+    pub raw: vk::Image,
+    pub view: vk::ImageView,
+    pub memory: vk::DeviceMemory,
+}
+
 pub(super) struct Image {
     pub raw: vk::Image,
     pub view: vk::ImageView,
     pub memory: vk::DeviceMemory,
+    /// The colour of a video buffer, whose brightness is the image itself. Both are always in the
+    /// same state.
+    pub chroma: Option<Plane>,
     pub width: u32,
     pub height: u32,
     pub format: vk::Format,
@@ -812,12 +817,10 @@ fn candidate(
         {
             return None;
         }
-        let mut core11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut core12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut core13 = vk::PhysicalDeviceVulkan13Features::default();
         let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
         let mut features = vk::PhysicalDeviceFeatures2::default()
-            .push_next(&mut core11)
             .push_next(&mut core12)
             .push_next(&mut core13)
             .push_next(&mut local_read);
@@ -844,7 +847,6 @@ fn candidate(
         let dmabufs = DMABUF_EXTENSIONS.iter().all(|e| has(e));
         Some(Candidate {
             dmabufs,
-            yuv: core11.sampler_ycbcr_conversion == vk::TRUE,
             physical,
             queue_family,
             uniform_align: props.limits.min_uniform_buffer_offset_alignment.max(16),

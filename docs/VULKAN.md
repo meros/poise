@@ -100,12 +100,12 @@ Rules from the specs that shape the code. The valid-usage text of each call is r
 - A sync_file is imported into a semaphore as a temporary payload; the wait covers all stages, since it
   orders the ownership transfer. An export comes after the submission that signals, resets the semaphore,
   and may return -1, which means done.
-- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots, in BT.601 narrow range with the
-  chroma in the middle: what Mesa's GLES does when nothing else is said. Its sampler is fixed in the set
-  layout, so each format has its own pipelines, made when such a buffer first arrives. A shader that
-  cannot sample YUV (resize crossfade, glass over a client) gets an RGB copy, made once a commit.
-  Where a device has no midpoint chroma (Lavapipe; Intel and AMD have it), it is read as cosited, which
-  moves the colour, not the brightness, by half a pixel. So the comparison test keeps its colours almost flat.
+- NV12 and P010 are two images over one dmabuf, brightness and colour, that the shader reads and converts
+  in BT.601 narrow range with the colour in the middle: what Mesa's GLES does when nothing else is said.
+  `build.rs` makes these variants of the client shaders. `VkSamplerYcbcrConversion` was tried first and
+  cannot do it: Intel has no conversion for P010 at all, and Lavapipe none with the colour in the middle.
+  A shader that reads other textures too (resize crossfade, glass over a client) gets an RGB copy, made
+  once a commit.
 - Vulkan does no implicit sync. The first submission that samples a commit's dmabuf waits for the sync_file
   the kernel exports for it (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ). When that fails, the CPU waits for
   the buffer, for a second at most. No read fence is put back: the backend keeps the `wl_buffer` until the
@@ -204,5 +204,3 @@ holds. Tests force each of these failures through an environment variable.
 - The flake's Mesa and the system's must be close: a different Mesa next to the system's GBM backend crashes, so
   GPU tests in the dev shell need the same version. Both are 26.3.2 since `chore/mesa-26.3`. The recorded
   baselines do not depend on it: the benchmark and the packaged Poise draw with the system's Mesa.
-- YUV: Vulkan needs a sampler made for each YUV format where GLES has `samplerExternalOES`. Its colour matrix
-  and range must be compared with GLES.

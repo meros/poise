@@ -1,13 +1,11 @@
 //! The graphics pipelines. They are made when the renderer starts and when its scene format is set,
-//! never on a frame. Those for YUV clients are made when the first such buffer is imported.
+//! never on a frame.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 use ash::vk;
 
 use super::device::Device;
-use super::dmabuf::YuvSampler;
 use super::shaders::{self, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, MAX_SAMPLERS, VERT_BLOCK};
 use super::vk_err;
 use crate::backend::RenderError;
@@ -23,6 +21,9 @@ pub(super) enum Program {
     Surface,
     /// Reads the pixel under it to blend in sRGB.
     SurfaceFetch,
+    /// These two read the planes of a video buffer.
+    SurfaceYuv,
+    SurfaceFetchYuv,
     Crossfade,
     CrossfadeFetch,
     Text,
@@ -50,6 +51,8 @@ impl Program {
             Self::SolidFetch => (Vertex::Quad, shaders::solid_fetch::SPV),
             Self::Surface => (Vertex::Quad, shaders::surface::SPV),
             Self::SurfaceFetch => (Vertex::Quad, shaders::surface_fetch::SPV),
+            Self::SurfaceYuv => (Vertex::Quad, shaders::surface_yuv::SPV),
+            Self::SurfaceFetchYuv => (Vertex::Quad, shaders::surface_fetch_yuv::SPV),
             Self::Crossfade => (Vertex::Quad, shaders::crossfade::SPV),
             Self::CrossfadeFetch => (Vertex::Quad, shaders::crossfade_fetch::SPV),
             Self::Text => (Vertex::Text, shaders::text::SPV),
@@ -70,6 +73,7 @@ impl Program {
             self,
             Self::Solid
                 | Self::Surface
+                | Self::SurfaceYuv
                 | Self::Crossfade
                 | Self::Text
                 | Self::BackdropBlur
@@ -82,8 +86,17 @@ impl Program {
     pub fn fetches(self) -> bool {
         matches!(
             self,
-            Self::SolidFetch | Self::SurfaceFetch | Self::CrossfadeFetch
+            Self::SolidFetch | Self::SurfaceFetch | Self::SurfaceFetchYuv | Self::CrossfadeFetch
         )
+    }
+
+    /// The variant that reads a video buffer as it is. The others get an RGB copy.
+    pub fn for_planes(self) -> Option<Self> {
+        match self {
+            Self::Surface => Some(Self::SurfaceYuv),
+            Self::SurfaceFetch => Some(Self::SurfaceFetchYuv),
+            _ => None,
+        }
     }
 
     /// What it draws into, for scenes in `scene`.
@@ -96,11 +109,13 @@ impl Program {
         }
     }
 
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::Solid,
         Self::SolidFetch,
         Self::Surface,
         Self::SurfaceFetch,
+        Self::SurfaceYuv,
+        Self::SurfaceFetchYuv,
         Self::Crossfade,
         Self::CrossfadeFetch,
         Self::Text,
@@ -119,27 +134,19 @@ pub(super) struct Pipelines {
     set_layout: vk::DescriptorSetLayout,
     /// One layout for every pipeline: two uniform blocks, the samplers and the input attachment.
     layout: vk::PipelineLayout,
-    /// The same with a YUV format's sampler built in, which Vulkan asks for.
-    yuv: HashMap<vk::Format, (vk::DescriptorSetLayout, vk::PipelineLayout)>,
-    scenes: Vec<vk::Format>,
-    /// By program, target format and the YUV format it samples.
+    /// By program and target format.
     made: HashMap<Key, vk::Pipeline>,
 }
 
-type Key = (Program, vk::Format, Option<vk::Format>);
-
-/// The programs that sample a YUV buffer as it is. The others get an RGB copy.
-const YUV_PROGRAMS: [Program; 2] = [Program::Surface, Program::SurfaceFetch];
+type Key = (Program, vk::Format);
 
 impl Pipelines {
     /// Pipelines for scenes in `scene`; [`Self::add_scene_format`] adds others.
     pub fn new(dev: &Device, scene: vk::Format) -> Result<Self, RenderError> {
-        let (set_layout, layout) = make_layout(dev, None)?;
+        let (set_layout, layout) = make_layout(dev)?;
         let mut this = Self {
             set_layout,
             layout,
-            yuv: HashMap::new(),
-            scenes: Vec::new(),
             made: HashMap::new(),
         };
         if let Err(e) = this.add_scene_format(dev, scene) {
@@ -154,38 +161,16 @@ impl Pipelines {
         if self.made.contains_key(&key) {
             return Ok(());
         }
-        let layout = key.2.map_or(self.layout, |yuv| self.yuv[&yuv].1);
-        let pipeline = build(dev, layout, key.0, key.1)?;
+        let pipeline = build(dev, self.layout, key.0, key.1)?;
         self.made.insert(key, pipeline);
         Ok(())
     }
 
     /// Makes what is missing for scenes in `scene`.
     pub fn add_scene_format(&mut self, dev: &Device, scene: vk::Format) -> Result<(), RenderError> {
-        if !self.scenes.contains(&scene) {
-            self.scenes.push(scene);
-        }
         for program in Program::ALL {
             for format in program.formats(scene) {
-                self.add(dev, (program, format, None))?;
-            }
-        }
-        for yuv in self.yuv.keys().copied().collect::<Vec<_>>() {
-            for program in YUV_PROGRAMS {
-                self.add(dev, (program, scene, Some(yuv)))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Makes what is missing to show buffers in the YUV format of `sampler`.
-    pub fn add_yuv(&mut self, dev: &Device, sampler: &YuvSampler) -> Result<(), RenderError> {
-        if let Entry::Vacant(slot) = self.yuv.entry(sampler.format) {
-            slot.insert(make_layout(dev, Some(sampler.sampler))?);
-        }
-        for scene in self.scenes.clone() {
-            for program in YUV_PROGRAMS {
-                self.add(dev, (program, scene, Some(sampler.format)))?;
+                self.add(dev, (program, format))?;
             }
         }
         Ok(())
@@ -197,21 +182,20 @@ impl Pipelines {
         dev: &Device,
         format: vk::Format,
     ) -> Result<(), RenderError> {
-        self.add(dev, (Program::Present, format, None))
+        self.add(dev, (Program::Present, format))
     }
 
     pub fn get(
         &self,
         program: Program,
         format: vk::Format,
-        yuv: Option<vk::Format>,
     ) -> Result<(vk::Pipeline, vk::PipelineLayout), RenderError> {
         self.made
-            .get(&(program, format, yuv))
-            .map(|p| (*p, yuv.map_or(self.layout, |yuv| self.yuv[&yuv].1)))
+            .get(&(program, format))
+            .map(|p| (*p, self.layout))
             .ok_or_else(|| {
                 RenderError::Backend(format!(
-                    "no Vulkan pipeline for {program:?} into {format:?} (from {yuv:?})"
+                    "no Vulkan pipeline for {program:?} into {format:?}"
                 ))
             })
     }
@@ -225,24 +209,13 @@ impl Pipelines {
             for (_, p) in self.made.drain() {
                 dev.raw.destroy_pipeline(p, None);
             }
-            for (set, layout) in self
-                .yuv
-                .drain()
-                .map(|(_, l)| l)
-                .chain([(self.set_layout, self.layout)])
-            {
-                dev.raw.destroy_pipeline_layout(layout, None);
-                dev.raw.destroy_descriptor_set_layout(set, None);
-            }
+            dev.raw.destroy_pipeline_layout(self.layout, None);
+            dev.raw.destroy_descriptor_set_layout(self.set_layout, None);
         }
     }
 }
 
-/// The layout of a pipeline whose first texture is read through `sampler`, if there is one.
-fn make_layout(
-    dev: &Device,
-    sampler: Option<vk::Sampler>,
-) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout), RenderError> {
+fn make_layout(dev: &Device) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout), RenderError> {
     let binding = |n: u32, ty, stage| {
         vk::DescriptorSetLayoutBinding::default()
             .binding(n)
@@ -264,17 +237,12 @@ fn make_layout(
             fragment,
         ),
     ];
-    let built_in = sampler.map(|s| [s]);
     bindings.extend((0..MAX_SAMPLERS).map(|i| {
-        let b = binding(
+        binding(
             FIRST_SAMPLER + i,
             vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
             fragment,
-        );
-        match &built_in {
-            Some(s) if i == 0 => b.immutable_samplers(s),
-            _ => b,
-        }
+        )
     }));
     let set_info = vk::DescriptorSetLayoutCreateInfo::default()
         .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)

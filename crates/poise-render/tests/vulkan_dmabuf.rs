@@ -161,48 +161,16 @@ impl Buffer {
         }
     }
 
-    /// Bars and gradients in narrow-range YUV. Lavapipe has no midpoint chroma, so its chroma lies
-    /// half a pixel from where GLES has it, which can round a sample to the next code. A code of Cb
-    /// is two steps of blue, so Cb is flat; one of Cr is 1.6 steps of red, so Cr changes slowly, both
-    /// ways, and shows that the plane is read in the right place. Both are far from grey and from
-    /// each other, so a wrong matrix, range or order shows too.
-    ///
-    /// With `steep`, for a GPU that has it, the colours change by several codes a pixel both ways.
-    fn write_yuv(&mut self, steep: bool) {
-        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        let (_, stride) = self.planes[0];
-        let (uv, stride) = (self.planes[1].0 as usize, stride as usize);
+    fn write_yuv(&mut self) {
+        let (uv, stride) = self.planes[1];
         let wide = self.fourcc == Fourcc::P010;
-        let bytes = self.memory.bytes_mut();
-        let mut put = |at: usize, i: usize, v: usize| {
-            if wide {
-                // Ten bits at the top of sixteen.
-                let v = ((v * 4) << 6) as u16;
-                bytes[at + i * 2..at + i * 2 + 2].copy_from_slice(&v.to_le_bytes());
-            } else {
-                bytes[at + i] = v as u8;
-            }
-        };
-        for y in 0..h {
-            for x in 0..w {
-                put(
-                    y * stride,
-                    x,
-                    16 + (x * 219 / w + (y / 16 % 2) * 40).min(219),
-                );
-            }
-        }
-        for y in 0..h / 2 {
-            for x in 0..w / 2 {
-                let (cb, cr) = if steep {
-                    (60 + y * 2 * 130 / h, 200 - x * 2 * 140 / w)
-                } else {
-                    (60, 200 - x * 2 * 24 / w - y * 2 * 24 / h)
-                };
-                put(uv + y * stride, x * 2, cb);
-                put(uv + y * stride, x * 2 + 1, cr);
-            }
-        }
+        write_yuv(
+            self.memory.bytes_mut(),
+            self.size,
+            uv as usize,
+            stride as usize,
+            wide,
+        );
     }
 
     fn desc(&self) -> DmabufDesc<'_> {
@@ -258,6 +226,34 @@ impl Buffer {
             }
         }
         out
+    }
+}
+
+/// Bars and gradients in narrow-range YUV. The colours change by several codes a pixel both ways, so
+/// a plane that is read half a pixel off, or a wrong matrix, range or order, shows. The second plane
+/// starts at `uv`; `wide` is P010.
+fn write_yuv(bytes: &mut [u8], (w, h): (u32, u32), uv: usize, stride: usize, wide: bool) {
+    let (w, h) = (w as usize, h as usize);
+    let mut put = |at: usize, i: usize, v: usize| {
+        if wide {
+            // Ten bits at the top of sixteen.
+            let v = ((v * 4) << 6) as u16;
+            bytes[at + i * 2..at + i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+        } else {
+            bytes[at + i] = v as u8;
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let luma = 16 + (x * 219 / w + (y / 16 % 2) * 40).min(219);
+            put(y * stride, x, luma);
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            put(uv + y * stride, x * 2, 60 + y * 2 * 130 / h);
+            put(uv + y * stride, x * 2 + 1, 200 - x * 2 * 140 / w);
+        }
     }
 }
 
@@ -420,43 +416,111 @@ fn client_dmabufs_look_as_with_gles() {
     }
 }
 
-fn compare_yuv(steep: bool, gpu: impl Fn() -> Mirror) {
-    let size = (128, 96);
+const VIDEO: (u32, u32) = (128, 96);
+
+fn compare_linear_yuv(gpu: impl Fn() -> Mirror) {
     for fourcc in [Fourcc::Nv12, Fourcc::P010] {
-        let Some(mut buffer) = Buffer::new(size, fourcc) else {
+        let Some(mut buffer) = Buffer::new(VIDEO, fourcc) else {
             return;
         };
-        buffer.write_yuv(steep);
-        let mut gpu = gpu();
-        gpu.import_dmabuf(1, &buffer.smithay(), true, true)
-            .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
-        gpu.import_rgba(2, 128, 96, &pixels(size, false)).unwrap();
-        let (video, other) = (handle(1, size, true), handle(2, size, true));
-        // As it is, scaled, fading (which reads the pixel below), and through the copy in RGB.
-        let mut fading = surface(video, Rect::new(10.0, 120.0, 128.0, 96.0));
-        if let DrawOp::Surface { opacity, .. } = &mut fading {
-            *opacity = 0.6;
-        }
-        let ops = vec![
-            surface(video, Rect::new(10.0, 10.0, 128.0, 96.0)),
-            surface(video, Rect::new(150.0, 10.0, 101.0, 77.0)),
-            fading,
-            crossfade(video, other, Rect::new(150.0, 120.0, 128.0, 96.0)),
-        ];
-        gpu.render_uploaded(&graph(ops, vec![OUTPUT])).unwrap();
+        buffer.write_yuv();
+        compare_yuv(&mut gpu(), &buffer.smithay());
     }
+}
+
+/// Draws a `VIDEO` buffer in every way with both renderers.
+fn compare_yuv(gpu: &mut Mirror, buffer: &Dmabuf) {
+    let size = VIDEO;
+    gpu.import_dmabuf(1, buffer, true, true)
+        .unwrap_or_else(|e| panic!("{:?}: {e}", buffer.format()));
+    gpu.import_rgba(2, 128, 96, &pixels(size, false)).unwrap();
+    let (video, other) = (handle(1, size, true), handle(2, size, true));
+    // As it is, scaled, fading (which reads the pixel below), and through the copy in RGB.
+    let mut fading = surface(video, Rect::new(10.0, 120.0, 128.0, 96.0));
+    if let DrawOp::Surface { opacity, .. } = &mut fading {
+        *opacity = 0.6;
+    }
+    let ops = vec![
+        surface(video, Rect::new(10.0, 10.0, 128.0, 96.0)),
+        surface(video, Rect::new(150.0, 10.0, 101.0, 77.0)),
+        fading,
+        crossfade(video, other, Rect::new(150.0, 120.0, 128.0, 96.0)),
+    ];
+    gpu.render_uploaded(&graph(ops, vec![OUTPUT])).unwrap();
 }
 
 #[test]
 fn yuv_clients_look_as_with_gles() {
-    compare_yuv(false, mirror);
+    compare_linear_yuv(mirror);
 }
 
-/// Where the colours lie between the pixels, which Lavapipe cannot show.
 #[test]
 #[ignore = "draws on the GPU"]
 fn yuv_clients_look_as_with_gles_on_the_gpu() {
-    compare_yuv(true, || Mirror::new_on_the_gpu().expect("a GPU").0);
+    compare_linear_yuv(|| Mirror::new_on_the_gpu().expect("a GPU").0);
+}
+
+/// Video as decoders hand it over. GBM makes no tiled NV12, but a tile holds bytes, whatever the
+/// format: a buffer of single bytes, half as high again, has the rows of both planes in place.
+#[test]
+#[ignore = "draws on the GPU"]
+fn tiled_video_looks_as_with_gles_on_the_gpu() {
+    let formats = {
+        let (mut gpu, _) = Mirror::new_on_the_gpu().expect("a GPU");
+        gpu.vulkan().dmabuf_formats().to_vec()
+    };
+    let (w, h) = VIDEO;
+    let mut tiled = 0;
+    for f in &formats {
+        let fourcc = Fourcc::try_from(f.fourcc).unwrap();
+        let bytes = match fourcc {
+            Fourcc::Nv12 => 1,
+            Fourcc::P010 => 2,
+            _ => continue,
+        };
+        let modifier = Modifier::from(f.modifier);
+        let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
+        let gbm = GbmDevice::new(node).expect("GBM");
+        let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::empty());
+        let carrier = allocator.create_buffer(w * bytes, h * 3 / 2, Fourcc::R8, &[modifier]);
+        let mut carrier = match carrier {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{fourcc:?} {modifier:?}: GBM has none ({e})");
+                continue;
+            }
+        };
+        carrier
+            .map_mut(0, 0, w * bytes, h * 3 / 2, |map| {
+                let stride = map.stride() as usize;
+                write_yuv(
+                    map.buffer_mut(),
+                    VIDEO,
+                    stride * h as usize,
+                    stride,
+                    bytes == 2,
+                );
+            })
+            .expect("mapped");
+        let whole = carrier.export().expect("a dmabuf");
+        let stride = whole.strides().next().unwrap();
+        let start = whole.offsets().next().unwrap();
+        let size = (w as i32, h as i32);
+        let mut video = Dmabuf::builder(size, fourcc, modifier, DmabufFlags::empty());
+        for (i, offset) in [start, start + stride * h].into_iter().enumerate() {
+            let fd = whole
+                .handles()
+                .next()
+                .unwrap()
+                .try_clone_to_owned()
+                .unwrap();
+            assert!(video.add_plane(fd, i as u32, offset, stride));
+        }
+        compare_yuv(&mut gpu, &video.build().unwrap());
+        eprintln!("{fourcc:?} {modifier:?}: as with GLES");
+        tiled += u32::from(modifier != Modifier::Linear);
+    }
+    assert!(tiled > 1, "no tiled layout was tried");
 }
 
 /// Every layout the GPU has for a screen: Vulkan draws a picture into it, and both renderers show

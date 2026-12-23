@@ -877,6 +877,11 @@ fn captures_have_their_own_size_and_background() {
 #[test]
 fn a_capture_does_not_show_in_the_next_partial_frame() {
     let mut vulkan = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
+    // Without one of these an x-ray blur is drawn again in the next frame.
+    for (id, w, h, seed) in [(1, 200, 150, 0), (3, 260, 110, 2)] {
+        let px = pixels(w, h, seed, false);
+        vulkan.import_rgba8(id, w, h, &px, false).unwrap();
+    }
     let all = || vec![OUTPUT];
     let frame = |i: usize, damage| card_and_square(1.0, true, square(i), damage);
     vulkan.render_rgba_with_age(&frame(0, all()), 0).unwrap();

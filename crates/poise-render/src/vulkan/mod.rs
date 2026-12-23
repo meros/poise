@@ -474,12 +474,6 @@ impl VulkanRenderBackend {
             Rc::clone(&known.image)
         } else {
             let image = dmabuf::import(dev, desc, &key, false)?;
-            if let Some(yuv) = dev.yuv_sampler(image.format)
-                && let Err(e) = res.pipelines.add_yuv(dev, yuv)
-            {
-                dev.retire_image(image);
-                return Err(e);
-            }
             let image = Rc::new(image);
             let buffer = ClientBuffer {
                 image: Rc::clone(&image),
@@ -1023,7 +1017,7 @@ impl VulkanRenderBackend {
                 && done.is_ok()
                 && let Some(t) = textures.get_mut(&id)
                 && t.rgb.is_none()
-                && dev.yuv_sampler(t.image.format).is_some()
+                && t.image.chroma.is_some()
             {
                 let (w, h) = (t.image.width, t.image.height);
                 match dev.create_image(w, h, HALF_FLOAT, ImageKind::Target) {
