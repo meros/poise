@@ -2465,8 +2465,14 @@ impl PoiseState {
         }
 
         let layer_target = exclusive_layer.or(on_demand_layer);
-        let now = self.now_ms();
-        let focus = self.shell.get_mut().plan(&self.world, now).focus;
+        // Inside a call (from `apply_plan_with`) the shell is out of its box, and the plan the
+        // call stored is its word.
+        let focus = if self.shell.is_out() {
+            self.plan.focus
+        } else {
+            let now = self.now_ms();
+            self.shell.get_mut().plan(&self.world, now).focus
+        };
         self.applied_focus = focus;
         let focused_window = match focus {
             Focus::Window(window) if layer_target.is_none() => Some(window),
