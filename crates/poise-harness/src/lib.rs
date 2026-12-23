@@ -141,6 +141,22 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, false, true)
     }
 
+    /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
+    /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
+    pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
+        let mut config = PoiseConfig::default();
+        config.xwayland = poise_config::XwaylandMode::Disable;
+        config.appearance.animate_layout = false;
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            config,
+            render_gles: true,
+            gles_hardware: true,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
     pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
         Self::start_cfg(HeadlessConfig {
