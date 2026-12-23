@@ -1,17 +1,20 @@
-//! The settle rule, first cut (docs/ENGINE_AND_SHELL.md, Loop: inline events, then settle, then
-//! draw).
+//! How the look shows the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c").
 //!
-//! A window that opens is not drawn (content, border, focus ring, shadow, blur) until its client
-//! has committed a first buffer, or the timeout ([`SETTLE_TIMEOUT_MS`] in the compositor) has
-//! passed for a client that never does. Until then the tiled windows of its space keep the rect they had, so the old layout stays
-//! on screen whole, as in sway's transactions. When the new window commits, or the timeout passes,
-//! the held windows take their new rects. The new window shows only once no shown tiled window of
-//! its space that is still held or moving covers its rect, so its ring is never drawn over a
-//! window that has not yet moved out of the way. Springs settle, so that wait is bounded.
+//! The rule is the engine's: one layout change sends configures to every window it affects, and
+//! applies on screen at once when every one of them has acked and committed its new size, or
+//! after the engine's timeout (`poise_backend::transaction`). The engine gives the look the
+//! windows that wait ([`poise_desktop::Surroundings::held`]). This module keeps how the wait
+//! looks:
 //!
-//! What step 7 adds: wait for every affected window to ack and commit its new size, not only for
-//! the new one, with the same timeout, and apply the whole layout change at once. A held window
-//! that commits during the hold leaves it here, because its content then has its new size.
+//! - A held window keeps the rect (and the frozen frame) it was last drawn with, and so do the
+//!   tiled windows of its space, so the old layout stays on screen whole. When the engine lets
+//!   them go, they all take their new rects in one frame: springs where the look animates, a jump
+//!   in the Windows 3.1 look.
+//! - A new window is drawn (content, border, focus ring, shadow, blur) once the engine no longer
+//!   holds it and its client has a buffer, and only once no shown tiled window of its space that
+//!   is still held or moving covers its rect, so its ring is never drawn over a window that has
+//!   not yet moved out of the way. Springs settle, so that wait is bounded. A window that comes
+//!   back without a buffer after a live switch waits for one up to [`SETTLE_TIMEOUT_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,15 +23,15 @@ use poise_math::Rect;
 use poise_shell::Edges;
 use poise_types::WindowId;
 
-/// How long a new window may make the layout wait for its first buffer: sway's transaction
-/// timeout.
+/// How long a new window that has no buffer may wait for one before it is drawn anyway: sway's
+/// transaction timeout, the same as the engine's.
 pub const SETTLE_TIMEOUT_MS: u64 = 200;
 
 #[derive(Debug, Clone, Copy)]
 struct Opening {
     since_ms: u64,
     timeout_ms: u64,
-    /// It committed a buffer, or the timeout passed: the layout no longer waits for it.
+    /// It has a buffer, or the timeout passed.
     committed: bool,
     space: Option<SpaceId>,
     tiled: bool,
@@ -39,9 +42,6 @@ struct Held {
     target: Rect,
     content: Rect,
     space: Option<SpaceId>,
-    commits: u64,
-    /// The client committed during the hold: it is drawn at its new rect from then on.
-    released: bool,
 }
 
 /// New windows waiting to be drawn, and the windows that keep their old rect meanwhile.
@@ -49,26 +49,34 @@ struct Held {
 pub struct Settle {
     opening: BTreeMap<WindowId, Opening>,
     held: BTreeMap<WindowId, Held>,
+    /// The engine's held windows, as of the last [`Self::begin`].
+    members: BTreeSet<WindowId>,
     holding: BTreeSet<Option<SpaceId>>,
 }
 
 impl Settle {
     /// Start a frame: note the windows of `desktop` that `known` has never drawn, forget the
-    /// ones that went, mark the ones `has_buffer` says committed or whose timeout passed, and
-    /// find the spaces whose layout waits. A `timeout_ms` of `0` turns the rule off.
+    /// ones that went, mark the ones `has_buffer` says have content or whose timeout passed, take
+    /// the engine's `held` windows, and find the spaces whose layout waits. A `timeout_ms` of `0`
+    /// draws new windows without waiting for a buffer.
     pub fn begin(
         &mut self,
         desktop: &Desktop,
         known: impl Fn(WindowId) -> bool,
         has_buffer: impl Fn(WindowId) -> bool,
+        held: &BTreeSet<WindowId>,
         timeout_ms: u64,
         now_ms: u64,
     ) {
+        if &self.members != held {
+            self.members.clone_from(held);
+        }
+        self.holding.clear();
         let mut live = BTreeSet::new();
         for p in desktop.placements() {
             live.insert(p.window);
             let tiled = p.plan.states.tiled != Edges::NONE && !p.plan.states.fullscreen;
-            if timeout_ms > 0 && !known(p.window) {
+            if !known(p.window) && (timeout_ms > 0 || held.contains(&p.window)) {
                 self.opening.entry(p.window).or_insert(Opening {
                     since_ms: now_ms,
                     timeout_ms,
@@ -81,10 +89,11 @@ impl Settle {
                 o.space = p.space;
                 o.tiled = tiled;
             }
+            if tiled && held.contains(&p.window) {
+                self.holding.insert(p.space);
+            }
         }
         self.opening.retain(|w, _| live.contains(w));
-        self.held.retain(|w, _| live.contains(w));
-        self.holding.clear();
         for (&w, o) in &mut self.opening {
             if !o.committed && (has_buffer(w) || now_ms.saturating_sub(o.since_ms) >= o.timeout_ms)
             {
@@ -95,7 +104,8 @@ impl Settle {
             }
         }
         let holding = &self.holding;
-        self.held.retain(|_, h| holding.contains(&h.space));
+        self.held
+            .retain(|w, h| live.contains(w) && (held.contains(w) || holding.contains(&h.space)));
     }
 
     /// Whether `window` opened and is not drawn yet.
@@ -105,24 +115,25 @@ impl Settle {
     }
 
     /// Whether a new window still waits to be drawn: the loop must keep running frames until it
-    /// commits, its timeout passes or its rect is clear.
+    /// is let go, has content, or its rect is clear. (The engine keeps the loop awake while it
+    /// holds a transaction.)
     #[must_use]
     pub fn is_settling(&self) -> bool {
         !self.opening.is_empty()
     }
 
-    /// The (frame, content) rects `window` keeps while a new window of its `space` settles, from
-    /// `last` (what was drawn last). `commits` is its client's commit count: a commit during the
-    /// hold lets it go to its new rect.
+    /// The (frame, content) rects `window` keeps while the engine holds it, or holds a tiled
+    /// window of its `space`, from `last` (what was drawn last). `None`: draw it where the desktop
+    /// puts it.
     pub fn hold(
         &mut self,
         window: WindowId,
         space: Option<SpaceId>,
         tiled: bool,
         last: Option<(Rect, Rect)>,
-        commits: u64,
     ) -> Option<(Rect, Rect)> {
-        if !tiled || self.opening.contains_key(&window) || !self.holding.contains(&space) {
+        let waits = self.members.contains(&window) || (tiled && self.holding.contains(&space));
+        if !waits || self.opening.contains_key(&window) {
             self.held.remove(&window);
             return None;
         }
@@ -131,19 +142,14 @@ impl Settle {
             target,
             content,
             space,
-            commits,
-            released: false,
         });
-        if commits > held.commits {
-            held.released = true;
-        }
-        (!held.released).then_some((held.target, held.content))
+        Some((held.target, held.content))
     }
 
-    /// Whether `window` keeps its old rect this frame for a new window of its space.
+    /// Whether `window` keeps its old rect this frame.
     #[must_use]
     pub fn is_held(&self, window: WindowId) -> bool {
-        self.held.get(&window).is_some_and(|h| !h.released)
+        self.held.contains_key(&window)
     }
 
     /// Whether the new `window` may be drawn this frame. `covered` says whether a shown tiled
@@ -154,7 +160,7 @@ impl Settle {
             return true;
         };
         let clear = !o.tiled || !covered;
-        if o.committed && clear {
+        if o.committed && clear && !self.members.contains(&window) {
             self.opening.remove(&window);
             true
         } else {

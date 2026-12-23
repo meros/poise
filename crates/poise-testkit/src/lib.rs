@@ -41,14 +41,9 @@ impl Fx {
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
         let desktop = self.cache.desktop(wm, metrics, &styles);
         let world = world_of(wm);
-        let frozen: BTreeSet<WindowId> = wm
-            .window_to_node
-            .keys()
-            .copied()
-            .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
-            .collect();
+        let held = BTreeSet::new();
         let around = Surroundings {
-            frozen: &frozen,
+            held: &held,
             layer_effects: &wm.layer_effects,
         };
         self.look.reconcile(desktop, &world, &around, scene, now_ms);

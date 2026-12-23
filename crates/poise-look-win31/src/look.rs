@@ -33,10 +33,12 @@ impl Look for Win31Look {
         &mut self,
         desktop: &Desktop,
         world: &World,
-        _around: &Surroundings<'_>,
+        around: &Surroundings<'_>,
         scene: &mut SceneGraph,
         _now_ms: u64,
     ) {
+        let held = self.hold.apply(desktop, around.held);
+        let desktop = held.as_ref().unwrap_or(desktop);
         let outputs: Vec<OutputInfo> = world
             .outputs()
             .map(|(id, o)| OutputInfo {
@@ -56,6 +58,7 @@ impl Look for Win31Look {
             shell_menu: self.shell_menu,
         };
         self.scene(&input, scene);
+        self.hold.drawn(desktop);
         self.surfaces = surfaces;
         self.menu = menu;
     }
