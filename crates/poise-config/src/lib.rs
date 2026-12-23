@@ -798,7 +798,7 @@ impl PoiseConfig {
 
 #[cfg(test)]
 mod tests {
-    use poise_types::AdaptiveSync;
+    use poise_types::{AdaptiveSync, OutputDirective};
 
     use super::*;
 

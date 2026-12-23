@@ -13,10 +13,11 @@
 //! keeps per display, so any context on the same display brings them all back, and sharing would
 //! make Smithay add GPU waits to every texture upload.
 
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use calloop::channel as loop_channel;
+use poise_render::GpuWaker;
 use poise_render::gles::trim_freed_buffers;
 use smithay::backend::egl::{EGLContext, get_proc_address};
 use smithay::backend::renderer::gles::ffi;
@@ -189,9 +190,30 @@ impl GpuRestore {
     }
 }
 
+/// The Vulkan device that draws the screens, when there is one. Its memory is another address
+/// space than GL's, so it is brought back on its own.
+#[derive(Clone, Default)]
+pub struct VulkanWaker(Arc<Mutex<Option<GpuWaker>>>);
+
+impl VulkanWaker {
+    pub fn set(&self, waker: Option<GpuWaker>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = waker;
+    }
+
+    fn wake(&self) -> Result<(), String> {
+        let waker = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        waker.map_or(Ok(()), |w| w.wake().map_err(|e| format!("Vulkan: {e}")))
+    }
+}
+
 /// The real job.
 struct GlJob {
     gl: ffi::Gles2,
+    vulkan: VulkanWaker,
     delay: Option<Duration>,
     /// Current on the helper thread until the thread ends.
     _context: EGLContext,
@@ -211,8 +233,9 @@ impl Job for GlJob {
             self.gl.Finish();
             self.gl.GetError()
         };
+        let vulkan = self.vulkan.wake();
         if err == ffi::NO_ERROR {
-            Ok(())
+            vulkan
         } else {
             Err(format!("GL error {err:#x}"))
         }
@@ -224,8 +247,9 @@ impl Job for GlJob {
     }
 }
 
-/// Make `context` current on this thread, with a tiny target to draw to.
-pub fn gl_job(context: EGLContext) -> Result<Box<dyn Job>, String> {
+/// Make `context` current on this thread, with a tiny target to draw to. A restore also wakes the
+/// device in `vulkan`.
+pub fn gl_job(context: EGLContext, vulkan: VulkanWaker) -> Result<Box<dyn Job>, String> {
     // SAFETY: the context is owned by this thread alone.
     unsafe { context.make_current() }.map_err(|e| format!("helper context: {e}"))?;
     // SAFETY: the context is current, so EGL can resolve the GL functions.
@@ -266,6 +290,7 @@ pub fn gl_job(context: EGLContext) -> Result<Box<dyn Job>, String> {
         .map(Duration::from_millis);
     Ok(Box::new(GlJob {
         gl,
+        vulkan,
         delay,
         _context: context,
     }))

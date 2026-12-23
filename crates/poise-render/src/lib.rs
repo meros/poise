@@ -44,6 +44,6 @@ pub use png::{GoldenDiff, PngError, RgbaFrame};
 pub use targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 #[cfg(feature = "vulkan")]
 pub use vulkan::{
-    CaptureLook, DmabufDesc, DmabufFormat, DmabufPlane, VulkanCapabilities, VulkanDevicePreference,
-    VulkanRenderBackend,
+    CaptureLook, DmabufDesc, DmabufFormat, DmabufPlane, GpuWaker, VulkanCapabilities,
+    VulkanDevicePreference, VulkanRenderBackend,
 };

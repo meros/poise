@@ -69,6 +69,7 @@ pub(super) struct FrameContext<'a> {
     pub pipelines: &'a Pipelines,
     pub textures: &'a HashMap<u64, Texture>,
     pub wallpaper: Option<&'a Texture>,
+    pub cursor: Option<&'a Texture>,
     pub pool: &'a OutputPool,
     pub pyramids: &'a HashMap<u64, Pyramid>,
     pub edge_colors: &'a HashMap<u64, LinearRgba>,
@@ -1243,7 +1244,8 @@ impl FrameContext<'_> {
             (logical_y - canvas.origin.1) * canvas.scale,
             0.0,
         );
-        if let Some(tex) = buffer.and_then(|b| self.textures.get(&b.id)) {
+        let texture = buffer.and_then(|b| self.textures.get(&b.id));
+        if let Some(tex) = texture.or(self.cursor) {
             let size = ((*width).max(1) as f32, (*height).max(1) as f32);
             let draw = SurfaceDraw::plain(at, size, false, srgb_to(colors));
             return self.draw_surface(rec, canvas, tex, &draw);

@@ -5,7 +5,9 @@
 #   dev/run-vkms.sh            start, run the checks, save screenshots, stop (exit 0 = pass)
 #   dev/run-vkms.sh --keep     start and keep running (Ctrl+C / SIGTERM stops it); prints the
 #                              WAYLAND_DISPLAY / SWAYSOCK to point clients and poisectl at
-#   dev/run-vkms.sh -- ARGS    extra poise arguments after --
+#   dev/run-vkms.sh -- ARGS    extra poise arguments after --, such as --renderer vulkan. The renderer
+#                              that draws at the end must then be the one asked for, or with
+#                              POISE_VULKAN_FAIL=start|frame|lost, which breaks Vulkan, GLES
 #
 # Needs the vkms card from dev/vkms-setup.sh (as root once, or the NixOS module nix/vkms.nix).
 #
@@ -376,6 +378,24 @@ dump >"$OUT/dump.json"
 cp "$OUT/dump.json" "$OUT/dump-power.json"
 check "no flip timeouts or present errors after power changes" \
     "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+
+# The renderer. Without a request it is GLES and Vulkan is not even looked for. A Vulkan that cannot
+# draw at start, or fails twice while it draws, leaves the screens to GLES with the reason in the dump.
+renderer='.backend.renderer'
+if [[ " ${EXTRA[*]} " != *" --renderer vulkan "* && " ${EXTRA[*]} " != *" --renderer=vulkan "* ]]; then
+    check "GLES draws, and no Vulkan loader is mapped" "$renderer.active == \"gles\" and $renderer.why_not == null"
+    grep -q libvulkan "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/maps" &&
+        { say "FAIL the Vulkan loader is mapped"; FAILS=$((FAILS + 1)); }
+elif [[ -n "${POISE_VULKAN_FAIL:-}" ]]; then
+    check "GLES took over from Vulkan (POISE_VULKAN_FAIL=$POISE_VULKAN_FAIL)" \
+        "$renderer.active == \"gles\" and $renderer.asked_for == \"vulkan\" and ($renderer.why_not | contains(\"POISE_VULKAN_FAIL\"))"
+    if [[ "$POISE_VULKAN_FAIL" == lost ]]; then
+        check "it failed twice while it drew" ".backend.state.vulkan_failures == 2"
+    fi
+else
+    check "Vulkan draws the screens and never failed" "$renderer.active == \"vulkan\" and .backend.state.vulkan_failures == 0"
+fi
+say "     renderer: $(jq -c "$renderer" "$OUT/dump.json")"
 
 # Return to the session (a VT switch away and back, through the noop seat). Coming back, a helper
 # thread brings GPU memory back before anything is drawn (bare-metal bug: the first frame after a

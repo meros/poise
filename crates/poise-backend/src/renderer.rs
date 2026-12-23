@@ -8,12 +8,13 @@
 //! frame. Otherwise GLES draws, and the log and the debug dump say why ([`start_vulkan`]).
 
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::time::Instant;
 
 use poise_math::{LinearRgba, Rect};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
 };
-use poise_render::wallpaper::{WallpaperPixels, WallpaperSource};
+use poise_render::wallpaper::{WallpaperSource, WallpaperWaker};
 use poise_render::{
     ActiveRendererKind, CaptureLook, DmabufDesc, DmabufPlane, FrameStats, RenderError, RenderGraph,
     RendererPreference, RendererSelectionReport, RgbaFrame, VulkanDevicePreference,
@@ -41,8 +42,12 @@ use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
 /// Makes Vulkan fail for tests: `start` as if there were no device, `frame` as if its first frame
-/// had failed.
+/// had failed, `lost` as if the device were lost now and then ([`LOST_IN_FRAME`]).
 const FAIL_VARIABLE: &str = "POISE_VULKAN_FAIL";
+
+/// With `POISE_VULKAN_FAIL=lost` every renderer loses its device in this frame of a screen: the
+/// first loss makes a new one, the second goes over to GLES.
+const LOST_IN_FRAME: u32 = 30;
 
 /// A picture to draw for a screen capture.
 pub struct Shot<'a> {
@@ -214,6 +219,20 @@ pub(crate) fn with_desc<T>(dmabuf: &Dmabuf, f: impl FnOnce(&DmabufDesc<'_>) -> T
 pub struct VulkanScene {
     pub vk: VulkanRenderBackend,
     wallpaper: WallpaperSource,
+    /// Which themed pointer the renderer has.
+    cursor: Option<u64>,
+    /// A frame for a screen failed, and why. Whatever it was, this renderer is not used again.
+    pub(crate) failed: Option<String>,
+    /// Frames until the device is lost, in a test.
+    until_lost: Option<u32>,
+}
+
+/// Where a frame of a screen goes and what is behind it.
+pub(crate) struct ScreenFrame<'a> {
+    pub buffer: &'a Dmabuf,
+    /// How many frames ago the buffer was drawn; 0 for a new one.
+    pub age: u8,
+    pub clear: LinearRgba,
 }
 
 impl VulkanScene {
@@ -236,7 +255,78 @@ impl VulkanScene {
         Ok(Self {
             vk,
             wallpaper: WallpaperSource::default(),
+            cursor: None,
+            failed: None,
+            until_lost: (fail == "lost").then_some(LOST_IN_FRAME),
         })
+    }
+
+    /// Draws a test frame into `buffer`, which is made as those of the screens are.
+    pub(crate) fn prove(&mut self, buffer: &Dmabuf) -> Result<(), String> {
+        let size = buffer.size();
+        let output = Rect::new(0.0, 0.0, size.w as f32, size.h as f32);
+        let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
+        let (_, fence) = with_desc(buffer, |desc| {
+            self.vk.render_to_dmabuf(&graph, desc, 0, Vec::new())
+        })
+        .map_err(|e| format!("the first frame into a screen's buffer failed: {e}"))?;
+        let _ = sync_point(fence).wait();
+        self.vk.release_rebuildable();
+        Ok(())
+    }
+
+    /// Draws `graph` into a screen's buffer. The answer signals when the picture is there. After an
+    /// error [`Self::failed`] says why, and the caller goes on without this renderer.
+    pub(crate) fn draw_screen(
+        &mut self,
+        graph: &RenderGraph,
+        frame: &ScreenFrame<'_>,
+    ) -> Result<(FrameStats, SyncPoint), String> {
+        self.vk.clear_color = frame.clear;
+        let lost = match &mut self.until_lost {
+            Some(0) => true,
+            Some(left) => {
+                *left -= 1;
+                false
+            }
+            None => false,
+        };
+        let drawn = if lost {
+            Err(RenderError::Backend(format!("{FAIL_VARIABLE}=lost")))
+        } else {
+            with_desc(frame.buffer, |desc| {
+                self.vk.render_to_dmabuf(graph, desc, frame.age, Vec::new())
+            })
+        };
+        match drawn {
+            Ok((stats, fence)) => Ok((stats, sync_point(fence))),
+            Err(err) => {
+                let why = err.to_string();
+                self.failed = Some(why.clone());
+                Err(why)
+            }
+        }
+    }
+
+    /// Gives the renderer the themed pointer `signature` stands for, unless it has it.
+    pub(crate) fn set_cursor(
+        &mut self,
+        signature: u64,
+        load: impl FnOnce() -> (u32, u32, Vec<u8>),
+    ) {
+        if self.cursor == Some(signature) {
+            return;
+        }
+        let (w, h, rgba) = load();
+        match self.vk.set_cursor_rgba(Some((w, h, &rgba))) {
+            Ok(()) => self.cursor = Some(signature),
+            Err(err) => warn!("failed to upload the software cursor: {err}"),
+        }
+    }
+
+    /// Called from another thread when a wallpaper is ready to be drawn.
+    pub(crate) fn set_wallpaper_waker(&mut self, waker: WallpaperWaker) {
+        self.wallpaper.set_waker(waker);
     }
 
     /// The formats clients may send, and those captures can be drawn into.
@@ -354,16 +444,21 @@ impl VulkanScene {
         }
     }
 
-    pub(crate) fn ensure_wallpaper(&mut self, state: &PoiseState) {
+    /// Takes over the wallpaper that is due. With `wait` a new one is there afterwards; else the
+    /// last one stays until it is ready ([`Self::set_wallpaper_waker`]).
+    pub(crate) fn ensure_wallpaper(&mut self, state: &PoiseState, wait: bool) {
         let sizes = state.wallpaper_output_sizes();
-        let Some(change) = self.wallpaper.update(state.wallpaper.as_ref(), sizes) else {
+        let Some(loaded) = self.wallpaper.update(state.wallpaper.as_ref(), sizes, wait) else {
             return;
         };
-        let pixels = change
+        let uploading = Instant::now();
+        let pixels = loaded
             .as_ref()
-            .map(|WallpaperPixels { pixels, size }| (size.0, size.1, pixels.as_slice()));
-        if let Err(err) = self.vk.set_wallpaper_rgba(pixels) {
-            warn!("failed to upload the wallpaper: {err}");
+            .map(|l| (l.size.0, l.size.1, l.pixels.as_slice()));
+        match (self.vk.set_wallpaper_rgba(pixels), &loaded) {
+            (Ok(()), Some(loaded)) => loaded.log_uploaded(uploading.elapsed()),
+            (Ok(()), None) => {}
+            (Err(err), _) => warn!("failed to upload the wallpaper: {err}"),
         }
     }
 
@@ -446,13 +541,7 @@ pub(crate) fn start_vulkan(
     requested: RendererPreference,
     device: VulkanDevicePreference,
 ) -> (Option<VulkanScene>, RendererSelectionReport) {
-    let mut report = RendererSelectionReport {
-        requested,
-        active: ActiveRendererKind::Gles,
-        device_name: String::new(),
-        fallback_reason: None,
-        supports_hdr10: false,
-    };
+    let mut report = report_gles(requested, "", None);
     // Not even looked for otherwise: the loader and the drivers it maps are not free.
     if requested != RendererPreference::Vulkan {
         return (None, report);
@@ -471,6 +560,49 @@ pub(crate) fn start_vulkan(
             report.fallback_reason = Some(err);
             (None, report)
         }
+    }
+}
+
+/// The report of a renderer that GLES stands in for.
+pub(crate) fn report_gles(
+    requested: RendererPreference,
+    device_name: &str,
+    why: Option<String>,
+) -> RendererSelectionReport {
+    RendererSelectionReport {
+        requested,
+        active: ActiveRendererKind::Gles,
+        device_name: device_name.to_string(),
+        fallback_reason: why,
+        supports_hdr10: false,
+    }
+}
+
+/// What draws the screens.
+pub(crate) enum ScreenRenderer<'a> {
+    Gles {
+        renderer: &'a mut GlesRenderer,
+        backend: &'a mut GlesRenderBackend,
+    },
+    Vulkan(&'a mut VulkanScene),
+}
+
+impl<'a> ScreenRenderer<'a> {
+    /// Vulkan where there is one, else GLES.
+    pub fn new(
+        vulkan: &'a mut Option<Box<VulkanScene>>,
+        renderer: &'a mut GlesRenderer,
+        backend: &'a mut GlesRenderBackend,
+    ) -> Self {
+        match vulkan {
+            Some(scene) => Self::Vulkan(scene),
+            None => Self::Gles { renderer, backend },
+        }
+    }
+
+    /// This renderer is of no use any more.
+    pub fn failed(&self) -> bool {
+        matches!(self, Self::Vulkan(scene) if scene.failed.is_some())
     }
 }
 
@@ -517,7 +649,7 @@ impl Offscreen {
                 state.wallpaper.as_ref(),
                 state.wallpaper_output_sizes(),
             ),
-            Self::Vulkan(scene) => scene.ensure_wallpaper(state),
+            Self::Vulkan(scene) => scene.ensure_wallpaper(state, true),
         }
     }
 

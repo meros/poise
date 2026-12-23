@@ -435,8 +435,11 @@ impl Recorder {
             .signal_semaphore_infos(&signals)];
         // SAFETY: the buffers are complete. What they use is retired, not destroyed, until the GPU
         // has finished `serial`.
-        unsafe { dev.raw.queue_submit2(dev.queue, &submit, vk::Fence::null()) }
-            .map_err(|e| vk_err("vkQueueSubmit2", e))?;
+        unsafe {
+            let _queue = dev.gate.hold();
+            dev.raw.queue_submit2(dev.queue, &submit, vk::Fence::null())
+        }
+        .map_err(|e| vk_err("vkQueueSubmit2", e))?;
         dev.submitted.set(serial);
         self.target = None;
         if let Some(mut slot) = self.pending.take() {

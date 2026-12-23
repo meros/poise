@@ -141,9 +141,21 @@ Vulkan loader.
   memory of its own, so it does not disturb the damage history of the output it shows.
 - **Nested window.** Vulkan draws into GBM buffers with `render_to_dmabuf`, the call V5 uses for the screen.
   The window's own GLES context only copies them. Without a GPU the copy goes through memory. A frame that
-  fails while running is logged and the window keeps the last one; going over to GLES then is V5.
-- **DRM** still draws with GLES, whatever is asked for. That is V5.
-- **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure. `POISE_TEST_RENDERER=vulkan` runs the
+  fails while running is logged and the window keeps the last one.
+- **DRM.** `GpuDevice` keeps its GLES renderer and may have a `VulkanScene` beside it, which then draws the
+  screens and captures and takes the clients' uploads. Before it is used it draws into one GBM buffer of
+  every format and layout the screens may get. Screen, client and capture buffers are limited to what both
+  renderers can use, so GLES can take over at any frame. A GPU without a render node (vkms) gets Lavapipe
+  when its GL is software too, else GLES.
+- **A failed frame** ends that renderer, whatever the error was: `replace_vulkan` starts a new one, uploads
+  what the clients show and draws the same frame in full. A second failure within a minute leaves GLES
+  drawing until Poise ends. Closing windows whose client has gone lose their last picture. The dump counts
+  `vulkan_failures`.
+- **Away from the screens** (VT switch, suspend) Vulkan frees what it can make again, as GLES does. On
+  return the restore thread also submits to the Vulkan queue, so the drawing thread does not wait for the
+  kernel to bring that memory back.
+- **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure at start, `=lost` one in every
+  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `POISE_TEST_RENDERER=vulkan` runs the
   harness tests that draw on Vulkan.
 
 ## Landings

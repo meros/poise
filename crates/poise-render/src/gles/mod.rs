@@ -38,7 +38,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ff
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
 pub use self::pool::target_allocations;
@@ -85,8 +85,8 @@ use crate::targets::{
     MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
     POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, idle_since,
 };
-pub use crate::wallpaper::wallpaper_upload_size;
-use crate::wallpaper::{WallpaperPixels, WallpaperSource};
+use crate::wallpaper::WallpaperSource;
+pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size};
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
 #[derive(Debug, Clone)]
@@ -519,30 +519,66 @@ impl GlesRenderBackend {
     /// single texel. `outputs` are the drawn sizes in pixels of the outputs it fills: a picture
     /// is uploaded only as large as the largest of them samples it (`wallpaper_upload_size`),
     /// and loaded again when a larger output appears. With no outputs it keeps its own size.
+    /// Waits until the picture is decoded: for captures and tests, whose frame must show it.
     pub fn ensure_wallpaper(
         &mut self,
         renderer: &mut GlesRenderer,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
     ) {
-        let Some(change) = self.wallpaper.update(wanted, outputs) else {
+        self.update_wallpaper(renderer, wanted, outputs, true);
+    }
+
+    /// As `ensure_wallpaper`, for the screen: a picture is decoded and sized on its own
+    /// thread, the picture shown so far stays until the new one is ready, and the waker
+    /// (`set_wallpaper_waker`) asks for the frame that shows it. With no picture shown yet (the
+    /// start of a session, a live switch) this waits, so that no frame shows the clear colour
+    /// where a picture belongs; `prefetch_wallpaper` has usually decoded it by then.
+    pub fn ensure_wallpaper_in_background(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+    ) {
+        self.update_wallpaper(renderer, wanted, outputs, false);
+    }
+
+    /// Called from another thread when a picture `ensure_wallpaper_in_background` waits for
+    /// is ready to upload; the caller should then draw a frame.
+    pub fn set_wallpaper_waker(&mut self, waker: WallpaperWaker) {
+        self.wallpaper.set_waker(waker);
+    }
+
+    /// Whether a wallpaper picture is being decoded or sized.
+    #[must_use]
+    pub fn wallpaper_loading(&self) -> bool {
+        self.wallpaper.loading()
+    }
+
+    fn update_wallpaper(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+        wait: bool,
+    ) {
+        let Some(loaded) = self.wallpaper.update(wanted, outputs, wait) else {
             return;
         };
-        self.wallpaper_texture = None;
+        self.wallpaper_texture = loaded.and_then(|loaded| {
+            let uploading = Instant::now();
+            let dims = Size::from((loaded.size.0 as i32, loaded.size.1 as i32));
+            let tex = renderer
+                .import_memory(&loaded.pixels, Fourcc::Abgr8888, dims, false)
+                .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
+                .ok()?;
+            loaded.log_uploaded(uploading.elapsed());
+            Some(ImportedTexture::from_2d(tex, true))
+        });
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();
             }
-        }
-        let Some(WallpaperPixels { pixels, size }) = change else {
-            return;
-        };
-        let dims = Size::from((size.0 as i32, size.1 as i32));
-        match renderer.import_memory(&pixels, Fourcc::Abgr8888, dims, false) {
-            Ok(tex) => {
-                self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true));
-            }
-            Err(err) => warn!("failed to upload wallpaper texture: {err}"),
         }
     }
 

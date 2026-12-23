@@ -478,15 +478,22 @@ impl Relay {
     }
 
     #[must_use]
-    pub fn deadline(&self) -> Option<Instant> {
-        let lost = self.clients.values().filter_map(|c| c.lost);
-        lost.map(|t| t + GRACE).chain(self.paused_until).min()
+    pub const fn deadline(&self) -> Option<Instant> {
+        self.paused_until
     }
 
-    pub fn timers(&mut self, now: Instant) {
+    /// For each client whose connection Poise closed, how long it waits to see whether Poise
+    /// itself is gone.
+    pub fn lost_until(&self) -> impl Iterator<Item = Instant> + '_ {
+        let lost = self.clients.values().filter_map(|c| c.lost);
+        lost.map(|t| t + GRACE)
+    }
+
+    /// Poise was not ending at `alive`: what it closed before that, it closed for good.
+    pub fn timers(&mut self, now: Instant, alive: Option<Instant>) {
         self.paused_until = self.paused_until.filter(|t| *t > now);
         self.clients
-            .retain(|_, c| c.lost.is_none_or(|t| now < t + GRACE));
+            .retain(|_, c| c.lost.is_none_or(|t| now < t + GRACE || alive < Some(t)));
     }
 
     /// Write what is queued.

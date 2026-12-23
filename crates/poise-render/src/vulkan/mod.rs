@@ -38,6 +38,7 @@ use crate::targets::{
     MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
     POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, idle_since,
 };
+pub use device::GpuWaker;
 use device::{Device, Image, ImageKind, ImageState};
 pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 use dmabuf::{DmabufKey, Use};
@@ -202,6 +203,8 @@ struct Resources {
     /// The screens' buffers.
     screens: HashMap<DmabufKey, ScreenBuffer>,
     wallpaper: Option<Texture>,
+    /// The pointer of a screen without a cursor plane, when no client's buffer is it.
+    cursor: Option<Texture>,
     /// Tells one wallpaper upload from the next.
     wallpaper_id: u64,
     /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
@@ -347,6 +350,7 @@ impl VulkanRenderBackend {
                 dmabufs: HashMap::new(),
                 screens: HashMap::new(),
                 wallpaper: None,
+                cursor: None,
                 wallpaper_id: 0,
                 ramp: None,
             }),
@@ -431,15 +435,23 @@ impl VulkanRenderBackend {
         self.dev.broken.get()
     }
 
-    /// Frees all that the next frame can make again: output targets, thumbnails and the memory
-    /// frames are read back through.
+    /// Brings the GPU's memory back from another thread.
+    #[must_use]
+    pub fn waker(&self) -> GpuWaker {
+        self.dev.waker()
+    }
+
+    /// Frees all that the next frame can make again: output targets, thumbnails, the memory frames
+    /// are read back through and what was imported of the screens' buffers.
     pub fn release_rebuildable(&mut self) {
         let res = self.res_mut();
+        let screens = std::mem::take(&mut res.screens);
         let images: Vec<Image> = res
             .pools
             .drain(..)
             .flat_map(OutputPool::into_images)
             .chain(res.pyramids.drain().flat_map(|(_, p)| p.levels))
+            .chain(screens.into_values().map(|s| s.image))
             .collect();
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
@@ -640,6 +652,24 @@ impl VulkanRenderBackend {
         let res = self.res_mut();
         res.wallpaper_id += 1;
         let old = std::mem::replace(&mut res.wallpaper, texture);
+        self.free_texture(old);
+        Ok(())
+    }
+
+    /// The pointer to draw where a frame has one and no client's buffer for it: RGBA pixels with
+    /// premultiplied alpha, or none.
+    pub fn set_cursor_rgba(
+        &mut self,
+        cursor: Option<(u32, u32, &[u8])>,
+    ) -> Result<(), RenderError> {
+        let texture = match cursor {
+            None => None,
+            Some((w, h, rgba)) => Some(Texture::new(
+                self.upload(w, h, vk::Format::R8G8B8A8_UNORM, 4, rgba)?,
+                false,
+            )),
+        };
+        let old = std::mem::replace(&mut self.res_mut().cursor, texture);
         self.free_texture(old);
         Ok(())
     }
@@ -1239,6 +1269,7 @@ impl VulkanRenderBackend {
             dmabufs: _,
             screens,
             wallpaper,
+            cursor,
             wallpaper_id,
             ramp,
         } = self.res.as_mut().expect("resources live until drop");
@@ -1288,6 +1319,7 @@ impl VulkanRenderBackend {
             pipelines,
             textures,
             wallpaper,
+            cursor: cursor.as_ref(),
             pool,
             pyramids,
             edge_colors: &self.edge_colors,
@@ -1506,13 +1538,18 @@ impl Drop for VulkanRenderBackend {
         let Some(res) = self.res.take() else {
             return;
         };
+        self.dev.wait_idle();
         // SAFETY: once the device is idle nothing uses these. What is freed here goes with the
         // device, which is dropped after.
         unsafe {
-            let _ = self.dev.raw.device_wait_idle();
             // Several textures may show one image; the last hold on it frees it.
             let clients: Vec<Rc<Image>> = res.dmabufs.into_values().map(|b| b.image).collect();
-            for texture in res.textures.into_values().chain(res.wallpaper) {
+            for texture in res
+                .textures
+                .into_values()
+                .chain(res.wallpaper)
+                .chain(res.cursor)
+            {
                 self.free_texture(Some(texture));
             }
             self.free(

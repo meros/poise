@@ -398,7 +398,7 @@ impl BackendLoopHooks for NestedHooks {
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         if let Some(vulkan) = &mut self.vulkan {
-            vulkan.scene.ensure_wallpaper(state);
+            vulkan.scene.ensure_wallpaper(state, true);
             service_captures(state, &mut vulkan.scene);
         } else {
             self.gles_backend.ensure_wallpaper(

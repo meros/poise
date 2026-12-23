@@ -668,6 +668,10 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
+        // Decoded while the GPU and the outputs start, so the first frame does not wait for it.
+        if let Some(Wallpaper::Image(path)) = &wallpaper {
+            poise_render::gles::prefetch_wallpaper(path);
+        }
         let mut scene = SceneGraph::new();
         let world = poise_shell::World::new();
         {
@@ -885,6 +889,63 @@ impl PoiseState {
             .filter(|&dev_t| dev_t != 0);
         let captures = renderer.egl_context().dmabuf_render_formats();
         self.init_dmabufs(renderer.dmabuf_formats(), captures, node);
+    }
+
+    /// After the renderer lost its textures: queues what every surface shows from shared memory for
+    /// upload again. Dmabufs are imported when a frame needs them. Pictures of buffers that a client
+    /// has taken back or destroyed, as an animation may still show, are gone.
+    pub(crate) fn upload_client_buffers_again(&mut self) {
+        self.vulkan_textures.clear();
+        self.gles_textures.clear();
+        self.pending_shm_uploads.clear();
+        for (object, &surface_id) in &self.surface_to_id {
+            let Some(&buffer_id) = self.surface_latest_buffer.get(&surface_id) else {
+                continue;
+            };
+            if self.committed_buffers.contains_key(&buffer_id) {
+                continue;
+            }
+            let Ok(surface) = WlSurface::from_id(&self.display_handle, object.clone()) else {
+                continue;
+            };
+            let Some(buffer) = surface_buffer(&surface) else {
+                continue;
+            };
+            let live = self
+                .scene
+                .surfaces
+                .get(surface_id)
+                .and_then(|s| s.live_buffer)
+                .filter(|b| b.id == buffer_id);
+            let Some(BufferHandle {
+                width,
+                height,
+                opaque,
+                ..
+            }) = live
+            else {
+                continue;
+            };
+            self.pending_shm_uploads
+                .push(match get_single_pixel_buffer(&buffer) {
+                    Ok(pixel) => PendingShmUpload::SinglePixel {
+                        surface_id,
+                        buffer_id,
+                        opaque,
+                        rgba: [pixel.r, pixel.g, pixel.b, pixel.a].map(|c| (c >> 24) as u8),
+                    },
+                    Err(_) => PendingShmUpload::Shm {
+                        surface_id,
+                        buffer_id,
+                        reuse_existing: false,
+                        width,
+                        height,
+                        opaque,
+                        buffer,
+                        damage_rects: Vec::new(),
+                    },
+                });
+        }
     }
 
     /// The same for the Vulkan renderer. A window shows its frames through `presenter`, which may
@@ -2359,6 +2420,10 @@ impl PoiseState {
 
     pub(crate) fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
         if self.wallpaper != wallpaper {
+            // Decoded off the drawing thread; the screen keeps the old picture meanwhile.
+            if let Some(Wallpaper::Image(path)) = &wallpaper {
+                poise_render::gles::prefetch_wallpaper(path);
+            }
             self.wallpaper = wallpaper;
             // Nothing in the scene moved, so an idle output would keep the old one.
             self.scene.damage.mark_full();
@@ -4083,16 +4148,21 @@ fn buffer_damage_to_scene_rects(
     }
 }
 
-/// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
-/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
-fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
-    let buffer = with_states(surface, |states| {
+/// The buffer a surface shows, which its client gets back with the next commit.
+fn surface_buffer(surface: &WlSurface) -> Option<RendererBuffer> {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<RendererSurfaceStateUserData>()
             .and_then(|d| d.lock().ok())
             .and_then(|g| g.buffer().cloned())
-    })?;
+    })
+}
+
+/// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
+/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
+fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
+    let buffer = surface_buffer(surface)?;
     if let Ok(spb) = get_single_pixel_buffer(&buffer) {
         let rgba = vec![
             (spb.r >> 24) as u8,

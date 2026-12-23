@@ -1695,6 +1695,7 @@ fn collect_subsurface_group_ops(
 /// [`whole_pixel`] keeps the result moving with a whole-pixel shift of the origin: an offscreen
 /// group, whose origin is an output pixel, snaps its contents exactly as the output
 /// does (a span at 1.5 on the output starts at -0.5000001 in a group whose origin is pixel 2).
+#[cfg(any(feature = "gles", feature = "vulkan"))]
 #[must_use]
 pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
     let p0 = whole_pixel(start * scale);
