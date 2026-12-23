@@ -1,7 +1,7 @@
 //! Tier 3: `lock_fade` lets the lock client fade its surface over the live desktop. Whatever goes
 //! wrong ends in a lock without the desktop, and `locked` never comes before that.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient, wait};
@@ -126,14 +126,25 @@ fn a_client_that_draws_nothing_gets_a_cut() {
 /// The first lock of a session on a busy machine: its first frame took longer than 250 ms.
 #[test]
 fn a_client_that_is_slow_to_draw_still_fades() {
-    let comp = HeadlessCompositor::start(640, 360);
-    arm(&comp, 60_000);
-    let mut locker = request_lock(&comp);
-    std::thread::sleep(Duration::from_millis(300));
-    draw(&mut locker, 0.5);
-    assert_eq!(phase(&comp), "in");
-    draw(&mut locker, 1.0);
-    assert!(locker.pump_until(|s| s.session_locked_event));
+    let mut patience = wait::Patience::new();
+    loop {
+        let comp = HeadlessCompositor::start(640, 360);
+        arm(&comp, 60_000);
+        let asked = Instant::now();
+        let mut locker = request_lock(&comp);
+        std::thread::sleep(Duration::from_millis(300));
+        draw(&mut locker, 0.5);
+        let phase = phase(&comp);
+        // A loaded machine can miss the 500 ms limit too; such a round says nothing.
+        if phase == "cut" && asked.elapsed() >= Duration::from_millis(500) {
+            assert!(!patience.exhausted(), "never drawn within 500 ms");
+            continue;
+        }
+        assert_eq!(phase, "in");
+        draw(&mut locker, 1.0);
+        assert!(locker.pump_until(|s| s.session_locked_event));
+        return;
+    }
 }
 
 #[test]

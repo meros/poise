@@ -176,7 +176,7 @@ Gap 4, from vkms (not a comparison, the renderers differ): a client that only as
 - The 13-second freeze (#3) itself was not reproduced in Poise; its cause was reproduced in a GL test program. It does not need sway: any time in the background under memory pressure will do.
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen. HDR is ready but off without `hdr on`, until the owner has tried it on the built-in screen; vkms proves only the way back to SDR.
+- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen. HDR is off without `hdr on`: on the built-in screen it gave a black picture (2026-12-23, parked, [HARDWARE.md](HARDWARE.md#hdr-on-the-built-in-panel)), and no external HDR screen has been tried.
 - Memory growth over days.
 
 ## Versions compared
