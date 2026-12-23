@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{
     Badge, Desktop, FrameKind, GroupId, Item, ItemKey, Motion, Placement, Preview, PreviewKind,
-    Resize, Selection, Shown, Side, SpaceId,
+    Resize, Selection, Side, SpaceId,
 };
 use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle, Srgba};
 use poise_scene::{HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};

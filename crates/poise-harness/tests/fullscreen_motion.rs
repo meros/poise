@@ -384,7 +384,9 @@ fn a_see_through_window_shows_what_is_under_it() {
             if frame.pixel(x, y) == rest.pixel(x, y) {
                 continue;
             }
-            if far(frame) == far(&rest) && covered(is) {
+            // The window's own border passes the spot too.
+            let flat = frame.pixel(x - 5, y) == frame.pixel(x + 5, y);
+            if far(frame) == far(&rest) && flat && covered(is) {
                 seen_through += 1;
                 assert!(
                     near(is, 0xFF06_2006, 5),
