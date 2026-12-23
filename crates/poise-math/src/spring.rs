@@ -260,6 +260,10 @@ impl Spring {
     /// Advance the spring analytically by `dt_secs`.
     /// Returns `true` if still animating after this step.
     pub fn step(&mut self, dt_secs: f64) -> bool {
+        // Most springs have arrived long ago.
+        if self.value == self.target && self.velocity == 0.0 {
+            return false;
+        }
         if !dt_secs.is_finite() || dt_secs <= 0.0 {
             return !self.is_settled();
         }
