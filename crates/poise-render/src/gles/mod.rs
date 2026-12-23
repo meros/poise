@@ -68,7 +68,8 @@ use crate::shaders::{
     CROSSFADE_FETCH_FRAG_SHADERS, CROSSFADE_FETCH_NC_FRAG_SHADERS, ENCODE_SRGB_FRAG_SHADER,
     FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
     LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER,
-    QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+    QUAD_VERT_SHADER, SOLID_FETCH_FRAG_SHADER, SOLID_FETCH_NC_FRAG_SHADER,
+    SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
     SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER,
     SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
     SURFACE_TEX_EXT_FRAG_SHADER, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER,
@@ -185,6 +186,8 @@ type FetchBarrierFn = unsafe extern "system" fn();
 struct SurfaceFetch {
     tex_2d: SurfaceTexProgram,
     tex_ext: Option<SurfaceTexProgram>,
+    /// A window's outline fading with the window.
+    solid: Option<SolidProgram>,
     /// Resize crossfades, `[2D/2D, EXT/EXT, 2D/EXT, EXT/2D]` as in `draw_crossfade_surface`.
     crossfade: [Option<CrossfadeProgram>; 4],
     /// Set for the non-coherent extension: called before each draw, so it reads what the
@@ -207,31 +210,34 @@ impl SurfaceFetch {
                 .into_owned()
         };
         let has = |name: &str| extensions.split_ascii_whitespace().any(|e| e == name);
-        let (frag_2d, frag_ext, frag_crossfade, barrier) = if has("GL_EXT_shader_framebuffer_fetch")
-        {
-            (
-                SURFACE_TEX_2D_FETCH_FRAG_SHADER,
-                SURFACE_TEX_EXT_FETCH_FRAG_SHADER,
-                CROSSFADE_FETCH_FRAG_SHADERS,
-                None,
-            )
-        } else if has("GL_EXT_shader_framebuffer_fetch_non_coherent") {
-            let ptr =
-                unsafe { smithay::backend::egl::get_proc_address("glFramebufferFetchBarrierEXT") };
-            if ptr.is_null() {
+        let (frag_2d, frag_ext, frag_solid, frag_crossfade, barrier) =
+            if has("GL_EXT_shader_framebuffer_fetch") {
+                (
+                    SURFACE_TEX_2D_FETCH_FRAG_SHADER,
+                    SURFACE_TEX_EXT_FETCH_FRAG_SHADER,
+                    SOLID_FETCH_FRAG_SHADER,
+                    CROSSFADE_FETCH_FRAG_SHADERS,
+                    None,
+                )
+            } else if has("GL_EXT_shader_framebuffer_fetch_non_coherent") {
+                let ptr = unsafe {
+                    smithay::backend::egl::get_proc_address("glFramebufferFetchBarrierEXT")
+                };
+                if ptr.is_null() {
+                    return None;
+                }
+                // SAFETY: the driver exports this entry point with this signature.
+                let barrier: FetchBarrierFn = unsafe { std::mem::transmute(ptr) };
+                (
+                    SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
+                    SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
+                    SOLID_FETCH_NC_FRAG_SHADER,
+                    CROSSFADE_FETCH_NC_FRAG_SHADERS,
+                    Some(barrier),
+                )
+            } else {
                 return None;
-            }
-            // SAFETY: the driver exports this entry point with this signature.
-            let barrier: FetchBarrierFn = unsafe { std::mem::transmute(ptr) };
-            (
-                SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
-                SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
-                CROSSFADE_FETCH_NC_FRAG_SHADERS,
-                Some(barrier),
-            )
-        } else {
-            return None;
-        };
+            };
         let tex_2d = match link_program(gl, QUAD_VERT_SHADER, frag_2d) {
             Ok(id) => build_surface_tex_program(gl, id),
             Err(err) => {
@@ -243,6 +249,13 @@ impl SurfaceFetch {
             .then(|| link_program(gl, QUAD_VERT_SHADER, frag_ext).ok())
             .flatten()
             .map(|id| build_surface_tex_program(gl, id));
+        let solid = match link_program(gl, QUAD_VERT_SHADER, frag_solid) {
+            Ok(id) => Some(build_solid_program(gl, id)),
+            Err(err) => {
+                warn!("framebuffer-fetch outline shader failed ({err}); blending approximately");
+                None
+            }
+        };
         let crossfade = std::array::from_fn(|i| {
             // Index 0 samples two 2D textures; the rest need external textures.
             (i == 0 || external)
@@ -257,6 +270,7 @@ impl SurfaceFetch {
         Some(Self {
             tex_2d,
             tex_ext,
+            solid,
             crossfade,
             barrier,
         })
@@ -2801,27 +2815,52 @@ impl GlesPipeline {
         } else {
             (transform, quad_size, (0.0, 0.0))
         };
+        // An outline fades as the client content inside it does, which blends in sRGB.
+        let fades = border_thickness > 0.0 && opacity < 0.999;
+        let fetch = self
+            .surface_fetch
+            .as_ref()
+            .filter(|_| fades)
+            .and_then(|f| Some((f.solid.as_ref()?, f.barrier)));
+        let prog = fetch.map_or(&self.solid_prog, |(p, _)| p);
+        let (color, opacity) = if fades && fetch.is_none() {
+            fade_without_fetch(color, opacity)
+        } else {
+            (color, opacity)
+        };
         unsafe {
-            gl.UseProgram(self.solid_prog.id);
+            gl.UseProgram(prog.id);
             gl.UniformMatrix4fv(
-                self.solid_prog.u_transform,
+                prog.u_transform,
                 1,
                 ffi::FALSE,
                 draw_transform.cols.as_flattened().as_ptr(),
             );
-            gl.Uniform2f(self.solid_prog.u_quad_size, draw_size.0, draw_size.1);
-            gl.Uniform2f(self.solid_prog.u_output_size, out_w as f32, out_h as f32);
-            gl.Uniform4f(self.solid_prog.u_color, color.r, color.g, color.b, color.a);
-            gl.Uniform2f(self.solid_prog.u_rect_size, quad_size.0, quad_size.1);
-            gl.Uniform2f(self.solid_prog.u_rect_offset, offset.0, offset.1);
-            gl.Uniform1i(self.solid_prog.u_sharp, i32::from(sharp));
-            gl.Uniform1f(self.solid_prog.u_corner_radius, radius);
-            gl.Uniform1f(self.solid_prog.u_squircle_exp, exp);
-            gl.Uniform1f(self.solid_prog.u_opacity, opacity);
-            gl.Uniform1f(self.solid_prog.u_rim_highlight, rim_highlight);
-            gl.Uniform1f(self.solid_prog.u_border_thickness, border_thickness);
+            gl.Uniform2f(prog.u_quad_size, draw_size.0, draw_size.1);
+            gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
+            gl.Uniform4f(prog.u_color, color.r, color.g, color.b, color.a);
+            gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
+            gl.Uniform2f(prog.u_rect_offset, offset.0, offset.1);
+            gl.Uniform1i(prog.u_sharp, i32::from(sharp));
+            gl.Uniform1f(prog.u_corner_radius, radius);
+            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform1f(prog.u_opacity, opacity);
+            gl.Uniform1f(prog.u_rim_highlight, rim_highlight);
+            gl.Uniform1f(prog.u_border_thickness, border_thickness);
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some((_, barrier)) = fetch {
+                if let Some(barrier) = barrier {
+                    barrier();
+                }
+                let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
+                gl.Disable(ffi::BLEND);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                if blending {
+                    gl.Enable(ffi::BLEND);
+                }
+            } else {
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            }
         }
     }
 
@@ -4005,6 +4044,24 @@ fn quad_transform(
             * Mat4::scale(inv_scale, inv_scale, 1.0);
         (u_transform, qsize)
     }
+}
+
+/// The colour and opacity with which fixed-function blending in linear light fades `color` as the
+/// surface shader fades a client's pixels when it cannot fetch: exact over black.
+fn fade_without_fetch(color: LinearRgba, opacity: f32) -> (LinearRgba, f32) {
+    let o = opacity.clamp(0.0, 1.0);
+    let c = color.to_srgba();
+    let premul = Srgba::new(c.r * o, c.g * o, c.b * o, 1.0).to_linear();
+    let cover = (1.0 - Srgba::new(1.0 - o, 0.0, 0.0, 1.0).to_linear().r).max(1e-4);
+    (
+        LinearRgba::new(
+            premul.r / cover,
+            premul.g / cover,
+            premul.b / cover,
+            color.a,
+        ),
+        cover,
+    )
 }
 
 /// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation

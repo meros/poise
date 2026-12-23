@@ -191,9 +191,12 @@ vec3 decode_transfer(vec3 rgb, int code, float power_exp) {
 }
 
 /// $C^2$ squircle solid fill and Oklch window border shader (outputs premultiplied linear `F16`).
-pub const SOLID_SQUIRCLE_FRAG_SHADER: &str = concat!(
-    r#"#version 300 es
-precision highp float;
+macro_rules! solid_frag_shader {
+    ($ext:literal) => {
+        concat!(
+            "#version 300 es\n",
+            $ext,
+            r#"precision highp float;
 
 in vec2 v_uv;
 in vec2 v_local_px;
@@ -209,7 +212,27 @@ uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squir
 uniform vec2 u_rect_offset;   // rect origin inside the quad (the quad is padded for sharp rects)
 uniform int u_sharp;          // 1: axis-aligned, unrounded: exact box-filter pixel coverage
 
+// With framebuffer fetch `u_opacity` fades in sRGB over what is there, as in the surface shader, so
+// a window's outline fades as the content in it. Coverage and the colour's own alpha stay linear.
+#if defined(POISE_FETCH_NONCOHERENT)
+layout(noncoherent) inout highp vec4 frag_color;
+#elif defined(POISE_FETCH)
+inout highp vec4 frag_color;
+#else
 out vec4 frag_color;
+#endif
+
+#if defined(POISE_FETCH)
+vec3 srgb_encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+#endif
 "#,
     squircle_sdf_glsl!(),
     r#"
@@ -255,10 +278,35 @@ void main() {
         rgb += vec3(u_rim_highlight * rim * top_bias);
     }
 
+#if defined(POISE_FETCH)
+    vec4 dst = frag_color;
+    float da = clamp(dst.a, 0.0, 1.0);
+    vec3 under = (da > 0.0001) ? dst.rgb / da : vec3(0.0);
+    float out_a = u_opacity + da * (1.0 - u_opacity);
+    vec3 enc = srgb_encode(rgb) * u_opacity + srgb_encode(under) * da * (1.0 - u_opacity);
+    vec3 lin = (out_a > 0.0001) ? srgb_to_linear(enc / out_a) * out_a : vec3(0.0);
+    frag_color = mix(dst, vec4(lin, out_a), clamp(u_color.a * mask, 0.0, 1.0));
+#else
     float a = clamp(u_color.a * u_opacity * mask, 0.0, 1.0);
     frag_color = vec4(rgb * a, a);
+#endif
 }
 "#
+        )
+    };
+}
+
+/// The solid and outline shader, for fixed-function blending.
+pub const SOLID_SQUIRCLE_FRAG_SHADER: &str = solid_frag_shader!("");
+
+/// [`SOLID_SQUIRCLE_FRAG_SHADER`] with coherent framebuffer fetch: draw with blending off.
+pub const SOLID_FETCH_FRAG_SHADER: &str = solid_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n"
+);
+
+/// The same with non-coherent framebuffer fetch, after `glFramebufferFetchBarrierEXT`.
+pub const SOLID_FETCH_NC_FRAG_SHADER: &str = solid_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n"
 );
 
 /// SceneFX's fill key: takes the colour a client paints only to mark its card back out of the

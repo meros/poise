@@ -5217,6 +5217,46 @@ mod tests {
         assert!(!reconciler.settle.has_below());
     }
 
+    /// A window that is hidden (a tab, the scratchpad) fades out with its ring, not without it.
+    #[test]
+    fn a_hidden_window_fades_out_with_its_ring() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+        let border = reconciler.border_node_for_window(w1).unwrap();
+        let ring = scene.get(border).unwrap().local_rect;
+
+        let (w2, _) = wm.open_window("two", "app");
+        reconciler.reconcile(&wm, &mut scene, t);
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        reconciler.reconcile(&wm, &mut scene, t + 60);
+        let ghost = &reconciler.closing_windows[0];
+        assert_eq!(ghost.source_window, Some(w1));
+        let group = scene.get(ghost.group_node).unwrap();
+        assert!(group.opacity > 0.05 && group.opacity < 0.95);
+        let shown = scene.collect_paint_order();
+        let of_ghost = |outline: bool| {
+            shown.iter().find(|n| {
+                group.children.contains(&n.id)
+                    && matches!(n.kind, SceneNodeKind::HaloOutline { .. }) == outline
+                    && matches!(
+                        n.kind,
+                        SceneNodeKind::HaloOutline { .. } | SceneNodeKind::SurfaceInstance { .. }
+                    )
+            })
+        };
+        let (drawn, content) = (of_ghost(true).expect("a ring"), of_ghost(false).unwrap());
+        assert_eq!(drawn.opacity, content.opacity);
+        assert_eq!(drawn.local_rect, ring);
+    }
+
     #[test]
     fn a_new_window_that_never_commits_applies_the_layout_after_the_timeout() {
         let mut wm = WmState::new();

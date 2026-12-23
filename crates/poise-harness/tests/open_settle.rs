@@ -374,15 +374,6 @@ fn the_ring_follows_the_window_as_it_opens_and_closes() {
             if content < 0.08 {
                 continue;
             }
-            println!(
-                "{phase} {i}: middle {:?} over {:?}, edge {:?}",
-                frame.pixel(W / 2, y),
-                bg(W / 2),
-                (0..40)
-                    .step_by(4)
-                    .map(|x| frame.pixel(x, y))
-                    .collect::<Vec<_>>()
-            );
             // The outermost drawn pixel on each side is the ring's.
             let drawn = |x: &u32| alpha_of(frame.pixel(*x, y), bg(*x), ring_rgb()) > content * 0.5;
             let left = (0..W).find(drawn).expect("a left edge");
