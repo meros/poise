@@ -190,6 +190,15 @@ impl HeadlessCompositor {
     /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
     /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
     pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
+        Self::start_on_the_gpu(width, height, RendererPreference::Auto)
+    }
+
+    /// The same with Vulkan, which also offers clients the GPU's dmabufs.
+    pub fn start_drawing_on_the_gpu_with_vulkan(width: u32, height: u32) -> Self {
+        Self::start_on_the_gpu(width, height, RendererPreference::Vulkan)
+    }
+
+    fn start_on_the_gpu(width: u32, height: u32, renderer: RendererPreference) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
@@ -202,6 +211,7 @@ impl HeadlessCompositor {
             shell: poise_shell_i3::ShellI3::factory(config, None),
             render_gles: true,
             gles_hardware: true,
+            renderer,
             ..HeadlessConfig::default()
         })
     }
