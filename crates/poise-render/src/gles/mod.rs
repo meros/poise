@@ -1778,7 +1778,7 @@ impl GlesPipeline {
                 break;
             }
         }
-        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq)?;
+        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq, now)?;
         self.output_pools.insert(key, pool);
         self.pool_allocations = self.pool_allocations.saturating_add(1);
         Ok(())
