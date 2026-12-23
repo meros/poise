@@ -576,6 +576,68 @@ fn an_hdr_output_gets_the_same_signal() {
     }
 }
 
+/// A gamma-control ramp changes, stays away for an SDR output, and comes back.
+#[test]
+fn an_hdr_output_applies_the_gamma_ramp() {
+    let mut gpu = gpu();
+    let ramp = |tops: [f32; 3], size: usize| -> std::sync::Arc<[u16]> {
+        tops.iter()
+            .flat_map(|top| {
+                (0..size)
+                    .map(move |i| (top * i as f32 / (size - 1) as f32 * f32::from(u16::MAX)) as u16)
+            })
+            .collect()
+    };
+    let hdr10 = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+    let night = ramp([1.0, 0.8, 0.5], 1024);
+    for (output, ramp) in [
+        (hdr10.clone(), Some(night.clone())),
+        (ColorDescription::srgb(), Some(night.clone())),
+        (hdr10.clone(), Some(night)),
+        (hdr10.clone(), Some(ramp([0.6, 1.0, 1.0], 256))),
+        (hdr10, None),
+    ] {
+        let op = surface(
+            buffer(2, 200, 150, false),
+            Rect::new(150.0, 90.0, 200.0, 150.0),
+        );
+        let mut g = graph(1.0, vec![over_backdrop([op])]);
+        g.output_color = output;
+        g.sdr_ramp = ramp;
+        draw(&mut gpu, &g);
+    }
+}
+
+/// The pyramid is decoded as sRGB, so a thumbnail of an HDR client is drawn from its buffer.
+#[test]
+fn an_hdr_client_has_no_pyramid() {
+    let mut gpu = gpu();
+    let hdr10 = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+    for output in [ColorDescription::srgb(), hdr10.clone()] {
+        let mut op = surface(
+            buffer(1, 200, 150, true),
+            Rect::new(320.0, 200.0, 57.0, 43.0),
+        );
+        if let DrawOp::Surface {
+            mipmapped,
+            is_clone,
+            color_description,
+            ..
+        } = &mut op
+        {
+            (*mipmapped, *is_clone) = (true, true);
+            *color_description = hdr10.clone();
+        }
+        let pyramid = PassKind::MipmapDownscale {
+            source: SurfaceId(1),
+            buffer: buffer(1, 200, 150, true),
+        };
+        let mut g = graph(1.0, vec![pyramid, over_backdrop([op])]);
+        g.output_color = output;
+        draw(&mut gpu, &g);
+    }
+}
+
 #[test]
 fn a_custom_shader_is_an_error_not_a_wrong_picture() {
     let mut gpu = gpu();

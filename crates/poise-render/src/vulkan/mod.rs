@@ -15,6 +15,7 @@ mod recorder;
 mod shaders;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use ash::vk;
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
@@ -23,7 +24,7 @@ use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
 use crate::font::GlyphAtlas;
-use crate::graph::{DrawOp, PassId, PassKind, RenderGraph};
+use crate::graph::{DrawOp, PassId, PassKind, RenderGraph, ramp_texels};
 use crate::png::RgbaFrame;
 use device::{Device, Image, ImageKind};
 use frame::{EffectTargets, FrameContext, MAX_KAWASE_LEVELS, Output, Pyramid};
@@ -105,6 +106,9 @@ struct Resources {
     pyramids: HashMap<u64, Pyramid>,
     textures: HashMap<u64, Texture>,
     wallpaper: Option<Texture>,
+    /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
+    /// without one draw, since an SDR output may take turns with an HDR one.
+    ramp: Option<(Arc<[u16]>, Image)>,
 }
 
 /// Draws compiled `RenderGraph`s with Vulkan.
@@ -211,6 +215,7 @@ impl VulkanRenderBackend {
                 pyramids: HashMap::new(),
                 textures: HashMap::new(),
                 wallpaper: None,
+                ramp: None,
             }),
             atlas,
             upload_whole_atlas: false,
@@ -376,6 +381,7 @@ impl VulkanRenderBackend {
     ) -> Result<(FrameStats, u32, u32, Vec<u8>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
         self.ensure_targets(graph)?;
+        self.ensure_ramp(graph)?;
         self.sample_edge_colors(graph)?;
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
@@ -449,6 +455,7 @@ impl VulkanRenderBackend {
             pyramids,
             textures,
             wallpaper,
+            ramp,
         } = self.res.as_mut().expect("resources live until drop");
         rec.begin(dev)?;
         let text = frame::lay_out_text(dev, rec, &mut self.atlas, graph)?;
@@ -475,6 +482,7 @@ impl VulkanRenderBackend {
             pyramids,
             edge_colors: &self.edge_colors,
             atlas: atlas_image,
+            ramp: graph.ramp().and(ramp.as_ref()).map(|(_, image)| image),
             text: &text,
         };
         let output = Output {
@@ -604,6 +612,34 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
+    /// Uploads the graph's gamma-control ramp unless it is the one from before.
+    fn ensure_ramp(&mut self, graph: &RenderGraph) -> Result<(), RenderError> {
+        let Some(ramp) = graph.ramp() else {
+            return Ok(());
+        };
+        let res = self.res.as_mut().expect("resources live until drop");
+        if res.ramp.as_ref().is_some_and(|(have, _)| have == ramp) {
+            return Ok(());
+        }
+        let texels = ramp_texels(ramp);
+        let bytes: Vec<u8> = texels
+            .iter()
+            .flatten()
+            .flat_map(|v| unit_half(*v).to_ne_bytes())
+            .collect();
+        // Half floats: every device filters them, which it need not do for 32-bit ones.
+        let image = upload_new(
+            &self.dev,
+            &mut res.recorder,
+            (texels.len() as u32, 1),
+            vk::Format::R16G16B16A16_SFLOAT,
+            &bytes,
+        )?;
+        let old = res.ramp.replace((Arc::clone(ramp), image));
+        self.free(old.map(|(_, image)| image));
+        Ok(())
+    }
+
     /// Samples the dominant edge colour of buffers whose crossfade asks for one.
     fn sample_edge_colors(&mut self, graph: &RenderGraph) -> Result<(), RenderError> {
         let mut wanted: Vec<(u64, Option<Rect>, bool)> = Vec::new();
@@ -651,7 +687,7 @@ impl VulkanRenderBackend {
     /// Returns how many buffers were halved.
     fn build_pyramids(&mut self, graph: &RenderGraph) -> Result<usize, RenderError> {
         let dev = &self.dev;
-        let working = graph.output_color.primaries.chromaticities();
+        let working = graph.working_primaries();
         let res = self.res.as_mut().expect("resources live until drop");
         let mut seen = HashSet::new();
         let mut builds = 0;
@@ -741,6 +777,7 @@ impl Drop for VulkanRenderBackend {
                 .chain(res.groups.into_values())
                 .chain(res.scene)
                 .chain(res.effects.into_iter().flat_map(EffectTargets::into_images))
+                .chain(res.ramp.map(|(_, image)| image))
                 .chain([res.atlas_image])
             {
                 self.dev.destroy_image(image);
@@ -750,6 +787,16 @@ impl Drop for VulkanRenderBackend {
             res.recorder.destroy(&self.dev);
         }
     }
+}
+
+/// `v` in 0..=1 as the bits of the nearest half float.
+fn unit_half(v: f32) -> u16 {
+    if v < 1.0 / 16384.0 {
+        // Below the normal range the value is a count of 2^-24.
+        return (v * 16_777_216.0).round() as u16;
+    }
+    // Drop 13 mantissa bits, rounded, and move the exponent's bias from 127 to 15.
+    (((v.to_bits() + 0x1000) >> 13) - (112 << 10)) as u16
 }
 
 /// A new texture with `pixels`, uploaded before this returns.
@@ -922,4 +969,25 @@ fn sample_edge_color(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unit_half;
+
+    #[test]
+    fn unit_half_rounds_to_the_nearest_half_float() {
+        for (v, bits) in [
+            (0.0, 0),
+            (1.0, 0x3c00),
+            (0.5, 0x3800),
+            (0.333_251_95, 0x3555),
+            (1.0 / 16384.0, 0x0400),
+            (1.0 / 16_777_216.0, 1),
+            // Carries into the next exponent.
+            (0.999_999, 0x3c00),
+        ] {
+            assert_eq!(unit_half(v), bits, "{v}");
+        }
+    }
 }

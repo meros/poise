@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 
 use poise_math::{
-    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, OutputColorTransform, Rect,
-    RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction,
-    gamut_conversion_matrix,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
+    Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::{
@@ -24,7 +23,7 @@ use super::shaders::{self, Block, NoParams};
 use super::{TEXT_VERTEX_FLOATS, Texture};
 use crate::backend::{FrameStats, RenderError};
 use crate::font::GlyphAtlas;
-use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph};
+use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 
 pub(super) const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
 
@@ -80,6 +79,8 @@ pub(super) struct FrameContext<'a> {
     pub pyramids: &'a HashMap<u64, Pyramid>,
     pub edge_colors: &'a HashMap<u64, LinearRgba>,
     pub atlas: &'a Image,
+    /// The graph's gamma-control ramp.
+    pub ramp: Option<&'a Image>,
     pub text: &'a TextRuns,
 }
 
@@ -107,7 +108,7 @@ impl Canvas {
 }
 
 struct Colors {
-    working: ColorPrimaries,
+    space: SceneSpace,
     srgb_to_working: Mat3,
 }
 
@@ -325,10 +326,10 @@ impl FrameContext<'_> {
         output: &Output<'_>,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
-        let working = graph.output_color.primaries.chromaticities();
+        let space = graph.scene_space();
         let colors = Colors {
-            srgb_to_working: gamut_conversion_matrix(&ColorPrimaries::SRGB, &working, true),
-            working,
+            srgb_to_working: gamut_conversion_matrix(&ColorPrimaries::SRGB, &space.primaries, true),
+            space,
         };
         let scale = output_size(graph).2;
 
@@ -377,11 +378,9 @@ impl FrameContext<'_> {
                     stats.direct_scanout = true;
                     if let Some(tex) = self.textures.get(&buffer.id) {
                         let [w, h] = canvas.size_f32();
-                        let color = SurfaceColorTransform::new(
-                            &graph.output_color,
-                            &colors.working,
-                            RenderingIntent::Perceptual,
-                        );
+                        let color = colors
+                            .space
+                            .surface_transform(&graph.output_color, RenderingIntent::Perceptual);
                         let draw = SurfaceDraw::plain(
                             Mat4::IDENTITY,
                             (w, h),
@@ -408,7 +407,7 @@ impl FrameContext<'_> {
         }
         self.draw_cursor(rec, graph, canvas, &colors)?;
         rec.close(self.dev);
-        self.present(rec, graph, &colors, output)
+        self.present(rec, graph, output)
     }
 
     fn composite(
@@ -678,6 +677,7 @@ impl FrameContext<'_> {
                 let (tw, th) = (tex.image.width as f32, tex.image.height as f32);
                 if *mipmapped
                     && fill_key.is_none()
+                    && SceneSpace::is_sdr_light(color_description)
                     && (size.0 < tw * 0.85 || size.1 < th * 0.85)
                     && let Some(level) = self.pyramids.get(&buffer.id).and_then(|p| p.select(size))
                 {
@@ -707,11 +707,9 @@ impl FrameContext<'_> {
                         clip,
                         fill_key: *fill_key,
                         srgb_blend: *srgb_blend,
-                        color: SurfaceColorTransform::new(
-                            color_description,
-                            &colors.working,
-                            *rendering_intent,
-                        ),
+                        color: colors
+                            .space
+                            .surface_transform(color_description, *rendering_intent),
                     },
                 )
             }
@@ -966,7 +964,7 @@ impl FrameContext<'_> {
                 u_src_tf: d.color.src_transfer.shader_code() as i32,
                 u_power_exp: d.color.src_transfer.power_exponent(),
                 u_decode_scale: d.color.decode_scale,
-                u_undo_display_curve: 0,
+                u_undo_display_curve: i32::from(d.color.undo_display_curve),
                 u_gamut_mat: d.color.gamut_matrix.to_cols_array(),
                 u_fill_key: key,
                 u_fill_key_tolerance: tolerance,
@@ -1043,8 +1041,9 @@ impl FrameContext<'_> {
         let edge = colors.ui(edge_fill_color
             .or_else(|| self.edge_colors.get(&old_buffer.id).copied())
             .unwrap_or(MISSING));
-        let color =
-            SurfaceColorTransform::new(color_description, &colors.working, *rendering_intent);
+        let color = colors
+            .space
+            .surface_transform(color_description, *rendering_intent);
         let (radius, exponent) = clip_params(clip);
         let program = if *srgb_blend
             && (!old.opaque || !new.opaque || *opacity < 0.999 || *edge_fill_alpha > 0.001)
@@ -1077,7 +1076,7 @@ impl FrameContext<'_> {
                 u_src_tf: color.src_transfer.shader_code() as i32,
                 u_power_exp: color.src_transfer.power_exponent(),
                 u_decode_scale: color.decode_scale,
-                u_undo_display_curve: 0,
+                u_undo_display_curve: i32::from(color.undo_display_curve),
                 u_gamut_mat: color.gamut_matrix.to_cols_array(),
             },
             &[&old.texture.image, &new.texture.image],
@@ -1474,14 +1473,9 @@ impl FrameContext<'_> {
         &self,
         rec: &mut Recorder,
         graph: &RenderGraph,
-        colors: &Colors,
         output: &Output<'_>,
     ) -> Result<(), RenderError> {
-        let x = OutputColorTransform::new(
-            &colors.working,
-            &graph.output_color,
-            compute_scene_peak_ref(graph),
-        );
+        let x = graph.output_transform(compute_scene_peak_ref(graph));
         let quant_steps = if matches!(x.dst_transfer, TransferFunction::ExtendedLinear) {
             0.0
         } else {
@@ -1502,12 +1496,12 @@ impl FrameContext<'_> {
                 u_dst_peak_ref: x.dst_peak_ref,
                 u_encode_scale: x.encode_scale,
                 u_gamut_mat: x.gamut_matrix.to_cols_array(),
-                u_display_curve: 0,
-                u_ramp_size: 0,
+                u_display_curve: i32::from(x.display_curve),
+                u_ramp_size: self.ramp.map_or(0, |r| r.width as i32),
                 u_quant_steps: quant_steps,
             },
-            // The second is the ramp's place, which is not read without one.
-            &[self.scene, self.scene],
+            // Every sampler needs an image; without a ramp the second is not read.
+            &[self.scene, self.ramp.unwrap_or(self.scene)],
             Vertices::Quad,
         )?;
         rec.close(self.dev);
@@ -1522,7 +1516,7 @@ fn missing_target() -> RenderError {
 fn srgb_to(colors: &Colors) -> SurfaceColorTransform {
     SurfaceColorTransform::new(
         &ColorDescription::srgb(),
-        &colors.working,
+        &colors.space.primaries,
         RenderingIntent::Perceptual,
     )
 }

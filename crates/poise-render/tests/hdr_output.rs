@@ -1,15 +1,18 @@
-#![cfg(feature = "gles")]
-//! What an HDR10 output is sent, drawn by the GLES renderer on llvmpipe: the SDR desktop keeps
+//! What an HDR10 output is sent, drawn by the GLES renderer on llvmpipe and compared with Vulkan: the SDR desktop keeps
 //! the light an SDR screen gives it, HDR content goes above it, and the scene target's change
 //! between 8 bits and half floats is not seen.
+
+#[path = "support/mirror.rs"]
+mod mirror;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mirror::Mirror;
 use poise_math::{
     ColorDescription, ColorPrimaries, Rect, RenderingIntent, SDR_DISPLAY_GAMMA, nits_to_pq,
 };
-use poise_render::gles::{FLOAT_HOLD, OffscreenGlesRenderer, TargetFormat};
+use poise_render::gles::{FLOAT_HOLD, TargetFormat};
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
@@ -60,14 +63,14 @@ fn graph_with_ramp(
     )
 }
 
-fn gpu() -> OffscreenGlesRenderer {
-    let mut gpu = OffscreenGlesRenderer::new_software_sized(W, H).expect("llvmpipe");
+fn gpu() -> Mirror {
+    let mut gpu = Mirror::new_software_sized(W, H).expect("llvmpipe");
     gpu.backend_mut().set_scene_format(TargetFormat::Srgb8A8);
     gpu
 }
 
 fn window(
-    gpu: &mut OffscreenGlesRenderer,
+    gpu: &mut Mirror,
     scene: &mut SceneGraph,
     id: u64,
     rect: Rect,
@@ -108,7 +111,7 @@ fn solid(rect: Rect, rgba: [u8; 4]) -> Vec<u8> {
 
 /// An SDR desktop: the greys as 32-pixel columns in the top half, and a blurred translucent
 /// window over a gradient in the bottom half, up to x = 160. The right end of it is left free.
-fn desktop(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
+fn desktop(gpu: &mut Mirror) -> SceneGraph {
     let mut scene = SceneGraph::new();
     let mut px = Vec::new();
     for y in 0..H {
@@ -160,7 +163,7 @@ const HDR: Rect = Rect {
     h: 48.0,
 };
 
-fn add_hdr(gpu: &mut OffscreenGlesRenderer, scene: &mut SceneGraph, nits: f32) -> SceneNodeId {
+fn add_hdr(gpu: &mut Mirror, scene: &mut SceneGraph, nits: f32) -> SceneNodeId {
     let code = (nits_to_pq(nits) * 255.0).round() as u8;
     let color = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
     let px = solid(HDR, [code, code, code, 255]);
@@ -195,7 +198,7 @@ fn worst(a: &RgbaFrame, b: &RgbaFrame, skip: Option<Rect>) -> u8 {
     max
 }
 
-fn draw(gpu: &mut OffscreenGlesRenderer, graph: &RenderGraph) -> RgbaFrame {
+fn draw(gpu: &mut Mirror, graph: &RenderGraph) -> RgbaFrame {
     gpu.render_graph(graph).expect("render").0
 }
 
@@ -261,7 +264,7 @@ fn a_change_of_scene_format_is_not_seen() {
     let mut scene = desktop(&mut gpu);
     let out = oled(WHITE);
     let t0 = Instant::now();
-    let at = |gpu: &mut OffscreenGlesRenderer, ms: u64| {
+    let at = |gpu: &mut Mirror, ms: u64| {
         gpu.backend_mut()
             .set_fixed_time(Some(t0 + Duration::from_millis(ms)));
     };
