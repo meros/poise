@@ -21,7 +21,7 @@ use poise_backend::HeadlessConfig;
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::sway::parse_sway_config;
-use poise_harness::bench_paths;
+use poise_harness::bench_save;
 use poise_ipc::IpcClient;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -818,6 +818,8 @@ fn main() -> ExitCode {
     let mut windows = None;
     let mut renderers: &'static [Renderer] = &[Renderer::Recording, Renderer::Gles];
     let mut save = None;
+    let mut allow_noisy = false;
+    let mut merge = false;
     let mut against = None;
     let mut soak_minutes = None;
     let mut gles_hardware = true;
@@ -833,6 +835,8 @@ fn main() -> ExitCode {
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
             "--without-instructions" => without_instructions = true,
+            "--allow-noisy" => allow_noisy = true,
+            "--merge" => merge = true,
             "--renderer" => {
                 renderers = match value().as_str() {
                     "recording" => &[Renderer::Recording],
@@ -841,7 +845,7 @@ fn main() -> ExitCode {
                     other => panic!("--renderer: recording, gles or both, not {other}"),
                 }
             }
-            "--save" => save = Some(bench_paths::resolve(Path::new(&value()))),
+            "--save" => save = Some(bench_save::resolve(Path::new(&value()))),
             "--gles-device" => {
                 gles_hardware = match value().as_str() {
                     "gpu" => true,
@@ -850,11 +854,11 @@ fn main() -> ExitCode {
                 }
             }
             "--soak" => soak_minutes = Some(value().parse().expect("--soak: minutes")),
-            "--against" => against = Some(bench_paths::resolve(Path::new(&value()))),
+            "--against" => against = Some(bench_save::resolve(Path::new(&value()))),
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both] [--gles-device gpu|software] [--save FILE] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both] [--gles-device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }
@@ -863,9 +867,13 @@ fn main() -> ExitCode {
     assert!(runs > 0, "--runs: at least 1");
     // Fail now, not after the runs.
     if let Some(path) = &save
-        && let Err(e) = bench_paths::check_writable(path)
+        && let Err(e) = bench_save::check_writable(path)
     {
         eprintln!("error: --save cannot write {e}");
+        return ExitCode::FAILURE;
+    }
+    if merge && !save.as_ref().is_some_and(|p| p.is_file()) {
+        eprintln!("error: --merge needs --save with a file that exists");
         return ExitCode::FAILURE;
     }
     if gles_hardware && renderers.contains(&Renderer::Gles) {
@@ -948,6 +956,43 @@ fn main() -> ExitCode {
     let failed = report(&results, gate, machine["gl_renderer"].as_str());
 
     if let Some(path) = save {
+        let noisy = bench_save::noisy(
+            results
+                .iter()
+                .map(|(name, &(_, spread))| (name.as_str(), spread)),
+            // Frames too: a busy machine drops them, and the work per step then looks smaller.
+            |name| gate_slack(name).is_some() || name.ends_with("/frames"),
+            STEADY,
+        );
+        if !noisy.is_empty() && !allow_noisy {
+            eprintln!(
+                "error: not saved: {} gated metrics varied more than {:.0} % between the runs, so \
+                 the machine was too busy for a standard: {}. Run again when it is calm, or pass \
+                 --allow-noisy. The results are in {}.",
+                noisy.len(),
+                STEADY * 100.0,
+                noisy.join(", "),
+                last.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        // Only this run's metrics change; the rest of the file stays (a scene measured again).
+        let file = if merge {
+            let mut old = load(&path);
+            let new: Value = serde_json::from_str(&file).expect("json");
+            let (Some(metrics), Some(add)) =
+                (old["metrics"].as_object_mut(), new["metrics"].as_object())
+            else {
+                eprintln!("error: {} has no metrics to merge into", path.display());
+                return ExitCode::FAILURE;
+            };
+            for (name, value) in add {
+                metrics.insert(name.clone(), value.clone());
+            }
+            serde_json::to_string_pretty(&old).expect("json") + "\n"
+        } else {
+            file
+        };
         if let Err(e) = std::fs::write(&path, &file) {
             eprintln!(
                 "error: {}: {e}; the results are in {}",
@@ -1031,7 +1076,7 @@ fn last_results_path() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent()?.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| bench_paths::workspace_root().join("target"))
+        .unwrap_or_else(|| bench_save::workspace_root().join("target"))
         .join("baseline-last.json")
 }
 

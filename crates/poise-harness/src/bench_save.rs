@@ -1,6 +1,10 @@
-//! Paths the baseline bench reads and writes (`benches/baseline`). Cargo runs a bench in its
-//! crate's directory, so a path given relative to where `just baseline` was typed would land in
-//! `crates/poise-harness`: relative paths are taken from the workspace root instead.
+//! What the baseline bench (`benches/baseline`) checks before it reads or writes a baseline.
+//!
+//! Cargo runs a bench in its crate's directory, so a path given relative to where
+//! `just baseline` was typed would land in `crates/poise-harness`: relative paths are taken from
+//! the workspace root instead. A recording whose gated counts varied between its runs (a loaded
+//! machine drops frames, and work then looks smaller than it is) must not become the standard:
+//! [`noisy`] names them, so that `--save` can refuse.
 
 use std::path::{Path, PathBuf};
 
@@ -45,6 +49,28 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Gated metrics that may vary between runs even on a calm machine, by name prefix: they are
+/// shown but never decide, so their spread does not stop a save.
+pub const KNOWN_NOISY: &[&str] = &["gles_tiled_resize_40hz/10/"];
+
+/// The gated metrics of `results` (name, spread as a fraction) whose spread is over `steady`,
+/// leaving out [`KNOWN_NOISY`] ones, sorted.
+pub fn noisy<'a>(
+    results: impl IntoIterator<Item = (&'a str, f64)>,
+    gated: impl Fn(&str) -> bool,
+    steady: f64,
+) -> Vec<String> {
+    let mut out: Vec<String> = results
+        .into_iter()
+        .filter(|&(name, spread)| {
+            gated(name) && spread > steady && !KNOWN_NOISY.iter().any(|k| name.starts_with(k))
+        })
+        .map(|(name, _)| name.to_string())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +101,26 @@ mod tests {
         std::fs::write(&new, "kept").unwrap();
         assert!(check_writable(&new).is_ok());
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_gated_metric_that_varied_stops_a_save_unless_it_is_known_noisy() {
+        let gated = |name: &str| !name.ends_with("cpu_us_median");
+        let results = [
+            ("open_close/1/frames", 0.02),
+            ("tiled_resize_40hz/40/frames", 1.20),
+            ("gles_client_commit_60hz/10/instructions", 0.06),
+            ("gles_tiled_resize_40hz/10/frames", 0.95),
+            ("open_close/1/cpu_us_median", 0.60),
+            ("pointer_1000hz/40/allocations", 0.05),
+        ];
+        assert_eq!(
+            noisy(results, gated, 0.05),
+            vec![
+                "gles_client_commit_60hz/10/instructions".to_string(),
+                "tiled_resize_40hz/40/frames".to_string(),
+            ],
+            "over 5 % and gated; 5 % itself, timings and the known noisy scene do not count"
+        );
     }
 }
