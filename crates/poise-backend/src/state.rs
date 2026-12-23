@@ -438,6 +438,7 @@ pub struct PoiseState {
 
     // Session lock, VT switching, DPMS, wallpaper
     pub session_lock: SessionLockStatus,
+    pub(crate) lock_fade: crate::lock_fade::LockFade,
     pub pending_vt_switch: Option<i32>,
     /// The screens are black while Poise gets ready to draw (after a VT switch). Keys only switch
     /// the VT: nobody sees where they would go.
@@ -733,6 +734,7 @@ impl PoiseState {
             outputs: HashMap::new(),
             primary_output_id: None,
             session_lock: SessionLockStatus::Unlocked,
+            lock_fade: crate::lock_fade::LockFade::default(),
             pending_vt_switch: None,
             input_held: false,
             test_session_switch: None,
@@ -2010,17 +2012,19 @@ impl PoiseState {
         self.sync_popup_rects();
         self.sync_ime_popup_rects();
 
-        if self.is_session_locked() {
-            let overrides = self.session_lock_overrides();
-            self.scene.set_overrides(overrides);
-        } else {
-            let overrides = self.shell.mode_stack.scene_overrides(
+        self.step_lock_fade();
+        let mut overrides = Vec::new();
+        if !self.lock_hides_desktop() {
+            overrides = self.shell.mode_stack.scene_overrides(
                 &self.wm,
                 &|w| self.shell.look.surface_for_window(w),
                 self.output_rect(),
             );
-            self.scene.set_overrides(overrides);
         }
+        if self.is_session_locked() {
+            overrides.extend(self.session_lock_overrides());
+        }
+        self.scene.set_overrides(overrides);
 
         if dt_secs > 0.0 {
             let _ = self.scene.tick(dt_secs);
@@ -2606,6 +2610,10 @@ impl PoiseState {
         if surfaces.len() == before {
             return;
         }
+        self.cut_lock_fade("a lock surface is gone");
+        let Some(surfaces) = self.session_lock.surfaces_mut() else {
+            return;
+        };
         let next_focus = surfaces
             .values()
             .map(|s| s.lock_surface.wl_surface())
@@ -2863,6 +2871,9 @@ impl PoiseState {
         }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
             return Some(reply);
+        }
+        if let Some(rest) = trimmed.strip_prefix("lock_fade") {
+            return Some(self.lock_fade_command(rest));
         }
         if trimmed == "poise_inspect_overview" {
             return Some(self.inspect_overview_json());
@@ -3522,7 +3533,7 @@ impl PoiseState {
         buf_h: u32,
         buffer_damage: &[Rectangle<i32, BufferCoords>],
     ) {
-        if self.is_session_locked() {
+        if self.is_session_locked() && !self.lock_hides_desktop() {
             self.scene.damage.mark_full();
             return;
         }
@@ -3573,6 +3584,9 @@ impl PoiseState {
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
         // A surface whose node exists but is not in the paint order is not drawn (a window on a
         // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
+        if self.hidden_by_lock(surface_id) {
+            return;
+        }
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
@@ -4677,7 +4691,9 @@ impl CompositorHandler for PoiseState {
             }
             self.scene.surfaces.clear_buffers(sid);
             if damaged.is_empty() {
-                self.scene.damage.mark_full();
+                if !self.hidden_by_lock(sid) {
+                    self.scene.damage.mark_full();
+                }
             } else {
                 self.scene.damage.add_rects(damaged);
             }
@@ -4909,6 +4925,8 @@ impl SessionLockHandler for PoiseState {
         }
         // A gesture the shell holds ends, as cancelled.
         self.cancel_shell_gesture(self.now_ms() as u32);
+        // Only from the desktop: after a lock client that died nothing may show through.
+        let fades = !self.is_session_locked();
         self.drop_lock_surfaces();
         self.set_lock_keyboard_focus(None);
         let owner = confirmation.ext_session_lock().clone();
@@ -4926,6 +4944,7 @@ impl SessionLockHandler for PoiseState {
                 since: Instant::now(),
             }
         };
+        self.start_lock_fade(fades);
         self.sync_world_lock();
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
@@ -4936,6 +4955,7 @@ impl SessionLockHandler for PoiseState {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
         self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
+        self.lock_fade.end();
         self.sync_world_lock();
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();

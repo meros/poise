@@ -17,6 +17,7 @@ pub mod ipc_host;
 pub mod keyboard_leds;
 pub mod keys;
 pub mod late_pointer;
+pub(crate) mod lock_fade;
 pub mod nested;
 pub mod outputs;
 pub mod popups;
