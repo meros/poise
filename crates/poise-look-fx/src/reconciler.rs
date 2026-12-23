@@ -1629,7 +1629,8 @@ impl SceneReconciler {
             let blur_kind = SceneNodeKind::BackdropBlur {
                 surface: surface_id,
                 blur,
-                // Tiled windows have nothing but the desktop behind them.
+                // A tiled window has nothing but the desktop behind it, except while tiles move
+                // across each other: the scene shows what is under it then.
                 xray: blur.xray || !is_floating,
             };
             let mut shadow = self.config.shadow;
