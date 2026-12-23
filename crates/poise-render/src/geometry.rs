@@ -1,0 +1,207 @@
+//! Where things land on an output. Both renderers use it.
+//!
+//! Targets hold their bottom row first, as GL's do, and a [`Scissor`] is in those rows.
+
+use poise_math::{Mat4, Rect};
+
+use crate::graph::{DrawOp, PassKind, RenderGraph};
+
+/// `(x, y, w, h)` in a target's own rows.
+pub type Scissor = (i32, i32, i32, i32);
+
+/// [`quad_transform`] for a quad that samples a texture (a surface, a crossfade, an offscreen
+/// group): a pure translation is snapped to whole physical pixels, as on wlroots, so a buffer
+/// drawn at the output's scale reaches the screen 1:1 at a fractional scale too (see
+/// `crate::graph::snap_span`). Solid quads keep their exact fractional coverage.
+pub fn texture_quad_transform(
+    local_rect: Rect,
+    world_bounds: Rect,
+    world_transform: Mat4,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> (Mat4, (f32, f32)) {
+    if world_transform.is_pure_2d_translation() {
+        let (px, pw) = crate::graph::snap_span(world_bounds.x - origin_x, world_bounds.w, scale);
+        let (py, ph) = crate::graph::snap_span(world_bounds.y - origin_y, world_bounds.h, scale);
+        return (Mat4::translation(px, py, 0.0), (pw, ph));
+    }
+    quad_transform(
+        local_rect,
+        world_bounds,
+        world_transform,
+        origin_x,
+        origin_y,
+        scale,
+    )
+}
+
+/// Build the GPU `(u_transform, u_quad_size)` mapping local quad pixel coords `[0..w, 0..h]` to
+/// output-relative physical screen pixels.
+///
+/// For pure 2D translation transforms, uses `world_bounds` directly so cropped surfaces keep
+/// exact 1:1 bounds; for general `Mat4` transforms (rotation, scale, skew, perspective), lifts
+/// `world_transform` natively into physical screen coordinates.
+pub fn quad_transform(
+    local_rect: Rect,
+    world_bounds: Rect,
+    world_transform: Mat4,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> (Mat4, (f32, f32)) {
+    if world_transform.is_pure_2d_translation() {
+        let px = (world_bounds.x - origin_x) * scale;
+        let py = (world_bounds.y - origin_y) * scale;
+        let pw = world_bounds.w * scale;
+        let ph = world_bounds.h * scale;
+        (Mat4::translation(px, py, 0.0), (pw, ph))
+    } else {
+        let inv_scale = 1.0 / scale.max(1e-4);
+        let qsize = (local_rect.w * scale, local_rect.h * scale);
+        let u_transform = Mat4::scale(scale, scale, 1.0)
+            * Mat4::translation(-origin_x, -origin_y, 0.0)
+            * world_transform
+            * Mat4::translation(local_rect.x, local_rect.y, 0.0)
+            * Mat4::scale(inv_scale, inv_scale, 1.0);
+        (u_transform, qsize)
+    }
+}
+
+/// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
+/// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
+/// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).
+pub fn quad_local_units(world_transform: &Mat4) -> f32 {
+    if world_transform.is_pure_2d_translation() {
+        return 1.0;
+    }
+    let (sx, sy) = world_transform.approx_2d_scale();
+    let s = sx.min(sy).max(1e-4);
+    if (s - 1.0).abs() <= 1e-4 {
+        1.0
+    } else {
+        1.0 / s
+    }
+}
+
+/// Round each edge of a physical rect to the nearest whole pixel.
+pub fn snap_to_pixels(r: Rect) -> Rect {
+    let (x0, y0) = (r.x.round(), r.y.round());
+    let (x1, y1) = (r.right().round(), r.bottom().round());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// Conservative output-relative physical bounding box of `op` for scissor-slice culling.
+pub fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> Option<Rect> {
+    let to_phys = |r: Rect| -> Rect {
+        Rect::new(
+            (r.x - origin_x) * scale,
+            (r.y - origin_y) * scale,
+            r.w * scale,
+            r.h * scale,
+        )
+    };
+    match op {
+        DrawOp::Clip { .. } => None,
+        DrawOp::Wallpaper { rect, .. }
+        | DrawOp::SolidRect { rect, .. }
+        | DrawOp::HaloOutline { rect, .. }
+        | DrawOp::Text { rect, .. }
+        | DrawOp::BackdropBlurOverlay { rect, .. } => Some(to_phys(*rect)),
+        DrawOp::Surface { world_bounds, .. } | DrawOp::CrossfadeSurface { world_bounds, .. } => {
+            Some(to_phys(*world_bounds))
+        }
+        DrawOp::OffscreenGroup { bounds, .. } => Some(to_phys(*bounds)),
+        DrawOp::WindowShadow {
+            window,
+            blur_radius,
+            offset,
+            ..
+        } => {
+            let expanded = window.expand(*blur_radius);
+            Some(to_phys(Rect::new(
+                expanded.x + offset[0],
+                expanded.y + offset[1],
+                expanded.w,
+                expanded.h,
+            )))
+        }
+        DrawOp::LiquidGlassOverlay { origin, shapes, .. } => {
+            let mut acc: Option<Rect> = None;
+            for s in shapes {
+                let r = Rect::new(origin.x + s.rect.x, origin.y + s.rect.y, s.rect.w, s.rect.h);
+                acc = Some(match acc {
+                    Some(prev) => prev.union(r),
+                    None => r,
+                });
+            }
+            acc.map(to_phys)
+        }
+        DrawOp::XrayBlur { .. } => None,
+    }
+}
+
+/// Compute the maximum scene peak luminance in reference-white units across the output and all
+/// color-managed surfaces in `graph`.
+pub fn compute_scene_peak_ref(graph: &RenderGraph) -> f32 {
+    let mut peak = graph.output_color.peak_in_ref_white_units().max(1.0);
+    for pass in &graph.passes {
+        match &pass.kind {
+            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
+                for op in ops {
+                    match op {
+                        DrawOp::Surface {
+                            color_description, ..
+                        }
+                        | DrawOp::CrossfadeSurface {
+                            color_description, ..
+                        } => {
+                            peak = peak.max(color_description.peak_in_ref_white_units());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    peak
+}
+
+/// Convert a top-left physical pixel rect into a GL scissor box `(x, y, w, h)` for a bottom-up
+/// FBO (`flip_y == false`) or a top-down flipped scanout target (`flip_y == true`).
+#[must_use]
+pub fn rect_to_gl_scissor(rect: Rect, out_w: i32, out_h: i32, flip_y: bool) -> Option<Scissor> {
+    let x0 = (rect.x.floor() as i32).clamp(0, out_w);
+    let x1 = (rect.right().ceil() as i32).clamp(0, out_w);
+    let y0_top = (rect.y.floor() as i32).clamp(0, out_h);
+    let y1_top = (rect.bottom().ceil() as i32).clamp(0, out_h);
+    let w = x1 - x0;
+    let h = y1_top - y0_top;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let y = if flip_y { y0_top } else { out_h - y1_top };
+    Some((x0, y, w, h))
+}
+
+/// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`
+/// (`None`: the whole output). `None` means no scissor at all; an empty intersection is a
+/// zero-sized scissor that draws nothing.
+pub fn clipped_scissor(
+    slice: Option<Rect>,
+    clip: Option<Rect>,
+    out_w: i32,
+    out_h: i32,
+) -> Option<Scissor> {
+    let area = match (slice, clip) {
+        (None, None) => return None,
+        (Some(s), None) => s,
+        (None, Some(c)) => c,
+        (Some(s), Some(c)) => match s.intersection(c) {
+            Some(i) => i,
+            None => return Some((0, 0, 0, 0)),
+        },
+    };
+    Some(rect_to_gl_scissor(area, out_w, out_h, false).unwrap_or((0, 0, 0, 0)))
+}

@@ -29,13 +29,19 @@ barrier after each, and its own copies of the shaders. Those copies are why it f
 - **sRGB scene targets work.** G2's `sRGB8_A8` can be blended into as a colour attachment, but cannot be
   a storage image (probed on both drivers), so a compute renderer could not match G2 directly.
 
+- **One set of rules for what is drawn again.** `src/damage.rs`, `src/geometry.rs` and `src/targets.rs`
+  hold what decides a partial frame, where things land, and which target formats and budgets apply. Both
+  renderers use them, so they cannot drift apart. `vulkan/pool.rs` holds what each output keeps between
+  frames.
+
 What Vulkan cannot take over: `CustomPass` shaders arrive as GLSL text at run time, and Vulkan would need
 a compiler in the process. Nothing outside the tests registers one today. A frame with such a pass is
 reported as unsupported instead of being drawn wrong.
 
 ## Parity before V1
 
-V1 closed every row of the first table except the custom pass.
+V1 closed every row of the first table except the custom pass. V2 closed the rows for partial damage,
+several outputs and GPU memory in the second.
 
 "Missing" means the op is skipped or drawn wrong, not refused.
 
@@ -81,9 +87,19 @@ variable refresh, rotation, the commit with its in-fence, and the HDR metadata.
 Rules from the specs that shape the code. The valid-usage text of each call is read when it is written:
 
 - An imported image uses `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` with explicit plane layouts whose
-  `size` is 0. The driver may ask for a dedicated allocation.
-- Client and screen buffers pass through `VK_QUEUE_FAMILY_FOREIGN_EXT` on the way in and out.
-- A sync_file is imported into a semaphore as a temporary payload.
+  `size` is 0. It always gets a dedicated allocation, which Intel's compressed modifiers require.
+- Planes that share one buffer (compare the inode, not the fd) are one import with offsets. Planes in
+  different buffers need a disjoint image, which Mesa's Intel driver refuses for multi-plane formats with a
+  modifier: such a buffer is refused, as an import that fails.
+- An fd belongs to Vulkan only after a successful import. Import a duplicate, and close it on failure.
+- Client and screen buffers pass through `VK_QUEUE_FAMILY_FOREIGN_EXT` on the way in and out, in layout
+  GENERAL outside. That layout is the convention of Mesa and wlroots, not a rule of the spec. A target that
+  keeps its old pixels must never be acquired from UNDEFINED.
+- A sync_file is imported into a semaphore as a temporary payload; the wait covers all stages, since it
+  orders the ownership transfer. An export comes after the submission that signals, resets the semaphore,
+  and may return -1, which means done.
+- NV12 and P010 go through `VkSamplerYcbcrConversion`, as in wlroots. Its sampler is fixed in the set
+  layout, so each format, matrix and range has its own pipelines, made when such a buffer first arrives.
 - Vulkan does no implicit sync. For a client without syncobj, export a sync_file from its dmabuf
   (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ), wait on it, and import our finish fence back (READ). A failure
   must fall back to waiting on the CPU, never to tearing.
@@ -129,7 +145,8 @@ holds. Tests force each of these failures through an environment variable.
   Two cases have their own bound, with the reason in the test: blur grain, whose hash turns one float step in
   the coordinate into an unrelated value, and a linear scRGB signal, where the half-float scene rounds light
   far beyond white in steps of up to 12 of 255.
-- **Damage:** a partial frame equals a full redraw, on Vulkan alone.
+- **Damage:** a partial frame is within one step of a full redraw on Vulkan alone, and matches GLES at
+  buffer ages 0 to 3 under the pixel rule. The mirrored tests draw with the damage and age GLES gets.
 - **Correct use:** the tests run with the Khronos validation layer, synchronisation checks included, and
   fail on any message.
 - **Screen path:** `dev/run-vkms.sh` and `run-vkms-hosted.sh` with `--renderer vulkan`, and with each

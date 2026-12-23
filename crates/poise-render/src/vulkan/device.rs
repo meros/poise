@@ -33,6 +33,8 @@ pub(super) struct Device {
     pub queue_family: u32,
     pub capabilities: VulkanCapabilities,
     memory: vk::PhysicalDeviceMemoryProperties,
+    /// Render targets made so far.
+    targets_made: Cell<u64>,
     /// Alignment of a uniform block's offset.
     pub uniform_align: u64,
     messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
@@ -81,6 +83,7 @@ impl Device {
             queue_family: chosen.queue_family,
             capabilities: chosen.capabilities,
             memory,
+            targets_made: Cell::new(0),
             uniform_align: chosen.uniform_align,
             messenger,
             validation: log,
@@ -129,6 +132,11 @@ impl Device {
         let raw = unsafe { instance.create_device(chosen.physical, &info, None) }
             .map_err(|e| vk_err("vkCreateDevice", e))?;
         Ok((raw, chosen))
+    }
+
+    /// Render targets made so far; a steady frame makes none.
+    pub fn targets_made(&self) -> u64 {
+        self.targets_made.get()
     }
 
     /// Messages of the validation layer so far; `None` when it is not on.
@@ -184,6 +192,9 @@ impl Device {
                         | vk::ImageUsageFlags::TRANSFER_SRC
                 }
             };
+        if kind != ImageKind::Texture {
+            self.targets_made.set(self.targets_made.get() + 1);
+        }
         let (width, height) = (width.max(1), height.max(1));
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -384,6 +395,16 @@ pub(super) struct Image {
 }
 
 impl Image {
+    /// Bytes of its pixels.
+    pub fn bytes(&self) -> u64 {
+        let pixel = match self.format {
+            vk::Format::R32G32B32A32_SFLOAT => 16,
+            vk::Format::R16G16B16A16_SFLOAT => 8,
+            _ => 4,
+        };
+        u64::from(self.width) * u64::from(self.height) * pixel
+    }
+
     pub fn extent(&self) -> vk::Extent2D {
         vk::Extent2D {
             width: self.width,

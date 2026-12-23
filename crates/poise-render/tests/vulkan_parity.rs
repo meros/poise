@@ -4,9 +4,14 @@
 #[path = "support/mirror.rs"]
 mod mirror;
 
+use std::time::{Duration, Instant};
+
 use mirror::Mirror;
 use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, Srgba};
-use poise_render::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame};
+use poise_render::{
+    CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame, TargetFormat,
+    VulkanDevicePreference, VulkanRenderBackend,
+};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeId, SurfaceId};
 use poise_types::{FontFamily, TextFont, Wallpaper};
 use poise_wm::{LayerEffects, WindowBlur};
@@ -636,6 +641,180 @@ fn an_hdr_client_has_no_pyramid() {
         g.output_color = output;
         draw(&mut gpu, &g);
     }
+}
+
+/// A blurred translucent card over the backdrop, and beside it a square that moves. Its x-ray form
+/// blurs only what is under the windows.
+fn card_and_square(scale: f32, xray: bool, square: Rect, damage: Vec<Rect>) -> RenderGraph {
+    let rect = Rect::new(160.0, 90.0, 180.0, 150.0);
+    // What changes also changes a blur that reads it, as `RenderGraph::compile` knows.
+    let reach = if xray { 0.0 } else { 80.0 };
+    let damage = damage.into_iter().map(|r| r.expand(reach)).collect();
+    let blur = WindowBlur {
+        enabled: true,
+        passes: 2,
+        radius: 5.0,
+        noise: 0.0,
+        xray,
+        ..WindowBlur::default()
+    };
+    let mut ops = backdrop();
+    if xray {
+        ops.push(DrawOp::XrayBlur { blur });
+    }
+    ops.push(solid(square, LinearRgba::new(0.8, 0.1, 0.1, 1.0), None));
+    ops.push(DrawOp::BackdropBlurOverlay {
+        node_id: SceneNodeId(1),
+        rect,
+        local_rect: local(rect),
+        world_transform: at(rect),
+        blur,
+        xray,
+        opacity: 0.9,
+        clip: Some(Squircle::smooth(16.0)),
+    });
+    let mut g = graph(
+        scale,
+        vec![
+            PassKind::BackdropBlur {
+                region: rect,
+                blur,
+                xray,
+            },
+            PassKind::MainComposite { ops },
+        ],
+    );
+    g.expanded_damage = damage;
+    g
+}
+
+/// Where the square of [`card_and_square`] is in frame `i`: it passes under the card's edge, on
+/// fractional pixels.
+fn square(i: usize) -> Rect {
+    Rect::new(
+        320.3 + 9.4 * i as f32 % 60.0,
+        200.6 + 4.7 * i as f32 % 40.0,
+        24.0,
+        24.0,
+    )
+}
+
+fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
+    a.data
+        .iter()
+        .zip(&b.data)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap()
+}
+
+/// Frames that draw only their damage, in each scene format: like GLES, and like a full redraw.
+#[test]
+fn partial_frames_are_the_full_picture() {
+    let mut gpu = gpu();
+    let mut whole = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
+    for (id, w, h, seed) in [(1, 200, 150, 0), (3, 260, 110, 2)] {
+        let px = pixels(w, h, seed, false);
+        gpu.import_rgba(id, w, h, &px).unwrap();
+        whole.import_rgba8(id, w, h, &px, false).unwrap();
+    }
+    for (format, scale, half_frost, xray) in [
+        (TargetFormat::Rgba16F, 1.0, false, false),
+        (TargetFormat::Srgb8A8, 1.5, true, false),
+        (TargetFormat::Srgb8A8, 2.0, false, true),
+        (TargetFormat::Rgb10A2, 1.0, true, false),
+    ] {
+        gpu.set_scene_format(format);
+        gpu.set_half_frost(half_frost);
+        whole.set_scene_format(format).unwrap();
+        whole.set_half_frost(half_frost);
+        gpu.release_rebuildable().unwrap();
+        gpu.render_uploaded(&card_and_square(scale, xray, square(0), vec![OUTPUT]))
+            .unwrap();
+        for i in 1..6 {
+            let damage = vec![square(i - 1).union(square(i))];
+            let g = card_and_square(scale, xray, square(i), damage);
+            let vulkan = gpu.vulkan.as_mut().unwrap();
+            let (stats, part) = vulkan.render_rgba_with_age(&g, 1).unwrap();
+            assert!(stats.partial_damage_active, "{format:?} frame {i}");
+            assert_eq!(stats.blur_band_slices > 0, !xray, "{format:?} frame {i}");
+            let (_, full) = whole.render_rgba(&g).unwrap();
+            let delta = worst_delta(&part, &full);
+            assert!(
+                delta <= 1,
+                "{format:?} frame {i}: {delta} off a full redraw"
+            );
+        }
+        assert_eq!(whole.validation_messages(), Some(0));
+        assert_eq!(gpu.vulkan.as_ref().unwrap().validation_messages(), Some(0));
+    }
+}
+
+/// The same with both renderers, with a target that is two and three frames old.
+#[test]
+fn partial_frames_match_gles_at_every_buffer_age() {
+    let mut gpu = gpu();
+    gpu.set_scene_format(TargetFormat::Srgb8A8);
+    let textures = std::mem::take(&mut gpu.textures);
+    for (scale, xray) in [(1.0, false), (1.5, false), (1.5, true)] {
+        let first = card_and_square(scale, xray, square(0), vec![OUTPUT]);
+        gpu.render_rgba_with_age(&first, &textures, 0).unwrap();
+        for (i, age) in [1, 2, 3, 1, 0, 2].into_iter().enumerate() {
+            let damage = vec![square(i).union(square(i + 1))];
+            let g = card_and_square(scale, xray, square(i + 1), damage);
+            gpu.render_rgba_with_age(&g, &textures, age).unwrap();
+        }
+    }
+}
+
+/// Two outputs take turns: each keeps its own targets, and the x-ray blur of each is made once.
+#[test]
+fn steady_frames_of_two_outputs_make_no_targets() {
+    let mut gpu = gpu();
+    let vulkan = gpu.vulkan.as_mut().unwrap();
+    let t0 = Instant::now();
+    vulkan.set_fixed_time(Some(t0));
+    let on = |i: usize, output: usize, damage: Vec<Rect>| {
+        let mut g = card_and_square(1.0, true, square(i), damage);
+        if output == 1 {
+            g.output_rect = Rect::new(150.0, 60.0, 320.0, 240.0);
+        }
+        g
+    };
+    for output in [0, 1] {
+        vulkan.render_rgba(&on(0, output, vec![OUTPUT])).unwrap();
+    }
+    assert_eq!(vulkan.output_pool_count(), 2);
+    assert_eq!(vulkan.xray_cache_stats(), (0, 2));
+    let made = vulkan.target_allocations();
+    for i in 1..5 {
+        for output in [0, 1] {
+            let damage = vec![square(i - 1).union(square(i))];
+            // A read-back target of each size is made again when the size changes.
+            let (stats, _) = vulkan
+                .render_rgba_with_age(&on(i, output, damage), 1)
+                .unwrap();
+            assert!(stats.partial_damage_active);
+        }
+    }
+    assert_eq!(vulkan.xray_cache_stats(), (8, 2));
+    assert_eq!(
+        vulkan.target_allocations() - made,
+        8,
+        "only the read-back targets"
+    );
+
+    // Unused targets go: first the effects, then the output that no frame draws any more.
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(61)));
+    let plain = graph(1.0, vec![over_backdrop([])]);
+    vulkan.render_rgba(&plain).unwrap();
+    assert_eq!(vulkan.output_pool_count(), 1);
+    let made = vulkan.target_allocations();
+    vulkan
+        .render_rgba(&card_and_square(1.0, true, square(0), vec![OUTPUT]))
+        .unwrap();
+    assert!(vulkan.target_allocations() > made, "the blur's were freed");
+    assert_eq!(vulkan.validation_messages(), Some(0));
 }
 
 #[test]

@@ -1,54 +1,50 @@
 //! Draws one compiled `RenderGraph`: the same steps as `gles/mod.rs`, on Vulkan.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
-use poise_types::{
-    FillKey, FontFamily, GlassSurfaceKind, LayerEffects, MAX_BLUR_PASSES, WindowBlur,
-};
+use poise_types::{FillKey, FontFamily, GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::device::{Device, Image, ImageState};
-use super::geometry::{
-    clip_scissor, compute_scene_peak_ref, op_physical_bounds, parse_hex_linear_rgb,
-    quad_local_units, quad_transform, region_scissor, scale_clip, snap_to_pixels,
-    texture_quad_transform,
-};
+use super::geometry::{parse_hex_linear_rgb, region_scissor, scale_clip};
 use super::pipelines::{Pipelines, Program};
-use super::recorder::{Load, Recorder, Scissor, Vertices};
+use super::pool::{EffectTargets, FramePlan, OutputPool, Slice};
+use super::recorder::{Load, Recorder, Vertices};
 use super::shaders::{self, Block, NoParams};
 use super::{TEXT_VERTEX_FLOATS, Texture};
 use crate::backend::{FrameStats, RenderError};
+use crate::damage::band_strips;
 use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
+use crate::geometry::{
+    Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
+    quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+};
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
-
-pub(super) const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
+use crate::targets::MAX_KAWASE_LEVELS;
 
 /// Drawn where a surface's buffer has no texture.
 const MISSING: LinearRgba = LinearRgba::new(0.012, 0.016, 0.025, 1.0);
 
-/// Encoded copies of the scene and the blur pyramid, made when a frame first blurs.
-pub(super) struct EffectTargets {
-    pub sharp: Image,
-    pub frost: Image,
-    /// Only for liquid glass.
-    pub frost_wide: Option<Image>,
-    /// Only for x-ray blur.
-    pub xray: Option<Image>,
-    pub down: Vec<Image>,
-    pub up: Vec<Image>,
-}
-
 /// Halved copies of a window's buffer, for thumbnails.
 pub(super) struct Pyramid {
     pub levels: Vec<Image>,
+    /// What the levels' colours are relative to.
+    pub primaries: ColorPrimaries,
+    pub last_used: Instant,
+    pub last_used_frame: u64,
 }
 
 impl Pyramid {
+    pub fn bytes(&self) -> u64 {
+        self.levels.iter().map(Image::bytes).sum()
+    }
+
     /// The coarsest level still at least as large as the target.
     fn select(&self, (w, h): (f32, f32)) -> Option<&Image> {
         let mut best = self.levels.first()?;
@@ -73,10 +69,7 @@ pub(super) struct FrameContext<'a> {
     pub pipelines: &'a Pipelines,
     pub textures: &'a HashMap<u64, Texture>,
     pub wallpaper: Option<&'a Texture>,
-    pub scene: &'a Image,
-    pub effects: Option<&'a EffectTargets>,
-    /// Targets of `PassKind::OffscreenGroup`, by pass.
-    pub groups: &'a HashMap<PassId, Image>,
+    pub pool: &'a OutputPool,
     pub pyramids: &'a HashMap<u64, Pyramid>,
     pub edge_colors: &'a HashMap<u64, LinearRgba>,
     pub atlas: &'a Image,
@@ -117,6 +110,33 @@ impl Colors {
     fn ui(&self, c: LinearRgba) -> LinearRgba {
         let m = self.srgb_to_working.mul_vec3([c.r, c.g, c.b]);
         LinearRgba::new(m[0].max(0.0), m[1].max(0.0), m[2].max(0.0), c.a)
+    }
+}
+
+/// Which pixels of the canvas a draw may change, in its pixels from the top left.
+#[derive(Clone, Copy, Default)]
+struct Limits {
+    /// The slice of a partial frame.
+    slice: Option<Rect>,
+    /// A scene clip.
+    clip: Option<Rect>,
+}
+
+impl Limits {
+    fn scissor(&self, (w, h): (u32, u32)) -> Option<Scissor> {
+        clipped_scissor(self.slice, self.clip, w as i32, h as i32)
+    }
+
+    /// `region` without what is too far from the limits for a blur of `reach` to bring in.
+    fn reached(&self, region: Rect, reach: f32, size: (u32, u32)) -> Rect {
+        let Some((x, y, w, h)) = self.scissor(size) else {
+            return region;
+        };
+        let top = size.1 as i32 - (y + h);
+        Rect::new(x as f32, top as f32, w as f32, h as f32)
+            .expand(reach)
+            .intersection(region)
+            .unwrap_or(region)
     }
 }
 
@@ -318,13 +338,14 @@ impl SurfaceDraw {
 }
 
 impl FrameContext<'_> {
-    /// Draws `graph` into the scene and presents it to `output`.
+    /// Draws what `plan` says of `graph` into the scene and presents it to `output`.
     pub fn render(
         &self,
         rec: &mut Recorder,
         graph: &RenderGraph,
         clear_color: LinearRgba,
         output: &Output<'_>,
+        plan: &FramePlan,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
         let space = graph.scene_space();
@@ -339,39 +360,92 @@ impl FrameContext<'_> {
                 continue;
             };
             stats.offscreen_group_passes += 1;
-            let Some(target) = self.groups.get(&pass.id) else {
+            let Some(target) = self.group(pass.id) else {
                 continue;
             };
             let canvas = group_canvas(*bounds, graph.output_rect, scale);
             rec.open(self.dev, target, Load::Clear([0.0; 4]), None);
             for op in ops {
-                self.draw_op(rec, op, canvas, &colors, graph.output_rect, None, stats)?;
+                let limits = Limits::default();
+                self.draw_op(rec, op, canvas, &colors, graph.output_rect, limits, stats)?;
             }
             rec.close(self.dev);
             rec.use_image(self.dev, target, ImageState::Sampled);
         }
 
-        let canvas = Canvas {
-            size: (self.scene.width, self.scene.height),
-            origin: (graph.output_rect.x, graph.output_rect.y),
-            scale,
-        };
         let clear = colors
             .srgb_to_working
             .mul_vec3([clear_color.r, clear_color.g, clear_color.b]);
+        let clear = [
+            clear[0].max(0.0),
+            clear[1].max(0.0),
+            clear[2].max(0.0),
+            clear_color.a,
+        ];
+        stats.partial_damage_active = plan.partial;
+        let mut xray = plan.draws_xray();
+        for (i, slice) in plan.slices.iter().enumerate() {
+            // Passes and ops count once a frame, however many slices draw them.
+            let mut repeated = FrameStats::default();
+            let once = if i == 0 { &mut *stats } else { &mut repeated };
+            self.draw_slice(rec, graph, clear, &colors, slice, xray.take(), once)?;
+            stats.text_draw_calls += repeated.text_draw_calls;
+            stats.blur_band_slices += repeated.blur_band_slices;
+        }
+        for pass in &graph.passes {
+            if let PassKind::MipmapDownscale { .. } = pass.kind {
+                stats.mipmap_passes += 1;
+            }
+        }
+        self.present(rec, graph, output, plan.present.as_deref())
+    }
+
+    fn group(&self, pass: PassId) -> Option<&Image> {
+        self.pool
+            .groups
+            .iter()
+            .find(|g| g.pass == Some(pass))
+            .map(|g| &g.image)
+    }
+
+    /// Draws one slice of the scene. `xray` says whether the x-ray blur is made again in it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_slice(
+        &self,
+        rec: &mut Recorder,
+        graph: &RenderGraph,
+        clear: [f32; 4],
+        colors: &Colors,
+        slice: &Slice,
+        xray: Option<bool>,
+        stats: &mut FrameStats,
+    ) -> Result<(), RenderError> {
+        let scene = &self.pool.scene;
+        let canvas = Canvas {
+            size: (scene.width, scene.height),
+            origin: (graph.output_rect.x, graph.output_rect.y),
+            scale: output_size(graph).2,
+        };
+        let limits = Limits {
+            slice: slice.area,
+            clip: None,
+        };
+        // The pixels that are drawn only for a blur to read, and put back after.
+        let band = slice.inner.zip(slice.area).zip(self.pool.band.as_ref());
+        let (w, h) = (scene.width as i32, scene.height as i32);
+        if let Some(((_, grown), saved)) = band {
+            let area = rect_to_gl_scissor(grown, w, h, false);
+            rec.copy(self.dev, scene, saved, area.into_iter());
+            stats.blur_band_slices += 1;
+        }
         rec.open(
             self.dev,
-            self.scene,
-            Load::Clear([
-                clear[0].max(0.0),
-                clear[1].max(0.0),
-                clear[2].max(0.0),
-                clear_color.a,
-            ]),
-            None,
+            scene,
+            Load::Clear(clear),
+            limits.scissor(canvas.size),
         );
         if let Some(wallpaper) = self.wallpaper {
-            self.draw_wallpaper(rec, canvas, &colors, wallpaper, 1.0)?;
+            self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
         }
         for pass in &graph.passes {
             match &pass.kind {
@@ -393,24 +467,36 @@ impl FrameContext<'_> {
                 }
                 PassKind::MainComposite { ops } => {
                     stats.draw_op_count += ops.len();
-                    self.composite(rec, ops, canvas, &colors, graph.output_rect, stats)?;
+                    let xray = xray == Some(true);
+                    self.composite(
+                        rec,
+                        ops,
+                        canvas,
+                        colors,
+                        graph.output_rect,
+                        limits,
+                        xray,
+                        stats,
+                    )?;
                 }
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
-                PassKind::CustomPass(spec) => {
-                    return Err(RenderError::Backend(format!(
-                        "the Vulkan renderer cannot run the custom shader `{}`",
-                        spec.effect_id
-                    )));
-                }
-                PassKind::OffscreenGroup { .. } | PassKind::BackdropBlur { .. } => {}
+                PassKind::CustomPass(_)
+                | PassKind::MipmapDownscale { .. }
+                | PassKind::OffscreenGroup { .. }
+                | PassKind::BackdropBlur { .. } => {}
             }
         }
-        self.draw_cursor(rec, graph, canvas, &colors)?;
+        self.draw_cursor(rec, graph, canvas, colors)?;
         rec.close(self.dev);
-        self.present(rec, graph, output)
+        if let Some(((inner, grown), saved)) = band {
+            let strips =
+                band_strips(inner, grown).filter_map(|r| rect_to_gl_scissor(r, w, h, false));
+            rec.copy(self.dev, saved, scene, strips);
+        }
+        Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn composite(
         &self,
         rec: &mut Recorder,
@@ -418,34 +504,38 @@ impl FrameContext<'_> {
         canvas: Canvas,
         colors: &Colors,
         output_rect: Rect,
+        mut limits: Limits,
+        mut draw_xray: bool,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
-        let (w, h) = (canvas.size.0 as i32, canvas.size.1 as i32);
-        let mut clip: Option<Rect> = None;
         for op in ops {
             if let DrawOp::Clip { rect } = op {
-                clip = rect.map(|r| snap_to_pixels(canvas.to_phys(r)));
-                rec.scissor(self.dev, clip_scissor(clip, w, h));
+                limits.clip = rect.map(|r| snap_to_pixels(canvas.to_phys(r)));
+                rec.scissor(self.dev, limits.scissor(canvas.size));
                 continue;
             }
-            if let Some(clip) = clip
-                && let Some(bounds) =
-                    op_physical_bounds(op, canvas.origin.0, canvas.origin.1, canvas.scale)
-                && !bounds.expand(2.0).intersects(clip)
-            {
+            let bounds = op_physical_bounds(op, canvas.origin.0, canvas.origin.1, canvas.scale)
+                .map(|b| b.expand(2.0));
+            let outside = |limit: Option<Rect>| {
+                limit
+                    .zip(bounds)
+                    .is_some_and(|(limit, bounds)| !bounds.intersects(limit))
+            };
+            if outside(limits.clip) {
                 continue;
             }
             match op {
                 DrawOp::XrayBlur { blur } => {
-                    let effects = self.effects()?;
-                    let xray = effects.xray.as_ref().ok_or_else(missing_target)?;
-                    let [fw, fh] = canvas.size_f32();
-                    let all = Rect::new(0.0, 0.0, fw, fh);
-                    rec.close(self.dev);
-                    self.encode_backdrop(rec, all)?;
-                    self.kawase_blur(rec, blur.passes as usize, blur.radius, xray, all, None)?;
-                    self.reopen_scene(rec, clip);
-                    stats.blur_passes += 1;
+                    if std::mem::take(&mut draw_xray) {
+                        let xray = self.pool.xray.as_ref().ok_or_else(missing_target)?;
+                        let [fw, fh] = canvas.size_f32();
+                        let all = Rect::new(0.0, 0.0, fw, fh);
+                        rec.close(self.dev);
+                        self.encode_backdrop(rec, all)?;
+                        self.kawase_blur(rec, blur.passes as usize, blur.radius, xray, all, None)?;
+                        self.reopen_scene(rec, limits);
+                        stats.blur_passes += 1;
+                    }
                     continue;
                 }
                 DrawOp::BackdropBlurOverlay { xray: false, .. } => stats.blur_passes += 1,
@@ -462,23 +552,33 @@ impl FrameContext<'_> {
                 }
                 _ => {}
             }
-            self.draw_op(rec, op, canvas, colors, output_rect, clip, stats)?;
+            if outside(limits.slice) {
+                continue;
+            }
+            self.draw_op(rec, op, canvas, colors, output_rect, limits, stats)?;
         }
-        if clip.is_some() {
+        if limits.clip.is_some() {
             rec.scissor(self.dev, None);
         }
         Ok(())
     }
 
     fn effects(&self) -> Result<&EffectTargets, RenderError> {
-        self.effects.ok_or_else(missing_target)
+        self.pool.effects.as_ref().ok_or_else(missing_target)
     }
 
     /// Goes on drawing the scene after a pass that read it.
-    fn reopen_scene(&self, rec: &mut Recorder, clip: Option<Rect>) {
-        rec.open(self.dev, self.scene, Load::Keep, None);
-        let (w, h) = (self.scene.width as i32, self.scene.height as i32);
-        rec.scissor(self.dev, clip_scissor(clip, w, h));
+    fn reopen_scene(&self, rec: &mut Recorder, limits: Limits) {
+        let scene = &self.pool.scene;
+        let size = (scene.width, scene.height);
+        let slice = Limits {
+            clip: None,
+            ..limits
+        };
+        rec.open(self.dev, scene, Load::Keep, slice.scissor(size));
+        if limits.clip.is_some() {
+            rec.scissor(self.dev, limits.scissor(size));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,7 +589,7 @@ impl FrameContext<'_> {
         canvas: Canvas,
         colors: &Colors,
         output_rect: Rect,
-        clip_box: Option<Rect>,
+        limits: Limits,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
         let Canvas {
@@ -629,7 +729,7 @@ impl FrameContext<'_> {
                 if bounds.is_empty() || *opacity <= 0.001 {
                     return Ok(());
                 }
-                let Some(group) = self.groups.get(pass_id) else {
+                let Some(group) = self.group(*pass_id) else {
                     return Ok(());
                 };
                 let (m, size) =
@@ -739,7 +839,7 @@ impl FrameContext<'_> {
                     *xray,
                     *opacity,
                     quad_clip(*clip, world_transform),
-                    clip_box,
+                    limits,
                 )
             }
             DrawOp::WindowShadow {
@@ -789,7 +889,7 @@ impl FrameContext<'_> {
                     *effective_alpha,
                     surface_buffer.and_then(|b| self.textures.get(&b.id)),
                     *surface_src_rect,
-                    clip_box,
+                    limits,
                 )
             }
             // Handled by `composite`.
@@ -1166,7 +1266,7 @@ impl FrameContext<'_> {
     ) -> Result<(), RenderError> {
         let area: Scissor = region_scissor(
             region,
-            (self.scene.width, self.scene.height),
+            (self.pool.scene.width, self.pool.scene.height),
             (dst.width, dst.height),
         );
         if area.2 == 0 || area.3 == 0 {
@@ -1186,7 +1286,7 @@ impl FrameContext<'_> {
             rec,
             Program::EncodeSrgb,
             &NoParams,
-            self.scene,
+            &self.pool.scene,
             &effects.sharp,
             region,
         )
@@ -1206,7 +1306,7 @@ impl FrameContext<'_> {
         let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
         // Under a clip every tap stays a whole source texel inside it, so the blur never reads
         // what the clip hides.
-        let (ow, oh) = (self.scene.width as f32, self.scene.height as f32);
+        let (ow, oh) = (self.pool.scene.width as f32, self.pool.scene.height as f32);
         let uv_box = |src: &Image| -> ([f32; 2], [f32; 2]) {
             let Some(b) = sample_box else {
                 return ([0.0; 2], [1.0; 2]);
@@ -1266,15 +1366,15 @@ impl FrameContext<'_> {
         xray: bool,
         opacity: f32,
         clip: Option<Squircle>,
-        clip_box: Option<Rect>,
+        limits: Limits,
     ) -> Result<(), RenderError> {
-        let effects = self.effects()?;
         rec.close(self.dev);
         let blurred = if xray {
-            effects.xray.as_ref().ok_or_else(missing_target)?
+            self.pool.xray.as_ref().ok_or_else(missing_target)?
         } else {
             let reach = blur.reach() + 16.0;
-            let region = within_clip(rect.expand(reach), clip_box, reach);
+            let effects = self.effects()?;
+            let region = limits.reached(rect.expand(reach), reach, canvas.size);
             self.encode_backdrop(rec, region)?;
             self.kawase_blur(
                 rec,
@@ -1282,12 +1382,12 @@ impl FrameContext<'_> {
                 blur.radius,
                 &effects.frost,
                 region,
-                clip_box,
+                limits.clip,
             )?;
             &effects.frost
         };
         rec.use_image(self.dev, blurred, ImageState::Sampled);
-        self.reopen_scene(rec, clip_box);
+        self.reopen_scene(rec, limits);
         let (radius, exponent) = clip_params(clip);
         self.draw(
             rec,
@@ -1348,7 +1448,7 @@ impl FrameContext<'_> {
         effective_alpha: f32,
         surface: Option<&Texture>,
         surface_src: Option<Rect>,
-        clip_box: Option<Rect>,
+        limits: Limits,
     ) -> Result<(), RenderError> {
         let scale = canvas.scale;
         let [out_w, out_h] = canvas.size_f32();
@@ -1384,7 +1484,7 @@ impl FrameContext<'_> {
         let effects = self.effects()?;
         let wide_target = effects.frost_wide.as_ref().ok_or_else(missing_target)?;
         let reach = material.backdrop_reach() * scale + 16.0;
-        let region = within_clip(bounds.expand(reach), clip_box, reach);
+        let region = limits.reached(bounds.expand(reach), reach, canvas.size);
         rec.close(self.dev);
         self.encode_backdrop(rec, region)?;
         let (want, wide) = if material.liquid_glass {
@@ -1397,18 +1497,18 @@ impl FrameContext<'_> {
         if has_frost {
             // SceneFX's two-pass dual kawase.
             let offset = |radius: f32| (radius / 4.0).max(1.0);
-            self.kawase_blur(rec, 2, offset(want), &effects.frost, region, clip_box)?;
+            self.kawase_blur(rec, 2, offset(want), &effects.frost, region, limits.clip)?;
             if wide > 0.0 {
-                self.kawase_blur(rec, 2, offset(wide), wide_target, region, clip_box)?;
+                self.kawase_blur(rec, 2, offset(wide), wide_target, region, limits.clip)?;
             }
         }
         for image in [&effects.sharp, &effects.frost, wide_target] {
             rec.use_image(self.dev, image, ImageState::Sampled);
         }
-        self.reopen_scene(rec, clip_box);
+        self.reopen_scene(rec, limits);
 
         let (has_fill_color, fill) = parse_hex_linear_rgb(&material.fill_color);
-        let sample = clip_box.unwrap_or(Rect::new(0.0, 0.0, out_w, out_h));
+        let sample = limits.clip.unwrap_or(Rect::new(0.0, 0.0, out_w, out_h));
         let params = shaders::liquid_glass::Params {
             u_output_size: [out_w, out_h],
             u_sample_box: [sample.x, sample.y, sample.right(), sample.bottom()],
@@ -1469,42 +1569,68 @@ impl FrameContext<'_> {
         )
     }
 
-    /// Tone maps and encodes the scene into the output's colours.
+    /// Tone maps and encodes the scene into the output's colours: `parts` of it, or everything.
     fn present(
         &self,
         rec: &mut Recorder,
         graph: &RenderGraph,
         output: &Output<'_>,
+        parts: Option<&[Rect]>,
     ) -> Result<(), RenderError> {
+        let scene = &self.pool.scene;
+        let (w, h) = (scene.width as i32, scene.height as i32);
         let x = graph.output_transform(compute_scene_peak_ref(graph));
         let quant_steps = if matches!(x.dst_transfer, TransferFunction::ExtendedLinear) {
             0.0
         } else {
             output.quant_steps
         };
-        rec.use_image(self.dev, self.scene, ImageState::Sampled);
-        rec.open(self.dev, output.image, Load::Clear([0.0; 4]), None);
-        self.draw(
-            rec,
-            Program::Present,
-            &NoParams,
-            &shaders::present::Params {
-                u_flip_y: 0,
-                u_dst_tf: x.dst_transfer.shader_code() as i32,
-                u_power_exp: x.dst_transfer.power_exponent(),
-                u_is_sdr: i32::from(x.is_sdr),
-                u_src_peak_ref: x.src_peak_ref,
-                u_dst_peak_ref: x.dst_peak_ref,
-                u_encode_scale: x.encode_scale,
-                u_gamut_mat: x.gamut_matrix.to_cols_array(),
-                u_display_curve: i32::from(x.display_curve),
-                u_ramp_size: self.ramp.map_or(0, |r| r.width as i32),
-                u_quant_steps: quant_steps,
-            },
-            // Every sampler needs an image; without a ramp the second is not read.
-            &[self.scene, self.ramp.unwrap_or(self.scene)],
-            Vertices::Quad,
-        )?;
+        let params = shaders::present::Params {
+            u_flip_y: 0,
+            u_dst_tf: x.dst_transfer.shader_code() as i32,
+            u_power_exp: x.dst_transfer.power_exponent(),
+            u_is_sdr: i32::from(x.is_sdr),
+            u_src_peak_ref: x.src_peak_ref,
+            u_dst_peak_ref: x.dst_peak_ref,
+            u_encode_scale: x.encode_scale,
+            u_gamut_mat: x.gamut_matrix.to_cols_array(),
+            u_display_curve: i32::from(x.display_curve),
+            u_ramp_size: self.ramp.map_or(0, |r| r.width as i32),
+            u_quant_steps: quant_steps,
+        };
+        // Every sampler needs an image; without a ramp the second is not read.
+        let textures = [scene, self.ramp.unwrap_or(scene)];
+        let draw = |rec: &mut Recorder| {
+            self.draw(
+                rec,
+                Program::Present,
+                &NoParams,
+                &params,
+                &textures,
+                Vertices::Quad,
+            )
+        };
+        let Some(parts) = parts else {
+            rec.use_image(self.dev, scene, ImageState::Sampled);
+            rec.open(self.dev, output.image, Load::Clear([0.0; 4]), None);
+            draw(rec)?;
+            rec.close(self.dev);
+            return Ok(());
+        };
+        let Some(all) = parts.iter().copied().reduce(|a, b| a.union(b)) else {
+            return Ok(());
+        };
+        let Some(area) = rect_to_gl_scissor(all, w, h, false) else {
+            return Ok(());
+        };
+        rec.use_image(self.dev, scene, ImageState::Sampled);
+        rec.open(self.dev, output.image, Load::Keep, Some(area));
+        for part in parts {
+            if let Some(scissor) = rect_to_gl_scissor(*part, w, h, false) {
+                rec.scissor(self.dev, Some(scissor));
+                draw(rec)?;
+            }
+        }
         rec.close(self.dev);
         Ok(())
     }
@@ -1520,12 +1646,6 @@ fn srgb_to(colors: &Colors) -> SurfaceColorTransform {
         &colors.space.primaries,
         RenderingIntent::Perceptual,
     )
-}
-
-/// `region` limited to what can reach the pixels inside a clip.
-fn within_clip(region: Rect, clip: Option<Rect>, reach: f32) -> Rect {
-    clip.and_then(|c| region.intersection(c.expand(reach)))
-        .unwrap_or(region)
 }
 
 /// Decodes `texture` into the linear target `dst`, which it fills.

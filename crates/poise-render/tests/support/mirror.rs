@@ -23,9 +23,10 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::time::Instant;
 
 use poise_math::{Rect, TransferFunction, pq_to_nits};
-use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer};
+use poise_render::gles::{ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
     DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
     VulkanDevicePreference, VulkanRenderBackend,
@@ -125,9 +126,33 @@ impl Mirror {
     }
 
     pub fn release_rebuildable(&mut self) -> Result<(), RenderError> {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.release_rebuildable();
+        }
         self.gles
             .backend
             .release_rebuildable(&mut self.gles.renderer)
+    }
+
+    pub fn set_scene_format(&mut self, format: TargetFormat) {
+        self.gles.backend.set_scene_format(format);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_scene_format(format).expect("pipelines");
+        }
+    }
+
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.gles.backend.set_half_frost(on);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_half_frost(on);
+        }
+    }
+
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.gles.backend.set_fixed_time(now);
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_fixed_time(now);
+        }
     }
 
     pub fn render_graph(
@@ -135,7 +160,8 @@ impl Mirror {
         graph: &RenderGraph,
     ) -> Result<(RgbaFrame, FrameStats), RenderError> {
         let (frame, stats) = self.gles.render_graph(graph)?;
-        self.compare(graph, &frame)?;
+        // What `OffscreenGlesRenderer::render_graph` draws with.
+        self.compare(graph, &frame, 1)?;
         Ok((frame, stats))
     }
 
@@ -148,7 +174,7 @@ impl Mirror {
         let (stats, frame) = self
             .gles
             .render_rgba_with_age(graph, textures, buffer_age)?;
-        self.compare(graph, &frame)?;
+        self.compare(graph, &frame, buffer_age)?;
         Ok((stats, frame))
     }
 
@@ -160,12 +186,17 @@ impl Mirror {
         Ok(result?.1)
     }
 
-    fn compare(&mut self, graph: &RenderGraph, gles: &RgbaFrame) -> Result<(), RenderError> {
+    fn compare(
+        &mut self,
+        graph: &RenderGraph,
+        gles: &RgbaFrame,
+        buffer_age: u8,
+    ) -> Result<(), RenderError> {
         let limits = (self.max_outliers, self.ceiling);
         let Some(backend) = &mut self.vulkan else {
             return Ok(());
         };
-        let (_, vulkan) = backend.render_rgba(graph)?;
+        let (_, vulkan) = backend.render_rgba_with_age(graph, buffer_age)?;
         self.frames += 1;
         let test = std::thread::current()
             .name()
