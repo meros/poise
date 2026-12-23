@@ -289,9 +289,8 @@ impl PoiseState {
     }
 
     pub fn tick_key_repeat(&mut self) {
-        let action = self
-            .shell
-            .tick_key_repeat(self.is_session_locked(), self.now_ms());
+        let (locked, now) = (self.is_session_locked(), self.now_ms());
+        let action = self.shell.tick_key_repeat(locked, now);
         if let Some(action) = action {
             self.execute_input_action(action);
         }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use poise_math::{LinearRgba, Rect};
 use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind};
-use poise_shell::Engine;
+use poise_shell::Frame;
 use poise_types::{OutputId, WindowId};
 
 use crate::{Part, Placed};
@@ -71,7 +71,7 @@ impl FloatLook {
     /// Bring the scene in line with `windows` (bottom to top). `false` when nothing changed.
     pub fn draw(
         &mut self,
-        eng: &dyn Engine,
+        frame: &Frame<'_>,
         windows: &[Placed],
         focus: Option<WindowId>,
         scene: &mut SceneGraph,
@@ -81,14 +81,14 @@ impl FloatLook {
             self.windows
                 .get(&p.window)
                 .is_none_or(|n| n.content.is_none())
-                && eng.window_surface(p.window).is_some()
+                && frame.window_surface(p.window).is_some()
         });
         if !self.stale && !missing_content {
             return false;
         }
         self.stale = false;
         self.revision += 1;
-        self.draw_backgrounds(eng, scene);
+        self.draw_backgrounds(frame, scene);
 
         let gone: Vec<WindowId> = self
             .windows
@@ -115,7 +115,7 @@ impl FloatLook {
 
         for (i, placed) in windows.iter().enumerate() {
             let z = i32::try_from(i).unwrap_or(i32::MAX / Z_STEP) * Z_STEP;
-            let nodes = self.window_nodes(eng, scene, placed.window);
+            let nodes = self.window_nodes(frame, scene, placed.window);
             let frame = placed.frame;
             let title = Rect::new(
                 frame.x + BORDER,
@@ -159,8 +159,8 @@ impl FloatLook {
         true
     }
 
-    fn draw_backgrounds(&mut self, eng: &dyn Engine, scene: &mut SceneGraph) {
-        let world = eng.world();
+    fn draw_backgrounds(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) {
+        let world = frame.world;
         let gone: Vec<OutputId> = self
             .backgrounds
             .keys()
@@ -186,7 +186,7 @@ impl FloatLook {
 
     fn window_nodes(
         &mut self,
-        eng: &dyn Engine,
+        frame: &Frame<'_>,
         scene: &mut SceneGraph,
         window: WindowId,
     ) -> WindowNodes {
@@ -202,7 +202,7 @@ impl FloatLook {
         if nodes.content.is_some() {
             return nodes;
         }
-        let Some(surface) = eng.window_surface(window) else {
+        let Some(surface) = frame.window_surface(window) else {
             return nodes;
         };
         let content = scene.add_node(

@@ -4,8 +4,8 @@ use poise_input::{SceneHit, hit_test_scene};
 use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SurfaceId};
 use poise_shell::{
-    Effect, Effects, Engine, Event, Focus, Handled, HitTarget, KeyId, KeyReading, KeyReadings,
-    Modifiers, OutputInfo, Shell, SizeRule, WindowInfo, World,
+    Effect, Effects, Engine, Event, Focus, Frame, Handled, HitTarget, KeyId, KeyReading,
+    KeyReadings, Modifiers, OutputInfo, Shell, SizeRule, WindowInfo, World,
 };
 use poise_types::WindowId;
 
@@ -36,6 +36,7 @@ struct Rig {
     eng: FakeEngine,
     shell: FloatShell,
     fx: Effects,
+    held: std::collections::BTreeSet<WindowId>,
 }
 
 impl Rig {
@@ -58,6 +59,7 @@ impl Rig {
             },
             shell: FloatShell::new(Default::default(), "foot"),
             fx: Effects::new(),
+            held: Default::default(),
         };
         rig.shell.start(&mut rig.eng, &mut rig.fx);
         assert_eq!(rig.effects(), vec![Effect::Redraw], "start draws once");
@@ -80,10 +82,14 @@ impl Rig {
     }
 
     fn draw(&mut self) -> bool {
-        let mut scene = std::mem::take(&mut self.eng.scene);
-        let drew = self.shell.draw(&self.eng, &mut scene, 0);
-        self.eng.scene = scene;
-        drew
+        let surfaces = |w| self.eng.surfaces.get(&w).copied();
+        let frame = Frame {
+            world: &self.eng.world,
+            held: &self.held,
+            surfaces: &surfaces,
+            now_ms: 0,
+        };
+        self.shell.draw(&frame, &mut self.eng.scene)
     }
 
     fn hit(&self, at: Point) -> Option<HitTarget> {

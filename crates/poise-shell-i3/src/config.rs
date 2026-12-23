@@ -37,12 +37,6 @@ impl ShellI3 {
         self.engine = engine;
     }
 
-    /// The engine's settings as this config has them (contract 1, step 8).
-    #[must_use]
-    pub const fn engine_config(&self) -> &poise_shell::EngineConfig {
-        &self.engine
-    }
-
     /// The config's `exec` and `exec_always` commands, for the first start of a session.
     #[must_use]
     pub fn startup_commands(&self) -> Vec<String> {

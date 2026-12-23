@@ -29,8 +29,8 @@ pub use input::{
 };
 pub use poise_scene::HitTag;
 pub use shell::{
-    CursorShape, Drawn, Effect, Effects, Engine, Handled, LayerSurfaceInfo, NoShell, PointerWarp,
-    RgbaImage, Shell,
+    CursorShape, Drawn, Effect, Effects, Engine, Frame, Handled, LayerSurfaceInfo, NoShell,
+    PointerWarp, RgbaImage, Shell,
 };
 pub use world::{
     DeviceKind, InputDevice, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo, World,

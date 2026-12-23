@@ -14,10 +14,10 @@ pub mod look;
 use std::any::Any;
 
 use poise_math::{Point, Rect, Size};
-use poise_scene::SceneGraph;
+use poise_scene::{SceneGraph, SceneNodeId};
 use poise_shell::{
-    Decoration, Drawn, Effect, Effects, Engine, EngineConfig, Event, Focus, Handled, HitTarget,
-    Modifiers, Plan, Request, Shell, SizeRule, WindowPlan, WindowStates, World,
+    Decoration, Drawn, Effect, Effects, Engine, EngineConfig, Event, Focus, Frame, Handled,
+    HitTarget, Modifiers, Plan, Request, Shell, SizeRule, WindowPlan, WindowStates, World,
 };
 use poise_types::{OutputId, WindowId};
 use serde::{Deserialize, Serialize};
@@ -435,16 +435,19 @@ impl Shell for FloatShell {
         &self.plan
     }
 
-    fn draw(&mut self, eng: &dyn Engine, scene: &mut SceneGraph, _now_ms: u64) -> bool {
-        self.look.draw(eng, &self.windows, self.focus, scene)
+    fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
+        self.look.draw(frame, &self.windows, self.focus, scene)
     }
 
-    fn drawn(&self) -> Drawn<'_> {
+    fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn {
-            anchors: Some(self.look.anchors()),
             surface_facts: self.look.revision(),
             ..Drawn::default()
         }
+    }
+
+    fn anchor(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.look.anchors().get(&window).copied()
     }
 
     fn snapshot(&self) -> Vec<u8> {

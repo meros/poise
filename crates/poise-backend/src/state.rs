@@ -457,7 +457,7 @@ pub struct PoiseState {
     pub scene: SceneGraph,
     /// The i3 shell: the config and the bindings, the semantic rules in front of the WM, the
     /// modes, and the look chosen at start (`--look`, `appearance.look`). The WM is still `wm`.
-    pub shell: ShellI3,
+    pub shell: crate::shell_box::ShellBox,
     /// What the engine knows: windows as clients describe them, outputs, devices, seat. The WM
     /// and the look read it; only the protocol handlers change it (`world.rs`).
     pub world: poise_shell::World,
@@ -582,10 +582,7 @@ impl PoiseState {
         state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
         let init_ts = state.now_ms();
-        state
-            .shell
-            .ai
-            .record_initial_timeline(init_ts, &state.shell.wm);
+        state.shell.ai_record_initial_timeline(init_ts);
         state
     }
 
@@ -723,7 +720,7 @@ impl PoiseState {
             defer_pointer_warps: false,
             wallpaper,
             scene,
-            shell,
+            shell: crate::shell_box::ShellBox::new(Box::new(shell)),
             world,
             pointer_pos: Point::new(0.0, 0.0),
             pointer_over: (None, None),
@@ -1303,7 +1300,7 @@ impl PoiseState {
                 }
             }
         }
-        for id in self.shell.look.retained_buffer_ids() {
+        for id in self.shell.get().retained_buffers() {
             live_ids.insert(id);
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
@@ -1320,10 +1317,13 @@ impl PoiseState {
     /// occluded, minimized, or on an inactive workspace.
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
-        self.shell.look.surface_for_window(window).or_else(|| {
-            let toplevel = self.window_toplevels.get(&window)?;
-            self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
-        })
+        let toplevel = self.window_toplevels.get(&window)?;
+        self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
+    }
+
+    /// What the shell drew, as the engine needs it now.
+    pub(crate) fn shell_drawn(&self) -> poise_shell::Drawn {
+        self.shell.get().drawn(&self.scene, self.now_ms())
     }
 
     /// Capture a managed window's latest or frozen RGBA8 framebuffer without switching workspaces,
@@ -1375,7 +1375,7 @@ impl PoiseState {
     /// moves, so that the transaction applies on its timeout.
     #[must_use]
     pub fn look_settling(&self) -> bool {
-        self.transactions.is_settling() || self.shell.look.is_settling()
+        self.transactions.is_settling() || self.shell_drawn().settling
     }
 
     #[must_use]
@@ -1964,12 +1964,12 @@ impl PoiseState {
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
         let applied = self.transactions.tick(now);
-        let retained_before = self.shell.look.retained_buffer_ids().len();
+        let retained_before = self.shell.get().retained_buffers().len();
         self.draw_desktop(now);
         // After that frame, which cross-fades from the frame each window kept: a window the next
         // transaction holds again keeps the frame it has now; the others show their live buffer.
         for win in applied {
-            if let Some(sid) = self.shell.look.surface_for_window(win) {
+            if let Some(sid) = self.window_surface_id(win) {
                 if self.transactions.waits_for(win) {
                     self.scene.surfaces.freeze_current_frame(sid);
                 } else {
@@ -1977,7 +1977,7 @@ impl PoiseState {
                 }
             }
         }
-        if self.shell.look.retained_buffer_ids().len() < retained_before {
+        if self.shell.get().retained_buffers().len() < retained_before {
             self.prune_unused_textures();
         }
         self.sync_layer_visibility();
@@ -1986,7 +1986,7 @@ impl PoiseState {
         // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
         let foreign_key = (
             self.shell.desktop_cache.builds(),
-            self.shell.look.surface_facts(&self.scene),
+            self.shell_drawn().surface_facts,
             self.window_toplevels.len(),
         );
         if self.foreign_toplevels_key != Some(foreign_key) {
@@ -2002,7 +2002,7 @@ impl PoiseState {
         } else {
             let overrides = self.shell.mode_stack.scene_overrides(
                 &self.shell.wm,
-                &|w| self.shell.look.surface_for_window(w),
+                &|w| self.window_surface_id(w),
                 self.output_rect(),
             );
             self.scene.set_overrides(overrides);
@@ -2029,7 +2029,7 @@ impl PoiseState {
             .window_to_node
             .keys()
             .filter_map(|&w| {
-                let node = self.shell.look.anchor_node(w)?;
+                let node = self.shell.get().anchor(w)?;
                 let r = self.scene.world_bounds(node)?;
                 Some(json!({
                     "id": w.raw(),
@@ -2067,11 +2067,20 @@ impl PoiseState {
     /// fades, and only then.
     fn draw_desktop(&mut self, now: u64) {
         self.sync_world_seat();
+        let toplevels = &self.window_toplevels;
+        let surface_ids = &self.surface_to_id;
+        let surfaces = |w| {
+            let toplevel = toplevels.get(&w)?;
+            surface_ids.get(&toplevel.wl_surface().id()).copied()
+        };
+        let frame = poise_shell::Frame {
+            world: &self.world,
+            held: self.transactions.held(),
+            surfaces: &surfaces,
+            now_ms: now,
+        };
         // The look runs only when what it reads changed, or something moves (step 7a).
-        if self
-            .shell
-            .draw_desktop(&self.world, self.transactions.held(), &mut self.scene, now)
-        {
+        if self.shell.get_mut().draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -2207,7 +2216,7 @@ impl PoiseState {
         self.update_all_surface_scales();
         let now_ms = self.now_ms();
         for ev in &events {
-            self.shell.ai.translate_wm_event(ev, &self.shell.wm, now_ms);
+            self.shell.ai_translate(ev, now_ms);
             // The overview, HUD and peek requests are the shell's. An overview that opens takes
             // the screen from grabbing popups, as a click outside them would.
             let was_overview = self.shell.mode_stack.is_overview_active();
@@ -2219,7 +2228,7 @@ impl PoiseState {
             }
             match ev {
                 WmEvent::ConfigureRequested { window, rect, .. } => {
-                    if let Some(sid) = self.shell.look.surface_for_window(*window) {
+                    if let Some(sid) = self.window_surface_id(*window) {
                         self.scene.surfaces.freeze_current_frame(sid);
                     }
                     self.send_toplevel_configure(*window, *rect);
@@ -2236,9 +2245,7 @@ impl PoiseState {
                     } else {
                         let closed = self.shell.wm.close_window(*window);
                         for c_ev in &closed {
-                            self.shell
-                                .ai
-                                .translate_wm_event(c_ev, &self.shell.wm, now_ms);
+                            self.shell.ai_translate(c_ev, now_ms);
                         }
                         self.shell.ipc.events.extend(closed);
                     }
@@ -2300,9 +2307,7 @@ impl PoiseState {
         }
         self.sync_toplevel_fullscreen();
         let timeline_now = self.now_ms();
-        self.shell
-            .ai
-            .record_timeline_from_events(&events, &self.shell.wm, timeline_now);
+        self.shell.ai_record_timeline(&events, timeline_now);
         self.shell.ipc.events.extend(events);
         self.transactions.finish(self.now_ms());
         // Inside a larger build (a window that maps), the pass waits until that build's
@@ -2454,7 +2459,7 @@ impl PoiseState {
             }
         }
         for (window, serial) in sent {
-            if let Some(sid) = self.shell.look.surface_for_window(window) {
+            if let Some(sid) = self.window_surface_id(window) {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
             self.transactions.send(window, serial);
@@ -3383,13 +3388,12 @@ impl PoiseState {
                             && b.height == height
                             && b.opaque == opaque
                     });
-                let pinned_elsewhere =
-                    self.scene.surfaces.get(surface_id).is_some_and(|s| {
-                        s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
-                            || s.frozen_snapshot.is_some_and(|f| {
-                                f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
-                            })
-                    }) || self.shell.look.retained_buffer_ids().contains(&old_id);
+                let pinned_elsewhere = self.scene.surfaces.get(surface_id).is_some_and(|s| {
+                    s.resize_snapshot.is_some_and(|r| r.buffer.id == old_id)
+                        || s.frozen_snapshot.is_some_and(|f| {
+                            f.id == old_id && s.live_buffer.map(|l| l.id) != Some(old_id)
+                        })
+                }) || self.shell.get().retained_buffers().contains(&old_id);
                 same_dims && !pinned_elsewhere && self.gles_textures.contains_key(&old_id)
             });
 
@@ -3526,7 +3530,7 @@ impl PoiseState {
         let projected =
             |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
-            if projected(self.shell.look.anchor_node(win)) {
+            if projected(self.shell.get().anchor(win)) {
                 return;
             }
             self.shell.wm.window_rect(win)
@@ -3559,7 +3563,7 @@ impl PoiseState {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
-            self.shell.look.anchor_node(win)
+            self.shell.get().anchor(win)
         } else {
             self.layer_surfaces
                 .get(&root_key)
@@ -3815,8 +3819,7 @@ impl PoiseState {
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {
-        // A workspace swipe draws until the look has its spaces at rest.
-        self.shell.look.has_running_effects(self.now_ms()) || self.shell.swipe_active()
+        self.shell_drawn().animating
     }
 
     /// Give pointer focus to what is under a cursor that did not move, once the scene changed
@@ -4769,7 +4772,7 @@ impl BufferHandler for PoiseState {
             .collect();
         for id in destroyed_ids {
             self.committed_buffers.remove(&id);
-            if !self.shell.look.retained_buffer_ids().contains(&id) {
+            if !self.shell.get().retained_buffers().contains(&id) {
                 self.gles_textures.remove(&id);
             }
         }

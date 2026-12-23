@@ -6,7 +6,7 @@
 //! it cannot call back into itself through them.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::RawFd;
 use std::sync::OnceLock;
 
@@ -157,13 +157,36 @@ impl Extend<Effect> for Effects {
     }
 }
 
+/// What the shell draws from: the engine's state at the frame, without the scene it draws into.
+#[derive(Clone, Copy)]
+pub struct Frame<'a> {
+    pub world: &'a World,
+    /// The windows that a transaction holds ([`Engine::held`]).
+    pub held: &'a BTreeSet<WindowId>,
+    /// The surface that draws each window ([`Engine::window_surface`]).
+    pub surfaces: &'a dyn Fn(WindowId) -> Option<SurfaceId>,
+    pub now_ms: u64,
+}
+
+impl Frame<'_> {
+    #[must_use]
+    pub fn window_surface(&self, window: WindowId) -> Option<SurfaceId> {
+        (self.surfaces)(window)
+    }
+}
+
+impl std::fmt::Debug for Frame<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field("held", &self.held)
+            .field("now_ms", &self.now_ms)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the engine needs to know about the scene the shell drew last.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Drawn<'a> {
-    /// Where each window's popups attach: its anchor node.
-    pub anchors: Option<&'a BTreeMap<WindowId, SceneNodeId>>,
-    /// Buffers that a cross-fade still shows after the client replaced them.
-    pub retained_buffers: &'a [u64],
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drawn {
     /// A window waits for its first buffer or a layout waits for commits: keep the loop awake.
     pub settling: bool,
     /// Something the shell drew moves by itself: keep drawing frames.
@@ -211,9 +234,10 @@ pub trait Engine {
     /// engine adds its subsurfaces and popups.
     fn window_surface(&self, window: WindowId) -> Option<SurfaceId>;
 
-    /// The window's frame is frozen: a configure is unanswered and the old buffer still shows.
-    fn frozen(&self, _window: WindowId) -> bool {
-        false
+    /// The windows that a transaction holds (step 7c): a configure is unanswered, and they keep
+    /// the rect and the frame they had until the whole layout change applies.
+    fn held(&self) -> &BTreeSet<WindowId> {
+        empty_windows()
     }
     /// `Err` with a message while the session is locked: capture and injected input are refused
     /// here, whoever asks.
@@ -276,9 +300,18 @@ pub trait Shell {
     /// What clients and the keyboard should be told. Cached while nothing changed.
     fn plan(&mut self, world: &World) -> &Plan;
     /// Draw into the scene. `false`: nothing needed drawing.
-    fn draw(&mut self, eng: &dyn Engine, scene: &mut SceneGraph, now_ms: u64) -> bool;
-    /// What the engine needs to know about what was drawn.
-    fn drawn(&self) -> Drawn<'_>;
+    fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool;
+    /// What the engine needs to know about what was drawn, at `now_ms`.
+    fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn;
+    /// The node a window's popups and subsurfaces attach to: where its content is drawn.
+    fn anchor(&self, _window: WindowId) -> Option<SceneNodeId> {
+        None
+    }
+    /// Buffers that the shell still shows after their client replaced them (a cross-fade): the
+    /// engine keeps their textures.
+    fn retained_buffers(&self) -> Vec<u64> {
+        Vec::new()
+    }
     /// Read the shell's own sockets. Called once per loop dispatch and when a watched fd is
     /// readable.
     fn poll(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
@@ -309,6 +342,11 @@ fn empty_plan() -> &'static Plan {
     PLAN.get_or_init(Plan::default)
 }
 
+fn empty_windows() -> &'static BTreeSet<WindowId> {
+    static WINDOWS: BTreeSet<WindowId> = BTreeSet::new();
+    &WINDOWS
+}
+
 fn empty_config() -> &'static EngineConfig {
     static CONFIG: OnceLock<EngineConfig> = OnceLock::new();
     CONFIG.get_or_init(EngineConfig::default)
@@ -329,11 +367,11 @@ impl Shell for NoShell {
         empty_plan()
     }
 
-    fn draw(&mut self, _eng: &dyn Engine, _scene: &mut SceneGraph, _now_ms: u64) -> bool {
+    fn draw(&mut self, _frame: &Frame<'_>, _scene: &mut SceneGraph) -> bool {
         false
     }
 
-    fn drawn(&self) -> Drawn<'_> {
+    fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn::default()
     }
 

@@ -421,7 +421,7 @@ fn compile_capture(
             backdrop_color: LinearRgba::BLACK,
         }])
     } else if let CaptureSource::Toplevel(win) = source {
-        let sid = state.shell.look.surface_for_window(win);
+        let sid = state.window_surface_id(win);
         let mut overrides = vec![SceneOverride::HideBaseLayer {
             backdrop_color: transparent,
         }];

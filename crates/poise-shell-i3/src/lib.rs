@@ -26,6 +26,7 @@ pub mod mode_actions;
 pub mod overview;
 pub mod palette;
 pub mod pointer;
+mod shell_impl;
 pub mod swipe;
 pub mod system_menu;
 
@@ -119,6 +120,8 @@ pub struct ShellI3 {
     pub desktop_cache: poise_wm::desktop::DesktopCache,
     /// The scale of each output in `World`, for the look's metrics.
     look_scales: BTreeMap<OutputId, f32>,
+    /// What clients and the keyboard are told (contract 1).
+    plan: poise_shell::Plan,
 }
 
 /// What the drawn desktop is made of: the WM's build, the overview and the swipe.
@@ -209,6 +212,7 @@ impl ShellI3 {
             wm: WmState::new(),
             desktop_cache: poise_wm::desktop::DesktopCache::default(),
             look_scales: BTreeMap::new(),
+            plan: poise_shell::Plan::default(),
         };
         shell.refresh_engine_config();
         let mut wm = WmState::new();
@@ -401,6 +405,22 @@ impl ShellI3 {
                 (window, (w.max(1), h.max(1)))
             })
             .collect()
+    }
+
+    /// Tell the agents' timeline and event stream about a WM event.
+    pub fn ai_translate(&mut self, event: &WmEvent, now_ms: u64) {
+        self.ai.translate_wm_event(event, &self.wm, now_ms);
+    }
+
+    /// Record the WM in the agents' timeline after `events`.
+    pub fn ai_record_timeline(&mut self, events: &[WmEvent], now_ms: u64) {
+        self.ai
+            .record_timeline_from_events(events, &self.wm, now_ms);
+    }
+
+    /// The first keyframe of the agents' timeline.
+    pub fn ai_record_initial_timeline(&mut self, now_ms: u64) {
+        self.ai.record_initial_timeline(now_ms, &self.wm);
     }
 
     /// What the look draws for each window now, for the shell's IPC, with what was drawn last
