@@ -23,7 +23,7 @@ use poise_input::{
 };
 use poise_math::{Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_shell::{Gesture, GesturePhase};
+use poise_shell::{Gesture, GesturePhase, Handled};
 use serde_json::json;
 use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{
@@ -556,17 +556,15 @@ impl PoiseState {
                 self.send_gesture(kind, phase, time);
                 return;
             }
-            let route = self.ask_shell(kind, phase, time);
-            let owner = if route.pending {
-                GestureOwner::Held(vec![(phase, time)])
-            } else if route.forward {
-                self.send_gesture(kind, phase, time);
-                GestureOwner::Client
-            } else {
-                GestureOwner::Shell
+            let owner = match self.ask_shell(kind, phase, time) {
+                Handled::Pending => GestureOwner::Held(vec![(phase, time)]),
+                Handled::No => {
+                    self.send_gesture(kind, phase, time);
+                    GestureOwner::Client
+                }
+                Handled::Yes => GestureOwner::Shell,
             };
             self.input_protocols.gesture = Some((kind, owner));
-            self.run_gesture_route(route);
             return;
         }
         let end = matches!(phase, GesturePhase::End { .. });
@@ -585,58 +583,43 @@ impl PoiseState {
                 GestureOwner::Client
             }
             GestureOwner::Shell => {
-                let route = self.ask_shell(kind, phase, time);
-                self.run_gesture_route(route);
+                let _ = self.ask_shell(kind, phase, time);
                 GestureOwner::Shell
             }
-            GestureOwner::Held(mut held) => {
-                let route = self.ask_shell(kind, phase, time);
-                let next = if route.pending && !end {
+            GestureOwner::Held(mut held) => match self.ask_shell(kind, phase, time) {
+                Handled::Pending if !end => {
                     held.push((phase, time));
                     GestureOwner::Held(held)
-                } else if route.forward {
+                }
+                Handled::No => {
                     // The shell let it go: the client gets all of it, from the begin.
                     for (p, t) in held {
                         self.send_gesture(kind, p, t);
                     }
                     self.send_gesture(kind, phase, time);
                     GestureOwner::Client
-                } else {
-                    GestureOwner::Shell
-                };
-                self.run_gesture_route(route);
-                next
-            }
+                }
+                Handled::Yes | Handled::Pending => GestureOwner::Shell,
+            },
         };
         if !end {
             self.input_protocols.gesture = Some((kind, next));
         }
     }
 
-    fn ask_shell(
-        &mut self,
-        kind: GestureKind,
-        phase: GesturePhase,
-        time: u32,
-    ) -> poise_shell_i3::GestureRoute {
+    /// The shell's answer to one phase: it runs what the gesture does itself.
+    fn ask_shell(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) -> Handled {
         let kind = match kind {
             GestureKind::Swipe => poise_shell::GestureKind::Swipe,
             GestureKind::Pinch => poise_shell::GestureKind::Pinch,
             GestureKind::Hold => poise_shell::GestureKind::Hold,
         };
-        self.shell.gesture(&Gesture {
+        let event = poise_shell::Event::Gesture(Gesture {
             kind,
             phase,
             time_ms: time,
-        })
-    }
-
-    fn run_gesture_route(&mut self, route: poise_shell_i3::GestureRoute) {
-        self.run_shell_actions(route.actions);
-        if let Some(action) = route.binding {
-            info!(?action, "gesture binding fired");
-            self.execute_input_action(action);
-        }
+        });
+        self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
     }
 
     /// End a gesture the shell took or holds, as cancelled: the session locks, the VT is switched
@@ -650,8 +633,7 @@ impl PoiseState {
             self.input_protocols.gesture = Some((kind, owner));
             return;
         }
-        let route = self.ask_shell(kind, GesturePhase::End { cancelled: true }, time);
-        self.run_shell_actions(route.actions);
+        let _ = self.ask_shell(kind, GesturePhase::End { cancelled: true }, time);
     }
 
     /// Send one phase to the client under the pointer.
@@ -1000,7 +982,6 @@ impl PoiseState {
                 "active": inhibitor.active,
                 "policy": self.input_protocols.applied_input.shortcuts_inhibitor,
             },
-            "gesture_bindings": self.shell.config.gesture_bindings.len(),
             "gesture_claimed": self.input_protocols.gesture.as_ref().is_some_and(|(_, o)| *o == GestureOwner::Shell),
             "ime_popups": self.input_protocols.ime_popups.len(),
             "ime_popup_rects": ime_popup_rects,

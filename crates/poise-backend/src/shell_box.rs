@@ -4,10 +4,7 @@
 //! allocated) and passes itself as `&mut dyn Engine`: the shell gets the engine's services and
 //! cannot reach itself through them ([`PoiseState::with_shell`]).
 
-use std::ops::{Deref, DerefMut};
-
 use poise_shell::{NoShell, Shell};
-use poise_shell_i3::ShellI3;
 
 use crate::state::PoiseState;
 
@@ -41,25 +38,6 @@ impl ShellBox {
 
     fn take(&mut self) -> Box<dyn Shell> {
         std::mem::replace(&mut self.0, NoShell::boxed())
-    }
-}
-
-// Phase B moves the engine's uses of the i3 shell behind the trait one at a time; until the last
-// one goes, the rest reach `ShellI3` through these. Inside `with_shell` they panic: the shell is
-// out for the call, and nothing may reach it from there.
-impl Deref for ShellBox {
-    type Target = ShellI3;
-
-    fn deref(&self) -> &ShellI3 {
-        self.downcast_ref()
-            .expect("the i3 shell (step 8 transition), and not inside a call to it")
-    }
-}
-
-impl DerefMut for ShellBox {
-    fn deref_mut(&mut self) -> &mut ShellI3 {
-        self.downcast_mut()
-            .expect("the i3 shell (step 8 transition), and not inside a call to it")
     }
 }
 

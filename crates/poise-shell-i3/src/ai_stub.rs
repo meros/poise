@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use calloop::LoopHandle;
+use poise_shell::FdWatch;
 use poise_wm::{WindowId, WmEvent, WmState};
 
 /// Stand-in for `poise_ai::EventTopic`.
@@ -114,25 +114,20 @@ impl AiRuntimeBridge {
 /// Derive a deterministic sibling `POISE_AI_SOCK` path next to `ipc_socket`.
 #[must_use]
 pub fn default_ai_socket_for_ipc(ipc_socket: &Path) -> PathBuf {
-    let parent = ipc_socket.parent().unwrap_or_else(|| Path::new("/tmp"));
-    let stem = ipc_socket
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("poise");
-    parent.join(format!("{stem}.ai.sock"))
+    poise_shell::default_ai_socket(ipc_socket)
 }
 
 /// No socket without agents.
 #[derive(Debug)]
-pub struct AiIpcServer<D: 'static>(std::marker::PhantomData<fn(D)>);
+pub struct AiIpcServer;
 
-impl<D: 'static> AiIpcServer<D> {
+impl AiIpcServer {
     pub fn bind(_path: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self(std::marker::PhantomData))
+        Ok(Self)
     }
 
     #[inline]
-    pub fn attach_loop(&mut self, _loop_handle: LoopHandle<'static, D>) {}
+    pub fn attach_loop(&mut self, _watch: FdWatch) {}
 
     #[inline]
     #[must_use]
@@ -142,7 +137,7 @@ impl<D: 'static> AiIpcServer<D> {
 }
 
 #[inline]
-pub fn poll_ai_ipc<D: 'static, E>(_server: &mut AiIpcServer<D>, _state: &mut E) {}
+pub fn poll_ai_ipc<E>(_server: &mut AiIpcServer, _state: &mut E) {}
 
 #[inline]
 pub fn dispatch_local_approval_action<E>(

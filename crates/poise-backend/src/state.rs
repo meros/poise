@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -9,8 +9,6 @@ use std::time::Instant;
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode as CalloopMode, PostAction};
-use poise_config::InputAction;
-use poise_config::{FocusFollowsMouse, FocusOnWindowActivation};
 use poise_input::Modifiers;
 use poise_math::{ColorDescription, LinearRgba, Point, Rect};
 use poise_render::gles::ImportedTexture;
@@ -19,16 +17,12 @@ use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
 use poise_shell::{Edges, Focus, Shell, SizeRule, WindowPlan, WindowStates};
-use poise_shell_i3::ShellI3;
-use poise_shell_i3::{InputEvent, LayoutPreviewMode, ModeOutcome, PointerButton, ShellAction};
 use poise_types::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, Wallpaper, WindowId,
     arrange_layers,
 };
-use poise_wm::{LayoutDiff, WmCommand, WmEvent};
 use serde_json::json;
 
-use poise_shell_i3::ai::EventTopic;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{
@@ -335,53 +329,25 @@ pub struct ManagedOutput {
     pub color_description: ColorDescription,
 }
 
-/// Kind of interactive floating window drag (move, or 8-way edge/corner resize).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FloatingDragKind {
-    Move,
-    Resize {
-        left: bool,
-        right: bool,
-        top: bool,
-        bottom: bool,
-    },
-}
-
-impl FloatingDragKind {
-    #[must_use]
-    pub const fn is_resize(self) -> bool {
-        matches!(self, Self::Resize { .. })
-    }
-
-    #[must_use]
-    fn from_xdg_edge(edge: xdg_toplevel::ResizeEdge) -> Option<Self> {
-        let (left, right, top, bottom) = match edge {
-            xdg_toplevel::ResizeEdge::Top => (false, false, true, false),
-            xdg_toplevel::ResizeEdge::Bottom => (false, false, false, true),
-            xdg_toplevel::ResizeEdge::Left => (true, false, false, false),
-            xdg_toplevel::ResizeEdge::Right => (false, true, false, false),
-            xdg_toplevel::ResizeEdge::TopLeft => (true, false, true, false),
-            xdg_toplevel::ResizeEdge::BottomLeft => (true, false, false, true),
-            xdg_toplevel::ResizeEdge::TopRight => (false, true, true, false),
-            xdg_toplevel::ResizeEdge::BottomRight => (false, true, false, true),
-            _ => return None,
-        };
-        Some(Self::Resize {
-            left,
-            right,
-            top,
-            bottom,
-        })
-    }
-}
-
-/// Active interactive floating move/resize drag (`floating_modifier` or CSD `move`/`resize`).
-#[derive(Debug, Clone, Copy)]
-pub struct FloatingDrag {
-    pub window: WindowId,
-    pub kind: FloatingDragKind,
-    pub start_pointer: Point,
-    pub start_rect: Rect,
+/// The edges an `xdg_toplevel.resize` moves.
+fn xdg_resize_edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
+    let (left, right, top, bottom) = match edge {
+        xdg_toplevel::ResizeEdge::Top => (false, false, true, false),
+        xdg_toplevel::ResizeEdge::Bottom => (false, false, false, true),
+        xdg_toplevel::ResizeEdge::Left => (true, false, false, false),
+        xdg_toplevel::ResizeEdge::Right => (false, true, false, false),
+        xdg_toplevel::ResizeEdge::TopLeft => (true, false, true, false),
+        xdg_toplevel::ResizeEdge::BottomLeft => (true, false, false, true),
+        xdg_toplevel::ResizeEdge::TopRight => (false, true, true, false),
+        xdg_toplevel::ResizeEdge::BottomRight => (false, true, false, true),
+        _ => return None,
+    };
+    Some(Edges {
+        left,
+        right,
+        top,
+        bottom,
+    })
 }
 
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
@@ -476,14 +442,12 @@ pub struct PoiseState {
 
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
-    /// The window and the output that the pointer was last seen over (focus follows mouse).
-    pointer_over: (Option<WindowId>, Option<OutputId>),
     /// What [`Self::rebase_pointer`] last looked at and what the pointer was last sent over.
     pointer_rebase: PointerRebase,
     pub current_modifiers: Modifiers,
-    /// The virtual keyboards' XKB state; which keys bindings took is the shell's.
+    /// The keys that are down and the virtual keyboards' XKB state; what bindings do is the
+    /// shell's.
     pub(crate) keys: crate::keys::KeyRouter,
-    pub floating_drag: Option<FloatingDrag>,
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
@@ -504,7 +468,34 @@ pub struct PoiseState {
     pending_callbacks_kept: std::cell::Cell<Option<bool>>,
     /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
     /// windows' surface facts and how many toplevels there are.
-    foreign_toplevels_key: Option<(u64, u64, usize)>,
+    foreign_toplevels_key: Option<(u64, u64, u64, usize)>,
+    /// Changes whenever [`Self::plan`] does.
+    plan_rev: u64,
+    /// The effects of the shell call in progress (kept for its capacity).
+    pub(crate) effects: poise_shell::Effects,
+    pub(crate) effect_batch: Vec<poise_shell::Effect>,
+    /// The loop, for the shell's sockets (`Engine::fd_watch`).
+    pub(crate) fd_watch: poise_shell::FdWatch,
+    /// Windows that committed new content since the shell last heard (`Event::ContentChanged`).
+    pub(crate) content_changed: Vec<WindowId>,
+    /// The shell's commands for the engine, oldest first, answered after its call
+    /// ([`Self::answer_engine_commands`]).
+    pub(crate) engine_commands: std::collections::VecDeque<String>,
+    /// Switch bindings that run once the shell is back from a call.
+    pub(crate) deferred_switch_triggers: Vec<&'static str>,
+    /// The shell takes every pointer motion and no client gets pointer events.
+    pub(crate) shell_pointer_capture: bool,
+    /// Buttons that are down, and of those the ones whose press a client got.
+    buttons_down: HashSet<u32>,
+    buttons_to_client: HashSet<u32>,
+    /// The shell's timers: token and when it is due.
+    pub(crate) shell_timers: BTreeMap<u64, u64>,
+    /// The cursor the shell wants over its own parts.
+    pub(crate) shell_cursor_shape: Option<poise_shell::CursorShape>,
+    /// `Shell::start` ran, or is running: programs it starts wait in `startup_commands`.
+    shell_started: bool,
+    pub(crate) shell_starting: bool,
+    pub(crate) startup_commands: Vec<String>,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
@@ -583,8 +574,7 @@ impl PoiseState {
         // Apply `output` directives from the config (scale, position, ...) on first dispatch.
         state.request_output_reconcile();
         state.pointer_pos = Point::new(width as f32 * 0.5, height as f32 * 0.5);
-        let init_ts = state.now_ms();
-        state.shell.ai_record_initial_timeline(init_ts);
+        state.start_shell();
         state
     }
 
@@ -617,6 +607,7 @@ impl PoiseState {
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
+        let fd_watch = crate::engine::LoopWatch::new(loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
         let foreign_toplevel_list = ForeignToplevelListState::new_with_filter::<Self>(
             &display_handle,
@@ -728,11 +719,9 @@ impl PoiseState {
             engine_config: config,
             world,
             pointer_pos: Point::new(0.0, 0.0),
-            pointer_over: (None, None),
             pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
-            floating_drag: None,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,
@@ -741,6 +730,21 @@ impl PoiseState {
             transactions: crate::transaction::Transactions::default(),
             pending_callbacks_kept: std::cell::Cell::new(None),
             foreign_toplevels_key: None,
+            plan_rev: 0,
+            effects: poise_shell::Effects::default(),
+            effect_batch: Vec::new(),
+            fd_watch,
+            content_changed: Vec::new(),
+            engine_commands: std::collections::VecDeque::new(),
+            deferred_switch_triggers: Vec::new(),
+            shell_pointer_capture: false,
+            buttons_down: HashSet::new(),
+            buttons_to_client: HashSet::new(),
+            shell_timers: BTreeMap::new(),
+            shell_cursor_shape: None,
+            shell_started: false,
+            shell_starting: false,
+            startup_commands: Vec::new(),
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             window_foreign_handles: HashMap::new(),
@@ -973,12 +977,27 @@ impl PoiseState {
         }
     }
 
-    /// Spawn startup `exec` and `exec_always` commands from config with Sway/Wayland session env.
-    pub fn run_startup_commands(&self) {
+    /// Start the shell once (`Shell::start`). The programs it asks to start wait for
+    /// [`Self::run_startup_commands`].
+    pub(crate) fn start_shell(&mut self) {
+        if self.shell_started {
+            return;
+        }
+        self.shell_started = true;
+        self.shell_starting = true;
+        self.call_shell(|shell, me, fx| shell.start(me, fx));
+        self.shell_starting = false;
+    }
+
+    /// Spawn what the shell asked to start when it started (the config's `exec` and
+    /// `exec_always`), with the Sway/Wayland session env, on the first start of a session.
+    pub fn run_startup_commands(&mut self) {
+        self.start_shell();
+        let commands = std::mem::take(&mut self.startup_commands);
         if !self.is_first_start() {
             return;
         }
-        for cmd in self.shell.startup_commands() {
+        for cmd in commands {
             self.spawn_command(&cmd);
         }
     }
@@ -1145,15 +1164,8 @@ impl PoiseState {
 
     /// The hardware refused a power change, or took it after all: correct what IPC reports.
     pub fn report_output_power(&mut self, output: OutputId, power: bool) {
-        if let Some(out) = self.shell.wm.outputs.get_mut(&output)
-            && out.power != power
-        {
-            out.power = power;
-            self.shell
-                .ipc
-                .events
-                .push(WmEvent::OutputPowerChanged { output, power });
-            self.refresh_plan();
+        if self.output_off(output) == power {
+            self.deliver(&poise_shell::Event::OutputPowered { output, power });
         }
     }
 
@@ -1286,6 +1298,10 @@ impl PoiseState {
     /// Prune stale GPU textures and buffers no longer referenced by any live buffer, frozen
     /// snapshot, active resize crossfade snapshot, or closing/hiding ghost animation.
     pub fn prune_unused_textures(&mut self) {
+        self.with_shell(|shell, me| me.prune_unused_textures_with(shell));
+    }
+
+    fn prune_unused_textures_with(&mut self, shell: &dyn Shell) {
         let mut live_ids = HashSet::new();
         for &sid in self.surface_to_id.values() {
             if let Some(src) = self.scene.surfaces.get(sid) {
@@ -1300,7 +1316,7 @@ impl PoiseState {
                 }
             }
         }
-        for id in self.shell.get().retained_buffers() {
+        for id in shell.retained_buffers() {
             live_ids.insert(id);
         }
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
@@ -1355,9 +1371,21 @@ impl PoiseState {
     /// Read the shell's plan again without acting on it, when the shell changed outside a
     /// batch of WM events.
     pub(crate) fn refresh_plan(&mut self) {
+        self.with_shell(|shell, me| me.refresh_plan_with(shell));
+    }
+
+    pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) {
         let now = self.now_ms();
-        let plan = self.shell.get_mut().plan(&self.world, now);
-        self.plan.clone_from(plan);
+        let plan = shell.plan(&self.world, now);
+        self.store_plan(plan);
+    }
+
+    /// Keep a copy of the shell's plan; `plan_rev` changes with it.
+    fn store_plan(&mut self, plan: &poise_shell::Plan) {
+        if self.plan != *plan {
+            self.plan.clone_from(plan);
+            self.plan_rev += 1;
+        }
     }
 
     /// The window that the shell's plan gives the keyboard.
@@ -1515,12 +1543,13 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let (output_id, events) = self.world_output_added(poise_shell::OutputInfo {
+        let output_id = self.world_output_added(poise_shell::OutputInfo {
             name: name.to_string(),
             make: make.to_string(),
             model: model.to_string(),
             serial: String::new(),
             rect: output_rect,
+            usable: output_rect,
             scale,
             refresh_mhz: refresh_mhz.max(1_000),
         });
@@ -1542,7 +1571,7 @@ impl PoiseState {
                 color_description: ColorDescription::srgb(),
             },
         );
-        self.process_wm_events(events);
+        self.deliver(&poise_shell::Event::OutputAdded { output: output_id });
         self.arrange_layer_surfaces();
         output_id
     }
@@ -1586,8 +1615,8 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.world_output_changed(output_id, new_rect, scale);
-        self.process_wm_events(events);
+        self.world_output_changed(output_id, new_rect, scale);
+        self.deliver(&poise_shell::Event::OutputChanged { output: output_id });
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
     }
@@ -1634,7 +1663,7 @@ impl PoiseState {
         {
             self.scene.surfaces.remove(removed.surface_id);
         }
-        let events = self.world_output_removed(output_id);
+        let removed = self.world_output_removed(output_id);
         if self.primary_output_id == Some(output_id) {
             // The plan is applied after the events below; until then, the output the WM falls
             // back to: the focused one if it stays, else the first.
@@ -1649,7 +1678,9 @@ impl PoiseState {
                 layer.output_id = self.primary_output_id;
             }
         }
-        self.process_wm_events(events);
+        if let Some(event) = removed {
+            self.deliver(&event);
+        }
         self.arrange_layer_surfaces();
     }
 
@@ -1872,7 +1903,7 @@ impl PoiseState {
         }
     }
 
-    fn update_all_surface_scales(&self) {
+    pub(crate) fn update_all_surface_scales(&self) {
         for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
             self.update_surface_output(surface);
         }
@@ -1900,7 +1931,7 @@ impl PoiseState {
         }
         let fallback_output = self.primary_output_id.unwrap_or(output_ids[0]);
 
-        let mut wm_events = Vec::new();
+        let mut usable_changed = Vec::new();
         for output_id in output_ids {
             let Some(out_rect) = self.output_rect_for(output_id) else {
                 continue;
@@ -1992,15 +2023,15 @@ impl PoiseState {
                 }
             }
 
-            wm_events.extend(
-                self.shell
-                    .wm
-                    .set_output_usable_area(output_id, arranged.usable_area),
-            );
+            let usable = arranged.usable_area;
+            if self.world.output(output_id).is_some_and(|o| o.usable != usable) {
+                self.world.update_output(output_id, |o| o.usable = usable);
+                usable_changed.push(output_id);
+            }
         }
 
-        if !wm_events.is_empty() {
-            self.process_wm_events(wm_events);
+        for output in usable_changed {
+            self.deliver(&poise_shell::Event::OutputChanged { output });
         }
 
         self.refresh_keyboard_focus();
@@ -2016,14 +2047,18 @@ impl PoiseState {
     }
 
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        self.with_shell(|shell, me| me.sync_scene_with(shell, dt_secs));
+    }
+
+    /// [`Self::sync_scene`] while the shell is out of `self` for a call.
+    pub(crate) fn sync_scene_with(&mut self, shell: &mut dyn Shell, dt_secs: f32) {
         self.scene_sync_pending = false;
         let now = self.now_ms();
-        self.shell.wm.set_clock_ms(now);
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
         let applied = self.transactions.tick(now);
-        let retained_before = self.shell.get().retained_buffers().len();
-        self.draw_desktop(now);
+        let retained_before = shell.retained_buffers().len();
+        self.draw_desktop(shell, now);
         // After that frame, which cross-fades from the frame each window kept: a window the next
         // transaction holds again keeps the frame it has now; the others show their live buffer.
         for win in applied {
@@ -2035,16 +2070,22 @@ impl PoiseState {
                 }
             }
         }
-        if self.shell.get().retained_buffers().len() < retained_before {
-            self.prune_unused_textures();
+        if shell.retained_buffers().len() < retained_before {
+            self.prune_unused_textures_with(shell);
+        }
+        // Which bars hide follows what was drawn (a workspace switcher shows them).
+        let hidden = &shell.plan(&self.world, now).hidden_panels;
+        if self.plan.hidden_panels != *hidden {
+            self.plan.hidden_panels.clone_from(hidden);
         }
         self.sync_layer_visibility();
         self.sync_subsurface_rects();
         // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
         // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
         let foreign_key = (
-            self.shell.desktop_cache.builds(),
-            self.shell_drawn().surface_facts,
+            self.world.names_rev(),
+            self.plan_rev,
+            shell.drawn(&self.scene, now).surface_facts,
             self.window_toplevels.len(),
         );
         if self.foreign_toplevels_key != Some(foreign_key) {
@@ -2065,7 +2106,7 @@ impl PoiseState {
                 surfaces: &surfaces,
                 now_ms: self.now_ms(),
             };
-            let overrides = self.shell.get().overrides(&frame);
+            let overrides = shell.overrides(&frame);
             self.scene.set_overrides(overrides);
         }
 
@@ -2079,54 +2120,10 @@ impl PoiseState {
         self.refresh_idle_inhibit();
     }
 
-    /// The overview as the harness sees it: whether it is up, how far open, and where each
-    /// window is drawn now (the bounds of its anchor in the scene, after every view).
-    fn inspect_overview_json(&mut self) -> String {
-        self.sync_scene(0.0);
-        let overview = self.shell.mode_stack.overview();
-        let windows: Vec<_> = self
-            .shell
-            .wm
-            .window_to_node
-            .keys()
-            .filter_map(|&w| {
-                let node = self.shell.get().anchor(w)?;
-                let r = self.scene.world_bounds(node)?;
-                Some(json!({
-                    "id": w.raw(),
-                    "drawn": [r.x, r.y, r.w, r.h],
-                }))
-            })
-            .collect();
-        json!({
-            "success": true,
-            "settle_held": self.transactions.held().iter().map(|w| w.raw()).collect::<Vec<_>>(),
-            "active": overview.is_some(),
-            "mode": self.shell.mode_stack.active_mode_name(),
-            "progress": overview.map(|o| o.progress),
-            "held": overview.is_some_and(poise_shell_i3::OverviewMode::is_held),
-            "hovered": overview.and_then(|o| o.hovered).map(WindowId::raw),
-            "tiles": overview.map(|o| o.tiles.iter().map(|w| w.raw()).collect::<Vec<_>>()),
-            "windows": windows,
-            "focused": self.focused_window().map(WindowId::raw),
-            "workspace": self
-                .shell
-                .wm
-                .active_workspace_id()
-                .and_then(|id| self.shell.wm.workspaces.get(&id))
-                .map(|ws| ws.name.clone()),
-            "swipe": self.shell.swipe_state().map(|(shift, held)| json!({
-                "shift": shift,
-                "held": held,
-            })),
-        })
-        .to_string()
-    }
-
     /// Make the desktop anew where something changed, with the styles of this moment, and let
     /// the look draw it. Styles change every frame while an agent status breathes or a pulse
     /// fades, and only then.
-    fn draw_desktop(&mut self, now: u64) {
+    fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
         self.sync_world_seat();
         let toplevels = &self.window_toplevels;
         let surface_ids = &self.surface_to_id;
@@ -2141,24 +2138,9 @@ impl PoiseState {
             now_ms: now,
         };
         // The look runs only when what it reads changed, or something moves (step 7a).
-        if self.shell.get_mut().draw(&frame, &mut self.scene) {
+        if shell.draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    /// The size to tell `window` when its frame is `rect`: what the look's frame for it leaves.
-    /// The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    pub(crate) fn configure_size(&mut self, window: WindowId, rect: Rect) -> (i32, i32) {
-        self.configure_sizes([(window, rect)])[0].1
-    }
-
-    /// [`Self::configure_size`] of several windows, from one look at the desktop.
-    fn configure_sizes(
-        &mut self,
-        frames: impl IntoIterator<Item = (WindowId, Rect)>,
-    ) -> Vec<(WindowId, (i32, i32))> {
-        let now = self.now_ms();
-        self.shell.configure_sizes(&self.world, frames, now)
     }
 
     /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
@@ -2175,13 +2157,7 @@ impl PoiseState {
         let Some(output) = layer.output_id.or(self.primary_output_id) else {
             return false;
         };
-        self.shell.wm.is_output_covered(output)
-            && self
-                .shell
-                .wm
-                .outputs
-                .get(&output)
-                .is_some_and(|o| self.shell.space_at_rest(o.active_workspace, &self.scene))
+        self.plan.hidden_panels.contains(&output)
     }
 
     fn sync_layer_visibility(&mut self) {
@@ -2269,129 +2245,12 @@ impl PoiseState {
         }
     }
 
-    /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
-    pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
-        // The configures of these events form one transaction (step 7c).
-        self.transactions.begin();
-        let now_ms = self.now_ms();
-        // The WM already changed: what the code below reads of the plan (focus, frames,
-        // outputs) is its new state, though its configures go out in apply_plan.
-        self.refresh_plan();
-        // Ahead of the configures, so that a window draws once for its new output.
-        self.update_all_surface_scales();
-        for ev in &events {
-            self.shell.ai_translate(ev, now_ms);
-            // The overview, HUD and peek requests are the shell's. An overview that opens takes
-            // the screen from grabbing popups, as a click outside them would.
-            let was_overview = self.shell.mode_stack.is_overview_active();
-            if self.shell.wm_event(ev)
-                && !was_overview
-                && self.shell.mode_stack.is_overview_active()
-            {
-                self.dismiss_grabbed_popups();
-            }
-            match ev {
-                WmEvent::ConfigureRequested { window, .. } => {
-                    self.shell.request_configure(*window);
-                }
-                WmEvent::WindowCloseRequested { window } => {
-                    if let Some(toplevel) = self.window_toplevels.get(window) {
-                        toplevel.send_close();
-                        self.ping_window(*window, crate::xdg_ping::PingReason::Close);
-                    } else {
-                        let closed = self.shell.wm.close_window(*window);
-                        for c_ev in &closed {
-                            self.shell.ai_translate(c_ev, now_ms);
-                        }
-                        self.shell.ipc.events.extend(closed);
-                    }
-                }
-                WmEvent::SpawnRequested(cmd_str) => {
-                    self.spawn_command(cmd_str);
-                }
-                WmEvent::TimelineScrubToggled => {
-                    self.toggle_timeline_scrub_action();
-                }
-                WmEvent::CommandPaletteToggled => {
-                    self.toggle_command_palette_action();
-                }
-                WmEvent::WindowClosed { window, .. } => {
-                    self.transactions.forget(*window);
-                    self.shell.forget_window(*window);
-                    self.configure_serials.remove(window);
-                    self.shell.ai.on_window_closed(*window);
-                }
-                WmEvent::ReloadRequested => {
-                    self.reload_config();
-                }
-                WmEvent::ExitRequested => {
-                    info!("exit command received");
-                    self.running = false;
-                }
-                WmEvent::OutputPowerChanged { output, power } => {
-                    self.pending_output_power.push((*output, *power));
-                }
-                WmEvent::CursorWarpRequested(warp) => {
-                    let target = match *warp {
-                        poise_wm::CursorWarp::Relative { dx, dy } => {
-                            let base = self.pending_pointer_warps.last().copied();
-                            let base = base.unwrap_or(self.pointer_pos);
-                            Point::new(base.x + dx, base.y + dy)
-                        }
-                        poise_wm::CursorWarp::Absolute { x, y } => Point::new(x, y),
-                    };
-                    if self.defer_pointer_warps {
-                        self.pending_pointer_warps.push(target);
-                    } else {
-                        let now = self.now_ms() as u32;
-                        self.forward_pointer_motion_unconstrained(target, now);
-                        self.cursor_dirty = true;
-                    }
-                }
-                WmEvent::BackgroundChanged { path, mode, .. } => {
-                    self.set_wallpaper(Wallpaper::from_background(path, mode));
-                }
-                WmEvent::OutputConfigRequested { target, directives } => {
-                    self.request_output_directives(target, directives);
-                }
-                WmEvent::LayerEffectsUpdated { namespace } => {
-                    debug!(%namespace, "layer_effects updated");
-                }
-                WmEvent::WorkspaceTransformUpdated { workspace } => {
-                    debug!(workspace = workspace.raw(), "workspace_transform updated");
-                }
-                _ => {}
-            }
-        }
-        self.apply_plan();
-        let timeline_now = self.now_ms();
-        self.shell.ai_record_timeline(&events, timeline_now);
-        self.shell.ipc.events.extend(events);
-        self.transactions.finish(self.now_ms());
-        // Inside a larger build (a window that maps), the pass waits until that build's
-        // transaction is formed, so that no frame shows its layout unheld.
-        if self.transactions.building() {
-            self.scene_sync_pending = true;
-        } else {
-            self.sync_scene(0.0);
-        }
-    }
-
-    fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
+    pub(crate) fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
         if self.wallpaper != wallpaper {
             self.wallpaper = wallpaper;
             // Nothing in the scene moved, so an idle output would keep the old one.
             self.scene.damage.mark_full();
         }
-    }
-
-    /// Read the config again; the shell applies what changed, and the engine its part.
-    pub fn reload_config(&mut self) {
-        // What the look reads of the config is compared, but a reload is rare: draw anew.
-        self.shell.look.invalidate();
-        let actions = self.shell.reload_config(self.primary_output_id);
-        self.engine_config = self.shell.get().engine_config().clone();
-        self.run_shell_actions(actions);
     }
 
     /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
@@ -2400,10 +2259,10 @@ impl PoiseState {
     ///   also when it repeats the last one; its frame freezes until it answers;
     /// - every window whose size, fullscreen or tiled state changed without that gets one;
     /// - keyboard focus follows the plan's focus, and the activated state with it.
-    pub(crate) fn apply_plan(&mut self) {
+    pub(crate) fn apply_plan_with(&mut self, shell: &mut dyn Shell) {
         let now = self.now_ms();
-        let plan = self.shell.get_mut().plan(&self.world, now);
-        self.plan.clone_from(plan);
+        let plan = shell.plan(&self.world, now);
+        self.store_plan(plan);
         for (&window, wp) in &plan.windows {
             let Some(toplevel) = self.window_toplevels.get(&window) else {
                 continue;
@@ -2431,6 +2290,16 @@ impl PoiseState {
                 continue;
             }
             let wp = plan.windows.get(&window);
+            // A drag that resizes the window says so; that alone is no layout change, so it
+            // goes out of the transaction.
+            let resizing = wp.is_some_and(|p| p.states.resizing);
+            let resizing_changed = toplevel.with_pending_state(|state| {
+                if resizing {
+                    state.states.set(xdg_toplevel::State::Resizing)
+                } else {
+                    state.states.unset(xdg_toplevel::State::Resizing)
+                }
+            });
             let fullscreen = wp.is_some_and(|p| p.states.fullscreen);
             let tiled = wp.map_or(Edges::ALL, |p| p.states.tiled);
             let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
@@ -2457,6 +2326,8 @@ impl PoiseState {
             });
             if changed {
                 sent.push((window, toplevel.send_configure()));
+            } else if resizing_changed {
+                toplevel.send_pending_configure();
             }
         }
         let focus = plan.focus;
@@ -2514,6 +2385,11 @@ impl PoiseState {
                 state.states.set(xdg_toplevel::State::Fullscreen);
             } else {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
+            }
+            if states.resizing {
+                state.states.set(xdg_toplevel::State::Resizing);
+            } else {
+                state.states.unset(xdg_toplevel::State::Resizing);
             }
         });
         let changed = toplevel.has_pending_changes();
@@ -2650,203 +2526,13 @@ impl PoiseState {
         set_primary_focus(&self.display_handle, &self.seat, None);
     }
 
-    /// Pulses on every window an arrangement touched (the shell's presence).
-    pub fn trigger_arrange_provenance(&mut self, diff: &LayoutDiff, commands: &[WmCommand]) {
-        let now = self.now_ms();
-        self.shell.trigger_arrange_provenance(diff, commands, now);
-    }
-
-    /// Count a presented frame (the engine's counter) and hand its time to the shell's telemetry.
+    /// Count a presented frame (the engine's counter) and tell the shell its time.
     pub fn record_frame(&mut self, frame_us: u64, direct_scanout: bool) {
         crate::counters::FRAMES.fetch_add(1, Ordering::Relaxed);
-        self.shell.telemetry.record_frame(frame_us, direct_scanout);
-    }
-
-    /// Enter non-destructive Ghost Layout Preview Mode without mutating `poise-wm`.
-    pub fn enter_layout_preview(
-        &mut self,
-        label: String,
-        commands: Vec<WmCommand>,
-        diff: LayoutDiff,
-    ) {
-        let actions = self
-            .shell
-            .enter_layout_preview(LayoutPreviewMode::new(label, commands, diff));
-        self.run_shell_actions(actions);
-    }
-
-    /// Enter non-destructive Ghost Layout Preview Mode for a historical timeline keyframe restore
-    /// without mutating `poise-wm`.
-    pub fn enter_timeline_restore_preview(&mut self, seq: u64, label: String, diff: LayoutDiff) {
-        let actions = self
-            .shell
-            .enter_layout_preview(LayoutPreviewMode::from_timeline_restore(label, seq, diff));
-        self.run_shell_actions(actions);
-    }
-
-    /// Commit the active Ghost Layout Preview Mode transaction atomically (recording one undo
-    /// checkpoint) and emit a `mode.changed` notification.
-    pub fn commit_layout_preview(&mut self) -> Option<poise_wm::TransactionOutcome> {
-        let preview = self.shell.mode_stack.take_layout_preview()?;
-        let outcome = if let Some(seq) = preview.restore_seq {
-            self.restore_timeline_keyframe_for_current_actor(seq).ok()?
-        } else {
-            let out = self
-                .shell
-                .wm
-                .apply_transaction(preview.label.clone(), preview.commands.clone());
-            self.trigger_arrange_provenance(&out.diff, &preview.commands);
-            self.process_wm_events(out.events.clone());
-            out
-        };
-        self.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "action": "commit_preview",
-                "composition_mode": self.shell.mode_stack.active_mode_name(),
-                "preview_active": false,
-                "preview_label": preview.label,
-                "checkpoint_id": outcome.checkpoint_id,
-            }),
-        );
-        Some(outcome)
-    }
-
-    /// Dismiss the active Ghost Layout Preview Mode cleanly with zero `poise-wm` mutation.
-    pub fn cancel_layout_preview(&mut self) -> Option<String> {
-        let (label, actions) = self.shell.cancel_layout_preview()?;
-        self.run_shell_actions(actions);
-        Some(label)
-    }
-
-    /// Route a high-level `InputEvent` through the shell's modes (and its system menu).
-    pub fn dispatch_input_event(&mut self, event: InputEvent) -> ModeOutcome {
-        // A key or a button settles the scene first. A motion over a scene at rest hits the scene
-        // as last drawn and draws nothing (step 7a). While something moves (a window fading in
-        // under the pointer starts at opacity 0, where it is not hit) a motion settles it too:
-        // frames are drawn then anyway, and the pointer must find what is there now.
-        if !matches!(event, InputEvent::PointerMotion { .. })
-            || self.scene.has_active_animations()
-            || self.look_animating()
-            || self.look_settling()
-        {
-            self.sync_scene(0.0);
-        }
-        let routed = self.shell.route_input(&event, &self.scene);
-        self.run_shell_actions(routed.actions);
-        let outcome = routed.outcome;
-        match &outcome {
-            ModeOutcome::Action(action) => self.execute_input_action(action.clone()),
-            ModeOutcome::Consumed => {
-                self.refresh_command_palette_preview();
-                self.sync_scene(0.0);
-            }
-            ModeOutcome::ForwardToClient { .. }
-            | ModeOutcome::Pop { .. }
-            | ModeOutcome::PopAction(_)
-            | ModeOutcome::PopTransaction { .. } => {}
-        }
-        if let Some(label) = routed.preview_closed {
-            let action = if matches!(
-                outcome,
-                ModeOutcome::Action(
-                    InputAction::CommitTransaction { .. }
-                        | InputAction::RestoreTimelineKeyframe { .. }
-                )
-            ) {
-                "commit_preview"
-            } else {
-                "cancel_preview"
-            };
-            self.push_ai_event(
-                EventTopic::Mode,
-                "mode.changed",
-                json!({
-                    "action": action,
-                    "composition_mode": self.shell.mode_stack.active_mode_name(),
-                    "preview_active": false,
-                    "preview_label": label,
-                }),
-            );
-        }
-        outcome
-    }
-
-    /// Run a binding's or a mode's action: what a binding does is the shell's to say
-    /// ([`ShellI3::binding_actions`]); the transactions, the timeline, the palette, approvals and
-    /// the modes are still run here.
-    pub fn execute_input_action(&mut self, action: InputAction) {
-        if let Some(actions) = ShellI3::binding_actions(&action) {
-            self.run_shell_actions(actions);
-            return;
-        }
-        match action {
-            InputAction::CommitTransaction { label, commands } => {
-                let outcome = self.shell.wm.apply_transaction(label, commands.clone());
-                self.trigger_arrange_provenance(&outcome.diff, &commands);
-                self.process_wm_events(outcome.events);
-            }
-            InputAction::RestoreTimelineKeyframe { seq, .. } => {
-                if let Err(err) = self.restore_timeline_keyframe_for_current_actor(seq) {
-                    warn!(seq, "failed to restore timeline keyframe: {err}");
-                }
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "action": "timeline_restore",
-                        "composition_mode": self.shell.mode_stack.active_mode_name(),
-                        "timeline_scrub_active": self.shell.mode_stack.is_timeline_scrub_active(),
-                        "restored_seq": seq,
-                    }),
-                );
-            }
-            InputAction::ToggleTimelineScrub => {
-                self.toggle_timeline_scrub_action();
-            }
-            InputAction::ToggleCommandPalette => {
-                self.toggle_command_palette_action();
-            }
-            InputAction::SubmitPaletteIntent { query } => {
-                poise_shell_i3::ai::dispatch_local_palette_intent(self, &query);
-                self.sync_scene(0.0);
-                self.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "action": "palette_submit",
-                        "composition_mode": self.shell.mode_stack.active_mode_name(),
-                        "command_palette_active": self.shell.mode_stack.is_command_palette_active(),
-                        "query": query,
-                    }),
-                );
-            }
-            InputAction::ApprovePendingRequest { workspace, window } => {
-                poise_shell_i3::ai::dispatch_local_approval_action(self, true, workspace, window);
-                self.sync_agent_hud_state();
-                self.sync_scene(0.0);
-            }
-            InputAction::RejectPendingRequest { workspace, window } => {
-                poise_shell_i3::ai::dispatch_local_approval_action(self, false, workspace, window);
-                self.sync_agent_hud_state();
-                self.sync_scene(0.0);
-            }
-            InputAction::ToggleOverview
-            | InputAction::ToggleAgentHud
-            | InputAction::PeekWorkspace { .. }
-            | InputAction::ToggleClonePreview => {
-                if let Some(actions) = self.shell.mode_action(&action) {
-                    self.run_shell_actions(actions);
-                }
-            }
-            InputAction::Wm(_)
-            | InputAction::WmSequence { .. }
-            | InputAction::Spawn(_)
-            | InputAction::SwitchVt(_)
-            | InputAction::ReloadConfig
-            | InputAction::Quit => unreachable!("the shell's binding actions"),
-        }
+        self.deliver(&poise_shell::Event::Presented {
+            frame_us,
+            direct_scanout,
+        });
     }
 
     /// Execute hardware switch bindings (e.g. `"lid:on"`, `"lid:off"`).
@@ -2856,8 +2542,14 @@ impl PoiseState {
             "lid:off" => self.output_mgmt.lid_closed = Some(false),
             _ => {}
         }
-        let actions = self.shell.switch_actions(trigger, self.is_session_locked());
-        self.run_shell_actions(actions);
+        let (switch, on) = match trigger {
+            "lid:on" => (poise_shell::Switch::Lid, true),
+            "lid:off" => (poise_shell::Switch::Lid, false),
+            "tablet:on" => (poise_shell::Switch::Tablet, true),
+            "tablet:off" => (poise_shell::Switch::Tablet, false),
+            _ => return,
+        };
+        self.deliver(&poise_shell::Event::Switch { switch, on });
     }
 
     /// The engine's own diagnostic and test commands that the shell's IPC hands over
@@ -2870,9 +2562,6 @@ impl PoiseState {
         }
         if let Some(reply) = self.handle_input_ipc_command(trimmed) {
             return Some(reply);
-        }
-        if trimmed == "poise_inspect_overview" {
-            return Some(self.inspect_overview_json());
         }
         if let Some(rest) = trimmed.strip_prefix("poise_click ") {
             let nums: Vec<f32> = rest
@@ -2894,7 +2583,6 @@ impl PoiseState {
                     "success": true,
                     "focused_window": self.focused_window().map(WindowId::raw),
                     "focused_layer": focused_layer_ns,
-                    "mode": self.shell.mode_stack.active_mode_name(),
                 }])
                 .to_string();
                 return Some(reply);
@@ -2917,8 +2605,8 @@ impl PoiseState {
             self.sync_scene(0.0);
             let usable = self
                 .primary_output_id
-                .and_then(|id| self.shell.wm.outputs.get(&id))
-                .map(|o| o.usable_area)
+                .and_then(|id| self.world.output(id))
+                .map(|o| o.usable)
                 .unwrap_or_else(|| self.output_rect());
             let kb_focus_surface_id = self
                 .seat
@@ -3002,10 +2690,9 @@ impl PoiseState {
                     })
                 })
                 .collect();
+            // The shell adds its mode and layer effects.
             let reply = json!({
-                "mode": self.shell.mode_stack.active_mode_name(),
                 "locked": self.is_session_locked(),
-                "layer_effects": self.shell.wm.layer_effects,
                 "surfaces": surfaces,
                 "resolved_glass": resolved_glass,
             })
@@ -3743,59 +3430,14 @@ impl PoiseState {
     }
 
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
-    /// Keep any active `AgentHudMode` synchronized with live pending approvals & Focus Guard state.
-    pub fn sync_agent_hud_state(&mut self) {
-        self.shell.sync_agent_hud();
-    }
-
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
-        let now_ms = self.now_ms();
-        self.shell.ai.record_human_input(now_ms);
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
-        self.shell.wm.pointer = Some(self.pointer_pos);
         self.sync_dnd_icon();
 
-        if let Some(drag) = self.floating_drag {
-            let dx = self.pointer_pos.x - drag.start_pointer.x;
-            let dy = self.pointer_pos.y - drag.start_pointer.y;
-            let ((min_w, min_h), (max_w, max_h)) = self.shell.wm.floating_limits();
-            let next_rect = match drag.kind {
-                FloatingDragKind::Move => Rect::new(
-                    drag.start_rect.x + dx,
-                    drag.start_rect.y + dy,
-                    drag.start_rect.w,
-                    drag.start_rect.h,
-                ),
-                FloatingDragKind::Resize {
-                    left,
-                    right,
-                    top,
-                    bottom,
-                } => {
-                    let mut x = drag.start_rect.x;
-                    let mut y = drag.start_rect.y;
-                    let mut w = drag.start_rect.w;
-                    let mut h = drag.start_rect.h;
-                    if right {
-                        w = (drag.start_rect.w + dx).clamp(min_w, max_w);
-                    } else if left {
-                        let new_w = (drag.start_rect.w - dx).clamp(min_w, max_w);
-                        x = drag.start_rect.right() - new_w;
-                        w = new_w;
-                    }
-                    if bottom {
-                        h = (drag.start_rect.h + dy).clamp(min_h, max_h);
-                    } else if top {
-                        let new_h = (drag.start_rect.h - dy).clamp(min_h, max_h);
-                        y = drag.start_rect.bottom() - new_h;
-                        h = new_h;
-                    }
-                    Rect::new(x, y, w, h)
-                }
-            };
-            let events = self.shell.wm.update_floating_drag(drag.window, next_rect);
-            self.process_wm_events(events);
+        // The shell holds the pointer (a drag): no client sees it move.
+        if self.shell_pointer_capture {
+            let _ = self.deliver_pointer_motion(time_msec);
             return;
         }
 
@@ -3818,57 +3460,69 @@ impl PoiseState {
             return;
         }
 
-        let outcome = self.dispatch_input_event(InputEvent::PointerMotion {
-            pos: self.pointer_pos,
-        });
-        if self.shell.pointer_motion(&self.scene, self.pointer_pos) {
+        // A motion over a scene at rest hits the scene as last drawn and draws nothing (step
+        // 7a). While something moves (a window fading in under the pointer starts at opacity
+        // 0, where it is not hit) it settles the scene first: frames are drawn then anyway, and
+        // the pointer must find what is there now.
+        let drawn = self.shell_drawn();
+        if self.scene.has_active_animations() || drawn.animating || drawn.settling {
             self.sync_scene(0.0);
         }
-        // The shell's menu takes the pointer from the window below it.
-        let outcome = if self.shell.pointer_over_menu(&self.scene, self.pointer_pos) {
-            ModeOutcome::Consumed
-        } else {
-            outcome
-        };
-        if let ModeOutcome::ForwardToClient { hit } = outcome {
-            // Focus-follows-mouse for normal windows (do not steal focus from exclusive layers).
-            if self.shell.config.focus_follows_mouse.is_enabled()
-                && self.focused_layer_surface.is_none()
-            {
-                self.focus_follows_pointer(hit.and_then(|h| h.window_id));
-            }
-
-            self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
-            if let Some(pointer) = self.seat.get_pointer() {
-                let focus = hit.and_then(|h| {
-                    let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
-                    if !wl_surf.is_alive() {
-                        return None;
-                    }
-                    // Virtual focus origin `pointer_pos - hit.local_pos` so Smithay delivers the
-                    // exact inverse-transformed `hit.local_pos` to Wayland clients under scaling,
-                    // rotation, 3D perspective, `workspace_transform`, and interactive clones.
-                    let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
-                    let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
-                    Some((
-                        wl_surf,
-                        SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
-                    ))
-                });
-                let serial = SERIAL_COUNTER.next_serial();
-                pointer.motion(
-                    self,
-                    focus,
-                    &smithay::input::pointer::MotionEvent {
-                        location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
-                            .into(),
-                        serial,
-                        time: time_msec,
-                    },
-                );
-                pointer.frame(self);
-            }
+        if self.deliver_pointer_motion(time_msec).is_handled() {
+            return;
         }
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos);
+        self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
+        if let Some(pointer) = self.seat.get_pointer() {
+            let focus = hit.and_then(|h| {
+                let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+                if !wl_surf.is_alive() {
+                    return None;
+                }
+                // Virtual focus origin `pointer_pos - hit.local_pos` so Smithay delivers the
+                // exact inverse-transformed `hit.local_pos` to Wayland clients under scaling,
+                // rotation, 3D perspective, `workspace_transform`, and interactive clones.
+                let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+                let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
+                Some((
+                    wl_surf,
+                    SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
+                ))
+            });
+            let serial = SERIAL_COUNTER.next_serial();
+            pointer.motion(
+                self,
+                focus,
+                &smithay::input::pointer::MotionEvent {
+                    location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
+                        .into(),
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+
+    /// What is under `at` in the scene as last drawn, as the shell is told.
+    fn hit_target(&self, at: Point) -> Option<HitTarget> {
+        match poise_input::hit_test_scene(&self.scene, at)? {
+            poise_input::SceneHit::Shell { tag, .. } => Some(HitTarget::Shell(tag)),
+            poise_input::SceneHit::Surface(h) => match h.window_id {
+                Some(window) => Some(HitTarget::Window(window)),
+                None => h.is_layer.then_some(HitTarget::Layer),
+            },
+        }
+    }
+
+    fn deliver_pointer_motion(&mut self, time_ms: u32) -> Handled {
+        let at = self.pointer_pos;
+        let event = poise_shell::Event::PointerMotion {
+            at,
+            hit: self.hit_target(at),
+            time_ms,
+        };
+        self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
@@ -3914,9 +3568,9 @@ impl PoiseState {
         };
         !(self.is_session_locked()
             || self.input_held
-            || self.floating_drag.is_some()
+            || self.shell_pointer_capture
             || pointer.is_grabbed()
-            || self.shell.mode_stack.active_mode_name() != "normal"
+            || self.shell_drawn().overlay
             || self.active_pointer_constraint().is_some())
     }
 
@@ -4019,125 +3673,6 @@ impl PoiseState {
         }
     }
 
-    /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
-    fn focus_follows_pointer(&mut self, window: Option<WindowId>) {
-        let output = self.output_at(self.pointer_pos);
-        let under = (window, output);
-        let always = self.shell.config.focus_follows_mouse == FocusFollowsMouse::Always;
-        if self.pointer_over == under {
-            if always
-                && let Some(win) = window
-                && self.focused_window() != Some(win)
-            {
-                let events = self.shell.wm.apply(WmCommand::FocusWindow(win));
-                self.process_wm_events(events);
-            }
-            return;
-        }
-        let entered_window = window.filter(|w| always || self.pointer_over.0 != Some(*w));
-        self.pointer_over = under;
-        let command = match (entered_window, output) {
-            (Some(win), _) => WmCommand::FocusWindow(win),
-            (None, Some(output)) if self.focused_output() != Some(output) => {
-                WmCommand::FocusOutput(output)
-            }
-            _ => return,
-        };
-        let events = self.shell.wm.apply(command);
-        self.process_wm_events(events);
-    }
-
-    /// Do what the shell decided about an input event, a binding or a reload.
-    pub(crate) fn run_shell_actions(&mut self, actions: Vec<ShellAction>) {
-        for action in actions {
-            match action {
-                ShellAction::Wm(command) => {
-                    let events = self.shell.wm.apply(command);
-                    self.process_wm_events(events);
-                }
-                ShellAction::FocusAndDrag { window, edge } => {
-                    let kind = edge.map_or(FloatingDragKind::Move, |e| FloatingDragKind::Resize {
-                        left: e.left,
-                        right: e.right,
-                        top: e.top,
-                        bottom: e.bottom,
-                    });
-                    self.focus_and_drag(window, kind);
-                }
-                ShellAction::Redraw => self.sync_scene(0.0),
-                ShellAction::DismissPopups => self.dismiss_grabbed_popups(),
-                // Only mode changes so far, which go out on the mode topic.
-                ShellAction::Notify(notice) => {
-                    self.push_ai_event(EventTopic::Mode, notice.kind, notice.payload);
-                }
-                ShellAction::WmList {
-                    commands,
-                    stop_at_list_end,
-                } => {
-                    let mut all_events = Vec::new();
-                    for cmd in commands {
-                        let (events, result) = self.shell.wm.try_apply(cmd);
-                        all_events.extend(events);
-                        if let Err(err) = result {
-                            info!("binding command failed: {err}");
-                            if stop_at_list_end && err.ends_list() {
-                                break;
-                            }
-                        }
-                    }
-                    self.process_wm_events(all_events);
-                }
-                ShellAction::WmEvents(events) => self.process_wm_events(events),
-                ShellAction::Spawn(cmd) => self.spawn_command(&cmd),
-                ShellAction::SwitchVt(vt) => {
-                    info!(vt, "VT switch requested");
-                    self.pending_vt_switch = Some(vt);
-                }
-                ShellAction::ReloadConfig => self.reload_config(),
-                ShellAction::Quit => {
-                    info!("quit keybind pressed");
-                    self.running = false;
-                }
-                ShellAction::ReloadOutputs => self.reload_outputs(),
-                ShellAction::SetWallpaper(wallpaper) => self.set_wallpaper(wallpaper),
-                ShellAction::DamageAll => self.scene.damage.mark_full(),
-                ShellAction::ApplyInput(input) => {
-                    // Programs started from now on get the new pointer theme.
-                    crate::xcursor::configure_theme(
-                        input
-                            .xcursor_theme
-                            .as_ref()
-                            .map(|t| (t.name.clone(), t.size)),
-                    );
-                    self.apply_input_config(&input);
-                }
-            }
-        }
-    }
-
-    /// Focus `win`, and drag it when it floats.
-    fn focus_and_drag(&mut self, win: WindowId, kind: FloatingDragKind) {
-        let events = self.shell.wm.apply(WmCommand::FocusWindow(win));
-        self.process_wm_events(events);
-        if let Some(start_rect) = self.shell.wm.begin_floating_drag(win) {
-            self.start_floating_drag(win, kind, start_rect);
-        }
-    }
-
-    /// A click focuses the output it is on and brings a floating window to the front.
-    fn focus_on_press(&mut self) {
-        let window =
-            poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| hit.window_id);
-        let events = match (window, self.output_at(self.pointer_pos)) {
-            (Some(window), _) => self.shell.wm.raise_window(window),
-            (None, Some(output)) if self.focused_output() != Some(output) => {
-                self.shell.wm.apply(WmCommand::FocusOutput(output))
-            }
-            _ => return,
-        };
-        self.process_wm_events(events);
-    }
-
     fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
         if let Some(bounds) = self.total_output_bounds() {
             Point::new(
@@ -4164,22 +3699,18 @@ impl PoiseState {
 
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
-        let now_ms = self.now_ms();
-        self.shell.ai.record_human_input(now_ms);
+        if pressed {
+            self.buttons_down.insert(button_code);
+        } else {
+            self.buttons_down.remove(&button_code);
+        }
 
-        if !pressed && let Some(drag) = self.floating_drag.take() {
-            // A drag that a part of the look started ends here too.
-            self.shell.release_capture();
-            if drag.kind.is_resize()
-                && let Some(toplevel) = self.window_toplevels.get(&drag.window)
-            {
-                toplevel.with_pending_state(|state| {
-                    state.states.unset(xdg_toplevel::State::Resizing);
-                });
-                toplevel.send_pending_configure();
+        // The shell holds the pointer (a drag): the button is its, and the last one up ends it.
+        if self.shell_pointer_capture {
+            let _ = self.deliver_pointer_button(button_code, pressed, time_msec);
+            if !pressed && self.buttons_down.is_empty() {
+                self.shell_pointer_capture = false;
             }
-            let events = self.shell.wm.end_floating_drag(drag.window);
-            self.process_wm_events(events);
             return;
         }
         if pressed {
@@ -4208,96 +3739,27 @@ impl PoiseState {
             return;
         }
 
-        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows.
-        if pressed
-            && let Some(is_resize) = self
-                .shell
-                .floating_modifier_drag(button_code, self.current_modifiers)
-            && let Some(hit) = poise_input::hit_test(&self.scene, self.pointer_pos)
-            && let Some(win) = hit.window_id
-            && let Some(start_rect) = self.shell.wm.begin_floating_drag(win)
-        {
-            let kind = if is_resize {
-                let center = start_rect.center();
-                let left = self.pointer_pos.x < center.x;
-                let top = self.pointer_pos.y < center.y;
-                FloatingDragKind::Resize {
-                    left,
-                    right: !left,
-                    top,
-                    bottom: !top,
-                }
-            } else {
-                FloatingDragKind::Move
-            };
-            self.start_floating_drag(win, kind, start_rect);
+        let handled = self.deliver_pointer_button(button_code, pressed, time_msec);
+        if self.shell_pointer_capture {
+            // The press started a drag.
             return;
         }
-
-        // A drag that holds no button (Move or Size from the system menu) ends with the next
-        // click: the press is eaten here and its release ends the drag above.
-        if pressed && self.floating_drag.is_some() {
-            return;
+        // A click on a layer surface that takes the keyboard gives it the keyboard; a click
+        // elsewhere takes it back.
+        if pressed && !handled.is_handled() {
+            self.layer_focus_on_press();
         }
-
-        // The shell first: the parts the look drew (title bars, resize borders, slots, the
-        // system-menu box) and the system menu.
-        if let Some(actions) =
-            self.shell
-                .pointer_button(&self.scene, self.pointer_pos, button_code, pressed, now_ms)
-        {
-            self.run_shell_actions(actions);
-            return;
-        }
-
-        // Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
-        // outside of any layer surface).
-        if pressed {
-            self.focus_on_press();
-            let hit_layer_key =
-                poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
-                    self.layer_surfaces.iter().find_map(|(key, l)| {
-                        let is_direct = l.surface_id == hit.surface_id;
-                        let is_child = self
-                            .subsurfaces
-                            .get(&hit.surface_id)
-                            .is_some_and(|sub| sub.parent_surface == l.surface_id);
-                        (is_direct || is_child).then(|| key.clone())
-                    })
-                });
-            if let Some(layer_key) = hit_layer_key {
-                if let Some(layer) = self.layer_surfaces.get(&layer_key)
-                    && matches!(
-                        layer.keyboard_interactivity,
-                        LayerKeyboardInteractivity::OnDemand
-                            | LayerKeyboardInteractivity::Exclusive
-                    )
-                {
-                    self.focused_layer_surface = Some(layer_key);
-                    self.refresh_keyboard_focus();
-                }
-            } else if self.focused_layer_surface.take().is_some() {
-                self.refresh_keyboard_focus();
-            }
-        }
-
-        let button = match button_code {
-            0x110 => PointerButton::Left,
-            0x111 => PointerButton::Right,
-            0x112 => PointerButton::Middle,
-            other => PointerButton::Other(other),
+        let forward = if pressed {
+            !handled.is_handled()
+        } else {
+            self.buttons_to_client.contains(&button_code)
         };
-        let outcome = self.dispatch_input_event(InputEvent::PointerButton {
-            pos: self.pointer_pos,
-            button,
-            pressed,
-        });
-        if matches!(
-            outcome,
-            ModeOutcome::ForwardToClient { .. }
-                | ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(_)))
-        ) && let Some(pointer) = self.seat.get_pointer()
-        {
+        if pressed && forward {
+            self.buttons_to_client.insert(button_code);
+        } else if !pressed {
+            self.buttons_to_client.remove(&button_code);
+        }
+        if forward && let Some(pointer) = self.seat.get_pointer() {
             let serial = SERIAL_COUNTER.next_serial();
             pointer.button(
                 self,
@@ -4316,23 +3778,73 @@ impl PoiseState {
         }
     }
 
+    fn deliver_pointer_button(&mut self, button: u32, pressed: bool, time_ms: u32) -> Handled {
+        let at = self.pointer_pos;
+        let event = poise_shell::Event::PointerButton {
+            button,
+            pressed,
+            at,
+            hit: self.hit_target(at),
+            modifiers: self.current_modifiers,
+            time_ms,
+        };
+        self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
+    }
+
+    /// Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
+    /// outside of any layer surface).
+    fn layer_focus_on_press(&mut self) {
+        let hit_layer_key = poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
+            self.layer_surfaces.iter().find_map(|(key, l)| {
+                let is_direct = l.surface_id == hit.surface_id;
+                let is_child = self
+                    .subsurfaces
+                    .get(&hit.surface_id)
+                    .is_some_and(|sub| sub.parent_surface == l.surface_id);
+                (is_direct || is_child).then(|| key.clone())
+            })
+        });
+        if let Some(layer_key) = hit_layer_key {
+            if let Some(layer) = self.layer_surfaces.get(&layer_key)
+                && matches!(
+                    layer.keyboard_interactivity,
+                    LayerKeyboardInteractivity::OnDemand | LayerKeyboardInteractivity::Exclusive
+                )
+            {
+                self.focused_layer_surface = Some(layer_key);
+                self.refresh_keyboard_focus();
+            }
+        } else if self.focused_layer_surface.take().is_some() {
+            self.refresh_keyboard_focus();
+        }
+    }
+
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.idle_notifier_state.notify_activity(&self.seat);
-        let now_ms = self.now_ms();
-        self.shell.ai.record_human_input(now_ms);
-
-        // Scroll wheel / touchpad swipe over a tab bar cycles active tabs without scrolling clients.
-        if !self.is_session_locked() && self.shell.takes_wheel() {
-            self.sync_scene(0.0);
-            if let Some(actions) =
-                self.shell
-                    .pointer_axis(&self.scene, self.pointer_pos, frame.axis)
+        if self.shell_pointer_capture {
+            return;
+        }
+        if !self.is_session_locked() {
+            let (horizontal, vertical) = frame.axis;
+            let at = self.pointer_pos;
+            let event = poise_shell::Event::PointerAxis {
+                axis: poise_shell::Axis {
+                    horizontal,
+                    vertical,
+                    ..poise_shell::Axis::default()
+                },
+                at,
+                hit: self.hit_target(at),
+                modifiers: self.current_modifiers,
+                time_ms: frame.time,
+            };
+            if self
+                .call_shell(|shell, me, fx| shell.event(me, &event, fx))
+                .is_handled()
             {
-                self.run_shell_actions(actions);
                 return;
             }
         }
-
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.axis(self, frame);
             pointer.frame(self);
@@ -4786,8 +4298,8 @@ impl CompositorHandler for PoiseState {
                 if !self.transactions.waits_for(window_id) {
                     self.scene.surfaces.sync_snapshot_to_live(sid);
                 }
-                if !buffer_removed {
-                    self.shell.ai.mark_window_visually_dirty(window_id);
+                if !buffer_removed && !self.content_changed.contains(&window_id) {
+                    self.content_changed.push(window_id);
                 }
             }
         }
@@ -4904,7 +4416,7 @@ impl SessionLockHandler for PoiseState {
                 "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
             ),
         }
-        if self.floating_drag.is_some() {
+        if self.shell_pointer_capture {
             // Ends the drag as releasing the button does.
             self.forward_pointer_button(0x110, false, self.now_ms() as u32);
         }
@@ -5072,20 +4584,10 @@ impl XdgActivationHandler for PoiseState {
         let Some(&win) = self.surface_to_window.get(&surface.id()) else {
             return;
         };
-        let should_focus = match self.shell.config.focus_on_window_activation {
-            FocusOnWindowActivation::Focus => true,
-            FocusOnWindowActivation::Smart => {
-                self.shell.wm.window_workspace(win) == self.shell.wm.active_workspace_id()
-            }
-            FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
-        };
-        // As sway's `view_request_activate`: what is not focused asks for attention instead.
-        let events = match self.shell.config.focus_on_window_activation {
-            _ if should_focus => self.shell.wm.apply(WmCommand::FocusWindow(win)),
-            FocusOnWindowActivation::None => return,
-            _ => self.shell.wm.set_urgent(win, true),
-        };
-        self.process_wm_events(events);
+        self.deliver(&poise_shell::Event::Request {
+            window: win,
+            request: poise_shell::Request::Activate,
+        });
     }
 }
 
@@ -5215,13 +4717,13 @@ impl XdgShellHandler for PoiseState {
         if self.is_session_locked() {
             return;
         }
-        let Some(&win) = self.surface_to_window.get(&surface.wl_surface().id()) else {
+        let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) else {
             return;
         };
-        let Some(start_rect) = self.shell.wm.begin_floating_drag(win) else {
-            return;
-        };
-        self.start_floating_drag(win, FloatingDragKind::Move, start_rect);
+        self.deliver(&poise_shell::Event::Request {
+            window,
+            request: poise_shell::Request::Move,
+        });
     }
 
     fn resize_request(
@@ -5234,16 +4736,16 @@ impl XdgShellHandler for PoiseState {
         if self.is_session_locked() {
             return;
         }
-        let Some(kind) = FloatingDragKind::from_xdg_edge(edges) else {
+        let Some(edges) = xdg_resize_edges(edges) else {
             return;
         };
-        let Some(&win) = self.surface_to_window.get(&surface.wl_surface().id()) else {
+        let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) else {
             return;
         };
-        let Some(start_rect) = self.shell.wm.begin_floating_drag(win) else {
-            return;
-        };
-        self.start_floating_drag(win, kind, start_rect);
+        self.deliver(&poise_shell::Event::Request {
+            window,
+            request: poise_shell::Request::Resize { edges },
+        });
     }
 
     // As in sway, windows are never maximized or minimized: the answer is what they have now.
@@ -5257,26 +4759,6 @@ impl XdgShellHandler for PoiseState {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         self.toplevel_requested(&surface, poise_shell::Request::Minimise);
-    }
-}
-
-impl PoiseState {
-    fn start_floating_drag(&mut self, win: WindowId, kind: FloatingDragKind, start_rect: Rect) {
-        self.floating_drag = Some(FloatingDrag {
-            window: win,
-            kind,
-            start_pointer: self.pointer_pos,
-            start_rect,
-        });
-        // The WM's drag makes the window follow the pointer (`Motion::Follow`).
-        if kind.is_resize() {
-            if let Some(toplevel) = self.window_toplevels.get(&win) {
-                toplevel.with_pending_state(|state| {
-                    state.states.set(xdg_toplevel::State::Resizing);
-                });
-                toplevel.send_pending_configure();
-            }
-        }
     }
 }
 
@@ -5351,15 +4833,11 @@ impl PoiseLayerShellHandler for PoiseState {
                 mapped: false,
             },
         );
-        self.push_ai_event(
-            EventTopic::Layer,
-            "layer.opened",
-            json!({
-                "id": id,
-                "namespace": layer_ns,
-                "layer": format!("{layer:?}").to_ascii_lowercase(),
-            }),
-        );
+        self.deliver(&poise_shell::Event::LayerOpened {
+            id,
+            namespace: layer_ns,
+            layer: format!("{layer:?}").to_ascii_lowercase(),
+        });
         self.sync_scene(0.0);
     }
 
@@ -5376,15 +4854,11 @@ impl PoiseLayerShellHandler for PoiseState {
             self.focused_layer_surface = None;
         }
         if let Some(entry) = self.layer_surfaces.remove(&key) {
-            self.push_ai_event(
-                EventTopic::Layer,
-                "layer.closed",
-                json!({
-                    "id": entry.id,
-                    "namespace": entry.namespace,
-                }),
-            );
             self.scene.remove_node(entry.scene_node);
+            self.deliver(&poise_shell::Event::LayerClosed {
+                id: entry.id,
+                namespace: entry.namespace,
+            });
         }
         self.forget_surface(&key);
         self.arrange_layer_surfaces();

@@ -19,6 +19,11 @@ pub enum Event {
     WindowOpened {
         window: WindowId,
     },
+    /// A window the last Poise had came back after a live switch: it goes where the restored
+    /// session ([`crate::Shell::restore`]) put it. A shell that kept nothing opens it.
+    WindowReturned {
+        window: WindowId,
+    },
     WindowChanged {
         window: WindowId,
         changes: WindowChanges,
@@ -57,8 +62,12 @@ pub enum Event {
         readings: KeyReadings,
         pressed: bool,
         time_ms: u32,
-        /// The surface with keyboard focus inhibits shortcuts (and the policy honours it).
-        inhibited: bool,
+        /// The shortcuts inhibitor of the surface with keyboard focus. The shell toggles it with
+        /// `Effect::ToggleShortcutsInhibitor`.
+        inhibitor: crate::Inhibitor,
+        /// The session has gone away (a VT switch, suspend) and nobody sees where input goes:
+        /// the client never gets the key, and only a VT switch should run.
+        held: bool,
     },
     /// The pointer moved. `hit` is what is under it in the scene as last drawn.
     PointerMotion {
@@ -109,10 +118,45 @@ pub enum Event {
     /// The session was locked or unlocked; [`crate::World::locked`] says which.
     LockChanged,
     /// A binding of `EngineConfig::locked_bindings` (by index) was used while locked.
+    /// On release it comes for the binding the press used and, if one is bound to the release,
+    /// for that one. While `held` (see [`Event::Key`]) only a VT switch should run.
     LockedBinding {
         binding: usize,
         pressed: bool,
+        held: bool,
     },
+    /// A layer surface (a panel, a launcher, a lock screen's background) appeared. `layer` is
+    /// `background`, `bottom`, `top` or `overlay`.
+    LayerOpened {
+        id: u64,
+        namespace: String,
+        layer: String,
+    },
+    LayerClosed {
+        id: u64,
+        namespace: String,
+    },
+    /// Windows that showed new content since the last time, for automation that waits for it.
+    /// Comes before [`crate::Shell::poll`].
+    ContentChanged(Vec<WindowId>),
+    /// The engine presented a frame that took `frame_us` to draw, scanning a client buffer out
+    /// directly or not.
+    Presented {
+        frame_us: u64,
+        direct_scanout: bool,
+    },
+    /// The display of `output` took a power change or refused it (`power`: it is lit): what
+    /// the shell reports may need correcting.
+    OutputPowered {
+        output: OutputId,
+        power: bool,
+    },
+    /// After a live switch, the apps of the last session are back or have gone: what the
+    /// restored session ([`crate::Shell::restore`]) holds that did not come back is gone.
+    Restored,
+    /// The engine's reply to the oldest [`crate::Effect::EngineCommand`] not yet answered:
+    /// `None` when the command is not the engine's.
+    EngineReply(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +177,9 @@ pub enum Request {
         edges: Edges,
     },
     Activate,
+    /// Another program (a taskbar, through foreign toplevel management) asks that the window get
+    /// the focus.
+    Focus,
     WindowMenu {
         at: Point,
     },

@@ -44,6 +44,7 @@ impl ShellI3 {
                 self.ai_socket_path.to_string_lossy().into_owned(),
             ),
         ];
+        engine.snapshot_format = poise_wm::SESSION_FORMAT;
         self.locked_binding_index = locked.into_iter().map(|(_, i)| i).collect();
         self.engine = engine;
     }
@@ -55,6 +56,7 @@ impl ShellI3 {
             let animate = config.appearance.animate_layout;
             let mut shell = Self::new(config.clone(), config_path.clone(), animate);
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
+            shell.bind_sockets();
             Box::new(shell)
         })
     }
@@ -65,6 +67,25 @@ impl ShellI3 {
         self.ipc.socket_path = ipc;
         self.ai_socket_path = ai;
         self.refresh_engine_config();
+    }
+
+    /// Listen on the Sway IPC and agents' sockets of [`Self::set_sockets`]. They wake the
+    /// engine's loop once the shell has started (`Shell::start`).
+    pub fn bind_sockets(&mut self) {
+        match crate::ipc::IpcServer::bind(&self.ipc.socket_path) {
+            Ok(server) => self.ipc.server = Some(server),
+            Err(err) => tracing::error!(
+                "cannot listen on the IPC socket {}: {err}",
+                self.ipc.socket_path.display()
+            ),
+        }
+        match crate::ai::AiIpcServer::bind(&self.ai_socket_path) {
+            Ok(server) => self.ai_server = Some(server),
+            Err(err) => tracing::error!(
+                "cannot listen on the agents' socket {}: {err}",
+                self.ai_socket_path.display()
+            ),
+        }
     }
 
     /// The config's `exec` and `exec_always` commands, for the first start of a session.

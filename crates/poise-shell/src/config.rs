@@ -27,6 +27,9 @@ pub struct EngineConfig {
     /// Environment for every program the engine starts (`SWAYSOCK`, ...): see
     /// [`EngineConfig::child_env`].
     pub child_env: Vec<(String, String)>,
+    /// The format of the shell's snapshot (`Shell::snapshot`). Under `poise-host` a Poise gets
+    /// the snapshot of a live switch only from a Poise with the same format.
+    pub snapshot_format: u32,
 }
 
 /// A key binding that works while the session is locked.

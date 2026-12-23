@@ -25,7 +25,6 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
@@ -641,8 +640,8 @@ impl OffscreenGlesHooks {
 }
 
 impl BackendLoopHooks for OffscreenGlesHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, Some(&mut self.offscreen), None);
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(Some(&mut self.offscreen), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {

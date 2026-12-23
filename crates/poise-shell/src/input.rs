@@ -90,6 +90,16 @@ impl KeyReadings {
 /// the engine gives its virtual keyboards.
 pub type KeySource = u32;
 
+/// The shortcuts inhibitor (`zwp_keyboard_shortcuts_inhibit_v1`) of the surface with keyboard
+/// focus, as far as the engine's policy lets it count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Inhibitor {
+    /// The surface has one, active or suspended by the user.
+    pub present: bool,
+    /// It is active: keys go to the client.
+    pub active: bool,
+}
+
 /// One key on one keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyId {

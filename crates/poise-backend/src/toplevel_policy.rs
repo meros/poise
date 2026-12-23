@@ -91,9 +91,8 @@ impl PoiseState {
         } else {
             Request::Unfullscreen
         };
-        let events = self.deliver(&Event::Request { window, request });
         debug!(%window, on, ?output, "client asked for fullscreen");
-        self.process_wm_events(events);
+        self.deliver(&Event::Request { window, request });
         // A change was sent by `sync_toplevel_fullscreen`.
         if self
             .window_plan(window)
@@ -108,10 +107,7 @@ impl PoiseState {
     /// has then.
     pub(crate) fn toplevel_requested(&mut self, toplevel: &ToplevelSurface, request: Request) {
         if let Some(&window) = self.surface_to_window.get(&toplevel.wl_surface().id()) {
-            let events = self.deliver(&Event::Request { window, request });
-            if !events.is_empty() {
-                self.process_wm_events(events);
-            }
+            self.deliver(&Event::Request { window, request });
         }
         Self::answer_with_configure(toplevel);
     }

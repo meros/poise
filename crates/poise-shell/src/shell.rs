@@ -8,18 +8,19 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::os::fd::RawFd;
+use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneNodeId, SceneOverride, SurfaceId};
-use poise_types::{OutputDirective, Wallpaper, WindowId};
+use poise_types::{OutputDirective, OutputId, Wallpaper, WindowId};
 
 use crate::config::EngineConfig;
 use crate::inject::{Delivered, InjectRefused, Injection};
-use crate::{Event, Plan, World};
+use crate::{Event, Plan, WindowStates, World};
 
 /// Whether the shell took an input event. The engine pairs releases with presses and a
 /// gesture's updates and end with its begin, so only the first of a pair counts.
@@ -53,7 +54,8 @@ impl Handled {
 /// What the shell asks of the engine, besides the [`Plan`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Something the shell draws changed: call [`Shell::draw`] for the next frame.
+    /// Something the shell draws or plans changed: read [`Shell::plan`] and call [`Shell::draw`].
+    /// A call that asks for no effect at all changed neither.
     Redraw,
     /// Ask the window's client to close it (`xdg_toplevel.close`), and ping it.
     Close(WindowId),
@@ -65,6 +67,11 @@ pub enum Effect {
     Quit,
     /// New engine settings (a reload): outputs, input devices, XWayland, locked bindings.
     Configure(Box<EngineConfig>),
+    /// Set the outputs up from the config again, dropping what output commands changed since
+    /// (a reload whose outputs changed).
+    ReloadOutputs,
+    /// Close the popups that hold a grab, as a click outside them would.
+    DismissPopups,
     /// Apply a runtime `output` command to the outputs that `target` names (`*` for all).
     OutputDirectives {
         target: String,
@@ -94,7 +101,15 @@ pub enum Effect {
     ToggleShortcutsInhibitor,
     /// The cursor to show while the pointer is over the shell's parts (`None`: the client's).
     CursorShape(Option<CursorShape>),
+    /// The engine's half of a text command (IPC `RUN_COMMAND`): ticks, captures, virtual
+    /// outputs and the rest that only the engine can answer, and [`ENGINE_DEBUG`] for its part
+    /// of a debug dump. The engine answers after the call, with the shell in place again (a
+    /// command may send input), in order, each with [`crate::Event::EngineReply`].
+    EngineCommand(String),
 }
+
+/// The [`Effect::EngineCommand`] whose reply is the engine's part of a debug dump (JSON).
+pub const ENGINE_DEBUG: &str = "poise_engine_debug";
 
 /// Where [`Effect::WarpPointer`] moves the pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -197,6 +212,9 @@ pub struct Drawn {
     /// A number that changes when what the shell drew of windows changes (mapped, buffers,
     /// subsurfaces): the engine rebuilds the foreign-toplevel list on it.
     pub surface_facts: u64,
+    /// The shell shows something that decides itself where the pointer goes (an overlay mode):
+    /// the engine does not move pointer focus when the scene moves under a still cursor.
+    pub overlay: bool,
 }
 
 /// A layer surface as the engine sees it, for automation.
@@ -224,6 +242,29 @@ pub struct RgbaImage {
     pub height: u32,
     pub data: Vec<u8>,
 }
+
+/// The first configure of a window that has not mapped ([`Shell::preview_open`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenPreview {
+    /// The content size, in logical pixels.
+    pub size: (i32, i32),
+    pub states: WindowStates,
+}
+
+/// One fd a shell asked the engine's loop to wake for ([`FdWatcher::watch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WatchToken(pub u64);
+
+/// The engine's loop, for a shell's own fds: while an fd is watched, the loop wakes when it is
+/// readable (or writable, when asked) and then calls [`Shell::poll`].
+pub trait FdWatcher {
+    /// Watch `fd` (the engine keeps its own duplicate) until [`FdWatcher::unwatch`].
+    fn watch(&self, fd: BorrowedFd<'_>, writable: bool) -> Option<WatchToken>;
+    fn unwatch(&self, token: WatchToken);
+}
+
+/// A shared [`FdWatcher`], kept by each of the shell's sockets.
+pub type FdWatch = Rc<dyn FdWatcher>;
 
 /// What the engine offers a shell. Only [`Engine::world`], [`Engine::scene`] and
 /// [`Engine::now_ms`] are for every shell; the rest are the optional services of contract 1, for
@@ -272,23 +313,19 @@ pub trait Engine {
             "injected input is not offered".to_string(),
         ))
     }
-    /// The engine's half of a text command (IPC `RUN_COMMAND`): ticks, captures, virtual
-    /// outputs and the rest that only the engine can answer. `None`: not the engine's.
-    fn engine_command(&mut self, _command: &str) -> Option<String> {
+    /// Do what `fx` asks so far, tell clients the shell's plan and draw the scene: afterwards
+    /// clients, [`Engine::world`] and [`Engine::scene`] show what the shell did. For a handler
+    /// that reads the result back before it answers (an IPC reply, a capture). A shell that never
+    /// calls it gets the same at the end of its call.
+    fn settle(&mut self, _shell: &mut dyn Shell, _fx: &mut Effects) {}
+    /// Where the shell asks the engine's loop to wake for its own fds (its sockets). `None`
+    /// when the engine has no loop (tests).
+    fn fd_watch(&self) -> Option<FdWatch> {
         None
     }
-    /// The engine's part of a debug dump.
-    fn engine_debug(&mut self) -> serde_json::Value {
-        serde_json::Value::Null
-    }
-    /// Wake the loop and call [`Shell::poll`] whenever `fd` is readable. The shell keeps the fd
-    /// open as long as it wants that.
-    fn watch_fd(&mut self, _fd: RawFd) {}
-    /// Stop watching `fd`.
-    fn unwatch_fd(&mut self, _fd: RawFd) {}
-    /// Names of the keyboard layouts (XKB), in order.
-    fn keyboard_layouts(&self) -> Vec<String> {
-        Vec::new()
+    /// Names of the keyboard layouts (XKB), in order, and the index of the active one.
+    fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
+        (Vec::new(), 0)
     }
 }
 
@@ -311,6 +348,18 @@ pub trait Shell {
     }
     /// What the engine needs to know about what was drawn, at `now_ms`.
     fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn;
+    /// The first configure of `window`, which is in `world` but has not mapped: what it would
+    /// get if it opened now. `fullscreen`: it asked to be fullscreen before it mapped, on that
+    /// output if it named one. The shell changes nothing. `None`: the client picks its size.
+    fn preview_open(
+        &mut self,
+        _world: &World,
+        _window: WindowId,
+        _fullscreen: Option<Option<OutputId>>,
+        _now_ms: u64,
+    ) -> Option<OpenPreview> {
+        None
+    }
     /// The node a window's popups and subsurfaces attach to: where its content is drawn.
     fn anchor(&self, _window: WindowId) -> Option<SceneNodeId> {
         None
@@ -323,9 +372,13 @@ pub trait Shell {
     /// Read the shell's own sockets. Called once per loop dispatch and when a watched fd is
     /// readable.
     fn poll(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
-    /// Everything needed to carry on after a live switch. Sent to the host after changes.
+    /// Everything needed to carry on after a live switch: a JSON object, whose keys go beside
+    /// the engine's in the host's snapshot (so none of `windows`, `next_window_id`,
+    /// `xkb_layout`, `pointer`, `outputs_off`). Sent to the host after changes.
     fn snapshot(&self) -> Vec<u8>;
-    /// Carry on from a snapshot, after the engine replayed its windows and before any event.
+    /// Carry on from a snapshot (empty: there is none) when Poise joins the host, before the
+    /// windows of the last session come back ([`Event::WindowReturned`]); [`Event::Restored`]
+    /// follows once they have.
     fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects);
     /// For tests and diagnostics that need the concrete shell.
     fn as_any(&self) -> &dyn Any;
@@ -405,6 +458,32 @@ pub struct ShellArgs {
     pub ipc_socket: PathBuf,
     /// The agents' socket (`POISE_AI_SOCK`).
     pub ai_socket: PathBuf,
+}
+
+impl ShellArgs {
+    /// The sockets at `ipc_socket` and `ai_socket`, or for the agents beside the IPC socket
+    /// ([`default_ai_socket`]).
+    #[must_use]
+    pub fn new(ipc_socket: &std::path::Path, ai_socket: Option<&std::path::Path>) -> Self {
+        Self {
+            ipc_socket: ipc_socket.to_path_buf(),
+            ai_socket: ai_socket.map_or_else(|| default_ai_socket(ipc_socket), Into::into),
+        }
+    }
+}
+
+/// The agents' socket beside `ipc_socket` when no `--ai-socket` was given (so isolated
+/// harnesses in temporary folders never collide).
+#[must_use]
+pub fn default_ai_socket(ipc_socket: &std::path::Path) -> PathBuf {
+    let parent = ipc_socket
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("/tmp"));
+    let stem = ipc_socket
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("poise");
+    parent.join(format!("{stem}.ai.sock"))
 }
 
 /// Makes the shell a Poise process runs: the compositor picks it (`--shell`), the harness hands

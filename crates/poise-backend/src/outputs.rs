@@ -708,10 +708,7 @@ impl PoiseState {
             }
         }
         self.world.set_output_heads(heads, disabled);
-        let events = self.deliver(&poise_shell::Event::OutputHeadsChanged);
-        if !events.is_empty() {
-            self.process_wm_events(events);
-        }
+        self.deliver(&poise_shell::Event::OutputHeadsChanged);
         crate::protocols::output_management::broadcast_heads(self);
     }
 

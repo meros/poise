@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise_types::{OutputId, WindowId};
-use poise_wm::WmCommand;
+use poise_shell::{Event, Request};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -350,11 +350,6 @@ impl PoiseState {
             .wlr_foreign_toplevel
             .remove(window.raw());
     }
-
-    fn apply_compat_command(&mut self, cmd: WmCommand) {
-        let events = self.shell.wm.apply(cmd);
-        self.process_wm_events(events);
-    }
 }
 
 impl WlrForeignToplevelHandler for PoiseState {
@@ -365,7 +360,10 @@ impl WlrForeignToplevelHandler for PoiseState {
     fn foreign_activate(&mut self, key: u64) {
         let window = Self::compat_window(key);
         if self.window_toplevels.contains_key(&window) {
-            self.apply_compat_command(WmCommand::FocusWindow(window));
+            self.deliver(&Event::Request {
+                window,
+                request: Request::Focus,
+            });
         }
     }
 
@@ -379,8 +377,15 @@ impl WlrForeignToplevelHandler for PoiseState {
 
     fn foreign_set_fullscreen(&mut self, key: u64, fullscreen: bool) {
         let window = Self::compat_window(key);
-        let events = self.shell.wm.set_window_fullscreen(window, fullscreen);
-        self.process_wm_events(events);
+        let request = if fullscreen {
+            Request::Fullscreen {
+                output: None,
+                before_open: false,
+            }
+        } else {
+            Request::Unfullscreen
+        };
+        self.deliver(&Event::Request { window, request });
     }
 }
 
@@ -426,9 +431,9 @@ impl XdgDialogHandler for PoiseState {
             return;
         };
         debug!(%window, is_modal, "xdg_dialog modal changed");
-        // Sway floats dialogs; float a modal dialog if it is the focused window (never steal focus).
-        if is_modal && self.focused_window() == Some(window) {
-            self.apply_compat_command(WmCommand::SetFloating(true));
+        let changes = self.world.update_window(window, |w| w.modal = is_modal);
+        if changes.any() {
+            self.deliver(&Event::WindowChanged { window, changes });
         }
     }
 }

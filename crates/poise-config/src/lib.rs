@@ -679,6 +679,7 @@ impl PoiseConfig {
             xwayland: self.xwayland,
             locked_bindings: Vec::new(),
             child_env: Vec::new(),
+            snapshot_format: 0,
         }
     }
 

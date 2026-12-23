@@ -9,7 +9,6 @@ use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::nested::{
     collect_graph_buffers, ensure_graph_dmabufs_imported, flush_pending_shm_uploads_gles,
 };
@@ -124,8 +123,8 @@ impl HeadlessHooks {
 }
 
 impl BackendLoopHooks for HeadlessHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, self.offscreen_gles.as_mut(), None);
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(self.offscreen_gles.as_mut(), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {

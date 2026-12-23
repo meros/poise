@@ -48,6 +48,7 @@ impl Rig {
             model: String::new(),
             serial: String::new(),
             rect: Rect::new(0.0, 0.0, 1280.0, 720.0),
+            usable: Rect::new(0.0, 0.0, 1280.0, 720.0),
             scale: 1.0,
             refresh_mhz: 60_000,
         });
@@ -124,7 +125,8 @@ impl Rig {
             },
             pressed: true,
             time_ms: 0,
-            inhibited: false,
+            inhibitor: poise_shell::Inhibitor::default(),
+            held: false,
         })
     }
 

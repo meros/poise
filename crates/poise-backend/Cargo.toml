@@ -8,21 +8,13 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["ai"]
-# The agent control plane, which lives in the shell. Without it `poise-ai` is not compiled.
-ai = ["poise-shell-i3/ai"]
-
 [dependencies]
 poise-math = { workspace = true }
 poise-types = { workspace = true }
-poise-wm = { workspace = true }
 poise-host = { workspace = true }
 poise-scene = { workspace = true }
 poise-shell = { workspace = true }
-poise-shell-i3 = { workspace = true }
 poise-input = { workspace = true }
-poise-config = { workspace = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 smithay = { workspace = true }
 calloop = { workspace = true }
@@ -38,5 +30,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The backend's own tests run the i3 shell.
+poise-config = { workspace = true }
+poise-shell-i3 = { workspace = true, features = ["ai"] }
 poise-wm = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

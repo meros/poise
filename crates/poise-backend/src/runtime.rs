@@ -1,8 +1,9 @@
 //! Unified zero-poll `calloop` compositor runtime shared across DRM/KMS, nested winit,
 //! offscreen GLES3, and headless backends.
 //!
-//! All event sources — Wayland client listener, `Display::backend().poll_fd()`, `SWAYSOCK` IPC,
-//! `POISE_AI_SOCK` IPC, `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers,
+//! All event sources — Wayland client listener, `Display::backend().poll_fd()`, the shell's
+//! sockets (`SWAYSOCK` and `POISE_AI_SOCK` of the i3 shell, through `Engine::fd_watch`),
+//! `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers,
 //! `wp_security_context_v1` listeners, XWayland lazy sockets, shutdown signal `eventfd`, and
 //! backend-specific sources (DRM/udev/libinput/libseat/winit) — live on a single
 //! `calloop::EventLoop<'static, PoiseState>`.
@@ -23,10 +24,8 @@ use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
 use crate::host::{HostConnection, Pretend};
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::safety;
 use crate::state::{PoiseClientState, PoiseState};
-use poise_shell_i3::ai::{AiIpcServer, default_ai_socket_for_ipc, poll_ai_ipc};
 
 /// How often the loop wakes while the look waits for a new window to settle.
 const SETTLE_TICK_INTERVAL: Duration = Duration::from_millis(16);
@@ -71,20 +70,15 @@ impl WaylandSocketSpec {
 /// Where the shell's sockets are: the IPC socket given, and the agents' socket given or beside it.
 #[must_use]
 pub fn shell_args(ipc_socket: &Path, ai_socket: Option<&Path>) -> poise_shell::ShellArgs {
-    poise_shell::ShellArgs {
-        ipc_socket: ipc_socket.to_path_buf(),
-        ai_socket: ai_socket
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| default_ai_socket_for_ipc(ipc_socket)),
-    }
+    poise_shell::ShellArgs::new(ipc_socket, ai_socket)
 }
 
 /// Backend-specific hooks invoked by [`SharedRuntime::run`].
 pub trait BackendLoopHooks {
-    /// Drain pending Sway IPC requests, optionally supplying an offscreen GLES3 renderer or a
-    /// lazy backend debug snapshot closure for `poisectl debug dump`.
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, None, None);
+    /// Answer the shell's commands for the engine, optionally with an offscreen GLES3 renderer
+    /// or a lazy backend debug snapshot closure for `poisectl debug dump`.
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(None, None);
     }
 
     /// Runs once before the main loop enters `epoll_wait` (e.g. initial output render).
@@ -105,13 +99,12 @@ pub trait BackendLoopHooks {
     }
 }
 
-/// Single-`EventLoop` runtime owning Wayland display, listening socket, Sway IPC, and AI IPC.
+/// Single-`EventLoop` runtime owning the Wayland display and listening socket. The shell's
+/// sockets wake the same loop (`Engine::fd_watch`).
 pub struct SharedRuntime {
     pub event_loop: EventLoop<'static, PoiseState>,
     pub loop_handle: LoopHandle<'static, PoiseState>,
     pub display: Display<PoiseState>,
-    pub ipc_server: IpcServer,
-    pub ai_server: AiIpcServer<PoiseState>,
     pub wayland_label: String,
     pub ai_socket_path: PathBuf,
     host: Option<HostConnection>,
@@ -141,17 +134,15 @@ fn trim_heap() {
 }
 
 impl SharedRuntime {
-    /// Create the single `EventLoop`, Wayland `Display`, Wayland listener, `IpcServer`, and
-    /// `AiIpcServer`, registering every fd directly on the shared `calloop::EventLoop`.
+    /// Create the single `EventLoop`, Wayland `Display` and Wayland listener, registering every
+    /// fd directly on the shared `calloop::EventLoop`.
     pub fn new(
         wayland_spec: WaylandSocketSpec,
         ipc_socket: &Path,
         ai_socket: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut display: Display<PoiseState> = Display::new()?;
-        let mut ipc_server = IpcServer::bind(ipc_socket)?;
         let ai_socket_path = shell_args(ipc_socket, ai_socket).ai_socket;
-        let mut ai_server = AiIpcServer::bind(&ai_socket_path)?;
 
         let event_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
         let loop_handle = event_loop.handle();
@@ -255,16 +246,10 @@ impl SharedRuntime {
                 .ok()
         });
 
-        // 4. Register Sway IPC and AI IPC servers (and dynamic client read/write fds).
-        ipc_server.attach_loop(loop_handle.clone());
-        ai_server.attach_loop(loop_handle.clone());
-
         Ok(Self {
             event_loop,
             loop_handle,
             display,
-            ipc_server,
-            ai_server,
             wayland_label,
             ai_socket_path,
             host,
@@ -307,12 +292,6 @@ impl SharedRuntime {
         consider(
             &mut earliest,
             state.look_settling().then_some(SETTLE_TICK_INTERVAL),
-        );
-        consider(
-            &mut earliest,
-            self.ai_server
-                .next_deadline()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         );
         consider(&mut earliest, state.next_host_deadline());
         earliest
@@ -368,15 +347,11 @@ impl SharedRuntime {
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
 
-            // Drain Sway IPC (non-blocking) via backend hook so debug snapshots stay lazy.
-            self.ipc_server.flush_pending_writes();
-            hooks.poll_ipc(&mut self.ipc_server, state);
-
-            // Drain AI IPC (non-blocking) and flush any armed wait/event notifications.
-            poll_ai_ipc(&mut self.ai_server, state);
-
-            // Broadcast queued Sway IPC events non-blockingly.
-            state.flush_ipc_events(&mut self.ipc_server);
+            // The shell answers what waits on its sockets (non-blocking) and sends its events;
+            // the engine answers its part through the backend hook, so debug snapshots stay
+            // lazy.
+            state.poll_shell();
+            hooks.answer_engine_commands(state);
 
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
             if started {
@@ -386,12 +361,9 @@ impl SharedRuntime {
                 started = true;
             }
 
-            // Flush any events generated during `post_dispatch` (e.g. output reconcile / captures).
-            state.flush_ipc_events(&mut self.ipc_server);
-            if state.shell.ai.has_pending_work() {
-                poll_ai_ipc(&mut self.ai_server, state);
-            }
-            self.ipc_server.sync_loop_sources();
+            // Send what `post_dispatch` caused (output reconcile, captures, agents' waits).
+            state.poll_shell();
+            hooks.answer_engine_commands(state);
             state.prune_restored_selections();
             state.report_to_host();
             let _ = self.display.flush_clients();
@@ -424,7 +396,13 @@ mod tests {
 
     use poise_math::Point;
     use poise_scene::BufferHandle;
+    use poise_shell_i3::ShellI3;
     use poise_wm::WmCommand;
+
+    /// The i3 shell these tests run.
+    fn i3(state: &mut PoiseState) -> &mut ShellI3 {
+        state.shell.downcast_mut().expect("the i3 shell")
+    }
     use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
     use smithay::backend::renderer::utils::Buffer as RendererBuffer;
     use smithay::reexports::wayland_server::Resource;
@@ -540,10 +518,10 @@ mod tests {
             ] {
                 key(state, code, dir);
             }
-            state.shell.wm.active_workspace_id()
+            i3(&mut state).wm.active_workspace_id()
         };
 
-        let first = state.shell.wm.active_workspace_id();
+        let first = i3(&mut state).wm.active_workspace_id();
         state.input_held = true;
         assert_eq!(chord(&mut state), first, "no other binding runs");
         assert_eq!(state.pending_vt_switch, None);
@@ -637,41 +615,33 @@ mod tests {
             (1280, 0),
             1.0,
         );
-        let ws_a = state.shell.wm.outputs[&out_a].active_workspace;
-        let ws_b = state.shell.wm.outputs[&out_b].active_workspace;
-        let ws_a_name = state.shell.wm.workspaces[&ws_a].name.clone();
-        let ws_b_name = state.shell.wm.workspaces[&ws_b].name.clone();
+        let ws_a = i3(&mut state).wm.outputs[&out_a].active_workspace;
+        let ws_b = i3(&mut state).wm.outputs[&out_b].active_workspace;
+        let ws_a_name = i3(&mut state).wm.workspaces[&ws_a].name.clone();
+        let ws_b_name = i3(&mut state).wm.workspaces[&ws_b].name.clone();
 
         let sid_a = state.scene.surfaces.create_surface();
         let sid_b = state.scene.surfaces.create_surface();
         let sid_hidden = state.scene.surfaces.create_surface();
 
-        let (win_a, _) = state
-            .shell
-            .wm
-            .open_window_on_workspace(ws_a, "A", "a")
+        let (win_a, _) = i3(&mut state)
+            .wm.open_window_on_workspace(ws_a, "A", "a")
             .expect("win_a");
-        let (win_b, _) = state
-            .shell
-            .wm
-            .open_window_on_workspace(ws_b, "B", "b")
+        let (win_b, _) = i3(&mut state)
+            .wm.open_window_on_workspace(ws_b, "B", "b")
             .expect("win_b");
-        let _ = state
-            .shell
-            .wm
-            .apply(WmCommand::FocusWorkspace("hidden".into()));
-        let ws_hidden = state.shell.wm.active_workspace_id().expect("ws_hidden");
-        let (win_hidden, _) = state
-            .shell
-            .wm
-            .open_window_on_workspace(ws_hidden, "Hidden", "h")
+        let _ = i3(&mut state)
+            .wm.apply(WmCommand::FocusWorkspace("hidden".into()));
+        let ws_hidden = i3(&mut state).wm.active_workspace_id().expect("ws_hidden");
+        let (win_hidden, _) = i3(&mut state)
+            .wm.open_window_on_workspace(ws_hidden, "Hidden", "h")
             .expect("win_hidden");
-        let _ = state.shell.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
-        let _ = state.shell.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
+        let _ = i3(&mut state).wm.apply(WmCommand::FocusWorkspace(ws_b_name));
+        let _ = i3(&mut state).wm.apply(WmCommand::FocusWorkspace(ws_a_name));
 
-        state.shell.look.bind_surface(win_a, sid_a);
-        state.shell.look.bind_surface(win_b, sid_b);
-        state.shell.look.bind_surface(win_hidden, sid_hidden);
+        i3(&mut state).look.bind_surface(win_a, sid_a);
+        i3(&mut state).look.bind_surface(win_b, sid_b);
+        i3(&mut state).look.bind_surface(win_hidden, sid_hidden);
         for (idx, sid) in [sid_a, sid_b, sid_hidden].into_iter().enumerate() {
             state.scene.surfaces.commit_buffer(
                 sid,

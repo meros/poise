@@ -3,7 +3,7 @@
 //! The backend calls [`WmState::event`] inline in the protocol handler, after `World` shows the
 //! change. Ids come from the engine; the WM only keeps them.
 
-use poise_shell::{Event, Request, WindowChanges, World};
+use poise_shell::{Event, OutputInfo, Request, WindowChanges, World};
 
 use crate::id::{OutputId, WindowId};
 use crate::placement::{WindowHints, initial_placement};
@@ -25,7 +25,7 @@ impl WmState {
             Event::OutputAdded { output } => self.output_added(world, *output),
             Event::OutputChanged { output } => world
                 .output(*output)
-                .map(|o| self.configure_output(*output, o.rect, o.scale))
+                .map(|o| self.output_changed(*output, o))
                 .unwrap_or_default(),
             Event::OutputRemoved {
                 output,
@@ -143,6 +143,10 @@ impl WmState {
             }
             events.extend(self.set_transient_for(window, info.parent));
         }
+        // Sway floats dialogs: a modal dialog floats if it has the focus (it never takes it).
+        if changes.modal && info.modal && self.focused_window() == Some(window) {
+            events.extend(self.apply(crate::WmCommand::SetFloating(true)));
+        }
         events
     }
 
@@ -163,6 +167,7 @@ impl WmState {
                 }
             }
             Request::Unfullscreen => self.set_window_fullscreen(window, false),
+            Request::Focus => self.apply(crate::WmCommand::FocusWindow(window)),
             Request::Maximise
             | Request::Unmaximise
             | Request::Minimise
@@ -171,6 +176,26 @@ impl WmState {
             | Request::Activate
             | Request::WindowMenu { .. } => Vec::new(),
         }
+    }
+
+    /// An output moved, was resized or scaled (laid out again also when nothing in that
+    /// changed, as it always was), or its usable area changed (laid out where that changed).
+    fn output_changed(&mut self, output: OutputId, info: &OutputInfo) -> Vec<WmEvent> {
+        let moved = self.outputs.get(&output).is_none_or(|o| {
+            o.rect != info.rect || o.scale != info.scale.clamp(0.25, 8.0)
+        });
+        let usable_only = !moved
+            && self
+                .outputs
+                .get(&output)
+                .is_some_and(|o| o.usable_area != info.usable);
+        let mut events = if usable_only {
+            Vec::new()
+        } else {
+            self.configure_output(output, info.rect, info.scale)
+        };
+        events.extend(self.set_output_usable_area(output, info.usable));
+        events
     }
 
     fn output_added(&mut self, world: &World, output: OutputId) -> Vec<WmEvent> {

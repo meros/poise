@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use poise_presence::ProvenanceKind;
 use poise_render::RgbaFrame;
 use poise_shell::{Delivered, InjectRefused, Injection};
-use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmCommand, WmEvent, WmState};
+use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 use serde_json::Value;
 
 pub use bridge::{AiRuntimeBridge, TelemetryBridge};
@@ -27,7 +27,7 @@ pub use ipc::{
     poll_ai_ipc,
 };
 pub use modes::{
-    palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
+    commit_layout_preview, palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
     restore_timeline_keyframe_live, toggle_command_palette, toggle_timeline_scrub,
 };
 pub use poise_ai::EventTopic;
@@ -76,7 +76,6 @@ pub trait AiEngine {
     /// Do what the shell decided, in order: WM commands, drags, redraws, `mode.changed`.
     fn run_shell_actions(&mut self, actions: Vec<ShellAction>);
     /// Apply the open layout preview: its transaction, or the timeline restore it shows.
-    fn commit_layout_preview(&mut self) -> Option<TransactionOutcome>;
 
     /// Queue an event for the agents' event stream.
     fn push_ai_event(&mut self, topic: EventTopic, kind: impl Into<String>, payload: Value) {

@@ -72,7 +72,6 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -223,7 +222,10 @@ struct DrmHooks {
 }
 
 impl BackendLoopHooks for DrmHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        if state.engine_commands.is_empty() {
+            return;
+        }
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
         let snapshot = || {
@@ -245,7 +247,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc(ipc_server, state, None, Some(&snapshot));
+        state.answer_engine_commands(None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software

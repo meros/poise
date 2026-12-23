@@ -7,11 +7,10 @@
 use poise_math::Rect;
 use poise_scene::SurfaceId;
 use poise_shell::{
-    Decoration, DeviceKind, Edges, Event, InputDevice, OutputInfo, Request, WindowCommit,
-    WindowInfo, WindowStates, X11Properties,
+    Decoration, DeviceKind, Edges, Effects, Event, InputDevice, OutputInfo, Request, Shell,
+    WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, WindowId};
-use poise_wm::WmEvent;
 use smithay::backend::input::{Device, DeviceCapability};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -54,38 +53,35 @@ fn client_says(surface: &WlSurface) -> ClientSays {
 
 impl PoiseState {
     /// Give one event to the shell, after `World` shows it.
-    pub(crate) fn deliver(&mut self, event: &Event) -> Vec<WmEvent> {
-        self.sync_world_seat();
-        if let Event::WindowClosed { window, .. } = event {
-            self.shell.ai.on_window_closed(*window);
-        }
-        let events = self.shell.deliver(&self.world, event);
-        self.adopt_stand_in_outputs(&events);
-        events
+    pub(crate) fn deliver(&mut self, event: &Event) {
+        self.call_shell(|shell, me, fx| {
+            me.deliver_in_call(shell, event, fx);
+        });
     }
 
-    /// The WM makes an output of its own when a window opens while there is none. The engine
-    /// keeps it in `World` too, and never gives its id out again.
-    fn adopt_stand_in_outputs(&mut self, events: &[WmEvent]) {
-        for event in events {
-            if let WmEvent::OutputAdded(id) = event
-                && self.world.output(*id).is_none()
-                && let Some(o) = self.shell.wm.outputs.get(id)
-            {
-                self.world.adopt_output(
-                    *id,
-                    OutputInfo {
-                        name: o.name.clone(),
-                        make: o.make.clone(),
-                        model: o.model.clone(),
-                        serial: o.serial.clone(),
-                        rect: o.rect,
-                        scale: o.scale,
-                        refresh_mhz: o.refresh_mhz,
-                    },
-                );
-            }
+    /// [`Self::deliver`] inside a call to the shell.
+    pub(crate) fn deliver_in_call(
+        &mut self,
+        shell: &mut dyn Shell,
+        event: &Event,
+        fx: &mut Effects,
+    ) {
+        if matches!(event, Event::WindowOpened { .. }) && self.world.outputs().next().is_none() {
+            // A window has somewhere to go also while there is no output: a stand-in output
+            // keeps its place until one comes.
+            let output = self.world.add_output(OutputInfo {
+                name: "headless-0".to_string(),
+                make: "Poise".to_string(),
+                model: "Virtual".to_string(),
+                serial: String::new(),
+                rect: Rect::new(0.0, 0.0, 1280.0, 720.0),
+                usable: Rect::new(0.0, 0.0, 1280.0, 720.0),
+                scale: 1.0,
+                refresh_mhz: 60_000,
+            });
+            let _ = shell.event(self, &Event::OutputAdded { output }, fx);
         }
+        let _ = shell.event(self, event, fx);
     }
 
     /// The look reads the focused output from `World`; it is the WM's after the last settle.
@@ -93,6 +89,7 @@ impl PoiseState {
         self.world.set_now_ms(self.now_ms());
         self.world.set_pointer(self.pointer_pos);
         self.world.set_focused_output(self.focused_output());
+        self.world.set_layer_focus(self.focused_layer_surface.is_some());
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
@@ -146,10 +143,9 @@ impl PoiseState {
         }
     }
 
-    /// The initial configure of a toplevel that has not mapped: the rect, the states and the
-    /// content size it will have when it maps, worked out on a copy of the WM and `World`. Until
-    /// it maps, the windows already there keep their place, their size and the focus (as in
-    /// sway, only a mapped toplevel is in the layout).
+    /// The initial configure of a toplevel that has not mapped: the content size and the states
+    /// it will have when it maps, as the shell works them out on a copy of `World`
+    /// (`Shell::preview_open`).
     pub(crate) fn configure_unmapped_toplevel(
         &mut self,
         surface: &WlSurface,
@@ -160,37 +156,15 @@ impl PoiseState {
         let early_fullscreen = self.toplevel_policy.early_fullscreen(&surface.id());
         self.sync_world_seat();
         let mut world = self.world.clone();
-        let mut wm = self.shell.wm.clone();
         let window = world.open_window(info);
-        self.shell
-            .preview_open(&mut wm, &world, window, early_fullscreen);
-        let Some(rect) = wm.window_rect(window) else {
-            Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default());
-            return;
-        };
-        let fullscreen = wm.is_window_fullscreen(window);
-        let floating = wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| wm.is_floating(nid));
-        let states = WindowStates {
-            tiled: if fullscreen || floating {
-                Edges::NONE
-            } else {
-                Edges::ALL
-            },
-            fullscreen,
-            activated: wm.focused_window() == Some(window),
-            ..WindowStates::default()
-        };
-        // The content size comes from the look's frame of the window in that layout: measure it
-        // on the copy, with a cache of its own, and put the real ones back.
-        let real_wm = std::mem::replace(&mut self.shell.wm, wm);
-        let real_cache = std::mem::take(&mut self.shell.desktop_cache);
-        let size = self.configure_size(window, rect);
-        self.shell.wm = real_wm;
-        self.shell.desktop_cache = real_cache;
-        Self::configure_toplevel(toplevel, size, &states);
+        let now = self.now_ms();
+        let preview = self.with_shell(|shell, _| {
+            shell.preview_open(&world, window, early_fullscreen, now)
+        });
+        match preview {
+            Some(preview) => Self::configure_toplevel(toplevel, preview.size, &preview.states),
+            None => Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default()),
+        }
     }
 
     /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
@@ -209,42 +183,52 @@ impl PoiseState {
         // shows when the layout it maps into applies (step 7c).
         self.transactions.begin();
 
-        let (window_id, mut events) = match returned {
+        let window_id = match returned {
             Some(window) => {
                 self.world.return_window(window, info);
-                let events =
-                    self.shell
-                        .wm
-                        .return_window(window, title.clone(), app_id.clone(), pid);
-                (window, events)
+                window
             }
-            None => {
-                let window = self.world.open_window(info);
-                let mut events = self.deliver(&Event::WindowOpened { window });
-                if let Some(output) = self.toplevel_policy.take_early_fullscreen(&surface.id()) {
-                    let request = Request::Fullscreen {
-                        output,
-                        before_open: true,
-                    };
-                    events.extend(self.deliver(&Event::Request { window, request }));
-                }
-                (window, events)
-            }
+            None => self.world.open_window(info),
         };
+        let early_fullscreen = returned
+            .is_none()
+            .then(|| self.toplevel_policy.take_early_fullscreen(&surface.id()))
+            .flatten();
 
         let foreign = self
             .foreign_toplevel_list
             .new_toplevel::<Self>(&title, &app_id);
         self.window_foreign_handles.insert(window_id, foreign);
 
-        self.shell.look.bind_surface(window_id, sid);
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(&surface.id());
         }
         self.transactions.join(window_id);
-        self.process_wm_events(std::mem::take(&mut events));
+        self.call_shell(|shell, me, fx| {
+            if returned.is_some() {
+                // The window the last Poise had goes back where its session put it.
+                let event = Event::WindowReturned { window: window_id };
+                let _ = shell.event(me, &event, fx);
+                return;
+            }
+            me.deliver_in_call(shell, &Event::WindowOpened { window: window_id }, fx);
+            if let Some(output) = early_fullscreen {
+                let request = Request::Fullscreen {
+                    output,
+                    before_open: true,
+                };
+                let _ = shell.event(
+                    me,
+                    &Event::Request {
+                        window: window_id,
+                        request,
+                    },
+                    fx,
+                );
+            }
+        });
         if returned.is_some() && self.focused_window() == returned && !self.is_session_locked() {
             self.refresh_keyboard_focus();
         }
@@ -309,13 +293,10 @@ impl PoiseState {
         );
         if changes.any() {
             world_changed = true;
-            let events = self.deliver(&Event::WindowChanged {
+            self.deliver(&Event::WindowChanged {
                 window: window_id,
                 changes,
             });
-            if !events.is_empty() {
-                self.process_wm_events(events);
-            }
         }
         if !says.initial_configure_sent && self.window_plan(window_id).map(|p| p.frame).is_some() {
             self.configure_from_plan(window_id);
@@ -336,10 +317,7 @@ impl PoiseState {
         });
         // As before `World`: the client said it again, so the WM hears it again.
         changes.parent = true;
-        let events = self.deliver(&Event::WindowChanged { window, changes });
-        if !events.is_empty() {
-            self.process_wm_events(events);
-        }
+        self.deliver(&Event::WindowChanged { window, changes });
     }
 
     /// A window unmaps or its toplevel is destroyed: it leaves the layout, `World` and the
@@ -351,9 +329,6 @@ impl PoiseState {
     ) -> Option<ToplevelSurface> {
         self.surface_to_window.remove(&surface.id());
         self.transactions.forget(window);
-        if self.floating_drag.is_some_and(|drag| drag.window == window) {
-            self.floating_drag = None;
-        }
         let toplevel = self.window_toplevels.remove(&window);
         if let Some(handle) = self.window_foreign_handles.remove(&window) {
             handle.send_closed();
@@ -366,11 +341,11 @@ impl PoiseState {
     /// The window is gone from `World`; the shell gets its last state.
     pub(crate) fn close_toplevel(&mut self, window: WindowId) {
         let last = self.world.close_window(window).unwrap_or_default();
-        let events = self.deliver(&Event::WindowClosed {
+        self.forget_closed_window(window);
+        self.deliver(&Event::WindowClosed {
             window,
             last: Box::new(last),
         });
-        self.process_wm_events(events);
     }
 
     pub(crate) fn wished_decoration(
@@ -387,42 +362,35 @@ impl PoiseState {
             .world
             .update_window(window, |w| w.wished_decoration = wish);
         if changes.any() {
-            let events = self.deliver(&Event::WindowChanged { window, changes });
-            if !events.is_empty() {
-                self.process_wm_events(events);
-            }
+            self.deliver(&Event::WindowChanged { window, changes });
         }
     }
 
     /// A new output of the backend: `World` names it, then the shell hears of it.
-    pub(crate) fn world_output_added(&mut self, info: OutputInfo) -> (OutputId, Vec<WmEvent>) {
-        let output = self.world.add_output(info);
-        (output, self.deliver(&Event::OutputAdded { output }))
+    /// The shell hears of it with [`Event::OutputAdded`] once the engine has it set up.
+    pub(crate) fn world_output_added(&mut self, info: OutputInfo) -> OutputId {
+        self.world.add_output(info)
     }
 
-    pub(crate) fn world_output_changed(
-        &mut self,
-        output: OutputId,
-        rect: Rect,
-        scale: f32,
-    ) -> Vec<WmEvent> {
+    /// The shell hears of it with [`Event::OutputChanged`]: the WM lays the output out again
+    /// also when nothing changed, as it always did.
+    pub(crate) fn world_output_changed(&mut self, output: OutputId, rect: Rect, scale: f32) {
         self.world.update_output(output, |o| {
             o.rect = rect;
+            // The layer surfaces are arranged again for it.
+            o.usable = rect;
             o.scale = scale;
         });
-        // The WM lays the output out again also when nothing changed, as it always did.
-        self.deliver(&Event::OutputChanged { output })
     }
 
-    pub(crate) fn world_output_removed(&mut self, output: OutputId) -> Vec<WmEvent> {
-        match self.world.remove_output(output) {
-            Some(last) => self.deliver(&Event::OutputRemoved {
-                output,
-                last: Box::new(last),
-                disabled: self.disabling_output && !self.unplugging_output,
-            }),
-            None => self.shell.wm.remove_output(output),
-        }
+    /// The event that tells the shell an output is gone, once the engine let go of it.
+    pub(crate) fn world_output_removed(&mut self, output: OutputId) -> Option<Event> {
+        let last = self.world.remove_output(output)?;
+        Some(Event::OutputRemoved {
+            output,
+            last: Box::new(last),
+            disabled: self.disabling_output && !self.unplugging_output,
+        })
     }
 
     /// A libinput device appeared (DRM). The nested and headless backends have their seat's

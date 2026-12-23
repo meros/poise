@@ -1,10 +1,10 @@
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use calloop::generic::Generic;
-use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use poise_shell::{FdWatch, WatchToken};
 use poise_ipc::{DrawnFrames, EventType, IpcError, IpcMessage, IpcRouter};
 use poise_wm::{WmEvent, WmState};
 use tracing::{debug, warn};
@@ -29,7 +29,7 @@ pub struct IpcClient {
     out_offset: usize,
     events: Vec<EventType>,
     eof_read: bool,
-    loop_token: Option<(RegistrationToken, bool)>,
+    loop_token: Option<(WatchToken, bool)>,
 }
 
 impl IpcClient {
@@ -167,13 +167,13 @@ impl IpcClient {
         Ok(Some(IpcMessage { msg_type, payload }))
     }
 
-    fn detach_loop<D: 'static>(&mut self, handle: Option<&LoopHandle<'static, D>>) {
+    fn detach_loop(&mut self, handle: Option<&FdWatch>) {
         if let (Some(h), Some((tok, _))) = (handle, self.loop_token.take()) {
-            h.remove(tok);
+            h.unwatch(tok);
         }
     }
 
-    fn sync_loop_interest<D: 'static>(&mut self, handle: &LoopHandle<'static, D>) {
+    fn sync_loop_interest(&mut self, handle: &FdWatch) {
         let want_write = self.has_pending_writes();
         if let Some((_, cur_write)) = self.loop_token
             && cur_write == want_write
@@ -181,35 +181,28 @@ impl IpcClient {
             return;
         }
         if let Some((old_tok, _)) = self.loop_token.take() {
-            handle.remove(old_tok);
+            handle.unwatch(old_tok);
         }
-        let Ok(fd) = self.stream.as_fd().try_clone_to_owned() else {
-            return;
-        };
-        let interest = if want_write {
-            Interest::BOTH
-        } else {
-            Interest::READ
-        };
-        if let Ok(tok) = handle.insert_source(Generic::new(fd, interest, Mode::Level), |_, _, _| {
-            Ok(PostAction::Continue)
-        }) {
+        if let Some(tok) = handle.watch(self.stream.as_fd(), want_write) {
             self.loop_token = Some((tok, want_write));
         }
     }
 }
 
-/// Event-driven non-blocking `SWAYSOCK` Unix socket server integrated with the main `calloop` loop.
-/// `D` is the loop's data, the engine's state.
-pub struct IpcServer<D: 'static> {
+/// Event-driven non-blocking `SWAYSOCK` Unix socket server, woken by the engine's loop
+/// (`poise_shell::FdWatcher`).
+pub struct IpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<IpcClient>,
-    loop_handle: Option<LoopHandle<'static, D>>,
-    listener_token: Option<RegistrationToken>,
+    /// Clients waiting for the engine's reply to a command, oldest first: each with that
+    /// command and what it sent after it.
+    parked: VecDeque<(IpcClient, IpcMessage, VecDeque<IpcMessage>)>,
+    loop_handle: Option<FdWatch>,
+    listener_token: Option<WatchToken>,
 }
 
-impl<D: 'static> IpcServer<D> {
+impl IpcServer {
     pub fn bind(path: impl AsRef<Path>) -> Result<Self, IpcError> {
         let socket_path = path.as_ref().to_path_buf();
         if socket_path.exists() {
@@ -224,23 +217,19 @@ impl<D: 'static> IpcServer<D> {
             socket_path,
             listener,
             clients: Vec::new(),
+            parked: VecDeque::new(),
             loop_handle: None,
             listener_token: None,
         })
     }
 
-    /// Register the listener (and all future client sockets) on the shared `calloop::EventLoop`
+    /// Register the listener (and all future client sockets) with the engine's loop (`poise_shell::FdWatcher`)
     /// so the compositor sleeps with zero polling when idle and wakes immediately on IPC traffic.
-    pub fn attach_loop(&mut self, handle: LoopHandle<'static, D>) {
+    pub fn attach_loop(&mut self, handle: FdWatch) {
         if let (Some(old_h), Some(tok)) = (self.loop_handle.as_ref(), self.listener_token.take()) {
-            old_h.remove(tok);
+            old_h.unwatch(tok);
         }
-        if let Ok(fd) = self.listener.as_fd().try_clone_to_owned()
-            && let Ok(tok) = handle
-                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
-                    Ok(PostAction::Continue)
-                })
-        {
+        if let Some(tok) = handle.watch(self.listener.as_fd(), false) {
             self.listener_token = Some(tok);
         }
         for client in &mut self.clients {
@@ -249,7 +238,7 @@ impl<D: 'static> IpcServer<D> {
         self.loop_handle = Some(handle);
     }
 
-    /// Synchronize client calloop `Interest` (`READ` vs `BOTH`) with outbound write queues.
+    /// Synchronize what the loop watches each client for (`READ` vs `BOTH`) with outbound write queues.
     pub fn sync_loop_sources(&mut self) {
         let Some(handle) = self.loop_handle.clone() else {
             return;
@@ -357,6 +346,21 @@ impl<D: 'static> IpcServer<D> {
     }
 
     /// Explicitly detach a client's loop registration when dropping it outside `drain_requests`.
+    /// Keep `client` until the engine replies to `command` ([`super::engine_reply`]).
+    pub(super) fn park(
+        &mut self,
+        client: IpcClient,
+        command: IpcMessage,
+        rest: VecDeque<IpcMessage>,
+    ) {
+        self.parked.push_back((client, command, rest));
+    }
+
+    /// The client that waits longest for the engine.
+    pub(super) fn unpark(&mut self) -> Option<(IpcClient, IpcMessage, VecDeque<IpcMessage>)> {
+        self.parked.pop_front()
+    }
+
     pub fn drop_client(&self, mut client: IpcClient) {
         client.detach_loop(self.loop_handle.as_ref());
     }
@@ -418,15 +422,18 @@ impl<D: 'static> IpcServer<D> {
     }
 }
 
-impl<D: 'static> Drop for IpcServer<D> {
+impl Drop for IpcServer {
     fn drop(&mut self) {
         let shutdown = IpcRouter::shutdown_event().encode();
         self.send_encoded(&[(EventType::Shutdown, shutdown)]);
         let handle = self.loop_handle.take();
         if let (Some(h), Some(tok)) = (handle.as_ref(), self.listener_token.take()) {
-            h.remove(tok);
+            h.unwatch(tok);
         }
         for client in &mut self.clients {
+            client.detach_loop(handle.as_ref());
+        }
+        for (client, _, _) in &mut self.parked {
             client.detach_loop(handle.as_ref());
         }
         let _ = std::fs::remove_file(&self.socket_path);

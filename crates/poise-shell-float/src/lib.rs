@@ -106,9 +106,16 @@ struct Drag {
     grab: Point,
 }
 
-/// What a snapshot holds: the frames bottom to top, and the focus.
+/// What a snapshot holds: the frames bottom to top, and the focus. Under one key of its own,
+/// beside the engine's keys of the host's snapshot.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    float: Saved,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
     windows: Vec<Placed>,
     focus: Option<WindowId>,
 }
@@ -390,7 +397,9 @@ impl Shell for FloatShell {
 
     fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled {
         match ev {
-            Event::WindowOpened { window } => self.open(eng.world(), *window, fx),
+            Event::WindowOpened { window } | Event::WindowReturned { window } => {
+                self.open(eng.world(), *window, fx);
+            }
             Event::WindowClosed { window, .. } => self.close(*window, fx),
             Event::WindowChanged { changes, .. } => {
                 if changes.has_content || changes.title {
@@ -413,6 +422,14 @@ impl Shell for FloatShell {
             } => return self.button(*button, *pressed, *at, *hit, fx),
             Event::PointerMotion { at, .. } => return self.motion(*at, fx),
             Event::LockChanged => self.changed(fx),
+            Event::Restored => {
+                let world = eng.world();
+                self.windows.retain(|p| world.window(p.window).is_some());
+                if self.focus.is_some_and(|f| self.index(f).is_none()) {
+                    self.focus = self.windows.last().map(|p| p.window);
+                }
+                self.changed(fx);
+            }
             _ => {}
         }
         Handled::No
@@ -462,33 +479,30 @@ impl Shell for FloatShell {
 
     fn snapshot(&self) -> Vec<u8> {
         serde_json::to_vec(&Snapshot {
-            windows: self.windows.clone(),
-            focus: self.focus,
+            float: Saved {
+                windows: self.windows.clone(),
+                focus: self.focus,
+            },
         })
         .unwrap_or_default()
     }
 
+    /// The windows of the last session keep their places: they come back one by one
+    /// (`Event::WindowReturned`), and those that did not are dropped at `Event::Restored`.
     fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects) {
-        let snapshot: Snapshot = serde_json::from_slice(bytes).unwrap_or_default();
+        let saved = serde_json::from_slice::<Snapshot>(bytes)
+            .unwrap_or_default()
+            .float;
         let world = eng.world();
-        self.windows = snapshot
-            .windows
-            .into_iter()
-            .filter(|p| world.window(p.window).is_some())
-            .collect();
-        let missing: Vec<WindowId> = world
-            .windows()
-            .map(|(id, _)| id)
-            .filter(|&id| self.index(id).is_none())
-            .collect();
-        for window in missing {
-            let placed = self.place(world, window);
-            self.windows.push(placed);
+        // Windows that are open already (a restore without a host in tests) stay.
+        let open: Vec<Placed> = std::mem::take(&mut self.windows);
+        self.windows = saved.windows;
+        for placed in open {
+            if self.index(placed.window).is_none() && world.window(placed.window).is_some() {
+                self.windows.push(placed);
+            }
         }
-        self.focus = snapshot
-            .focus
-            .filter(|&f| self.index(f).is_some())
-            .or_else(|| self.windows.last().map(|p| p.window));
+        self.focus = saved.focus.or_else(|| self.windows.last().map(|p| p.window));
         self.changed(fx);
     }
 

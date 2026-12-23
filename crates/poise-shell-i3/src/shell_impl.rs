@@ -17,13 +17,133 @@ impl Shell for ShellI3 {
         &self.engine
     }
 
-    fn start(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
+    fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        self.watch_sockets(eng);
+        self.ai_record_initial_timeline(eng.now_ms());
+        for cmd in self.startup_commands() {
+            fx.push(poise_shell::Effect::Spawn(cmd));
+        }
+    }
 
-    fn event(&mut self, _eng: &mut dyn Engine, _ev: &Event, _fx: &mut Effects) -> Handled {
-        Handled::No
+    fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled {
+        match ev {
+            Event::Key {
+                key,
+                readings,
+                pressed,
+                inhibitor,
+                held,
+                ..
+            } => {
+                let key = crate::bindings::KeyEvent {
+                    id: *key,
+                    readings,
+                    pressed: *pressed,
+                    inhibitor: *inhibitor,
+                    held: *held,
+                };
+                self.key_event(eng, &key, fx)
+            }
+            Event::LockedBinding {
+                binding,
+                pressed,
+                held,
+            } => {
+                self.locked_binding(eng, *binding, *pressed, *held, fx);
+                Handled::No
+            }
+            Event::Timer(crate::bindings::KEY_REPEAT_TIMER) => {
+                self.key_repeat_due(eng, fx);
+                Handled::No
+            }
+            Event::PointerMotion { at, .. } => self.pointer_motion_event(eng, *at, fx),
+            Event::PointerButton {
+                button,
+                pressed,
+                at,
+                modifiers,
+                ..
+            } => self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx),
+            Event::PointerAxis { axis, at, .. } => self.pointer_axis_event(eng, *axis, *at, fx),
+            Event::Gesture(gesture) => {
+                let route = self.gesture(gesture);
+                self.run_actions(eng, route.actions, fx);
+                if let Some(action) = route.binding {
+                    tracing::info!(?action, "gesture binding fired");
+                    self.execute_input_action(eng, action, fx);
+                }
+                if route.pending {
+                    Handled::Pending
+                } else {
+                    Handled::from_bool(!route.forward)
+                }
+            }
+            Event::Switch { switch, on } => {
+                self.switch_event(eng, *switch, *on, fx);
+                Handled::No
+            }
+            Event::LayerOpened {
+                id,
+                namespace,
+                layer,
+            } => {
+                let payload = serde_json::json!({ "id": id, "namespace": namespace, "layer": layer });
+                let topic = crate::ai::EventTopic::Layer;
+                self.ai.push_event(eng.now_ms(), topic, "layer.opened", payload);
+                Handled::No
+            }
+            Event::LayerClosed { id, namespace } => {
+                let payload = serde_json::json!({ "id": id, "namespace": namespace });
+                let topic = crate::ai::EventTopic::Layer;
+                self.ai.push_event(eng.now_ms(), topic, "layer.closed", payload);
+                Handled::No
+            }
+            Event::ContentChanged(windows) => {
+                for &window in windows {
+                    self.ai.mark_window_visually_dirty(window);
+                }
+                Handled::No
+            }
+            Event::Presented {
+                frame_us,
+                direct_scanout,
+            } => {
+                self.telemetry.record_frame(*frame_us, *direct_scanout);
+                Handled::No
+            }
+            Event::OutputPowered { output, power } => {
+                if let Some(out) = self.wm.outputs.get_mut(output)
+                    && out.power != *power
+                {
+                    out.power = *power;
+                    let event = poise_wm::WmEvent::OutputPowerChanged {
+                        output: *output,
+                        power: *power,
+                    };
+                    self.ipc.events.push(event);
+                    // The plan's `outputs_off` changes.
+                    fx.push(poise_shell::Effect::Redraw);
+                }
+                Handled::No
+            }
+            Event::Restored => {
+                self.restored(eng, fx);
+                Handled::No
+            }
+            Event::EngineReply(reply) => {
+                self.engine_reply(eng, reply.clone(), fx);
+                Handled::No
+            }
+            Event::Timer(_) | Event::Frame { .. } => Handled::No,
+            _ => {
+                self.world_event(eng, ev, fx);
+                Handled::No
+            }
+        }
     }
 
     fn plan(&mut self, world: &World, now_ms: u64) -> &Plan {
+        self.world_next_window_id = world.next_window_id();
         self.current_plan(world, now_ms)
     }
 
@@ -48,6 +168,7 @@ impl Shell for ShellI3 {
             // A workspace swipe draws until the look has its spaces at rest.
             animating: self.look.has_running_effects(now_ms) || self.swipe_active(),
             surface_facts: self.look.surface_facts(scene),
+            overlay: self.mode_stack.active_mode_name() != "normal",
         }
     }
 
@@ -59,11 +180,27 @@ impl Shell for ShellI3 {
         self.look.retained_buffer_ids()
     }
 
-    fn snapshot(&self) -> Vec<u8> {
-        Vec::new()
+    fn preview_open(
+        &mut self,
+        world: &World,
+        window: poise_types::WindowId,
+        fullscreen: Option<Option<poise_types::OutputId>>,
+        now_ms: u64,
+    ) -> Option<poise_shell::OpenPreview> {
+        self.open_preview(world, window, fullscreen, now_ms)
     }
 
-    fn restore(&mut self, _eng: &mut dyn Engine, _bytes: &[u8], _fx: &mut Effects) {}
+    fn poll(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        self.poll_sockets(eng, fx);
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.session_snapshot()
+    }
+
+    fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects) {
+        self.restore_session(eng, bytes, fx);
+    }
 
     fn as_any(&self) -> &dyn Any {
         self

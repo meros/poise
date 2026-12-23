@@ -17,6 +17,7 @@ pub mod ai;
 #[path = "ai_stub.rs"]
 pub mod ai;
 pub mod bindings;
+pub mod call;
 pub mod config;
 pub mod gesture;
 pub mod input;
@@ -26,7 +27,10 @@ pub mod mode_actions;
 pub mod overview;
 pub mod palette;
 pub mod pointer;
+mod pointer_events;
+mod session;
 mod shell_impl;
+mod sockets;
 pub mod swipe;
 pub mod system_menu;
 
@@ -81,6 +85,10 @@ pub struct ShellI3 {
     pub telemetry: ai::TelemetryBridge,
     /// Where the agents' socket is, for `POISE_AI_SOCK` in spawned clients.
     pub ai_socket_path: PathBuf,
+    /// The agents' socket, once bound ([`ShellI3::bind_sockets`]).
+    ai_server: Option<ai::AiIpcServer>,
+    /// When the earliest wait of an agent ends, as last told to the engine (a timer).
+    ai_deadline: Option<std::time::Instant>,
     /// The composition modes: overview, agent HUD, peek, clone preview, command palette,
     /// timeline scrub and layout preview.
     pub mode_stack: CompositionModeStack,
@@ -127,7 +135,18 @@ pub struct ShellI3 {
     /// For each window, how many times the WM asked to configure it: a configure is sent when
     /// this changes, also when nothing in it does (`WindowPlan::serial`).
     configure_serials: BTreeMap<WindowId, u64>,
+    /// A floating window that follows the pointer.
+    drag: Option<pointer_events::Drag>,
+    /// Where the pointer was last, for focus that follows it.
+    pointer_over: pointer_events::PointerOver,
     serial_rev: u64,
+    /// After a live switch: the look animates again once the apps are back (`Event::Restored`).
+    animate_after_restore: Option<bool>,
+    /// The next pointer motion moves no focus (the pointer entering what is under it after a
+    /// live switch).
+    pointer_quiet: bool,
+    /// Where `World` gives window ids on from, for the WM's part of a snapshot.
+    world_next_window_id: u64,
 }
 
 /// What the drawn desktop is made of: the WM's build, the overview and the swipe.
@@ -199,6 +218,8 @@ impl ShellI3 {
             ai: ai::AiRuntimeBridge::new(),
             telemetry: ai::TelemetryBridge::new(),
             ai_socket_path: PathBuf::new(),
+            ai_server: None,
+            ai_deadline: None,
             mode_stack: CompositionModeStack::new(),
             no_overlays: OverlayState::default(),
             pointer: pointer::PointerState::default(),
@@ -221,7 +242,12 @@ impl ShellI3 {
             plan: poise_shell::Plan::default(),
             plan_key: None,
             configure_serials: BTreeMap::new(),
+            drag: None,
+            pointer_over: (None, None),
             serial_rev: 0,
+            animate_after_restore: None,
+            pointer_quiet: false,
+            world_next_window_id: 0,
         };
         shell.refresh_engine_config();
         let mut wm = WmState::new();
@@ -373,6 +399,7 @@ impl ShellI3 {
         scene: &mut SceneGraph,
         now_ms: u64,
     ) -> bool {
+        self.wm.set_clock_ms(now_ms);
         self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
         let styles = self
@@ -388,7 +415,21 @@ impl ShellI3 {
             self.draw_if_changed(builds, desktop, world, held, &layer_effects, scene, now_ms);
         self.wm.layer_effects = layer_effects;
         self.desktop_cache = cache;
+        self.refresh_hidden_panels(scene);
         drew
+    }
+
+    /// Outputs whose bars hide because something fullscreen takes their place. They show again
+    /// while a workspace switcher draws the workspace smaller, so this follows the scene.
+    fn refresh_hidden_panels(&mut self, scene: &SceneGraph) {
+        let hidden = |o: &&poise_wm::Output| {
+            self.wm.is_output_covered(o.id) && self.space_at_rest(o.active_workspace, scene)
+        };
+        let now = self.wm.outputs.values().filter(hidden).map(|o| o.id);
+        if !self.plan.hidden_panels.iter().copied().eq(now.clone()) {
+            let now = now.collect();
+            self.plan.hidden_panels = now;
+        }
     }
 
     /// The size to tell each window when its frame is the rect given: what the look's frame for
@@ -454,10 +495,15 @@ impl ShellI3 {
             }
             plan.focused_output = self.plan.focused_output;
             plan.outputs_off = std::mem::take(&mut self.plan.outputs_off);
+            plan.hidden_panels = std::mem::take(&mut self.plan.hidden_panels);
             self.plan = plan;
         }
-        // Neither is in the desktop: kept up to date on every call, allocating nothing while
-        // they stay the same.
+        // None of these is in the desktop: kept up to date on every call, allocating nothing
+        // while they stay the same.
+        let resizing = self.resizing_window();
+        for (window, wp) in &mut self.plan.windows {
+            wp.states.resizing = Some(*window) == resizing;
+        }
         self.plan.focused_output = self.wm.focused_output;
         let off = self.wm.outputs.values().filter(|o| !o.power).map(|o| o.id);
         if !self.plan.outputs_off.iter().copied().eq(off.clone()) {
@@ -586,7 +632,45 @@ impl ShellI3 {
     /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, with the semantic
     /// rules, and made fullscreen if it asked before its first commit. Nothing of the shell
     /// changes; the engine reads the rect and the states off `wm` for the initial configure.
-    pub fn preview_open(
+    /// The first configure of a window that has not mapped (`Shell::preview_open`): worked
+    /// out on a copy of the WM. Until it maps, the windows already there keep their place,
+    /// their size and the focus (as in sway, only a mapped toplevel is in the layout).
+    pub(crate) fn open_preview(
+        &mut self,
+        world: &World,
+        window: WindowId,
+        fullscreen: Option<Option<poise_wm::OutputId>>,
+        now_ms: u64,
+    ) -> Option<poise_shell::OpenPreview> {
+        let mut wm = self.wm.clone();
+        self.preview_open(&mut wm, world, window, fullscreen);
+        let rect = wm.window_rect(window)?;
+        let fullscreen = wm.is_window_fullscreen(window);
+        let floating = wm
+            .window_to_node
+            .get(&window)
+            .is_some_and(|&nid| wm.is_floating(nid));
+        let states = poise_shell::WindowStates {
+            tiled: if fullscreen || floating {
+                poise_shell::Edges::NONE
+            } else {
+                poise_shell::Edges::ALL
+            },
+            fullscreen,
+            activated: wm.focused_window() == Some(window),
+            ..poise_shell::WindowStates::default()
+        };
+        // The content size comes from the look's frame of the window in that layout: measure it
+        // on the copy, with a cache of its own, and put the real ones back.
+        let real_wm = std::mem::replace(&mut self.wm, wm);
+        let real_cache = std::mem::take(&mut self.desktop_cache);
+        let size = self.configure_sizes(world, [(window, rect)], now_ms)[0].1;
+        self.wm = real_wm;
+        self.desktop_cache = real_cache;
+        Some(poise_shell::OpenPreview { size, states })
+    }
+
+    fn preview_open(
         &self,
         wm: &mut WmState,
         world: &World,

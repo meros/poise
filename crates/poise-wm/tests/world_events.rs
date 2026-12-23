@@ -11,6 +11,7 @@ fn output(name: &str, x: f32) -> OutputInfo {
         model: "Virtual".into(),
         serial: String::new(),
         rect: Rect::new(x, 0.0, 1000.0, 500.0),
+        usable: Rect::new(x, 0.0, 1000.0, 500.0),
         scale: 1.0,
         refresh_mhz: 60_000,
     }

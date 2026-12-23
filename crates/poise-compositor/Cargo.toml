@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = ["ai"]
-ai = ["poise-backend/ai", "poise-shell-i3/ai"]
+ai = ["poise-shell-i3/ai"]
 
 [[bin]]
 name = "poise"

@@ -15,7 +15,7 @@ use std::time::Duration;
 use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
 use poise_input::{InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor};
 use poise_scene::SceneGraph;
-use poise_shell::LockedBinding;
+use poise_shell::{Effect, Effects, Engine, Handled, LockedBinding};
 use poise_wm::BindingEventInfo;
 use serde_json::json;
 use tracing::warn;
@@ -85,25 +85,55 @@ pub fn resolve_keymap(config: &PoiseConfig) -> Keymap {
 /// The bindings of `keymap` that work while the session is locked, as the engine matches them
 /// (`EngineConfig::locked_bindings`), each with its index in `keymap.bindings`. The engine knows
 /// no modes: it gets the locked bindings of every mode, and the shell runs one only in its mode.
+///
+/// A VT switch works behind the lock without `--locked`, in every mode, and also from
+/// Ctrl+Alt+F<n> and XF86Switch_VT_<n> (as `Keymap::lookup_full` finds it).
 #[must_use]
 pub fn locked_bindings(keymap: &Keymap) -> Vec<(LockedBinding, usize)> {
-    keymap
-        .bindings
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.locked)
-        .map(|(i, b)| {
-            (
-                LockedBinding {
-                    modifiers: b.modifiers,
-                    key: b.key.clone(),
-                    on_release: b.on_release,
-                },
-                i,
-            )
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (i, b) in keymap.bindings.iter().enumerate() {
+        let vt = b.action.switch_vt();
+        if !b.locked && vt.is_none() {
+            continue;
+        }
+        out.push((
+            LockedBinding {
+                modifiers: b.modifiers,
+                key: b.key.clone(),
+                on_release: b.on_release,
+            },
+            i,
+        ));
+    }
+    // The fixed VT keys come after every configured binding, as they are tried first only on
+    // the keys that no binding has.
+    for (i, b) in keymap.bindings.iter().enumerate() {
+        let Some(vt) = b.action.switch_vt().filter(|vt| (1..=12).contains(vt)) else {
+            continue;
+        };
+        for (modifiers, key) in [
+            (Modifiers::CTRL_ALT, format!("f{vt}")),
+            (Modifiers::CTRL_ALT, format!("xf86switch_vt_{vt}")),
+            (Modifiers::NONE, format!("xf86switch_vt_{vt}")),
+        ] {
+            let binding = LockedBinding {
+                modifiers,
+                key,
+                on_release: false,
+            };
+            if !out.iter().any(|(b, _)| *b == binding) {
+                out.push((binding, i));
+            }
+        }
+    }
+    out
 }
+
+/// The key source of the stand-in key that a locked binding repeats on.
+const LOCKED_BINDING_SOURCE: KeySource = KeySource::MAX;
+
+/// The token of the key repeat's timer (`Effect::Timer`).
+pub(crate) const KEY_REPEAT_TIMER: u64 = 1;
 
 fn resolve_keymap_inner(config: &PoiseConfig) -> Keymap {
     let mut keymap = config.build_keymap();
@@ -679,4 +709,126 @@ mod tests {
         assert_eq!(shell.switch_actions("lid:on", false).len(), 1);
         assert!(shell.switch_actions("lid:off", false).is_empty());
     }
+}
+
+impl ShellI3 {
+    /// A key while the session is not locked (contract 1). `Handled::Yes` keeps it, and its
+    /// release, from the client.
+    pub fn key_event(
+        &mut self,
+        eng: &mut dyn Engine,
+        key: &KeyEvent<'_>,
+        fx: &mut Effects,
+    ) -> Handled {
+        self.ai.record_human_input(eng.now_ms());
+        let decision = {
+            let cx = KeyContext {
+                scene: eng.scene(),
+                locked: false,
+                inhibitor: InhibitorState {
+                    present: key.inhibitor.present,
+                    active: key.inhibitor.active,
+                },
+                input_held: key.held,
+                now_ms: eng.now_ms(),
+            };
+            self.route_key(key.id, key.readings, key.pressed, &cx)
+        };
+        if decision.toggle_inhibitor {
+            fx.push(Effect::ToggleShortcutsInhibitor);
+        }
+        self.run_actions(eng, decision.actions, fx);
+        if decision.trigger.is_some() {
+            self.wm.active_binding_trigger = decision.trigger;
+        }
+        match decision.action {
+            Some(action) => self.execute_input_action(eng, action, fx),
+            None => {
+                self.refresh_palette_preview();
+                fx.push(Effect::Redraw);
+            }
+        }
+        self.wm.active_binding_trigger = None;
+        self.arm_key_repeat(eng, fx);
+        Handled::from_bool(!decision.forward)
+    }
+
+    /// A binding of `EngineConfig::locked_bindings` behind the lock (contract 1): the engine
+    /// matched it, so no key reaches the shell while locked.
+    pub fn locked_binding(
+        &mut self,
+        eng: &mut dyn Engine,
+        index: usize,
+        pressed: bool,
+        held: bool,
+        fx: &mut Effects,
+    ) {
+        let Some(binding) = self
+            .locked_binding_index
+            .get(index)
+            .and_then(|&i| self.keymap.bindings.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        let vt = binding.action.switch_vt().is_some();
+        if !vt && (held || binding.mode != self.wm.active_binding_mode) {
+            return;
+        }
+        let stand_in = KeyId {
+            source: LOCKED_BINDING_SOURCE,
+            code: u32::try_from(index).unwrap_or(u32::MAX),
+        };
+        if !pressed && self.keys.repeat.as_ref().is_some_and(|r| r.key == stand_in) {
+            self.keys.repeat = None;
+        }
+        if pressed == binding.on_release {
+            return;
+        }
+        if pressed && !binding.no_repeat && repeats(&binding.action) {
+            let delay = u64::try_from(self.config.input.repeat_delay.max(50)).unwrap_or(200);
+            self.keys.repeat = Some(Repeat {
+                key: stand_in,
+                action: binding.action.clone(),
+                locked: true,
+                due_ms: eng.now_ms() + delay,
+            });
+        }
+        let reading = KeyReading {
+            modifiers: binding.modifiers,
+            key: binding.key.clone(),
+        };
+        self.wm.active_binding_trigger = Some(binding_trigger(&reading));
+        self.execute_input_action(eng, binding.action, fx);
+        self.wm.active_binding_trigger = None;
+        self.arm_key_repeat(eng, fx);
+    }
+
+    /// The key repeat's timer is due: the held binding runs again.
+    pub(crate) fn key_repeat_due(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        let locked = eng.world().locked();
+        if let Some(action) = self.tick_key_repeat(locked, eng.now_ms()) {
+            self.execute_input_action(eng, action, fx);
+        }
+        self.arm_key_repeat(eng, fx);
+    }
+
+    fn arm_key_repeat(&self, eng: &dyn Engine, fx: &mut Effects) {
+        let locked = eng.world().locked();
+        if let Some(due) = self.next_key_repeat_deadline(locked, eng.now_ms()) {
+            fx.push(Effect::Timer {
+                token: KEY_REPEAT_TIMER,
+                after_ms: u64::try_from(due.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    }
+}
+
+/// One key event as [`Event::Key`] has it.
+pub struct KeyEvent<'a> {
+    pub id: KeyId,
+    pub readings: &'a KeyReadings,
+    pub pressed: bool,
+    pub inhibitor: poise_shell::Inhibitor,
+    pub held: bool,
 }
