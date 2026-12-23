@@ -5,7 +5,7 @@
 //!
 //! Checked on every path that draws it: GLES with framebuffer fetch, GLES without, and Vulkan.
 
-use poise_math::{LinearRgba, Rect, Squircle};
+use poise_math::{ColorDescription, LinearRgba, Rect, RenderingIntent, Squircle};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend};
 use poise_scene::{
@@ -81,8 +81,9 @@ impl Gpu {
         }
     }
 
-    fn render(&mut self, scene: &SceneGraph) -> RgbaFrame {
-        let graph = RenderGraph::compile(scene, OUT, vec![OUT]);
+    fn render(&mut self, scene: &SceneGraph, output: &ColorDescription) -> RgbaFrame {
+        let mut graph = RenderGraph::compile(scene, OUT, vec![OUT]);
+        graph.output_color = output.clone();
         match self {
             Self::Gles(g) => g.render_graph(&graph).expect("render").0,
             Self::Vulkan(v) => v.render_rgba(&graph).expect("render").1,
@@ -124,6 +125,7 @@ struct Stage {
     surface: SurfaceId,
     window: SceneNodeId,
     clip_size: (f32, f32),
+    output: ColorDescription,
 }
 
 impl Stage {
@@ -165,7 +167,19 @@ impl Stage {
             surface,
             window,
             clip_size,
+            output: ColorDescription::srgb(),
         }
+    }
+
+    /// The window's colours, and the output's.
+    fn with_colors(mut self, window: Option<&ColorDescription>, output: &ColorDescription) -> Self {
+        self.scene.surfaces.set_color_description(
+            self.surface,
+            window.cloned(),
+            RenderingIntent::Perceptual,
+        );
+        self.output = output.clone();
+        self
     }
 
     /// The window drawn alone, all of it from one buffer.
@@ -182,7 +196,7 @@ impl Stage {
             window: None,
             use_frozen_snapshot: false,
         };
-        gpu.render(&self.scene)
+        gpu.render(&self.scene, &self.output)
     }
 
     fn fade(&mut self, gpu: &mut Gpu, f: &Fade, edge: Option<LinearRgba>, blend: f32) -> RgbaFrame {
@@ -202,7 +216,7 @@ impl Stage {
                 edge_fill_alpha: 1.0,
             }),
         };
-        gpu.render(&self.scene)
+        gpu.render(&self.scene, &self.output)
     }
 }
 
@@ -256,6 +270,16 @@ fn beyond(f: &Fade, got: &RgbaFrame, a: &RgbaFrame, b: &RgbaFrame) -> Vec<Off> {
 }
 
 fn check(pairs: &[(&str, [u8; 4], [u8; 4])], opacity: f32, blur: bool) {
+    check_colors(pairs, opacity, blur, None, &ColorDescription::srgb());
+}
+
+fn check_colors(
+    pairs: &[(&str, [u8; 4], [u8; 4])],
+    opacity: f32,
+    blur: bool,
+    window: Option<&ColorDescription>,
+    output: &ColorDescription,
+) {
     let mut failures = Vec::new();
     for (path, gpu) in &mut Gpu::all() {
         gpu.import(BACKDROP, (OUT.w as u32, OUT.h as u32), &backdrop());
@@ -269,7 +293,7 @@ fn check(pairs: &[(&str, [u8; 4], [u8; 4])], opacity: f32, blur: bool) {
                     old: (*old, old_size),
                     new: (*new, new_size),
                 };
-                let mut stage = Stage::new(clip, opacity, blur);
+                let mut stage = Stage::new(clip, opacity, blur).with_colors(window, output);
                 let was = stage.plain(gpu, PLAIN_OLD, *old);
                 let will = stage.plain(gpu, PLAIN_NEW, *new);
                 let old_pixels = flat(*old, old_size);
@@ -334,4 +358,19 @@ fn a_fade_between_different_frames_stays_between_them() {
         1.0,
         false,
     );
+}
+
+/// A client with linear light, on an SDR output and on an HDR one, whose last pass shows SDR light
+/// with a curve that such a client's light has to undo.
+#[test]
+fn a_fade_of_linear_light_is_invisible_too() {
+    let scrgb = ColorDescription::windows_scrgb();
+    for output in [
+        ColorDescription::srgb(),
+        ColorDescription::hdr10_bt2020_pq(1000.0, 203.0),
+    ] {
+        for opacity in [1.0, 0.7] {
+            check_colors(&SAME, opacity, false, Some(&scrgb), &output);
+        }
+    }
 }
