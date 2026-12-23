@@ -341,3 +341,60 @@ fn a_frozen_client_never_holds_another_workspace() {
         "{before:?} -> {after:?}"
     );
 }
+
+/// A client that let a transaction time out is not waited for again until it has answered its
+/// latest configure: a hung app costs one hold, not one per action. Each later action (and each
+/// step of a drag beside it) moves as soon as the clients that do answer have answered.
+#[test]
+fn a_hung_client_costs_one_hold_not_one_per_action() {
+    let mut p = pair_resized();
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 210.0);
+    let state = inspect(&p.comp);
+    assert!(held(&state).is_empty(), "the first hold timed out: {state}");
+
+    // Drag-like steps: ten resizes, each answered by the right client only.
+    for i in 0..10 {
+        let before = p.rects();
+        let cmd = if i % 2 == 0 {
+            "resize grow width 20 px"
+        } else {
+            "resize shrink width 10 px"
+        };
+        let reply = p.comp.run_command(cmd);
+        assert!(!reply.contains("\"success\":false"), "{reply}");
+        answer(&mut p.b, GREEN);
+        step(&p.comp, 16.0);
+        let state = inspect(&p.comp);
+        assert!(
+            !held(&state).contains(&p.ida),
+            "step {i}: the hung client is not waited for again: {state}"
+        );
+        assert_ne!(p.rects(), before, "step {i}: moved within one frame");
+    }
+}
+
+/// A client that catches up (acks its latest configure and commits) is waited for again.
+#[test]
+fn a_client_that_recovers_is_waited_for_again() {
+    let mut p = pair_resized();
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 210.0);
+    // A change while it is behind does not wait for it.
+    p.comp.run_command("resize grow width 20 px");
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 16.0);
+    assert!(held(&inspect(&p.comp)).is_empty());
+    // It recovers: it answers its latest configure.
+    answer(&mut p.a, RED);
+    step(&p.comp, 16.0);
+    // The next change waits for it again.
+    p.comp.run_command("resize grow width 20 px");
+    answer(&mut p.b, GREEN);
+    step(&p.comp, 16.0);
+    let state = inspect(&p.comp);
+    assert!(held(&state).contains(&p.ida), "waited for again: {state}");
+    answer(&mut p.a, RED);
+    step(&p.comp, 16.0);
+    assert!(held(&inspect(&p.comp)).is_empty());
+}

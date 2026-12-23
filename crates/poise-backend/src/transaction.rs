@@ -13,6 +13,12 @@
 //! for a window replaces its older one. The next starts, with its own timeout, when the one in
 //! flight applies. The windows of the one that applies go to the newest layout in that frame,
 //! even those the next one holds again, so a drag moves at the client's pace and never stalls.
+//!
+//! A client that let a transaction time out is behind: it is not waited for again until it has
+//! answered the latest configure sent to it. So a hung app costs one hold, not one per action, and
+//! a drag beside it follows the pointer after the first step. Its configures still go out; it is
+//! drawn as when nothing waited (its old frame clipped, never stretched), and it rejoins
+//! transactions by itself once it has caught up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +78,9 @@ pub struct Transactions {
     /// In flight, with no window in common (`members` and `next` together).
     flight: Vec<Transaction>,
     answers: BTreeMap<WindowId, Answer>,
+    /// Clients behind: they let a transaction time out, and the newest serial sent to them since
+    /// is what they must answer to be waited for again.
+    behind: BTreeMap<WindowId, Serial>,
     /// Members of the transaction that applied in the last [`Self::tick`]: shown at the newest
     /// layout for one frame, even when the next transaction holds them again.
     released: BTreeSet<WindowId>,
@@ -93,6 +102,7 @@ impl Transactions {
             build: Members::new(),
             flight: Vec::new(),
             answers: BTreeMap::new(),
+            behind: BTreeMap::new(),
             released: BTreeSet::new(),
             held: BTreeSet::new(),
         }
@@ -134,7 +144,8 @@ impl Transactions {
         if self.depth > 0 || self.build.is_empty() {
             return;
         }
-        let build = std::mem::take(&mut self.build);
+        let mut build = std::mem::take(&mut self.build);
+        self.wait_for_none_behind(&mut build);
         if build.values().all(Option::is_none) {
             return;
         }
@@ -142,6 +153,8 @@ impl Transactions {
             if serial.is_some() {
                 self.answers.entry(w).or_default();
             }
+            // Let go in the last frame, held again from this change on.
+            self.released.remove(&w);
         }
         let touched: Vec<usize> = (0..self.flight.len())
             .filter(|&i| build.keys().any(|w| self.flight[i].touches(w)))
@@ -191,6 +204,13 @@ impl Transactions {
         }
         a.committed = a.acked;
         let committed = a.committed;
+        if self
+            .behind
+            .get(&window)
+            .is_some_and(|&latest| committed.is_some_and(|c| c >= latest))
+        {
+            self.behind.remove(&window);
+        }
         self.flight.iter().any(|t| {
             t.members
                 .get(&window)
@@ -202,6 +222,7 @@ impl Transactions {
     pub fn forget(&mut self, window: WindowId) {
         self.build.remove(&window);
         self.answers.remove(&window);
+        self.behind.remove(&window);
         for t in &mut self.flight {
             t.members.remove(&window);
             if let Some(next) = &mut t.next {
@@ -230,9 +251,25 @@ impl Transactions {
                 i += 1;
                 continue;
             }
+            if !all_done {
+                // Timed out: who did not answer is behind from now on.
+                for (&w, &need) in &t.members {
+                    let committed = self.answers.get(&w).and_then(|a| a.committed);
+                    if let Some(need) = need
+                        && !done(Some(need), committed)
+                    {
+                        self.behind.insert(w, need);
+                    }
+                }
+            }
+            let next = self.flight[i].next.take();
+            let next = next.map(|mut members| {
+                self.wait_for_none_behind(&mut members);
+                members
+            });
             let t = &mut self.flight[i];
             applied.extend(t.members.keys().copied());
-            match t.next.take() {
+            match next {
                 // The next is looked at again at once: its members may have answered already.
                 Some(members) => {
                     t.members = members;
@@ -249,8 +286,12 @@ impl Transactions {
             self.released.extend(applied.iter().copied());
             let flight = &self.flight;
             let build = &self.build;
-            self.answers
-                .retain(|w, _| build.contains_key(w) || flight.iter().any(|t| t.touches(w)));
+            let behind = &self.behind;
+            self.answers.retain(|w, _| {
+                build.contains_key(w)
+                    || behind.contains_key(w)
+                    || flight.iter().any(|t| t.touches(w))
+            });
         }
         if had_released || !applied.is_empty() {
             self.refresh_held();
@@ -280,6 +321,25 @@ impl Transactions {
     #[must_use]
     pub fn is_settling(&self) -> bool {
         !self.flight.is_empty()
+    }
+
+    /// Whether `window`'s client let a transaction time out and has not caught up since.
+    #[must_use]
+    pub fn is_behind(&self, window: WindowId) -> bool {
+        self.behind.contains_key(&window)
+    }
+
+    /// A client behind waits for nothing in `members`: it stays a member (so the layout around it
+    /// still applies at once), and its serial becomes the one it must answer to catch up.
+    fn wait_for_none_behind(&mut self, members: &mut Members) {
+        for (w, need) in members.iter_mut() {
+            if let (Some(latest), Some(serial)) = (self.behind.get_mut(w), *need) {
+                if serial > *latest {
+                    *latest = serial;
+                }
+                *need = None;
+            }
+        }
     }
 
     fn refresh_held(&mut self) {
@@ -460,6 +520,29 @@ mod tests {
         assert!(t.tick(1_010).is_empty());
         answer(&mut t, A, 10);
         assert_eq!(t.tick(1_020), vec![A, B]);
+    }
+
+    #[test]
+    fn a_client_that_timed_out_is_not_waited_for_until_it_catches_up() {
+        let mut t = Transactions::default();
+        build(&mut t, &[(A, 10), (B, 11)], 1_000);
+        answer(&mut t, B, 11);
+        assert_eq!(t.tick(1_200), vec![A, B]);
+        assert!(t.is_behind(A));
+        // Behind: a change with it and B waits for B only.
+        build(&mut t, &[(A, 12), (B, 13)], 1_300);
+        answer(&mut t, B, 13);
+        assert_eq!(t.tick(1_301), vec![A, B]);
+        // A change with A alone waits for nothing.
+        build(&mut t, &[(A, 14)], 1_400);
+        assert!(!t.is_settling());
+        // An answer to an older configure is not catching up.
+        answer(&mut t, A, 12);
+        assert!(t.is_behind(A));
+        answer(&mut t, A, 14);
+        assert!(!t.is_behind(A));
+        build(&mut t, &[(A, 15)], 1_500);
+        assert!(t.held().contains(&A), "waited for again");
     }
 
     #[test]
