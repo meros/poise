@@ -16,6 +16,7 @@ pub mod fence_time;
 pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
+mod hidden_release;
 pub mod host_session;
 mod late_draw;
 pub mod output;
@@ -211,6 +212,8 @@ struct DrmRuntime {
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
+    /// Frees the desktop's GPU memory while a lock at rest or dark screens hide it.
+    hidden_release: hidden_release::HiddenRelease,
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
@@ -440,6 +443,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .flatten()
             .and_then(|v| PretendHdr::parse(&v)),
         gpu_restore: None,
+        hidden_release: hidden_release::HiddenRelease::default(),
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
@@ -1800,23 +1804,90 @@ impl DrmRuntime {
             debug!("GPU restore still running; keeping GPU memory");
             return;
         }
-        let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) else {
+        let Some(took) = self.free_rebuildable(true) else {
             return;
         };
-        let started = Instant::now();
-        if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.renderer) {
-            warn!("freeing render targets on pause failed: {err}");
-        }
-        if let Err(err) = gpu.renderer.cleanup_texture_cache() {
-            warn!("freeing texture cache on pause failed: {err}");
-        }
-        for presenter in gpu.outputs.values_mut() {
-            presenter.swapchain.reset_buffers();
-        }
+        // Mesa keeps what was freed in its cache as purgeable: the kernel drops it, not swaps it.
+        let memory = self.primary_gpu_memory();
         info!(
-            took_ms = started.elapsed().as_millis() as u64,
+            took_ms = took.as_millis() as u64,
+            gpu_total_kib = memory.map(|m| m.total_kib),
+            gpu_purgeable_kib = memory.map(|m| m.purgeable_kib),
             "freed rebuildable GPU memory on pause"
         );
+    }
+
+    /// Free the render targets, pyramids and dead texture imports of the primary GPU, which the
+    /// next frame makes again, and with `swapchains` the swapchains' buffers too (only while
+    /// nothing is on screen). `None` when there is no GPU to free on.
+    fn free_rebuildable(&mut self, swapchains: bool) -> Option<Duration> {
+        let gpu = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id))?;
+        let started = Instant::now();
+        if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.renderer) {
+            warn!("freeing render targets failed: {err}");
+        }
+        if let Err(err) = gpu.renderer.cleanup_texture_cache() {
+            warn!("freeing texture cache failed: {err}");
+        }
+        if swapchains {
+            for presenter in gpu.outputs.values_mut() {
+                presenter.swapchain.reset_buffers();
+            }
+        }
+        Some(started.elapsed())
+    }
+
+    /// Whether nothing shows the desktop: the lock covers every screen at rest (confirmed, no
+    /// fade), or no screen is lit.
+    fn desktop_hidden(&self, state: &PoiseState) -> bool {
+        state.lock_covers_screens() || !self.presenters().any(|p| p.power.lit())
+    }
+
+    /// Free the hidden desktop's GPU memory once it has been hidden for a while
+    /// (`hidden_release`), and note the frames that make it again when it shows.
+    fn step_hidden_release(&mut self, state: &PoiseState) {
+        if self.gpu_restoring() || self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
+            return;
+        }
+        let hidden = self.desktop_hidden(state);
+        match self.hidden_release.step(hidden, Instant::now()) {
+            hidden_release::Step::Nothing => {}
+            hidden_release::Step::Release => {
+                let before = self.primary_gpu_memory();
+                let Some(took) = self.free_rebuildable(false) else {
+                    return;
+                };
+                info!(
+                    took_ms = took.as_millis() as u64,
+                    locked = state.is_session_locked(),
+                    gpu_total_kib = before.map(|m| m.total_kib),
+                    gpu_evicted_kib = before.map(GpuMemory::evicted_kib),
+                    "freed the hidden desktop's GPU memory"
+                );
+            }
+            hidden_release::Step::Trim => {
+                if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
+                    // SAFETY: `with_context` makes the renderer's context current.
+                    let _ = gpu
+                        .renderer
+                        .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
+                        .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
+                }
+                let after = self.primary_gpu_memory();
+                info!(
+                    gpu_total_kib = after.map(|m| m.total_kib),
+                    gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
+                    "let Mesa give the hidden desktop's buffers back"
+                );
+            }
+            hidden_release::Step::Shown => {
+                for gpu in self.gpus.values_mut() {
+                    for presenter in gpu.outputs.values_mut() {
+                        presenter.log_rebuild_frame = true;
+                    }
+                }
+            }
+        }
     }
 
     fn on_activate_session(&mut self, state: &mut PoiseState) {
@@ -1873,6 +1944,7 @@ impl DrmRuntime {
             power_ms = power.as_millis() as u64,
             total_ms = started.elapsed().as_millis() as u64,
             gpu_total_kib = memory.map(|m| m.total_kib),
+            gpu_purgeable_kib = memory.map(|m| m.purgeable_kib),
             gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
             "session back"
         );
@@ -2472,6 +2544,7 @@ impl DrmRuntime {
         self.log_health_periodically();
 
         self.apply_output_power(state);
+        self.step_hidden_release(state);
 
         // Re-apply libinput settings (tap, natural scroll, accel...) after a config reload.
         let generation = state.input_protocols.input_config_generation;
@@ -2595,6 +2668,10 @@ impl DrmRuntime {
         if let Some((restore, _)) = &self.gpu_restore {
             wakeup = wakeup.into_iter().chain(restore.next_wakeup(now)).min();
         }
+        wakeup = wakeup
+            .into_iter()
+            .chain(self.hidden_release.next_wakeup(now))
+            .min();
         // A failed power-on, and clients waiting for a frame on an output with no flip coming.
         for p in self.presenters() {
             let tick = p
@@ -2747,6 +2824,23 @@ impl DrmRuntime {
             && state.output_at(state.pointer_pos) == Some(presenter.output_id)
         {
             presenter.held_check.committed(state, presenter.scale);
+        }
+        if presenter.log_rebuild_frame
+            && matches!(result, Ok(scanout::PresentOutcome::Composited { .. }))
+        {
+            // The desktop shown again (an unlock's fade, a screen lit): it was freed while
+            // hidden, so this frame made its targets anew.
+            presenter.log_rebuild_frame = false;
+            let steps = presenter.frame_steps;
+            info!(
+                output = %presenter.name,
+                total_ms = elapsed.as_millis() as u64,
+                draw_ms = steps.draw.as_millis() as u64,
+                gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
+                gl_passes_ms = steps.gl.passes.as_millis() as u64,
+                gl_finish_ms = steps.gl.finish.as_millis() as u64,
+                "first frame after the hidden desktop's memory was freed"
+            );
         }
         let stale_gamma = (presenter.gamma_stale && presenter.power.lit())
             .then(|| std::mem::take(&mut presenter.gamma_stale))
