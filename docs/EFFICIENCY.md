@@ -107,10 +107,17 @@ Found by reading. Gains are estimates unless a count is quoted; "guess" marks th
    rebuilds, a close 103 M and 44, about 2.5 M per rebuild: the look reconciles the whole desktop
    on each of the ~36 frames of the 250 ms transition (`reconcile_if_changed` treats "something
    moves" as changed). An animation of one window should advance that window's nodes (springs in
-   the scene graph, or a per-item animation pass in the look) without rebuilding the rest. Gain:
+   the scene graph, or a per-item animation pass in the look) without rebuilding the rest. Target:
    `window_open/40` and `window_close/40` from about 110 M to under 15 M, and the same for any
    transition (focus fade, workspace slide). First item of step 7b, ahead of item 8. Risk:
    medium (the look's open/close/crossfade state lives in the reconcile pass).
+   Step 7b is expected to reach 45 to 55 M of that (measured on its branch: open 111.8 M → 56.9 M,
+   close 102.1 M → 54.3 M): the look skips windows at rest, the paint order reuses unchanged
+   nodes and shares clip stacks, and a cheaper fingerprint replaces SipHash. What is left of the
+   way to 15 M is per-frame work over every node that 7b does not remove: the damage diff over all
+   nodes, the render graph built again each frame, and `expand_damage_for_region`, which is
+   quadratic per blurred window (8.6 % of an open frame after 7b). That is landing **F**
+   (incremental frame) below, a landing of its own.
 1. **Batch configure acks into one pass.** `state.rs:5121` sets `world_changed` on every ack and
    `state.rs:5154` calls `sync_scene` inside the commit handler, so a tiled resize with 40 windows runs 41
    full reconciles, paint-order rebuilds and damage diffs per step. Set a dirty flag in the handler; the
@@ -267,6 +274,34 @@ Not done:
 - The frost copy at half resolution: about −25 MiB. Compare blur and glass side by side at scale 1.5 and 2.
 - The 6.4 ms full redraw with blur at 2880x1800, close to the 8.33 ms frame at 120 Hz, belongs to R.
 
+### What step 7b (landing L, first part) did, and what moved to its second part
+
+Landed, measured at 40 windows with the recording renderer against `baselines/v0.9.json`:
+- **0:** in a frame where only the clock moved, the look skips each window at rest (`at_rest`): it
+  must have been drawn before, with no open, show, crossfade, view or hiding ghost running and no
+  reveal waiting, and with its visibility unchanged. That last condition matters because a fading
+  space's opacity is a spring in the scene. The paint order reuses the resolved entry of a node
+  whose revision and inherited values are unchanged (`node_revs`, the surface store's `rev`).
+  Clip stacks are shared (`Arc<[ResolvedClip]>`). Children that are already sorted are walked
+  without a copy. The damage diff runs once per frame, not after the look as well. SipHash gave way
+  to `Fingerprint` for the paint-cache key, the damage fingerprints, `surface_facts` and the
+  per-frame surface sets. `Fingerprint` mixes fully: a bijection per word, then murmur3's finaliser;
+  its tests change many fields at once and check avalanche. A debug build rebuilds the paint order
+  in full on every frame and asserts that the result is the same. Two look tests compare every
+  frame of an open, a close and a switcher fade against a full pass. `window_open` 111.8 M →
+  58.0 M (−48 %), `window_close` 102.1 M → 53.8 M (−47 %), allocations −46 to −49 %.
+- **1:** a commit or configure ack that changes the world sets `scene_sync_pending`. The full pass
+  runs once after `dispatch_clients`, so the acks of one layout change cost one pass.
+  `tiled_resize` 84.1 M → 30.7 M (−63 %), scene syncs 44 → 6, allocations −61 %.
+- **4 (part):** the edge-colour sampler buckets its samples with one sort, not a `BTreeMap`.
+- `client_commit` −30 %, `pointer` −12 %, `workspace_switch` −13 % from the paint order and hashing
+  above.
+
+Moved to the second part of L (step 7b, part 2): item 2's buffer lookup at draw time and its
+surface→nodes index, item 3 (`sync_scene` O(1)), item 4's `prune_unused_textures`, items 5–7,
+`update_heights` and the remaining paint-order work, and item 8 if M7 asks for it. What is left
+for the 15 M target after those is landing F.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against
@@ -294,10 +329,11 @@ of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMAN
 | **L: loop and commit (step 7b)** | 1–8 (8 only if M7 says so) | resize/40 ≤ 10 M, commit/40 ≤ 400 k, pointer/40 ≤ 80 k, ws_switch/40 ≤ 1.5 M, allocations −60 % | ordering inside a dispatch; coordinate with step 7's owner and any thread in `state.rs` |
 | **G: memory** | 8–15, 21–23 | private GPU memory −60 to −80 %, heap −50 MB, binary −25 % | blur/glass quality, shm release timing |
 | **G2: target formats** | scene targets RGBA8 or 10-bit for SDR, frost at half resolution | GPU memory −60 MiB more on two outputs with blur | banding, exact colours, blur look (pictures for the owner) |
+| **F: incremental frame** | `expand_damage_for_region` linear (first: the owner has blur on), damage diff over dirty nodes only, render graph kept between frames and patched | `window_open/40` and `window_close/40` 45–55 M → under 15 M, the rest of item 0's target; estimate: one landing the size of L | goldens and damage edges under blur; it needs a damage-correctness test that compares against a full redraw |
 | **R: renderer** | 16–20 | renderer CPU per frame −5x at 40 windows with blur, GPU bandwidth −2x, fewer flushes | goldens (item 19), blur edges (item 17) |
 
 Order (set by the goal lead, 2026-12-22): M, then G (about 1 GB on this laptop is the largest single
-win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
+win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R, then F. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
 named "Step 7b" in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) (after "Step 7a") when it lands. Its
 conditions: start from main after all of step 6 (6a's stack); the hit-test work (item 6) goes through step
 6's input seam in `poise-shell-i3` (`ShellI3::route_key`, `shell.route_input`), not the old backend paths;

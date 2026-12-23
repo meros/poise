@@ -3,6 +3,16 @@
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
 pub mod damage;
+mod fingerprint;
+pub use fingerprint::Fingerprint;
+
+/// A set of surfaces hashed with [`Fingerprint`], not SipHash: the backend and the renderer build
+/// these over the paint order on every frame. Keys are ids Poise made, not input from outside.
+pub type SurfaceSet =
+    std::collections::HashSet<SurfaceId, std::hash::BuildHasherDefault<Fingerprint>>;
+/// A map from surfaces, hashed as [`SurfaceSet`] is.
+pub type SurfaceMap<V> =
+    std::collections::HashMap<SurfaceId, V, std::hash::BuildHasherDefault<Fingerprint>>;
 pub mod graph;
 pub mod lock;
 pub mod motion;

@@ -1,42 +1,42 @@
 {
   "machine": {
-    "commit": "e582a873d529",
+    "commit": "8c97f3eba07d",
     "cores": 3,
     "cpu": "Intel(R) Core(TM) Ultra 7 258V",
     "gl_renderer": "Mesa Intel(R) Graphics (LNL)",
     "governor": "performance",
     "kernel": "7.3.8",
-    "load_average": "11.81 12.37 12.92 2/2384 87286",
+    "load_average": "1.10 5.41 5.94 2/1058 954208",
     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28) (built from a source tarball)"
   },
   "metrics": {
     "client_commit_60hz/1/allocations": {
-      "spread": 0.024,
-      "value": 59.067
+      "spread": 0.0,
+      "value": 57.067
     },
     "client_commit_60hz/1/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "client_commit_60hz/1/cpu_us_median": {
-      "spread": 0.746,
-      "value": 277.572
+      "spread": 4.064,
+      "value": 73.649
     },
     "client_commit_60hz/1/cpu_us_p95": {
-      "spread": 2.576,
-      "value": 291.419
+      "spread": 0.692,
+      "value": 353.646
     },
     "client_commit_60hz/1/cpu_us_per_frame": {
-      "spread": 1.252,
-      "value": 277.824
+      "spread": 2.502,
+      "value": 100.424
     },
     "client_commit_60hz/1/frames": {
-      "spread": 0.058,
+      "spread": 0.0,
       "value": 1.0
     },
     "client_commit_60hz/1/instructions": {
-      "spread": 0.018,
-      "value": 171806.95
+      "spread": 0.001,
+      "value": 149732.8
     },
     "client_commit_60hz/1/scene_syncs": {
       "spread": 0.0,
@@ -44,31 +44,31 @@
     },
     "client_commit_60hz/10/allocations": {
       "spread": 0.0,
-      "value": 141.042
+      "value": 112.042
     },
     "client_commit_60hz/10/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "client_commit_60hz/10/cpu_us_median": {
-      "spread": 1.706,
-      "value": 332.371
+      "spread": 0.737,
+      "value": 393.022
     },
     "client_commit_60hz/10/cpu_us_p95": {
-      "spread": 2.754,
-      "value": 352.379
+      "spread": 0.547,
+      "value": 409.609
     },
     "client_commit_60hz/10/cpu_us_per_frame": {
-      "spread": 1.643,
-      "value": 323.293
+      "spread": 0.734,
+      "value": 341.617
     },
     "client_commit_60hz/10/frames": {
       "spread": 0.0,
       "value": 1.0
     },
     "client_commit_60hz/10/instructions": {
-      "spread": 0.004,
-      "value": 482787.925
+      "spread": 0.001,
+      "value": 352812.775
     },
     "client_commit_60hz/10/scene_syncs": {
       "spread": 0.0,
@@ -76,23 +76,23 @@
     },
     "client_commit_60hz/40/allocations": {
       "spread": 0.0,
-      "value": 383.042
+      "value": 264.042
     },
     "client_commit_60hz/40/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "client_commit_60hz/40/cpu_us_median": {
-      "spread": 0.161,
-      "value": 471.234
+      "spread": 0.036,
+      "value": 605.131
     },
     "client_commit_60hz/40/cpu_us_p95": {
-      "spread": 0.385,
-      "value": 580.912
+      "spread": 0.016,
+      "value": 632.296
     },
     "client_commit_60hz/40/cpu_us_per_frame": {
-      "spread": 0.16,
-      "value": 489.959
+      "spread": 0.085,
+      "value": 551.834
     },
     "client_commit_60hz/40/frames": {
       "spread": 0.0,
@@ -100,119 +100,119 @@
     },
     "client_commit_60hz/40/instructions": {
       "spread": 0.001,
-      "value": 1687672.583
+      "value": 1187732.508
     },
     "client_commit_60hz/40/scene_syncs": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/1/allocations": {
-      "spread": 0.015,
-      "value": 67.783
+      "spread": 0.0,
+      "value": 66.117
     },
     "gles_client_commit_60hz/1/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/1/cpu_us_median": {
-      "spread": 0.555,
-      "value": 1170.775
+      "spread": 0.403,
+      "value": 582.944
     },
     "gles_client_commit_60hz/1/cpu_us_p95": {
-      "spread": 0.493,
-      "value": 1413.74
+      "spread": 0.715,
+      "value": 941.658
     },
     "gles_client_commit_60hz/1/cpu_us_per_frame": {
-      "spread": 0.591,
-      "value": 1149.328
+      "spread": 0.592,
+      "value": 643.513
     },
     "gles_client_commit_60hz/1/frames": {
-      "spread": 0.025,
-      "value": 0.983
+      "spread": 0.0,
+      "value": 1.0
     },
     "gles_client_commit_60hz/1/instructions": {
-      "spread": 0.006,
-      "value": 1268932.183
+      "spread": 0.0,
+      "value": 1248619.467
     },
     "gles_client_commit_60hz/1/scene_syncs": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/10/allocations": {
-      "spread": 0.263,
-      "value": 156.9
+      "spread": 0.025,
+      "value": 131.35
     },
     "gles_client_commit_60hz/10/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/10/cpu_us_median": {
-      "spread": 2.998,
-      "value": 1474.559
+      "spread": 0.32,
+      "value": 852.375
     },
     "gles_client_commit_60hz/10/cpu_us_p95": {
-      "spread": 0.644,
-      "value": 10673.622
+      "spread": 1.33,
+      "value": 8720.824
     },
     "gles_client_commit_60hz/10/cpu_us_per_frame": {
-      "spread": 7.289,
-      "value": 2714.553
+      "spread": 0.543,
+      "value": 2087.101
     },
     "gles_client_commit_60hz/10/frames": {
-      "spread": 0.658,
-      "value": 0.925
+      "spread": 0.043,
+      "value": 0.975
     },
     "gles_client_commit_60hz/10/instructions": {
-      "spread": 0.62,
-      "value": 1939106.758
+      "spread": 0.04,
+      "value": 1931425.55
     },
     "gles_client_commit_60hz/10/scene_syncs": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/40/allocations": {
-      "spread": 0.056,
-      "value": 398.658
+      "spread": 0.0,
+      "value": 286.058
     },
     "gles_client_commit_60hz/40/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_client_commit_60hz/40/cpu_us_median": {
-      "spread": 0.782,
-      "value": 1290.694
+      "spread": 0.06,
+      "value": 557.42
     },
     "gles_client_commit_60hz/40/cpu_us_p95": {
-      "spread": 1.063,
-      "value": 1498.543
+      "spread": 0.415,
+      "value": 1344.008
     },
     "gles_client_commit_60hz/40/cpu_us_per_frame": {
-      "spread": 0.999,
-      "value": 1253.575
+      "spread": 0.299,
+      "value": 750.628
     },
     "gles_client_commit_60hz/40/frames": {
-      "spread": 0.184,
-      "value": 0.95
+      "spread": 0.008,
+      "value": 1.0
     },
     "gles_client_commit_60hz/40/instructions": {
-      "spread": 0.158,
-      "value": 3986202.458
+      "spread": 0.002,
+      "value": 3671839.025
     },
     "gles_client_commit_60hz/40/scene_syncs": {
       "spread": 0.0,
       "value": 0.0
     },
     "gles_latency_open_to_frame/1/us_median": {
-      "spread": 0.329,
-      "value": 10109.917
+      "spread": 0.062,
+      "value": 7573.787
     },
     "gles_latency_open_to_frame/10/us_median": {
-      "spread": 0.252,
-      "value": 9630.851
+      "spread": 0.035,
+      "value": 7428.947
     },
     "gles_latency_open_to_frame/40/us_median": {
-      "spread": 0.866,
-      "value": 10193.734
+      "spread": 0.196,
+      "value": 8744.562
     },
     "gles_memory/1/client_textures_bytes": {
       "spread": 0.0,
@@ -232,15 +232,15 @@
     },
     "gles_memory/1/heap_bytes": {
       "spread": 0.0,
-      "value": 4629013.0
+      "value": 4637193.0
     },
     "gles_memory/1/heap_end_bytes": {
       "spread": 0.0,
-      "value": 4837070.0
+      "value": 4854854.0
     },
     "gles_memory/1/heap_peak_bytes": {
       "spread": 0.0,
-      "value": 4956362.0
+      "value": 4974146.0
     },
     "gles_memory/10/client_textures_bytes": {
       "spread": 0.0,
@@ -260,15 +260,15 @@
     },
     "gles_memory/10/heap_bytes": {
       "spread": 0.0,
-      "value": 5027134.0
+      "value": 5087958.0
     },
     "gles_memory/10/heap_end_bytes": {
-      "spread": 0.021,
-      "value": 6942908.0
+      "spread": 0.002,
+      "value": 7011604.0
     },
     "gles_memory/10/heap_peak_bytes": {
-      "spread": 0.02,
-      "value": 7226738.0
+      "spread": 0.002,
+      "value": 7295434.0
     },
     "gles_memory/40/client_textures_bytes": {
       "spread": 0.0,
@@ -288,251 +288,251 @@
     },
     "gles_memory/40/heap_bytes": {
       "spread": 0.0,
-      "value": 6808065.0
+      "value": 7042945.0
     },
     "gles_memory/40/heap_end_bytes": {
-      "spread": 0.011,
-      "value": 10768586.0
+      "spread": 0.003,
+      "value": 10921466.0
     },
     "gles_memory/40/heap_peak_bytes": {
-      "spread": 0.01,
-      "value": 11456974.0
+      "spread": 0.003,
+      "value": 11609854.0
     },
     "gles_tiled_resize_40hz/10/allocations": {
-      "spread": 0.294,
-      "value": 3000.988
+      "spread": 0.028,
+      "value": 1782.888
     },
     "gles_tiled_resize_40hz/10/configures": {
-      "spread": 0.025,
-      "value": 9.875
+      "spread": 0.013,
+      "value": 10.0
     },
     "gles_tiled_resize_40hz/10/cpu_us_median": {
-      "spread": 0.9,
-      "value": 8900.267
+      "spread": 0.201,
+      "value": 6591.27
     },
     "gles_tiled_resize_40hz/10/cpu_us_p95": {
-      "spread": 0.337,
-      "value": 18839.788
+      "spread": 0.179,
+      "value": 23347.912
     },
     "gles_tiled_resize_40hz/10/cpu_us_per_frame": {
-      "spread": 5.112,
-      "value": 9108.325
+      "spread": 0.368,
+      "value": 7831.45
     },
     "gles_tiled_resize_40hz/10/frames": {
-      "spread": 0.849,
-      "value": 1.075
+      "spread": 0.141,
+      "value": 1.238
     },
     "gles_tiled_resize_40hz/10/instructions": {
-      "spread": 0.289,
-      "value": 8440123.988
+      "spread": 0.061,
+      "value": 5467205.275
     },
     "gles_tiled_resize_40hz/10/scene_syncs": {
-      "spread": 0.092,
-      "value": 12.938
+      "spread": 0.064,
+      "value": 4.125
     },
     "gles_tiled_resize_40hz/40/allocations": {
-      "spread": 0.188,
-      "value": 26873.263
+      "spread": 0.004,
+      "value": 11381.175
     },
     "gles_tiled_resize_40hz/40/configures": {
-      "spread": 0.002,
+      "spread": 0.0,
       "value": 40.0
     },
     "gles_tiled_resize_40hz/40/cpu_us_median": {
-      "spread": 0.166,
-      "value": 11341.843
+      "spread": 0.064,
+      "value": 4334.783
     },
     "gles_tiled_resize_40hz/40/cpu_us_p95": {
-      "spread": 0.232,
-      "value": 19408.32
+      "spread": 0.367,
+      "value": 5797.06
     },
     "gles_tiled_resize_40hz/40/cpu_us_per_frame": {
-      "spread": 0.842,
-      "value": 16957.212
+      "spread": 0.1,
+      "value": 3142.017
     },
     "gles_tiled_resize_40hz/40/frames": {
-      "spread": 0.945,
-      "value": 0.688
+      "spread": 0.017,
+      "value": 1.488
     },
     "gles_tiled_resize_40hz/40/instructions": {
-      "spread": 0.126,
-      "value": 77802428.288
+      "spread": 0.007,
+      "value": 34054597.088
     },
     "gles_tiled_resize_40hz/40/scene_syncs": {
-      "spread": 0.039,
-      "value": 42.363
+      "spread": 0.014,
+      "value": 4.488
     },
     "gles_window_close/1/allocations": {
-      "spread": 0.014,
-      "value": 3215.833
+      "spread": 0.01,
+      "value": 2896.833
     },
     "gles_window_close/1/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_window_close/1/cpu_us_mean": {
-      "spread": 0.837,
-      "value": 20927.066
+      "spread": 0.416,
+      "value": 22672.144
     },
     "gles_window_close/1/frames": {
-      "spread": 0.017,
-      "value": 38.5
+      "spread": 0.013,
+      "value": 38.833
     },
     "gles_window_close/1/instructions": {
-      "spread": 0.015,
-      "value": 13777963.667
+      "spread": 0.009,
+      "value": 12694560.5
     },
     "gles_window_close/1/scene_syncs": {
-      "spread": 0.015,
-      "value": 44.5
+      "spread": 0.004,
+      "value": 44.667
     },
     "gles_window_close/10/allocations": {
-      "spread": 0.219,
-      "value": 8089.667
+      "spread": 0.002,
+      "value": 5633.5
     },
     "gles_window_close/10/configures": {
       "spread": 0.0,
       "value": 3.0
     },
     "gles_window_close/10/cpu_us_mean": {
-      "spread": 1.186,
-      "value": 38098.716
+      "spread": 0.203,
+      "value": 22431.233
     },
     "gles_window_close/10/frames": {
-      "spread": 0.244,
-      "value": 32.833
+      "spread": 0.0,
+      "value": 33.0
     },
     "gles_window_close/10/instructions": {
-      "spread": 0.232,
-      "value": 43670911.833
+      "spread": 0.003,
+      "value": 34730851.667
     },
     "gles_window_close/10/scene_syncs": {
-      "spread": 0.218,
-      "value": 39.667
+      "spread": 0.013,
+      "value": 39.167
     },
     "gles_window_close/40/allocations": {
-      "spread": 0.041,
-      "value": 26899.667
+      "spread": 0.012,
+      "value": 14892.167
     },
     "gles_window_close/40/configures": {
       "spread": 0.0,
       "value": 6.0
     },
     "gles_window_close/40/cpu_us_mean": {
-      "spread": 0.551,
-      "value": 46361.735
+      "spread": 0.495,
+      "value": 40790.652
     },
     "gles_window_close/40/frames": {
-      "spread": 0.033,
+      "spread": 0.019,
       "value": 35.833
     },
     "gles_window_close/40/instructions": {
-      "spread": 0.037,
-      "value": 218025219.667
+      "spread": 0.014,
+      "value": 169900158.0
     },
     "gles_window_close/40/scene_syncs": {
-      "spread": 0.027,
-      "value": 42.5
+      "spread": 0.0,
+      "value": 39.0
     },
     "gles_window_open/1/allocations": {
-      "spread": 0.01,
-      "value": 3987.667
+      "spread": 0.011,
+      "value": 3409.0
     },
     "gles_window_open/1/configures": {
       "spread": 0.0,
       "value": 4.0
     },
     "gles_window_open/1/cpu_us_mean": {
-      "spread": 0.646,
-      "value": 23554.084
+      "spread": 0.588,
+      "value": 25513.683
     },
     "gles_window_open/1/frames": {
       "spread": 0.013,
-      "value": 38.5
+      "value": 38.833
     },
     "gles_window_open/1/instructions": {
-      "spread": 0.017,
-      "value": 18705984.333
+      "spread": 0.011,
+      "value": 15670021.167
     },
     "gles_window_open/1/scene_syncs": {
-      "spread": 0.015,
-      "value": 45.333
+      "spread": 0.014,
+      "value": 46.0
     },
     "gles_window_open/10/allocations": {
-      "spread": 0.048,
-      "value": 9831.5
+      "spread": 0.004,
+      "value": 6370.0
     },
     "gles_window_open/10/configures": {
       "spread": 0.0,
       "value": 5.0
     },
     "gles_window_open/10/cpu_us_mean": {
-      "spread": 0.695,
-      "value": 26456.524
+      "spread": 0.382,
+      "value": 20412.091
     },
     "gles_window_open/10/frames": {
-      "spread": 0.056,
+      "spread": 0.005,
       "value": 33.0
     },
     "gles_window_open/10/instructions": {
-      "spread": 0.052,
-      "value": 48943937.333
+      "spread": 0.004,
+      "value": 37549981.667
     },
     "gles_window_open/10/scene_syncs": {
-      "spread": 0.065,
-      "value": 41.0
+      "spread": 0.017,
+      "value": 40.333
     },
     "gles_window_open/40/allocations": {
-      "spread": 0.059,
-      "value": 30338.167
+      "spread": 0.011,
+      "value": 15954.667
     },
     "gles_window_open/40/configures": {
       "spread": 0.0,
       "value": 8.0
     },
     "gles_window_open/40/cpu_us_mean": {
-      "spread": 0.694,
-      "value": 47259.138
+      "spread": 0.54,
+      "value": 36925.553
     },
     "gles_window_open/40/frames": {
-      "spread": 0.057,
-      "value": 35.333
+      "spread": 0.019,
+      "value": 36.0
     },
     "gles_window_open/40/instructions": {
-      "spread": 0.059,
-      "value": 235213624.5
+      "spread": 0.01,
+      "value": 181239749.167
     },
     "gles_window_open/40/scene_syncs": {
-      "spread": 0.054,
-      "value": 43.333
+      "spread": 0.0,
+      "value": 40.0
     },
     "gles_workspace_switch/1/allocations": {
       "spread": 0.001,
-      "value": 362.625
+      "value": 356.75
     },
     "gles_workspace_switch/1/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/1/cpu_us_median": {
-      "spread": 0.403,
-      "value": 2624.603
+      "spread": 0.027,
+      "value": 2411.646
     },
     "gles_workspace_switch/1/cpu_us_p95": {
-      "spread": 0.622,
-      "value": 3237.924
+      "spread": 0.056,
+      "value": 2799.325
     },
     "gles_workspace_switch/1/cpu_us_per_frame": {
-      "spread": 0.425,
-      "value": 1338.194
+      "spread": 0.183,
+      "value": 1120.739
     },
     "gles_workspace_switch/1/frames": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/1/instructions": {
-      "spread": 0.001,
-      "value": 2754153.5
+      "spread": 0.0,
+      "value": 2711419.75
     },
     "gles_workspace_switch/1/scene_syncs": {
       "spread": 0.0,
@@ -540,31 +540,31 @@
     },
     "gles_workspace_switch/10/allocations": {
       "spread": 0.0,
-      "value": 624.125
+      "value": 577.75
     },
     "gles_workspace_switch/10/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/10/cpu_us_median": {
-      "spread": 0.846,
-      "value": 4434.482
+      "spread": 0.499,
+      "value": 3649.689
     },
     "gles_workspace_switch/10/cpu_us_p95": {
-      "spread": 0.29,
-      "value": 12045.738
+      "spread": 0.092,
+      "value": 9471.742
     },
     "gles_workspace_switch/10/cpu_us_per_frame": {
-      "spread": 0.452,
-      "value": 3054.035
+      "spread": 0.094,
+      "value": 2281.135
     },
     "gles_workspace_switch/10/frames": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/10/instructions": {
-      "spread": 0.018,
-      "value": 3833772.0
+      "spread": 0.006,
+      "value": 3715152.375
     },
     "gles_workspace_switch/10/scene_syncs": {
       "spread": 0.0,
@@ -572,31 +572,31 @@
     },
     "gles_workspace_switch/40/allocations": {
       "spread": 0.0,
-      "value": 1324.125
+      "value": 1142.75
     },
     "gles_workspace_switch/40/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/40/cpu_us_median": {
-      "spread": 0.465,
-      "value": 3847.922
+      "spread": 0.187,
+      "value": 3054.554
     },
     "gles_workspace_switch/40/cpu_us_p95": {
-      "spread": 0.629,
-      "value": 8216.258
+      "spread": 0.11,
+      "value": 4563.913
     },
     "gles_workspace_switch/40/cpu_us_per_frame": {
-      "spread": 0.51,
-      "value": 1870.263
+      "spread": 0.134,
+      "value": 1565.907
     },
     "gles_workspace_switch/40/frames": {
       "spread": 0.0,
       "value": 2.0
     },
     "gles_workspace_switch/40/instructions": {
-      "spread": 0.002,
-      "value": 7539818.875
+      "spread": 0.001,
+      "value": 7085085.5
     },
     "gles_workspace_switch/40/scene_syncs": {
       "spread": 0.0,
@@ -639,468 +639,468 @@
       "value": 1.0
     },
     "latency_focus_key_to_frame/10/us_median": {
-      "spread": 1.597,
-      "value": 475.836
+      "spread": 0.019,
+      "value": 708.243
     },
     "latency_focus_key_to_frame/10/us_p95": {
-      "spread": 1.842,
-      "value": 2125.132
+      "spread": 0.011,
+      "value": 775.479
     },
     "latency_focus_key_to_frame/40/us_median": {
-      "spread": 0.23,
-      "value": 1193.143
+      "spread": 0.058,
+      "value": 1075.422
     },
     "latency_focus_key_to_frame/40/us_p95": {
-      "spread": 0.92,
-      "value": 4179.857
+      "spread": 0.053,
+      "value": 1156.488
     },
     "latency_focus_key_to_next_key/10/us_median": {
-      "spread": 1.099,
-      "value": 692.173
+      "spread": 0.59,
+      "value": 904.384
     },
     "latency_focus_key_to_next_key/10/us_p95": {
-      "spread": 1.939,
-      "value": 2046.353
+      "spread": 0.067,
+      "value": 964.161
     },
     "latency_focus_key_to_next_key/40/us_median": {
-      "spread": 0.291,
-      "value": 1439.846
+      "spread": 0.475,
+      "value": 1300.129
     },
     "latency_focus_key_to_next_key/40/us_p95": {
-      "spread": 0.482,
-      "value": 3726.019
+      "spread": 0.024,
+      "value": 1393.155
     },
     "latency_key_to_client/1/us_median": {
-      "spread": 1.197,
-      "value": 96.191
+      "spread": 2.136,
+      "value": 53.363
     },
     "latency_key_to_client/1/us_p95": {
-      "spread": 1.076,
-      "value": 2220.948
+      "spread": 1.926,
+      "value": 77.558
     },
     "latency_key_to_client/10/us_median": {
-      "spread": 1.676,
-      "value": 63.674
+      "spread": 0.336,
+      "value": 53.824
     },
     "latency_key_to_client/10/us_p95": {
-      "spread": 1.874,
-      "value": 214.523
+      "spread": 1.812,
+      "value": 76.278
     },
     "latency_key_to_client/40/us_median": {
-      "spread": 0.855,
-      "value": 135.178
+      "spread": 1.223,
+      "value": 176.934
     },
     "latency_key_to_client/40/us_p95": {
-      "spread": 0.806,
-      "value": 903.2
+      "spread": 19.626,
+      "value": 235.284
     },
     "latency_motion_to_client/1/us_median": {
-      "spread": 1.059,
-      "value": 91.052
+      "spread": 2.318,
+      "value": 47.245
     },
     "latency_motion_to_client/1/us_p95": {
-      "spread": 1.375,
-      "value": 1865.459
+      "spread": 1.993,
+      "value": 75.347
     },
     "latency_motion_to_client/10/us_median": {
-      "spread": 1.913,
-      "value": 52.234
+      "spread": 0.022,
+      "value": 150.459
     },
     "latency_motion_to_client/10/us_p95": {
-      "spread": 0.992,
-      "value": 423.584
+      "spread": 0.021,
+      "value": 207.325
     },
     "latency_motion_to_client/40/us_median": {
-      "spread": 1.018,
-      "value": 136.201
+      "spread": 1.088,
+      "value": 167.62
     },
     "latency_motion_to_client/40/us_p95": {
-      "spread": 2.471,
-      "value": 960.663
+      "spread": 23.144,
+      "value": 214.401
     },
     "latency_open_to_frame/1/us_median": {
-      "spread": 4.017,
-      "value": 941.804
+      "spread": 0.179,
+      "value": 1122.3
     },
     "latency_open_to_frame/10/us_median": {
-      "spread": 1.973,
-      "value": 1306.852
+      "spread": 0.434,
+      "value": 1373.501
     },
     "latency_open_to_frame/40/us_median": {
-      "spread": 0.45,
-      "value": 3153.976
+      "spread": 0.244,
+      "value": 1907.471
     },
     "latency_resize_key_to_configure/10/us_median": {
-      "spread": 0.264,
-      "value": 710.94
+      "spread": 0.088,
+      "value": 1002.246
     },
     "latency_resize_key_to_configure/10/us_p95": {
-      "spread": 1.093,
-      "value": 1807.464
+      "spread": 0.063,
+      "value": 1097.063
     },
     "latency_resize_key_to_configure/40/us_median": {
-      "spread": 0.454,
-      "value": 1861.439
+      "spread": 0.033,
+      "value": 1762.029
     },
     "latency_resize_key_to_configure/40/us_p95": {
-      "spread": 1.021,
-      "value": 4357.991
+      "spread": 0.005,
+      "value": 1909.416
     },
     "memory/1/heap_bytes": {
       "spread": 0.0,
-      "value": 391989.0
+      "value": 400297.0
     },
     "memory/1/heap_end_bytes": {
       "spread": 0.0,
-      "value": 604143.0
+      "value": 621927.0
     },
     "memory/1/heap_peak_bytes": {
       "spread": 0.0,
-      "value": 716537.0
+      "value": 734321.0
     },
     "memory/10/heap_bytes": {
       "spread": 0.001,
-      "value": 789874.0
+      "value": 850634.0
     },
     "memory/10/heap_end_bytes": {
       "spread": 0.0,
-      "value": 2960836.0
+      "value": 3031596.0
     },
     "memory/10/heap_peak_bytes": {
       "spread": 0.0,
-      "value": 3237400.0
+      "value": 3308160.0
     },
     "memory/40/heap_bytes": {
-      "spread": 0.0,
-      "value": 2567429.0
+      "spread": 0.001,
+      "value": 2801749.0
     },
     "memory/40/heap_end_bytes": {
-      "spread": 0.013,
-      "value": 6729770.0
+      "spread": 0.0,
+      "value": 6969762.0
     },
     "memory/40/heap_peak_bytes": {
-      "spread": 0.012,
-      "value": 7411260.0
+      "spread": 0.0,
+      "value": 7651252.0
     },
     "pointer_1000hz/1/allocations": {
-      "spread": 0.041,
-      "value": 4.764
+      "spread": 0.007,
+      "value": 4.988
     },
     "pointer_1000hz/1/configures": {
       "spread": 0.0,
       "value": 0.0
     },
     "pointer_1000hz/1/cpu_us_median": {
-      "spread": 0.823,
-      "value": 36.269
+      "spread": 0.558,
+      "value": 23.249
     },
     "pointer_1000hz/1/cpu_us_p95": {
-      "spread": 0.397,
-      "value": 101.07
+      "spread": 0.494,
+      "value": 35.734
     },
     "pointer_1000hz/1/frames": {
       "spread": 0.0,
       "value": 0.0
     },
     "pointer_1000hz/1/instructions": {
-      "spread": 0.032,
-      "value": 24806.359
+      "spread": 0.006,
+      "value": 24702.743
     },
     "pointer_1000hz/1/scene_syncs": {
       "spread": 0.0,
       "value": 0.0
     },
     "pointer_1000hz/10/allocations": {
-      "spread": 0.015,
-      "value": 15.687
+      "spread": 0.001,
+      "value": 14.147
     },
     "pointer_1000hz/10/configures": {
       "spread": 0.0,
       "value": 0.044
     },
     "pointer_1000hz/10/cpu_us_median": {
-      "spread": 0.826,
-      "value": 46.937
+      "spread": 0.123,
+      "value": 25.611
     },
     "pointer_1000hz/10/cpu_us_p95": {
-      "spread": 0.777,
-      "value": 88.286
+      "spread": 0.057,
+      "value": 42.894
     },
     "pointer_1000hz/10/cpu_us_per_frame": {
-      "spread": 0.594,
-      "value": 1157.339
+      "spread": 0.06,
+      "value": 737.223
     },
     "pointer_1000hz/10/frames": {
       "spread": 0.0,
       "value": 0.044
     },
     "pointer_1000hz/10/instructions": {
-      "spread": 0.041,
-      "value": 74756.821
+      "spread": 0.002,
+      "value": 72833.191
     },
     "pointer_1000hz/10/scene_syncs": {
       "spread": 0.0,
       "value": 0.022
     },
     "pointer_1000hz/40/allocations": {
-      "spread": 0.006,
-      "value": 72.568
+      "spread": 0.0,
+      "value": 55.625
     },
     "pointer_1000hz/40/configures": {
       "spread": 0.0,
       "value": 0.096
     },
     "pointer_1000hz/40/cpu_us_median": {
-      "spread": 0.925,
-      "value": 65.948
+      "spread": 0.175,
+      "value": 33.137
     },
     "pointer_1000hz/40/cpu_us_p95": {
-      "spread": 0.977,
-      "value": 466.524
+      "spread": 2.133,
+      "value": 90.223
     },
     "pointer_1000hz/40/cpu_us_per_frame": {
-      "spread": 0.711,
-      "value": 1124.166
+      "spread": 0.072,
+      "value": 611.848
     },
     "pointer_1000hz/40/frames": {
       "spread": 0.0,
       "value": 0.096
     },
     "pointer_1000hz/40/instructions": {
-      "spread": 0.056,
-      "value": 368724.808
+      "spread": 0.002,
+      "value": 325858.801
     },
     "pointer_1000hz/40/scene_syncs": {
       "spread": 0.0,
       "value": 0.048
     },
     "tiled_resize_40hz/10/allocations": {
-      "spread": 0.006,
-      "value": 3717.513
+      "spread": 0.0,
+      "value": 2234.888
     },
     "tiled_resize_40hz/10/configures": {
       "spread": 0.0,
       "value": 10.0
     },
     "tiled_resize_40hz/10/cpu_us_median": {
-      "spread": 0.406,
-      "value": 1668.19
+      "spread": 0.508,
+      "value": 752.925
     },
     "tiled_resize_40hz/10/cpu_us_p95": {
-      "spread": 0.322,
-      "value": 1871.263
+      "spread": 0.664,
+      "value": 913.399
     },
     "tiled_resize_40hz/10/cpu_us_per_frame": {
-      "spread": 0.478,
-      "value": 551.323
+      "spread": 0.458,
+      "value": 244.056
     },
     "tiled_resize_40hz/10/frames": {
-      "spread": 0.025,
-      "value": 2.975
+      "spread": 0.0,
+      "value": 3.0
     },
     "tiled_resize_40hz/10/instructions": {
-      "spread": 0.006,
-      "value": 8283222.55
+      "spread": 0.001,
+      "value": 4637137.813
     },
     "tiled_resize_40hz/10/scene_syncs": {
-      "spread": 0.005,
-      "value": 14.975
+      "spread": 0.0,
+      "value": 6.0
     },
     "tiled_resize_40hz/40/allocations": {
-      "spread": 0.084,
-      "value": 32898.887
+      "spread": 0.0,
+      "value": 12697.963
     },
     "tiled_resize_40hz/40/configures": {
       "spread": 0.0,
       "value": 40.0
     },
     "tiled_resize_40hz/40/cpu_us_median": {
-      "spread": 0.497,
-      "value": 10990.171
+      "spread": 0.02,
+      "value": 2782.119
     },
     "tiled_resize_40hz/40/cpu_us_p95": {
-      "spread": 0.888,
-      "value": 12327.684
+      "spread": 0.212,
+      "value": 3249.379
     },
     "tiled_resize_40hz/40/cpu_us_per_frame": {
-      "spread": 1.084,
-      "value": 5636.406
+      "spread": 0.079,
+      "value": 948.397
     },
     "tiled_resize_40hz/40/frames": {
-      "spread": 0.755,
-      "value": 1.988
+      "spread": 0.0,
+      "value": 3.0
     },
     "tiled_resize_40hz/40/instructions": {
-      "spread": 0.061,
-      "value": 84075434.438
+      "spread": 0.001,
+      "value": 30700425.113
     },
     "tiled_resize_40hz/40/scene_syncs": {
-      "spread": 0.034,
-      "value": 43.988
+      "spread": 0.0,
+      "value": 6.0
     },
     "window_close/1/allocations": {
-      "spread": 0.052,
-      "value": 2847.333
+      "spread": 0.005,
+      "value": 2539.833
     },
     "window_close/1/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "window_close/1/cpu_us_mean": {
-      "spread": 0.923,
-      "value": 8564.472
+      "spread": 0.341,
+      "value": 6987.561
     },
     "window_close/1/frames": {
-      "spread": 0.06,
-      "value": 39.0
+      "spread": 0.004,
+      "value": 39.833
     },
     "window_close/1/instructions": {
-      "spread": 0.049,
-      "value": 4867862.0
+      "spread": 0.007,
+      "value": 3733321.0
     },
     "window_close/1/scene_syncs": {
-      "spread": 0.063,
-      "value": 45.0
+      "spread": 0.011,
+      "value": 46.0
     },
     "window_close/10/allocations": {
       "spread": 0.002,
-      "value": 7907.333
+      "value": 5227.0
     },
     "window_close/10/configures": {
       "spread": 0.0,
       "value": 3.0
     },
     "window_close/10/cpu_us_mean": {
-      "spread": 1.434,
-      "value": 6266.613
+      "spread": 0.568,
+      "value": 10883.796
     },
     "window_close/10/frames": {
       "spread": 0.0,
       "value": 34.0
     },
     "window_close/10/instructions": {
-      "spread": 0.008,
-      "value": 22923338.0
+      "spread": 0.005,
+      "value": 12862509.333
     },
     "window_close/10/scene_syncs": {
-      "spread": 0.02,
-      "value": 41.333
+      "spread": 0.017,
+      "value": 40.0
     },
     "window_close/40/allocations": {
-      "spread": 0.015,
-      "value": 26664.667
+      "spread": 0.001,
+      "value": 14417.833
     },
     "window_close/40/configures": {
       "spread": 0.0,
       "value": 6.0
     },
     "window_close/40/cpu_us_mean": {
-      "spread": 0.376,
-      "value": 25791.458
+      "spread": 0.655,
+      "value": 16581.002
     },
     "window_close/40/frames": {
-      "spread": 0.027,
-      "value": 36.667
+      "spread": 0.005,
+      "value": 36.833
     },
     "window_close/40/instructions": {
-      "spread": 0.016,
-      "value": 102061751.333
+      "spread": 0.001,
+      "value": 54545555.833
     },
     "window_close/40/scene_syncs": {
-      "spread": 0.012,
-      "value": 43.0
+      "spread": 0.004,
+      "value": 39.833
     },
     "window_open/1/allocations": {
-      "spread": 0.028,
-      "value": 3587.5
+      "spread": 0.0,
+      "value": 3030.5
     },
     "window_open/1/configures": {
       "spread": 0.0,
       "value": 4.0
     },
     "window_open/1/cpu_us_mean": {
-      "spread": 0.805,
-      "value": 9474.713
+      "spread": 0.483,
+      "value": 7065.971
     },
     "window_open/1/frames": {
-      "spread": 0.034,
-      "value": 39.167
+      "spread": 0.0,
+      "value": 40.0
     },
     "window_open/1/instructions": {
-      "spread": 0.027,
-      "value": 6573266.667
+      "spread": 0.004,
+      "value": 4906606.167
     },
     "window_open/1/scene_syncs": {
-      "spread": 0.036,
-      "value": 46.167
+      "spread": 0.0,
+      "value": 47.0
     },
     "window_open/10/allocations": {
-      "spread": 0.007,
-      "value": 9436.167
+      "spread": 0.013,
+      "value": 5958.167
     },
     "window_open/10/configures": {
       "spread": 0.0,
       "value": 5.0
     },
     "window_open/10/cpu_us_mean": {
-      "spread": 0.933,
-      "value": 8593.478
+      "spread": 0.47,
+      "value": 11177.5
     },
     "window_open/10/frames": {
-      "spread": 0.005,
-      "value": 33.833
+      "spread": 0.02,
+      "value": 34.0
     },
     "window_open/10/instructions": {
-      "spread": 0.01,
-      "value": 26378625.667
+      "spread": 0.014,
+      "value": 14543121.333
     },
     "window_open/10/scene_syncs": {
-      "spread": 0.02,
-      "value": 42.167
+      "spread": 0.016,
+      "value": 41.0
     },
     "window_open/40/allocations": {
-      "spread": 0.009,
-      "value": 30005.5
+      "spread": 0.014,
+      "value": 15487.0
     },
     "window_open/40/configures": {
       "spread": 0.0,
       "value": 8.0
     },
     "window_open/40/cpu_us_mean": {
-      "spread": 0.384,
-      "value": 27138.732
+      "spread": 0.574,
+      "value": 18752.998
     },
     "window_open/40/frames": {
-      "spread": 0.027,
-      "value": 36.5
+      "spread": 0.023,
+      "value": 37.0
     },
     "window_open/40/instructions": {
-      "spread": 0.008,
-      "value": 111814624.667
+      "spread": 0.013,
+      "value": 58996779.167
     },
     "window_open/40/scene_syncs": {
-      "spread": 0.008,
-      "value": 44.0
+      "spread": 0.004,
+      "value": 41.0
     },
     "workspace_switch/1/allocations": {
       "spread": 0.0,
-      "value": 343.0
+      "value": 337.125
     },
     "workspace_switch/1/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "workspace_switch/1/cpu_us_median": {
-      "spread": 0.283,
-      "value": 585.755
+      "spread": 0.03,
+      "value": 679.524
     },
     "workspace_switch/1/cpu_us_p95": {
-      "spread": 0.097,
-      "value": 774.089
+      "spread": 0.013,
+      "value": 696.073
     },
     "workspace_switch/1/cpu_us_per_frame": {
-      "spread": 0.134,
-      "value": 315.452
+      "spread": 0.249,
+      "value": 292.587
     },
     "workspace_switch/1/frames": {
       "spread": 0.0,
@@ -1108,7 +1108,7 @@
     },
     "workspace_switch/1/instructions": {
       "spread": 0.001,
-      "value": 551822.625
+      "value": 509540.875
     },
     "workspace_switch/1/scene_syncs": {
       "spread": 0.0,
@@ -1116,23 +1116,23 @@
     },
     "workspace_switch/10/allocations": {
       "spread": 0.0,
-      "value": 596.25
+      "value": 549.75
     },
     "workspace_switch/10/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "workspace_switch/10/cpu_us_median": {
-      "spread": 0.447,
-      "value": 751.651
+      "spread": 0.048,
+      "value": 831.142
     },
     "workspace_switch/10/cpu_us_p95": {
-      "spread": 0.885,
-      "value": 904.908
+      "spread": 0.044,
+      "value": 888.727
     },
     "workspace_switch/10/cpu_us_per_frame": {
-      "spread": 0.516,
-      "value": 376.744
+      "spread": 0.067,
+      "value": 402.415
     },
     "workspace_switch/10/frames": {
       "spread": 0.0,
@@ -1140,7 +1140,7 @@
     },
     "workspace_switch/10/instructions": {
       "spread": 0.001,
-      "value": 1348785.75
+      "value": 1209383.25
     },
     "workspace_switch/10/scene_syncs": {
       "spread": 0.0,
@@ -1148,23 +1148,23 @@
     },
     "workspace_switch/40/allocations": {
       "spread": 0.0,
-      "value": 1292.5
+      "value": 1111.0
     },
     "workspace_switch/40/configures": {
       "spread": 0.0,
       "value": 2.0
     },
     "workspace_switch/40/cpu_us_median": {
-      "spread": 0.132,
-      "value": 1184.968
+      "spread": 0.162,
+      "value": 1388.437
     },
     "workspace_switch/40/cpu_us_p95": {
-      "spread": 0.99,
-      "value": 1655.747
+      "spread": 0.103,
+      "value": 1499.336
     },
     "workspace_switch/40/cpu_us_per_frame": {
-      "spread": 0.365,
-      "value": 629.359
+      "spread": 0.044,
+      "value": 636.519
     },
     "workspace_switch/40/frames": {
       "spread": 0.0,
@@ -1172,7 +1172,7 @@
     },
     "workspace_switch/40/instructions": {
       "spread": 0.001,
-      "value": 3957909.5
+      "value": 3495384.625
     },
     "workspace_switch/40/scene_syncs": {
       "spread": 0.0,
