@@ -88,7 +88,7 @@ impl Client {
         let row = |first_light: usize| -> Vec<u8> {
             (0..bw)
                 .flat_map(|x| {
-                    if (x / cell + first_light).is_multiple_of(2) {
+                    if (x / cell + first_light) % 2 == 0 {
                         light
                     } else {
                         [0, 0, 0, 255]
